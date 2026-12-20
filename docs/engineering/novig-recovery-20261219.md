@@ -2,16 +2,30 @@
 
 ## Delivery status
 
-Implementation is saved in the existing `main` checkout and remains uncommitted.
-No recovery release or installed recovery has been verified. The reported installed
-baseline is `0c9c2f73f0bcb4e91aeb56af801094fa5028747a`, schema 154.
+The owner pushed `f11e55f28e92a59c31c14669eecdf679a435671b` to `main` and
+authorized one guarded release of the verified bundle. GitHub, SSH, and
+disposable PostgreSQL 16 work in the verification environment. The initial
+CI run failed before deployment. Hosted verification before the new release
+still showed `0c9c2f73f0bcb4e91aeb56af801094fa5028747a`, schema 154, with the
+Win $25 dispatcher failed on `23514`.
 
-Required delivery order remains dispatcher containment first, then durable
-large audits and independent Novig REST publication. Streaming remains a
-read-only shadow; REST remains the quote authority. SportsGameOdds retains its
-existing schedule and account, quota, reservation and Stop guards.
+The follow-up corrected the collector role's exact reference lock, isolated
+unreadable evidence during Paper processing, retried same-event native
+registration in a fresh transaction within the original book deadline,
+and woke the bounded reference publisher after paid receipt commit. Receipt
+attribution now preserves the exact receipt's inputs. Stream shadow rejects
+pre-gap and pre-reset images and rechecks Stop after connection pacing.
+Disposable PostgreSQL 16 and signed-in Chromium passed the Xavier rollback,
+subsequent dispatch, same-revision Markets and Games, full-size Paper fixture,
+and SportsGameOdds source-to-screen cases. REST is authoritative. Paid
+SportsGameOdds scheduling and controls kept their existing configuration.
+[Initial CI run](https://github.com/dock108dev/predict/actions/runs/50576876509)
 
-## Access and verification blockers
+The remaining provider-side verification gap is the missing dedicated Novig
+read credential. The signed shadow protocol passed fixtures, with no live
+Production stream versus REST claim.
+
+## Access failures during the original handoff
 
 - Hosted SSH to the configured `hetzner` target returns `Operation not
   permitted`. Installed SHA, schema, role health, dispatcher database connection,
@@ -148,7 +162,7 @@ Its exact timing receipt is
 The required new native trace and original reference clocks remain an explicit
 qualification gap.
 
-## First release separation and resumption
+## Retained dispatcher-only candidate
 
 `.local/novig-recovery-20261219/dispatcher-containment.patch` preserves the first
 repair against the unchanged baseline HEAD, including its own migration 155,
@@ -159,30 +173,6 @@ baseline index. The index remains empty; this check did not stage or execute
 the isolated candidate. The original capture is also retained as
 `dispatcher-containment-original.patch`.
 
-Once this same checkout has ordinary Git access, stage that patch against the
-baseline index without replacing the later working-tree edits:
-
-```sh
-git apply --cached .local/novig-recovery-20261219/dispatcher-containment.patch
-git diff --cached --check
-git diff --cached --stat
-```
-
-Inspect the exact index contents, commit the dispatcher repair, and use the
-existing `main` CI workflow with guarded `schema_maintenance=true`. Its required
-PostgreSQL and browser checks must actually execute. After installation, verify
-the installed SHA/schema/role identities and the dispatcher's own connection and
-advancing check. Only then stage and release the remaining saved changes. Do
-not release all working-tree changes as the first repair.
-
-Then finish the independently required PostgreSQL/Chromium checks, local role
-integration and hosted signed-in desktop/phone acceptance. Retain a new exact
-receipt-to-commit-to-browser-to-decision trace with original book/reference
-clocks. Observe an eligible natural wave if available and record the full
-per-game funnel and skips. A missing wave or credential does not justify
-inventing a current-input count, an installed SHA, a signed disposition, or a
-before/after latency improvement.
-
-No intentional app/data restart, Stop/pause change, credential change, quota or
-hold mutation, campaign edit, or live order was performed in this session.
-The queue records the blocked release separately from the implementation.
+That patch is historical evidence for the original staged-release plan.
+The owner selected the combined guarded release after pushing the full bundle
+to `main`.

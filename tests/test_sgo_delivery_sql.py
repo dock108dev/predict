@@ -115,6 +115,7 @@ class SgoDeliverySQL(PregameFixture):
         return book
 
     def ingest_page(self, events, *, received=None, revalue=True):
+        fixture_clock = received
         received = received or clock()
         raw = json.dumps(dict(success=True, data=list(events))).encode()
         parsed = parse_page(raw, received.isoformat())
@@ -136,7 +137,7 @@ class SgoDeliverySQL(PregameFixture):
         # Paid admission has committed. Optional native work now owns separate,
         # bounded transactions; existing economic assertions inspect that result.
         if revalue:
-            self.drain_references(at=received)
+            self.drain_references(at=fixture_clock)
         return dict(received_at=received.isoformat(), admitted_at=admitted_at.isoformat(),
                     committed_at=committed_at, receipt_to_commit_s=seconds(received, committed_at),
                     receipt_to_admission_s=seconds(received, admitted_at), receipt_sha256=parsed.receipt_sha256,
@@ -250,7 +251,11 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(quote["reference_as_of"], first["reference_as_of"])
         self.assertEqual(quote["reference_checked_at"], confirmed["received_at"])
         self.assertEqual(quote["reference_checked_at"], result["preview_offer"]["reference_checked_at"])
-        self.assertEqual(result["preview_offer"]["calculation"], first_follow["preview_offer"]["calculation"])
+        calculation = result["preview_offer"]["calculation"]
+        original_calculation = first_follow["preview_offer"]["calculation"]
+        self.assertEqual(calculation, quote["calculation"])
+        self.assertGreaterEqual(stamp(calculation["as_of"]), stamp(original_calculation["as_of"]))
+        self.assertEqual({**calculation, "as_of": original_calculation["as_of"]}, original_calculation)
 
         from app.storage.current_row_state import source_status
         for state, code, expected_status in (

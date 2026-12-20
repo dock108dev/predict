@@ -6,7 +6,7 @@ from decimal import Decimal
 from fractions import Fraction as F
 from tempfile import TemporaryDirectory
 from unittest import skipUnless
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -145,6 +145,28 @@ def test_read_only_check_preserves_thin_book_and_missing_reference(tmp_path):
     assert report['sizing']['full_size'] is None
     assert report['sizing']['best_ask_ev'] is None
     assert venue.posts == []
+
+
+def test_paper_tick_reconciles_claimed_orders_and_skips_only_an_unreadable_frozen_audit():
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    connection.execute.return_value.fetchone.return_value = {'held': True}
+    adapter = MagicMock()
+    sent = dict(ticket_id='sent', dispatched_at=True, connection_id=adapter.connection_id, intent_id='order')
+    unreadable = dict(ticket_id='unreadable', dispatched_at=None)
+    healthy = dict(ticket_id='healthy', dispatched_at=None)
+    connection.execute.return_value.fetchall.return_value = [sent, unreadable, healthy]
+    connector = MagicMock(return_value=connection)
+    with (patch.object(auto, 'hydrate', side_effect=[ValueError('decision_audit_evidence_manifest_invalid'), healthy]) as read,
+          patch.object(auto, '_reconcile') as reconcile,
+          patch.object(auto, '_save_skip') as skip,
+          patch.object(auto, '_execute') as execute):
+        auto.tick(connector, adapter_factory=lambda: adapter)
+    assert [call.args[1] for call in read.call_args_list] == [unreadable, healthy]
+    reconcile.assert_called_once_with(connector, 'order', adapter)
+    skip.assert_called_once_with(connection, unreadable, 'paper_evidence_unverified',
+                                 {'decision_audit_status': 'unavailable'})
+    assert execute.call_count == 1 and execute.call_args.args[3] == healthy
 
 
 @pytest.mark.parametrize(('occurrence', 'mode', 'reason', 'basis'), [

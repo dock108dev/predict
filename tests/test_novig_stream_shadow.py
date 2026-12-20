@@ -91,14 +91,18 @@ def test_gap_and_depth_depletion_require_authoritative_covering_snapshot():
     shadow, s = setup()
     assert shadow.apply(delta(12, [dict(kind='update', orderId='h1', remaining=50)]), AT.isoformat()) == ['market']
     assert shadow.session.markets['market'].orders is None
+    gap = rest(shadow, s)
+    assert (gap['result'], gap['reason']) == ('missing_coverage', 'novig_shadow_awaiting_snapshot')
     assert shadow.apply(frame(seq=11), AT.isoformat()) == ['market']
     assert shadow.apply(frame(seq=12), AT.isoformat()) == []
     assert shadow.counts['gap_recoveries'] == 1
+    assert rest(shadow, s)['result'] == 'intervening_sequence_changes'
     assert rest(shadow, s, seq=12)['result'] == 'exact_comparisons'
     assert shadow.apply(delta(13, [dict(kind='remove', orderId='h1', reason='fill'),
                                   dict(kind='remove', orderId='h2', reason='fill')]), AT.isoformat()) == ['market']
     assert shadow.session.markets['market'].orders is None
     assert shadow.counts['depth_depletions'] == 1
+    assert rest(shadow, s, seq=12)['result'] == 'missing_coverage'
     shadow.apply(frame(seq=14), AT.isoformat())
     assert shadow.counts['gap_recoveries'] == 2
 
@@ -116,6 +120,9 @@ def test_reconnect_is_new_generation_and_old_sequences_are_never_compared():
     shadow, s = setup()
     previous = shadow.session
     generation = previous.generation
+    previous.disconnect()
+    disconnected = rest(shadow, s, generation=generation)
+    assert (disconnected['result'], disconnected['reason']) == ('missing_coverage', 'novig_shadow_stream_disconnected')
     shadow.reconnect()
     assert not previous.connected and previous.markets['market'].orders is None
     assert rest(shadow, s, generation=generation)['result'] == 'missing_coverage'
@@ -168,9 +175,38 @@ def test_shadow_requires_collection_stop_guard_before_provider_requests():
     asyncio.run(run())
 
 
-def test_signed_rest_and_stream_fixture_only_reads_and_subscribes(monkeypatch):
+def test_collection_stop_during_stream_pacing_prevents_connection(monkeypatch):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from app.research import novig_stream_shadow as module
+
+    from app.research.novig_stream_shadow import ReadBudget
+
+    stopped = False
+    connections = []
+    limits = dict(maxWatchedMarkets=1, read=dict(capacity=64, refillPerSec=100),
+                  stream=dict(capacity=2048, refillPerSec=100))
+
+    async def take(_budget, cost):
+        nonlocal stopped
+        if cost == 32:
+            stopped = True
+
+    async def handler(request):
+        if request.url.path != '/v3/limits':
+            await asyncio.sleep(1)
+        return httpx.Response(200, json=limits)
+
+    monkeypatch.setattr(ReadBudget, 'take', take)
+    report = asyncio.run(run_shadow(
+        [subject()], duration=1, key=('fixture', Ed25519PrivateKey.generate()),
+        transport=httpx.MockTransport(handler), connect_factory=lambda *args, **kwargs: connections.append(args),
+        allowed=lambda: not stopped,
+    ))
+    assert (report['state'], report['reason']) == ('blocked', 'novig_collection_stopped')
+    assert connections == []
+
+
+def test_signed_rest_and_stream_fixture_only_reads_and_subscribes():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     # A high-throughput fixture schedule avoids real waits. Production uses its
     # signed GET /limits values and only a tenth of that reported refill.
     limits = dict(maxWatchedMarkets=12, read=dict(capacity=64, refillPerSec=1000000),
@@ -178,6 +214,7 @@ def test_signed_rest_and_stream_fixture_only_reads_and_subscribes(monkeypatch):
     now = datetime.now(timezone.utc)
     s = subject(); s['event']['startsTs'] = s['market']['startsTs'] = int((now + timedelta(minutes=5)).timestamp() * 1000)
     requests, sent = [], []
+    snapshot_applied = asyncio.Event()
     snap = frame(); snap['ts'] = int(now.timestamp() * 1000)
     async def handler(request):
         requests.append(request)
@@ -186,6 +223,7 @@ def test_signed_rest_and_stream_fixture_only_reads_and_subscribes(monkeypatch):
         if path == '/v3/limits':
             return httpx.Response(200, json=limits)
         if path.endswith('/book'):
+            await snapshot_applied.wait()
             return httpx.Response(200, json=dict(marketId='market', seq=10, orders=snap['snapshot']['market']['book']['orders']))
         if path == '/v3/exchange/locks':
             return httpx.Response(200, json=dict(eventIds=[], marketIds=[]))
@@ -198,12 +236,12 @@ def test_signed_rest_and_stream_fixture_only_reads_and_subscribes(monkeypatch):
         def __aiter__(self): return self
         async def recv(self):
             if self.index:
-                await asyncio.sleep(1)
-                raise OSError('fixture disconnected')
+                snapshot_applied.set()
+                await asyncio.Future()
             self.index += 1
             return json.dumps(snap)
     async def run():
-        return await run_shadow([s], duration=0.15, key=('fixture', Ed25519PrivateKey.generate()),
+        return await run_shadow([s], duration=1, key=('fixture', Ed25519PrivateKey.generate()),
                                 transport=httpx.MockTransport(handler), connect_factory=lambda *a, **kw: Socket(), allowed=lambda:True)
     report = asyncio.run(run())
     assert report['executable_authority'] is False and report['quote_authority'] == 'REST'
@@ -237,7 +275,10 @@ def test_exact_catalog_refresh_needs_new_snapshot_after_phase_reset():
         seq=5, deltas=[dict(kind='UNLIVE', status='OPEN')]))}), AT.isoformat())
     assert shadow.refresh_catalog('market', s['event'], s['market'])
     assert shadow.session.markets['market'].orders is None and 'market' in shadow.pending
-    resumed = frame(seq=12)
+    pending = rest(shadow, s)
+    assert (pending['result'], pending['reason']) == ('missing_coverage', 'novig_shadow_awaiting_snapshot')
+    assert shadow.history_bytes == 0
+    resumed = frame()
     resumed['snapshot']['market']['lifecycle']['seq'] = 5
     shadow.apply(resumed, AT.isoformat())
-    assert rest(shadow, s, seq=12)['result'] == 'exact_comparisons'
+    assert rest(shadow, s)['result'] == 'exact_comparisons'

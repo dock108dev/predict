@@ -121,6 +121,13 @@ class PregameShadow:
         self.blocked_phase.clear()
         self.removed.clear()
 
+    def _await_snapshot(self, mid):
+        self.pending.add(mid)
+        # A recovery snapshot may reuse a sequence from before the break.
+        for key in [key for key in self.history if key[1] == mid]:
+            _, size = self.history.pop(key)
+            self.history_bytes -= size
+
     def _retain(self, mid, image, received_at, ready_at):
         owner = self.session.markets[mid]
         key = self.session.generation, mid, owner.book_seq
@@ -129,7 +136,7 @@ class PregameShadow:
         size = len(json.dumps(value).encode())
         if size > MAX_BODY:
             owner.revoke('novig_shadow_image_bound')
-            self.pending.add(mid)
+            self._await_snapshot(mid)
             return
         if key in self.history:
             self.history_bytes -= self.history.pop(key)[1]
@@ -186,9 +193,9 @@ class PregameShadow:
         try:
             self.session.apply({kind: filtered, **({'nonce': frame['nonce']} if 'nonce' in frame else {})}, received_at)
         except (ValueError, KeyError, TypeError, ArithmeticError):
-            self.pending.update(filtered)
             self.counts['gap_events'] += len(filtered)
             for mid, value in filtered.items():
+                self._await_snapshot(mid)
                 self.recovery_reason[mid] = 'gap'
                 self.recovery_floor[mid] = {channel: value[channel]['seq'] for channel in ('book', 'lifecycle')
                                            if isinstance(value.get(channel), dict) and type(value[channel].get('seq')) is int}
@@ -205,7 +212,7 @@ class PregameShadow:
                 continue
             if owner.gap == 'novig_tracked_depth_depleted':
                 self.counts['depth_depletions'] += 1
-                self.pending.add(mid)
+                self._await_snapshot(mid)
                 self.recovery_reason[mid] = 'depth'
                 self.recovery_floor[mid] = {'book': owner.book_seq}
             if owner.orders is None or owner.status != 'OPEN':
@@ -230,7 +237,7 @@ class PregameShadow:
                     image = _image(identity, owner.orders)
                 except ValueError:
                     owner.revoke('novig_shadow_outcome_conflict')
-                    self.pending.add(mid)
+                    self._await_snapshot(mid)
                     continue
                 self._retain(mid, image, received_at, self.clock().isoformat())
                 self.latency_ms['stream_receipt_to_ready'].append(max(0, (self.clock() - stamp(received_at)).total_seconds() * 1000))
@@ -244,6 +251,10 @@ class PregameShadow:
             if (mid not in self.identities or identity != self.identities[mid] or book['marketId'] != mid
                     or generation != self.session.generation or mid in self.blocked_phase or mid in self.removed):
                 raise ValueError('novig_shadow_identity_phase_or_generation_changed')
+            if not self.session.connected:
+                raise ValueError('novig_shadow_stream_disconnected')
+            if mid in self.pending:
+                raise ValueError('novig_shadow_awaiting_snapshot')
             if type(book['seq']) is not int or book['seq'] < 0:
                 raise ValueError('novig_invalid_sequence')
             normalized = _orders(book['orders'], snapshot=True)
@@ -282,7 +293,7 @@ class PregameShadow:
             return False
         if mid in self.blocked_phase:
             self.blocked_phase.remove(mid)
-            self.pending.add(mid)
+            self._await_snapshot(mid)
             self.recovery_reason[mid] = 'phase'
             # A new snapshot is required even when its numeric seq is unchanged.
             self.session.markets[mid].revoke('novig_shadow_reset_snapshot_required')
@@ -424,6 +435,7 @@ async def run_shadow(subjects, *, duration=60, key=None, transport=None, connect
                 nonce = 1
                 pending_requests = {}
                 await budget['stream'].take(32)
+                await guard()
                 headers = signed_headers(*key, 'GET', '/v3/ws', timestamp_ms=time.time_ns() // 1_000_000)
                 try:
                     async with (connect_factory or connect)('wss://api.novig.com/v3/ws', additional_headers=headers,

@@ -1,8 +1,8 @@
-"""Publish exact native reference dependencies inside SGO source admission."""
+"""Queue sportsbook changes and publish exact native reference dependencies."""
 
 from datetime import timedelta
 
-from psycopg.errors import DiskFull, LockNotAvailable, QueryCanceled
+from psycopg.errors import DiskFull, LockNotAvailable, QueryCanceled, SerializationFailure
 from psycopg.types.json import Jsonb
 
 from app.collection.current_policy import source_paused
@@ -79,7 +79,7 @@ def drain_references(db, *, at, paused=()):
         return dict(state='deferred', reason=str(error), published=0)
     except DiskFull:
         return dict(state='deferred', reason='native_snapshot_capacity', published=0)
-    except (LockNotAvailable, QueryCanceled):
+    except (LockNotAvailable, QueryCanceled, SerializationFailure):
         return dict(state='deferred', reason='native_reference_publication_busy', published=0)
     if result['state'] == 'ready':
         db.execute('''UPDATE public.native_trading_reference_pending SET after_offer_id=%s

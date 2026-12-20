@@ -416,25 +416,33 @@ class NativeTrading:
         from .bulk_checkpoint import owned_thread
 
         worker = self.progress["workers"].setdefault("native_publication_maintenance", {})
-        while True:
-            try:
-                async with asyncio.timeout(PUBLICATION_MAINTENANCE_INTERVAL.total_seconds()):
-                    await self.maintenance_work.wait()
-            except TimeoutError:
-                pass
-            if self._maintenance_window_open():
-                self.maintenance_work.clear()
+        sink = getattr(self.owner.service, 'sink', None)
+        wake = self.maintenance_work.set
+        if sink is not None:
+            sink.native_reference_wake = wake
+        try:
+            while True:
                 try:
-                    async with self._publication_slot(due=False):
-                        result = await owned_thread(self._write_maintenance)
-                except Exception:
-                    self.maintenance_work.set()
-                    raise
-                if result is not None:
-                    self.maintenance_work.set()
-                if result is not False:
-                    worker["last_completed_at"] = self.now().isoformat()
-            await asyncio.sleep(TURN_PAUSE_SECONDS)
+                    async with asyncio.timeout(PUBLICATION_MAINTENANCE_INTERVAL.total_seconds()):
+                        await self.maintenance_work.wait()
+                except TimeoutError:
+                    pass
+                if self._maintenance_window_open():
+                    self.maintenance_work.clear()
+                    try:
+                        async with self._publication_slot(due=False):
+                            result = await owned_thread(self._write_maintenance)
+                    except Exception:
+                        wake()
+                        raise
+                    if result is not None:
+                        wake()
+                    if result is not False:
+                        worker["last_completed_at"] = self.now().isoformat()
+                await asyncio.sleep(TURN_PAUSE_SECONDS)
+        finally:
+            if sink is not None and sink.native_reference_wake == wake:
+                sink.native_reference_wake = None
 
     def note_receipt(self, row):
         if row:
@@ -542,7 +550,7 @@ class NativeTrading:
                 turn.notify_all()
 
     async def _save_pending(self, tickets, *, timing, wait_for_sgo_turn):
-        from psycopg.errors import LockNotAvailable, QueryCanceled
+        from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
 
         from .bulk_checkpoint import owned_thread
 
@@ -590,6 +598,11 @@ class NativeTrading:
                                 **({'exact_quote': True} if independent else {}))
                         except QuotePublicationExpired:
                             result = dict(state='deferred', reason='native_book_confirmation_expired')
+                        except SerializationFailure:
+                            expired = independent and any(stamp(book['valid_until']) <= self.now()
+                                                          for book in batch.values())
+                            result = dict(state='deferred', reason='native_book_confirmation_expired' if expired
+                                          else 'native_publication_serialization_conflict')
                         except (LockNotAvailable, QueryCanceled):
                             if not any(quote_lane(book) for book in batch.values()):
                                 raise
@@ -599,6 +612,13 @@ class NativeTrading:
                 reason = result.get('reason')
                 if not wait_for_sgo_turn:
                     break
+                if not retried and reason == 'native_publication_serialization_conflict':
+                    # Concurrent markets can first register the same occurrence.
+                    # Reopen the snapshot and keep the original receipt deadline.
+                    retried = True
+                    if timing is not None:
+                        timing['serialization_retries'] = 1
+                    continue
                 if (not retried and reason in ("native_publication_lock_timeout", "native_publication_timeout")
                         and self._retry_quote_publication(batch, reason)):
                     retried = True

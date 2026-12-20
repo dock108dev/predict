@@ -286,8 +286,8 @@ def event_league(record):
     return record["event"]["competition"]
 
 
-def delivery_inputs(record, observations):
-    """Retain exact committed paired input revisions, including withdrawals."""
+def delivery_inputs(record, observations, *, receipt_sha256=None):
+    """Retain exact paired input revisions attributable to the triggering receipt."""
     from app.comparison.pregame_reference import target
 
     contract = expected(record)
@@ -297,6 +297,9 @@ def delivery_inputs(record, observations):
         facts = row['facts']
         if facts.get('market') != contract['family'] or facts.get('period') != 'game':
             continue
+        checked_receipt = facts.get('checked_receipt_sha256') or facts.get('receipt_sha256')
+        if receipt_sha256 is not None and checked_receipt != receipt_sha256:
+            continue
         try:
             line = target(facts['market'], facts.get('canonical_side', facts['side']), facts.get('line'))
         except (ArithmeticError, KeyError, TypeError, ValueError):
@@ -304,8 +307,7 @@ def delivery_inputs(record, observations):
         if line == wanted:
             inputs[row['id']] = dict(revision=row['revision'], kind='committed_reference',
                 available=facts.get('available'), received_at=facts.get('received_at'),
-                checked_at=facts.get('checked_at'), receipt_sha256=facts.get('checked_receipt_sha256')
-                or facts.get('receipt_sha256'))
+                checked_at=facts.get('checked_at'), receipt_sha256=checked_receipt)
     return inputs
 
 
@@ -636,7 +638,9 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     payload['reference_delivery_revision'] = pending['revision']
             if sgo_delivery is not None:
                 payload["sgo_delivery"] = dict(sgo_delivery[cid])
-                payload['sgo_delivery'].setdefault('inputs', delivery_inputs(record, rows))
+                delivery = payload['sgo_delivery']
+                if 'inputs' not in delivery:
+                    delivery['inputs'] = delivery_inputs(record, rows, receipt_sha256=delivery['receipt_sha256'])
             snapshot_parts = [revision(receipt), receipt["received_at"], receipt["valid_until"],
                               record, game_link, ref, reason, payload["sgo_comparison"], mode,
                               payload["book_evidence"]]

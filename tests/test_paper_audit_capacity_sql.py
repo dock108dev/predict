@@ -117,9 +117,10 @@ class PaperAuditCapacitySQL(WaveFixture):
                                                (Jsonb(audit['payload']),)).fetchone()['n'], 16384)
                 restored = paper_audit_storage.hydrate(db, audit)['payload']
                 self.assertEqual(encoded(restored), encoded(expected[audit['campaign_id'],audit['ticket_id']]))
-            for operation in ('UPDATE public.paper_price_audit_evidence SET body=body',
+            for operation in ('''UPDATE public.paper_price_audit_evidence
+                    SET body=set_byte(body,0,(get_byte(body,0)+1)%256)''',
                               'DELETE FROM public.paper_price_audit_evidence'):
-                with self.assertRaises(psycopg.DatabaseError), db.transaction():
+                with self.assertRaisesRegex(psycopg.errors.RaiseException, 'research_record_is_immutable'), db.transaction():
                     db.execute(operation)
             db.execute('TRUNCATE public.native_trading_offer,public.native_trading_snapshot CASCADE')
             for (campaign,ticket), original in expected.items():
@@ -130,6 +131,7 @@ class PaperAuditCapacitySQL(WaveFixture):
         # Run faults inside a real savepoint. Only the named audit capacity
         # violation may be converted into an occurrence disposition.
         with self.connect() as db:
+            before = db.execute('SELECT count(*) n FROM public.paper_audit_disposition').fetchone()['n']
             for statement, error in (
                 ('SELECT * FROM public.missing_dispatcher_fixture_table', psycopg.errors.UndefinedTable),
                 ("DO $$ BEGIN RAISE insufficient_privilege USING MESSAGE='fixture permission denied'; END $$", psycopg.errors.InsufficientPrivilege),
@@ -139,4 +141,4 @@ class PaperAuditCapacitySQL(WaveFixture):
                     with patch.object(paper_board, '_save_required', side_effect=lambda *args, **kwargs: db.execute(statement)):
                         with self.assertRaises(error):
                             paper_board._save(db, {}, 'trade', 'fixture', experiment.utc(), winning_offer={'snapshot_id':'fixture'})
-            self.assertEqual(db.execute('SELECT count(*) n FROM public.paper_audit_disposition').fetchone()['n'], 0)
+            self.assertEqual(db.execute('SELECT count(*) n FROM public.paper_audit_disposition').fetchone()['n'], before)

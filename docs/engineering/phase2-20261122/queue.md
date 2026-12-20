@@ -133,15 +133,12 @@ publication repair. Finish with signed-in Markets, Games and Verify,
 an exact Win $25 trace, and a stage-by-stage natural occurrence funnel
 when a slate is available.
 
-### Recovery implementation — release blocked in this session
+### Original recovery handoff
 
 The dispatcher containment is preserved separately in
-`.local/novig-recovery-20261219/dispatcher-containment.patch`. No recovery
-commit or guarded release has occurred. Git cannot create `.git/index.lock`,
-hosted SSH is denied, and `gh` reports the existing credential invalid.
-Disposable PostgreSQL 16.15 cannot initialize shared memory; local fixture
-socket binding is also denied. Database, Chromium, full-size signed Paper,
-and source-to-screen integration remain unverified.
+`.local/novig-recovery-20261219/dispatcher-containment.patch`. Git, hosted
+SSH, GitHub authentication, and disposable PostgreSQL access were blocked
+during the original handoff.
 
 Signed-in hosted Admin at 10:19 p.m. ET still showed the decision worker
 stopped, due/committed 9/0, and its last decision check at 6:26:32 p.m.
@@ -150,13 +147,13 @@ the saved Ottawa–Chicago Over 5.5 revision `04f4399f63d3`; Production was
 53¢ and signed Paper 53.5¢, with the same selection confirmed and a higher
 Paper limit. These are baseline observations, not post-release acceptance.
 
-Large-audit storage, independent Novig publication and their exact input
-fences are saved as uncommitted changes in this checkout. The combined focused
+The original implementation included large-audit storage, independent Novig
+publication and their exact input fences. The combined focused
 portable run passed 327 tests and 16 subtests, excluding 14 database-backed
 cases; the quote/selector run passed 149 (overlapping counts). Lint passes
 across all 27 changed Python files. The independent
 first-repair patch passes `git apply --check --cached` against the baseline
-index and includes the required role grant and SQL routing. Nothing is staged.
+index and includes the required role grant and SQL routing.
 At the 10:30 p.m. ET signed-in recheck, the dispatcher was still stopped with
 its last check unchanged; recent due counts had fallen to zero as windows closed.
 
@@ -166,6 +163,19 @@ comparisons and a real reconnect remain unverified. REST remains authority,
 and no SportsGameOdds schedule configuration has been changed.
 [Recovery evidence and blockers](../novig-recovery-20261219.md) ·
 [Stream fixtures and qualification gap](../novig-stream-shadow-20261219.md)
+
+### Combined guarded candidate
+
+The owner pushed `f11e55f2` and approved releasing the verified bundle
+together. Its initial CI stopped before deployment. Follow-up checks
+reproduced and addressed the collector's reference-lock permission error,
+an exact-publication serialization race, and delayed or misattributed
+sportsbook revaluation evidence. PostgreSQL and signed-in browser fixtures
+proved dispatcher recovery isolation, a full-size Paper reconciliation,
+and exact Novig and SportsGameOdds source-to-screen delivery. The guarded
+release must verify the exact installed revision and advancing Win $25
+checks independently of collector and grading health.
+[Candidate repair and verification](../novig-recovery-20261219.md)
 
 ## December 19 — Workspace cleanup assignment
 

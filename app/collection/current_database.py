@@ -175,6 +175,7 @@ class DatabaseIngressSink:
         self.sgo_monitor_admission_idle = Event()
         self.sgo_monitor_admission_idle.set()
         self.sgo_calculation_wake = None
+        self.native_reference_wake = None
         self.process_normalization=process_normalization
         self._catalog_index_owner=None
         self._catalog_indexes=None
@@ -318,6 +319,8 @@ class DatabaseIngressSink:
             sample.update(ingress_timing or {}, transaction_retries=retries, retry_attempts=retry_attempts,
                           retry_seconds=retry_seconds, retry_backoff_seconds=retry_backoff_seconds,
                           ingress_thread_seconds=monotonic()-submission)
+            if sample['dashboard_queued_events'] and self.native_reference_wake is not None:
+                self.native_reference_wake()
         if revoked.is_set():
             # The durable SGO commit already won the serialized authority
             # check. Report receipt acceptance while skipping reducer adoption.
@@ -839,6 +842,7 @@ class DatabaseIngressSink:
                                      if change['kind'] in ('changed','confirmed') and facts.get('available')), None)
                 sample = dict(prepared, received_at=row['received_at'],
                               receipt_sha256=row['receipt_sha256'], receipt_audit=audit_state, dashboard_offers=dashboard_publication['affected'],
+                              dashboard_queued_events=dashboard_publication['queued'],
                               dashboard_published_offers=dashboard_publication['published'],
                               dashboard_expired_offers=dashboard_publication['expired'],
                               dashboard_unavailable_offers=dashboard_publication.get('unavailable', 0),

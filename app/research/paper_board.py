@@ -24,7 +24,7 @@ from app.comparison.experiment_depth_execution import (
 from app.comparison.native_observation import revision as book_revision, stream_witness
 from app.comparison.sgo_reference import american_probability
 from app.diagnostics import failure
-from app.storage.native_trading import PUBLICATION_LOCK
+from app.storage.native_trading import EXACT_QUOTE_LOCK, PUBLICATION_LOCK
 from app.storage.native_trading_paper import current_paper_revision, paper_offers
 from app.storage.native_trading_values import dashboard_execution_until, verified_main_line
 from app.storage.pregame_known_withdrawals import phase_closed
@@ -666,8 +666,10 @@ def _lock_novig_inputs(db, source_event_id, book, reference, *, confirmations=No
     try:
         db.execute('''SELECT native_event_id FROM public.current_event
             WHERE provider='sportsgameodds' AND native_event_id=%s'''+fence, (source_event_id,))
-        db.execute('''SELECT event_id FROM public.current_sgo_event_frame
-            WHERE event_id=%s'''+fence, (source_event_id,))
+        # The collector may lock the backing row, while the compatibility
+        # view is read-only. Keep the same frame and the existing role grants.
+        db.execute('''SELECT event_id FROM public.sgo_event_evidence
+            WHERE kind='frame' AND event_id=%s'''+fence, (source_event_id,))
         quotes = db.execute('''SELECT id,revision,is_current FROM public.sgo_quote_revision
             WHERE id=ANY(%s) AND is_current ORDER BY id'''+fence, (ids,)).fetchall()
         db.execute('''SELECT quote_id FROM public.sgo_line_presence
@@ -688,8 +690,11 @@ def _lock_current_quote(db, row, offer, *, lock_aliases=False):
     stream = stream_witness(offer['book'])
     novig = offer['book']['venue'] == 'novig'
     locks = [] if novig else [(records.CURRENT_LOCK, 'current_input_writer')]
-    if lock_aliases and not novig:
-        locks.insert(0, (PUBLICATION_LOCK, 'native_publication_writer'))
+    if lock_aliases:
+        # The journal checks every linked venue alias for this occurrence.
+        # Both native publication lanes can change that alias set.
+        locks[:0] = [(PUBLICATION_LOCK, 'native_publication_writer'),
+                     (EXACT_QUOTE_LOCK, 'exact_quote_writer')]
     if stream:
         locks.extend(((AUTHORITY_LOCK, 'runtime_authority_writer'), (RUNTIME_LOCK + 1, 'stream_authority_writer')))
     with db.transaction():

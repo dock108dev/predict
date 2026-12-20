@@ -26,6 +26,7 @@ from app.storage.store import connect, hashed, now, stamp
 
 from . import execution_framework as execution
 from .novig_paper_execution import NovigPaper, PAPER_ENVIRONMENT
+from .paper_audit_storage import hydrate
 from .paper_price_audit import EXECUTION_AUDIT_VERSION, _book_observation, _quote_identity
 
 CAMPAIGN = '2a43aff6ce9bd211f49e94174809a0860a7dacd081c9dbb3f506b8df4617c218'
@@ -717,16 +718,21 @@ def tick(connector=connect, *, adapter_factory=NovigPaper, stop=None):
                     _save_skip(db, item, 'paper_connection_unavailable', {})
             return
         for item in pending:
-            from .paper_audit_storage import hydrate
-
-            item = hydrate(db, item)
             if stop.is_set():
                 break
             if item['dispatched_at']:
                 if item['connection_id'] == adapter.connection_id:
                     _reconcile(connector, item['intent_id'], adapter)
-            else:
-                _execute(db, connector, adapter, item, stop)
+                continue
+            # Signed reconciliation uses the claimed intent. Only an unsent
+            # item needs its complete frozen audit to authorize a new order.
+            try:
+                item = hydrate(db, item)
+            except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as error:
+                failure(__name__, 'paper_decision_audit_evidence', error)
+                _save_skip(db, item, 'paper_evidence_unverified', {'decision_audit_status': 'unavailable'})
+                continue
+            _execute(db, connector, adapter, item, stop)
 
 
 def _wire(value):

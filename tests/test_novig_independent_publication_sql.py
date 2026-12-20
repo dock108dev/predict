@@ -1,10 +1,13 @@
 """Independent exact Novig commits and deferred reference invalidation on PG16."""
 
+import asyncio
 from copy import deepcopy
 from datetime import timedelta
 from threading import Event
 from types import SimpleNamespace
 from unittest import skipUnless
+from unittest.mock import patch
+from uuid import uuid4
 
 from app.collection.native_trading import NativeTrading
 from app.storage import native_trading
@@ -21,6 +24,7 @@ class NovigIndependentPublicationSQL(PregameFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.at = stamp(AT)
+        self.receipt_id = 'novig:independent-' + uuid4().hex
         with self.connect() as db:
             db.execute('TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot,native_trading_sgo_game')
             db.execute('DELETE FROM data_runtime')
@@ -30,7 +34,7 @@ class NovigIndependentPublicationSQL(PregameFixture):
             self.book = production_receipt(self.book)
             self.book['sequence'] = 1652
             self.book['valid_until'] = (self.at + timedelta(seconds=5)).isoformat()
-            self.book['receipts'][0].update(sequence=1652, receipt_id='novig:independent-1652',
+            self.book['receipts'][0].update(sequence=1652, receipt_id=self.receipt_id,
                 requested_at=(self.at-timedelta(milliseconds=346)).isoformat())
             running_sources(db, self.at)
         idle = Event()  # Paid admission is still active.
@@ -58,6 +62,42 @@ class NovigIndependentPublicationSQL(PregameFixture):
             self.assertEqual(timing['monitor_wait_ms'], 0)
             self.assertLess(timing['local_publication_queue_ms'], 500)
 
+    async def test_different_markets_can_share_first_occurrence_registration(self):
+        self.worker.monitor_admission_idle().set()
+        ordinary = deepcopy(self.book)
+        market = 'ordinary-market'
+        ordinary['market_id'] = market
+        ordinary['_record']['quote']['source']['native_market_id'] = market
+        ordinary['receipts'][0]['receipt_id'] = 'novig:ordinary-' + uuid4().hex
+        first_read = Event()
+        other_committed = Event()
+        anchors = native_trading.anchors
+
+        def read_anchors(*args, **kwargs):
+            found = anchors(*args, **kwargs)
+            if not first_read.is_set():
+                first_read.set()
+                assert other_committed.wait(5)
+            return found
+
+        timing = self.timing()
+        with patch.object(native_trading, 'anchors', read_anchors):
+            exact = asyncio.create_task(self.worker.save({'exact': self.book}, timing=timing))
+            try:
+                self.assertTrue(await asyncio.to_thread(first_read.wait, 5))
+                self.assertTrue(await self.worker.save({'ordinary': ordinary}))
+            finally:
+                other_committed.set()
+                self.assertTrue(await exact)
+
+        self.assertEqual(timing['serialization_retries'], 1)
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) n FROM native_trading_sgo_game').fetchone()['n'], 1)
+            heads = db.execute('SELECT native_market_id,canonical_game_id,book FROM native_trading_offer').fetchall()
+            self.assertEqual({row['native_market_id'] for row in heads}, {self.book['market_id'], market})
+            self.assertEqual(len({row['canonical_game_id'] for row in heads}), 1)
+            self.assertTrue(all(row['book']['valid_until'] == self.book['valid_until'] for row in heads))
+
     async def test_expired_exact_quote_retains_reason_and_original_clocks_without_freeze_or_send(self):
         expired = deepcopy(self.book)
         expired['valid_until'] = self.at.isoformat()
@@ -74,7 +114,7 @@ class NovigIndependentPublicationSQL(PregameFixture):
                      for table in ('paper_first_decision', 'execution_order_intent')]
             self.assertEqual(after, before)
             rejected = db.execute('SELECT reason,destinations FROM receipt_audit_item WHERE receipt_id=%s',
-                                  ('novig:independent-1652',)).fetchone()
+                                  (self.receipt_id,)).fetchone()
             self.assertEqual(rejected['reason'], 'native_book_confirmation_expired')
             self.assertEqual(rejected['destinations'][0]['valid_until'], expired['valid_until'])
             self.assertEqual(rejected['destinations'][0]['sequence'], 1652)

@@ -383,6 +383,7 @@ class NovigPaperAutomationBrowser(WaveFixture):
         from urllib.parse import urlencode
         from aiohttp import encode_basic_auth, web
         from app.research import novig_paper_automation as auto
+        from app.research.paper_audit_storage import hydrate
         from tests.novig_paper_fixture import PaperVenue, fingerprint, seed, setup_campaign
         from tests.system_replay.fixture import USERNAME, PASSWORD
 
@@ -440,8 +441,10 @@ class NovigPaperAutomationBrowser(WaveFixture):
                         FROM paper_t10_trail WHERE campaign_id=%s''', (auto.CAMPAIGN,)).fetchall()
                     value, = decisions
                     ticket, = value['payload']['tickets']
-                    decision, = [saved['value']['payload'] for saved in before['paper_price_audit_decision']
-                                 if saved['value']['ticket_id'] == ticket['id']]
+                    audit, = [saved['value'] for saved in before['paper_price_audit_decision']
+                              if saved['value']['ticket_id'] == ticket['id']]
+                with role(database_roles.WEB) as web_db:
+                    decision = hydrate(web_db, audit)['payload']
                 assert decision['offer_revision'] == head['snapshot_id']
                 assert decision['reference']['fair_probability'] == head['reference']['probability']
                 assert Fraction(decision['book']['ask_price']) == Fraction('.30')

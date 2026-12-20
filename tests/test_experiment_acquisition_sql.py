@@ -41,7 +41,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         await super().asyncSetUp()
         with self.connect() as db:
             db.execute('TRUNCATE ev_experiment_record,ev_experiment_game,ev_experiment_task,ev_experiment_accounting CASCADE')
-            db.execute('TRUNCATE market_pull CASCADE')
+            db.execute('TRUNCATE market_pull,native_trading_reference_pending CASCADE')
             db.execute('INSERT INTO ev_experiment_accounting(singleton) VALUES(true)')
             db.execute('TRUNCATE research_record CASCADE')
         temporary = TemporaryDirectory(prefix='predict-experiment-')
@@ -134,6 +134,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         from app.research import records
         from app.storage.native_trading_dashboard import current_offers
         from app.storage import native_trading
+        from app.storage.native_trading_sgo_publication import drain_references
         from app.storage.store import stamp
         from tests.test_native_trading_sql import native_book
         from tests.test_paper_first_decision_wave_sql import fixture_campaign
@@ -215,7 +216,12 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(original_receipts.lookup(paid_page.receipt_sha256,
             root=worker.original_response_root)['reason'], 'original_response_not_recorded')
         self.assertGreater(paid_page.received_at, original.events[0]['received_at'])
-        self.assertEqual(service.sink.metrics['recent_sgo_preparations'][-1]['dashboard_published_offers'], 1)
+        preparation = service.sink.metrics['recent_sgo_preparations'][-1]
+        self.assertEqual((preparation['dashboard_queued_events'], preparation['dashboard_published_offers']), (1, 0))
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT snapshot_id FROM public.native_trading_offer').fetchone()['snapshot_id'],
+                             baseline['snapshot_id'])
+            self.assertEqual(drain_references(db, at=worker.now())['published'], 1)
         with self.connect() as db:
             task = db.execute("""SELECT t.state,t.last_reason,g.early_id FROM public.ev_experiment_task t
                 JOIN public.ev_experiment_game g ON g.id=t.game_id
@@ -269,6 +275,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         withdrawal = parse_page(json.dumps(data).encode(), withdrawn_at.isoformat())
         await worker._publish(withdrawal, include_alternates=True)
         with self.connect() as db:
+            self.assertEqual(drain_references(db, at=worker.now())['published'], 1)
             withdrawn = db.execute('SELECT snapshot_id,net_ev FROM public.native_trading_offer').fetchone()
             self.assertNotEqual(withdrawn['snapshot_id'], head['snapshot_id'])
             self.assertIsNone(withdrawn['net_ev'])
@@ -292,6 +299,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         from app.dashboard.current_state import CurrentStore
         from app.storage import native_trading
         from app.storage.native_trading_paper import paper_offers
+        from app.storage.native_trading_sgo_publication import drain_references
         from app.storage.store import stamp
         from tests.test_native_trading_sql import native_book
 
@@ -328,6 +336,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
             book['_record']['comparison_source_metadata']['alternate'] = False
             book['receipts'] = [dict(source='novig_public_v3', status=200)]
             self.assertEqual(native_trading.publish(db, {'native': book}, at=at)['published'], 1)
+            baseline_revision = db.execute('SELECT snapshot_id FROM public.native_trading_offer').fetchone()['snapshot_id']
             early = now - timedelta(minutes=10)
             experiment.discover(db, [acquisition.event_metadata(original.events[0], original.receipt_sha256)], at=early)
             claim, = experiment.due(db, at=early, limit=1)
@@ -360,13 +369,24 @@ class ExperimentAcquisitionSQL(PregameFixture):
         settled = worker.ledger.status(worker.window_id)
         self.assertEqual((settled['charged'], settled['held']), (1, 0))
         with self.connect() as db:
-            candidate, = screen(db).candidates
-            self.assertEqual(candidate['book']['valid_until'], book['valid_until'])
-            self.assertEqual(candidate['quote_authority']['reference_checked_at'], stamp(paid_page.received_at))
+            self.assertEqual(db.execute('SELECT snapshot_id FROM public.native_trading_offer').fetchone()['snapshot_id'],
+                             baseline_revision)
+            pending = db.execute('''SELECT receipt_sha256,received_at,completed
+                FROM public.native_trading_reference_pending WHERE event_id=%s''', (event_id,)).fetchone()
+            self.assertEqual(pending, dict(receipt_sha256=paid_page.receipt_sha256,
+                                          received_at=stamp(paid_page.received_at), completed=False))
+            self.assertFalse(screen(db).candidates)
             details = db.execute('SELECT details FROM public.market_pull WHERE pull_id=%s', (paid_page.pull_id,)).fetchone()['details']
             self.assertEqual(details['checkpoint_identity'], pull['details']['checkpoint_identity'])
             self.assertEqual(details['timings'], pull['details']['timings'])
             self.assertEqual(details['working_receipt_attempt'], paid_page.attempt_id)
+        with self.connect() as db, db.transaction():
+            self.assertEqual(drain_references(db, at=worker.now())['published'], 1)
+        with self.connect() as db:
+            candidate, = screen(db).candidates
+            self.assertNotEqual(candidate['snapshot_id'], baseline_revision)
+            self.assertEqual(candidate['book']['valid_until'], book['valid_until'])
+            self.assertEqual(candidate['quote_authority']['reference_checked_at'], stamp(paid_page.received_at))
 
         # An older queued generation is discarded even if the runtime has
         # already reopened before the acquisition owner next checks Stop.
