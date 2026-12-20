@@ -85,8 +85,10 @@ def witness(db, claim, checkpoint, received):
         schedule_id=claim['schedule_id'], target_at=claim['target_at'], deadline_at=claim['deadline_at'])
 
 
-def fixture_campaign(db, target, *, name=None, retained_day=False, live_net=False):
-    day = paper_campaigns._target_day(target).isoformat()
+def fixture_campaign(db, target, *, name=None, retained_day=False, live_net=False, source_start=None):
+    game_day = (paper_campaigns._target_day(target) if source_start is None
+                else stamp(source_start).astimezone(paper_campaigns.EASTERN).date())
+    day = game_day.isoformat()
     body = native_fixed_config(start_date=day, end_date=day, prospective_start_at=experiment.clock(target))
     if name:
         body['name'] = name
@@ -802,7 +804,10 @@ class FirstDecisionWaveSQL(WaveFixture):
         target = kickoff - timedelta(minutes=10)
         source_target = target + timedelta(minutes=14)
         with self.connect() as db:
-            campaign = fixture_campaign(db, target - timedelta(minutes=2), live_net=True)
+            # Campaign date scope uses the source kickoff. The earlier
+            # prospective clock can be on the preceding Eastern date.
+            campaign = fixture_campaign(db, target - timedelta(minutes=2), live_net=True,
+                                        source_start=source_target + timedelta(minutes=10))
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s',
                        (target - timedelta(minutes=2),))
             game = seed_dashboard_wave(self, db, kickoff, source_target, main_spread='first-main',
