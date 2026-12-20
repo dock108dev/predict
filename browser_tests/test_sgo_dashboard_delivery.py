@@ -229,9 +229,13 @@ class SGODashboardDelivery(PregameFixture):
                         "SELECT pg_advisory_xact_lock(%s)",
                         (native_trading.PUBLICATION_LOCK,),
                     )
+                    completion = drain_references(db, at=commit_observed)
+                    self.assertEqual(completion["published"], 0)
+                    self.assertTrue(completion["completed"])
+                    self.assertEqual(completion["reference_turn"]["disposition"], "complete")
                     self.assertEqual(
-                        drain_references(db, at=commit_observed),
-                        dict(published=0, completed=True),
+                        completion["reference_turn"]["generation"],
+                        projected["reference_turn"]["generation"],
                     )
                 return read_head(db), commit_observed
 
