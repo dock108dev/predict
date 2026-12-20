@@ -13,6 +13,22 @@ from tests.pregame_fixture import AT, PregameFixture, page
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class SgoLastSeenSQL(PregameFixture):
+    async def test_main_index_keeps_unavailable_mains_and_skips_retained_alternates(self):
+        with self.connect() as db, db.transaction():
+            db.execute("""INSERT INTO public.sgo_quote_revision
+                (id,event_id,bookmaker_id,source_order,received_order,expires_at,revision,facts,is_current)
+                SELECT i::text,'slate','book',1,1,now(),'original',
+                       jsonb_build_object('alternate',i>3,'available',i<>2),i<>3
+                FROM generate_series(1,1500) i""")
+            db.execute('ANALYZE public.sgo_quote_revision')
+            # Check index eligibility without relying on costs in a tiny test database.
+            db.execute('SET LOCAL enable_seqscan=off')
+            mains = """SELECT id FROM public.sgo_quote_revision
+                WHERE event_id='slate' AND is_current AND facts->'alternate'='false'::jsonb"""
+            plan = db.execute('EXPLAIN (FORMAT JSON) ' + mains).fetchone()['QUERY PLAN']
+            self.assertIn('sgo_current_main_event', json.dumps(plan))
+            self.assertEqual({row['id'] for row in db.execute(mains)}, {'1', '2'})
+
     async def test_admitted_main_price_changes_replace_one_saved_record(self):
         from app.collection.current_database import DatabaseIngressSink
         from app.collection.current_policy import DEFAULT

@@ -167,12 +167,12 @@ def _scope_bytes(db):
 
 def begin(db, params, *, at, lease_id=None):
     """Resume only a declared discovery chain's exact accepted next cursor."""
-    from app.research.experiment import _lock
+    from app.research.experiment import _admit as admit, _lock
 
     with db.transaction():
-        _lock(db)
         pull_id = None
         if params.get('cursor'):
+            _lock(db)
             scope = {key:value for key,value in params.items() if key != 'cursor'}
             cursor_hash = sha256(params['cursor'].encode()).hexdigest()
             row = db.execute('''SELECT pull_id FROM public.market_pull WHERE state='in_progress'
@@ -180,13 +180,16 @@ def begin(db, params, *, at, lease_id=None):
                 ORDER BY started_order DESC LIMIT 1''', (Jsonb(scope),cursor_hash)).fetchone()
             if row:
                 pull_id = row['pull_id']
-        # A traversal without its authentic manifest remains uncertain.
+        # start() acquires the same three transaction locks before admitting
+        # the manifest. They persist through this outer transaction. A
+        # resumed traversal already holds them from the cursor lookup.
         pull_id = pull_id or start(db, params, at=at, ordinary=True)
         if db.execute('''SELECT 1 FROM public.market_pull WHERE state='in_progress'
             AND details ? 'ordinary_page_lease_until'
             AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp() LIMIT 1''').fetchone():
             raise ValueError('ordinary_page_storage_already_reserved')
-        _admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES, ordinary=True)
+        # Recheck physical growth and late commitments after writing scope.
+        admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES, ordinary=True)
         db.execute('''UPDATE public.market_pull
             SET details=details||jsonb_build_object('ordinary_intake',true,
                 'ordinary_page_lease_until',clock_timestamp()+%s,'ordinary_page_lease_id',%s::text)

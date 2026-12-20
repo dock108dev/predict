@@ -271,7 +271,9 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
         result = page.get_by_role("region", name="Quote verification")
         expect(result).to_contain_text("Saved contracts at ask")
         expect(result).to_contain_text("6,000")
-        expect(result.get_by_role("heading", name="Current Novig Production")).to_have_count(0)
+        expect(
+            result.get_by_role("heading", name="Current Novig Production")
+        ).to_have_count(0)
         result.get_by_role("button", name="Check current Novig Production").click()
         expect(
             result.get_by_role("heading", name="Current Novig Production")
@@ -618,11 +620,24 @@ def test_games_open_tab_ages_reference_and_book_while_reads_are_unchanged(width)
         return (at + timedelta(seconds=seconds)).isoformat()
 
     line = dict(
-        book="novig", offer_id="a" * 64, revision="b" * 64, pull_id="native:" + "b" * 64,
-        side="away", line="2.5", american=150, fair_odds="+100", ev="1/8",
-        observed_quantity="31000", posted_probability=".4", reference_checked_at=clock(0),
-        quote_authority=dict(environment="production", eligible=True,
-                             reference_valid_until=clock(4), book_valid_until=clock(9)),
+        book="novig",
+        offer_id="a" * 64,
+        revision="b" * 64,
+        pull_id="native:" + "b" * 64,
+        side="away",
+        line="2.5",
+        american=150,
+        fair_odds="+100",
+        ev="1/8",
+        observed_quantity="31000",
+        posted_probability=".4",
+        reference_checked_at=clock(0),
+        quote_authority=dict(
+            environment="production",
+            eligible=True,
+            reference_valid_until=clock(4),
+            book_valid_until=clock(9),
+        ),
     )
 
     def serve(route):
@@ -633,10 +648,22 @@ def test_games_open_tab_ages_reference_and_book_while_reads_are_unchanged(width)
             if unchanged:
                 route.fulfill(status=304)
             else:
-                game = dict(id="exact", title="Away at Home", starts_at=clock(3600),
-                            sport="NBA", markets=dict(spread=dict(main=[line])))
-                route.fulfill(json=dict(rows=[game], total=1, offset=0, read_at=clock(0),
-                                        operation_id="c" * 32))
+                game = dict(
+                    id="exact",
+                    title="Away at Home",
+                    starts_at=clock(3600),
+                    sport="NBA",
+                    markets=dict(spread=dict(main=[line])),
+                )
+                route.fulfill(
+                    json=dict(
+                        rows=[game],
+                        total=1,
+                        offset=0,
+                        read_at=clock(0),
+                        operation_id="c" * 32,
+                    )
+                )
         elif (asset := ASSETS / Path(path).name).is_file():
             route.fulfill(path=asset)
         else:
@@ -666,8 +693,10 @@ def test_games_open_tab_ages_reference_and_book_while_reads_are_unchanged(width)
             with tab.expect_response("**/api/research/data-upcoming*"):
                 reload.click()
             tab.clock.run_for(100)
-        tab.wait_for_function("paints.some(mark => mark.novig.some(item => item.unchanged_repaint))",
-                              timeout=3000)
+        tab.wait_for_function(
+            "paints.some(mark => mark.novig.some(item => item.unchanged_repaint))",
+            timeout=3000,
+        )
         unchanged = True
         with tab.expect_response(lambda response: response.status == 304):
             reload.click()
@@ -1503,8 +1532,12 @@ def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
                 valid_until=clock(size_until),
             ),
             saved_price=dict(
-                posted={"native_price_probability": ".5"}, odds="+100", as_of=clock(-3),
-                revision="original", observed_purchase_usd="100", observed_quantity="20000",
+                posted={"native_price_probability": ".5"},
+                odds="+100",
+                as_of=clock(-3),
+                revision="original",
+                observed_purchase_usd="100",
+                observed_quantity="20000",
             ),
             saved_reference=dict(
                 odds="+150", as_of=clock(-30), valid_until=clock(reference_until)
@@ -4566,4 +4599,61 @@ def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
             )
         ]
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        browser.close()
+
+
+def test_delivery_export_keeps_first_paint_across_mark_rotation_and_reports_gaps():
+    import json
+    from playwright.sync_api import sync_playwright
+
+    def serve(route):
+        if urlparse(route.request.url).path == "/dashboard-delivery.js":
+            route.fulfill(path=ASSETS / "dashboard-delivery.js")
+        else:
+            route.fulfill(body="<body></body>", content_type="text/html")
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        tab = browser.new_page()
+        tab.route("**/*", serve)
+        tab.goto("http://predict.fixture/?delivery_trace=1")
+        tab.evaluate("""async () => {
+            const d = await import('/dashboard-delivery.js');
+            const a = 'a'.repeat(64), b = 'b'.repeat(64);
+            const packet = {operation_id:'a'.repeat(32),
+                delivery_turns:[{version:b, included:[a,b]}],
+                rows:[a,b].map(revision => ({venue:'novig', revision})),
+            };
+            for (let i=0; i<20; i++) {
+                const sample = {...packet, operation_id:i.toString(16).padStart(32, '0')};
+                d.noteDeliveryResponse(sample, performance.now(), {status:200}, 'dashboard');
+                d.markDelivery('dashboard', sample, 'visible', {current:()=>true, revisions:()=>[a]});
+            }
+            const sample = {...packet};
+            d.noteDeliveryResponse(sample, performance.now(), {status:200}, 'dashboard');
+            d.markDelivery('dashboard', sample, 'visible', {current:()=>false, revisions:()=>[a]});
+            if (d.deliveryHeaders()['X-Predict-Delivery-After'] !== b) throw Error('missing cursor');
+            await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+        }""")
+        with tab.expect_download() as downloaded:
+            tab.get_by_role("button", name="Download quote trace").click()
+        history = json.loads(downloaded.value.path().read_text())
+        assert history == json.loads(tab.get_by_label("Quote trace JSON").input_value())
+        assert history["dropped"] == 0
+        first, *repeats, superseded = history["events"][1:]
+        assert first["outcome"] == "visible" and first["offscreen"] == ["b" * 64]
+        assert first["unchanged_repaints"] == 0
+        assert len(repeats) == 19 and all(
+            row["unchanged_repaints"] == 1 for row in repeats
+        )
+        assert superseded["outcome"] == "superseded"
+        tab.evaluate("""async () => {
+            const d = await import('/dashboard-delivery.js');
+            for (let i=0; i<512; i++) d.noteDeliveryResponse(null, performance.now(), {status:304}, 'dashboard');
+        }""")
+        with tab.expect_download() as downloaded:
+            tab.get_by_role("button", name="Download quote trace").click()
+        rolled = json.loads(downloaded.value.path().read_text())
+        assert rolled["dropped"] == 22 and len(rolled["events"]) == 512
+        assert all(row["outcome"] == "unchanged" for row in rolled["events"])
         browser.close()

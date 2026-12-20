@@ -346,6 +346,31 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_dispatch_checks_match_before_selecting_active_head_and_falls_back(self):
+        at = experiment.utc()
+        with self.connect() as db:
+            seed_dashboard_wave(self, db, at, at)
+            offers = db.execute("SELECT id FROM native_trading_offer ORDER BY id").fetchall()
+            self.assertEqual(len(offers), 5)
+            # The most preferred summary can be unmatched or published after
+            # the dispatch snapshot. Neither may hide a valid lower head.
+            for index, item in enumerate(offers):
+                db.execute("""UPDATE native_trading_offer SET active=%s, published_at=%s,
+                    record=jsonb_set(record,'{event,fixture}',to_jsonb(%s::int)),
+                    game_link=game_link||%s WHERE id=%s""",
+                    (index != 2, at+timedelta(seconds=1) if index == 1 else at, index,
+                     Jsonb({'status': 'unresolved' if index == 0 else 'matched'}), item['id']))
+
+            def selected():
+                row, = db.execute(paper_board.DISPATCH_PUBLISHED + " SELECT * FROM published",
+                    dict(at=at, lead=timedelta(minutes=10), skew=pregame_clock.KICKOFF_TOLERANCE,
+                         event=None)).fetchall()
+                return row['native_event']['fixture']
+
+            self.assertEqual(selected(), 3)
+            db.execute('UPDATE native_trading_offer SET active=false')
+            self.assertEqual(selected(), 2)
+
     async def test_reset_candidates_skip_busy_exact_market_and_freeze_one_work_with_alternate(self):
         from app.research import paper_audit_storage
         from app.storage.native_trading import EXACT_MARKET_LOCK

@@ -121,9 +121,13 @@ class NativeTrading:
         self.view_ready = asyncio.Event()
         self.view_deadlines = {}
         self.view_requested = False
+        self.maintenance_ticket = None
+        self.maintenance_queued_at = None
+        self.maintenance_operation = None
         self.maintenance_refusal = None
         self.maintenance_work = asyncio.Event()
         self.maintenance_work.set()
+        self.reference_arrived = asyncio.Event()
         self.publication_turn = asyncio.Condition()
         self.exact_publication_turn = asyncio.Lock()
         self.publication_active = False
@@ -413,6 +417,8 @@ class NativeTrading:
         now = monotonic()
         if any(self.view_deadlines.get(cid, 0) <= now for cid in ids):
             self.view_requested = True
+            self.maintenance_queued_at = self.maintenance_queued_at or self.now().isoformat()
+            self.reference_arrived.set()
             self.maintenance_work.set()
         self.view_deadlines = merge_view_deadlines(self.view_deadlines, ids, now)
 
@@ -480,28 +486,44 @@ class NativeTrading:
                     return None
                 at = self.now()
                 prune = self.last_pruned is None or at - self.last_pruned >= PUBLICATION_MAINTENANCE_INTERVAL
+                allowed = self.enabled('sportsgameodds') and not source_paused('sportsgameodds', paused)
+                identity_due = self.reference_turns_since_identity >= 8
+                rotation = self.reference_rotation
+                result = None
+                # A new view or committed receipt can advance one exact turn.
+                # The existing resume and material_due flags then require
+                # repayment even through renewed wakes or a blocked head.
+                if (allowed and rotation.get('foreground_requested') and not rotation.get('material_due')
+                        and (prune or identity_due or rotation.get('resume'))):
+                    self.maintenance_operation = 'foreground_probe'
+                    result = drain_references(db, at=at, paused=paused, rotation=rotation, foreground_only=True)
                 check_policy = False
-                if prune:
+                if result is not None:
+                    self.reference_turns_since_identity += 1
+                    prune = False
+                elif prune:
                     # Capacity-based eviction stays with the book writer.
                     # Routine retention gets its own transaction boundary.
+                    self.maintenance_operation = 'prune'
                     result = publish(db, {}, at=at, prune=True)
-                elif self.enabled('sportsgameodds') and not source_paused('sportsgameodds', paused):
+                elif allowed:
                     check_policy = (self.last_identity_policy_check is None
                                     or at - self.last_identity_policy_check >= PUBLICATION_MAINTENANCE_INTERVAL)
                     # A persistent reference refusal must not starve schedule
                     # corrections. Give identity work one bounded turn after
                     # eight reference turns, including failed attempts.
-                    identity_due = self.reference_turns_since_identity >= 8
-                    result = None
                     if identity_due:
+                        self.maintenance_operation = 'identity'
                         result = drain_identity(db, at=at, paused=paused, check_policy=check_policy)
                         self.reference_turns_since_identity = 0
                     if result is None:
+                        self.maintenance_operation = 'reference'
                         result = drain_references(db, at=at, paused=paused, rotation=self.reference_rotation)
                         if result is not None:
                             self.reference_turns_since_identity += 1
                             check_policy = check_policy and identity_due
                         elif not identity_due:
+                            self.maintenance_operation = 'identity'
                             result = drain_identity(db, at=at, paused=paused, check_policy=check_policy)
                             self.reference_turns_since_identity = 0
                 else:
@@ -520,6 +542,9 @@ class NativeTrading:
         sink = getattr(getattr(self.owner, 'service', None), 'sink', None)
 
         def wake(changed_events=()):
+            worker['last_reference_wake_at'] = self.now().isoformat()
+            self.reference_arrived.set()
+            self.maintenance_queued_at = self.maintenance_queued_at or worker['last_reference_wake_at']
             if self.visible_offers():
                 self.view_requested = True
             if changed_events:
@@ -541,34 +566,57 @@ class NativeTrading:
                 # work. Yield the writer between transactions and back off
                 # when protected, paused, or the snapshot pool is full.
                 delay = min(TURN_PAUSE_SECONDS, .2)
+                self.reference_arrived.clear()
+                queued = self.maintenance_queued_at or self.now().isoformat()
+                self.maintenance_queued_at = queued
+                sample = dict(queued_at=queued, turn_type='admission')
+                self.maintenance_operation = 'admission'
                 if self._maintenance_window_open():
                     self.maintenance_work.clear()
                     eligible = self.now().isoformat()
                     waiting = monotonic()
                     worker.update(eligible_at=eligible, stage='waiting_for_publication')
+                    sample.update(eligible_at=eligible)
                     try:
                         async with self._publication_slot(due=False, maintenance=True):
                             wait_ms = round((monotonic()-waiting)*1000, 3)
+                            sample.update(slot_acquired_at=self.now().isoformat(), slot_wait_ms=wait_ms)
                             worker.update(slot_wait_ms=wait_ms, stage='maintenance')
                             self.reference_rotation['visible_offers'] = self.visible_offers()
-                            if not self.reference_rotation.get('resume'):
-                                self.view_requested = False
+                            requested = self.view_requested
+                            self.reference_rotation['foreground_requested'] = requested
+                            self.view_requested = False
+                            self.maintenance_queued_at = None
                             if self.changed_reference_events:
                                 self.reference_rotation['changed_events'] = _merge_changed_events(
                                     self.reference_rotation.get('changed_events', ()), self.changed_reference_events)
                                 self.changed_reference_events = ()
                             result = await owned_thread(self._write_maintenance)
+                            if result is False:
+                                self.view_requested |= requested
+                                self.maintenance_queued_at = queued
                     except Exception:
                         self.maintenance_work.set()
+                        self.view_requested = True
                         raise
                     if result is not None:
                         self.maintenance_work.set()
-                    if result is not False:
+                    if result is not False and not self.maintenance_refusal:
                         worker["last_completed_at"] = self.now().isoformat()
+                        sample['commit_observed_by'] = worker['last_completed_at']
+                    if result:
+                        sample.update(published=result.get('published', 0), reason=result.get('reason'))
                     if result and (turn := result.get("reference_turn")):
+                        self.maintenance_operation = ('foreground' if turn.get('visible_priority') else
+                                                      'material' if turn.get('material_priority') else 'ordinary')
+                        sample.update(event_id=turn['event_id'], completed=turn.get('completed', False),
+                                      disposition=turn['disposition'])
                         latest = dict(turn, commit_observed_by=worker["last_completed_at"],
                                       writer_eligible_at=eligible, slot_wait_ms=wait_ms,
+                                      queued_at=queued, slot_acquired_at=sample['slot_acquired_at'],
                                       published=result["published"])
+                        if turn.get('completed'):
+                            worker["completed_generations"] = worker.get("completed_generations", 0) + 1
                         worker["published_references"] = worker.get("published_references", 0) + result["published"]
                         worker["reference_turns"] = (worker.get("reference_turns", []) + [latest])[-12:]
                         if result.get("state") == "deferred":
@@ -579,7 +627,7 @@ class NativeTrading:
                             # The next turn must rejoin the fair slot queue.
                             # No idle timer is needed while SQL still has work.
                             delay = 0
-                    elif result is None:
+                    elif result is None or (result and not result.get('reason') and self.reference_rotation.get('resume')):
                         # wait() handles idle pacing, and wakes immediately
                         # when a paid receipt commits.
                         delay = 0
@@ -589,7 +637,31 @@ class NativeTrading:
                     reason = self.maintenance_refusal
                     refusals[reason] = refusals.get(reason, 0) + 1
                     worker.update(last_refusal=reason, last_refused_at=self.now().isoformat())
-                await asyncio.sleep(delay)
+                    sample.update(reason=reason, refused_at=worker['last_refused_at'])
+                sample['turn_type'] = self.maintenance_operation
+                if self.maintenance_work.is_set() and not self.maintenance_queued_at:
+                    self.maintenance_queued_at = self.now().isoformat()
+                history = worker.get('maintenance_turns', [])
+                # Repeated admission polls during one protected interval are
+                # one refusal period. Keep the surrounding committed turns.
+                if (history and 'refused_at' in sample and 'slot_acquired_at' not in sample
+                        and history[-1].get('reason') == sample['reason'] and 'slot_acquired_at' not in history[-1]):
+                    sample.update(first_refused_at=history[-1].get('first_refused_at', history[-1]['refused_at']),
+                                  checks=history[-1].get('checks', 1) + 1)
+                    history = history[:-1]
+                worker['maintenance_turns'] = (history + [sample])[-24:]
+                # A completed page can arrive just after an admission check
+                # or during identity pacing. Interrupt only that idle wait.
+                # Never shorten a storage, lock or protected-checkpoint backoff.
+                if delay and (self.maintenance_refusal == SGO_MONITOR_ADMISSION_PENDING
+                              or self.maintenance_operation in ('prune', 'identity') and not sample.get('reason')):
+                    try:
+                        async with asyncio.timeout(delay):
+                            await self.reference_arrived.wait()
+                    except TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(delay)
         finally:
             if sink is not None and sink.native_reference_wake == wake:
                 sink.native_reference_wake = None
@@ -696,11 +768,14 @@ class NativeTrading:
         waiters = self.due_publications if due else self.ordinary_publications
         ticket = object()
         async with turn:
+            if maintenance:
+                self.maintenance_ticket = ticket
             # Priority turns can precede queued catalog chunks. The intervening
             # ordinary turn rejoins FIFO, and due quotes always go first.
-            if (maintenance and not self.last_slot_maintenance and not self.reference_rotation.get('resume')
-                    and (self.changed_reference_events or self.reference_rotation.get('changed_events')
-                         or self.view_requested and self.visible_offers())):
+            if (maintenance and not self.last_slot_maintenance and (
+                    self.view_requested and self.visible_offers() and not self.reference_rotation.get('material_due')
+                    or not self.reference_rotation.get('resume') and (
+                        self.changed_reference_events or self.reference_rotation.get('changed_events')))):
                 waiters.appendleft(ticket)
             else:
                 waiters.append(ticket)
@@ -713,12 +788,21 @@ class NativeTrading:
                 self.last_slot_maintenance = maintenance
             finally:
                 waiters.remove(ticket)
+                if maintenance:
+                    self.maintenance_ticket = None
                 turn.notify_all()
         try:
             yield
         finally:
             async with turn:
                 self.publication_active = False
+                # A paid wake can arrive while this maintenance ticket is
+                # already behind catalog chunks. Promote at the boundary,
+                # preserving due quotes and at least one intervening writer.
+                if (not self.last_slot_maintenance and self.maintenance_ticket and self.view_requested
+                        and not self.reference_rotation.get('material_due') and self.visible_offers()):
+                    self.ordinary_publications.remove(self.maintenance_ticket)
+                    self.ordinary_publications.appendleft(self.maintenance_ticket)
                 turn.notify_all()
 
     async def _save_pending(self, tickets, *, timing, wait_for_sgo_turn):

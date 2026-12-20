@@ -38,18 +38,22 @@ def changed(facts, previous):
 
 
 def _head_members(db, event_ids, input_rows, received, digest):
-    candidates = [row['id'] for row in input_rows if row['event_id'] in event_ids
-                  and available(row['facts']) and in_scope(row['facts'])]
+    candidates = {row['id']: row for row in input_rows if row['event_id'] in event_ids
+                  and available(row['facts']) and in_scope(row['facts'])}
     if not candidates:
         return []
     # Keep work proportional to this receipt's exact events. PostgreSQL can
     # otherwise turn an older-main anti-join into a scan of unrelated history.
-    return db.execute('''WITH frames AS MATERIALIZED (
+    # The owning transaction has validated identities and revision hashes.
+    # Reuse a matching input's facts, preserving both original receipt fields
+    # omitted from that hash. A different revision must use its stored body.
+    revisions = {key: row['revision'] for key, row in candidates.items()}
+    rows = db.execute('''WITH frames AS MATERIALIZED (
         SELECT event_id,facts->>'starts_at' AS starts_at,facts->'event_context' AS event_context
         FROM public.current_sgo_event_frame
         WHERE event_id=ANY(%s) AND received_order=%s AND facts->>'receipt_sha256'=%s
     ), heads AS MATERIALIZED (
-        SELECT f.*,q.* FROM frames f CROSS JOIN LATERAL (
+        SELECT f.event_id,q.* FROM frames f CROSS JOIN LATERAL (
             SELECT id,revision,facts,bookmaker_id,source_order,checked_order,checked_receipt_sha256,
                    max(source_order) OVER (PARTITION BY bookmaker_id,facts->>'odd_id') AS newest_main
             FROM public.sgo_quote_revision q
@@ -58,15 +62,22 @@ def _head_members(db, event_ids, input_rows, received, digest):
               AND q.source_order IS NOT NULL
             OFFSET 0
         ) q
-    ) SELECT event_id,starts_at,event_context,id,revision,facts quote
-      FROM heads q
+    ) SELECT q.event_id,f.starts_at,f.event_context,q.id,q.revision,
+        q.facts->>'received_at' price_at,q.facts->>'receipt_sha256' price_digest,
+        CASE WHEN q.revision<>(%s::jsonb->>q.id) THEN q.facts END quote
+      FROM heads q JOIN frames f USING(event_id)
       WHERE q.id=ANY(%s) AND q.checked_order=%s AND q.checked_receipt_sha256=%s
         AND q.source_order=q.newest_main
         AND q.source_order<=q.checked_order AND q.facts->'available'='true'::jsonb
         AND NOT EXISTS (SELECT 1 FROM public.sgo_line_presence p
                         WHERE p.quote_id=q.id AND p.superseded_at IS NOT NULL)
       ORDER BY event_id,q.bookmaker_id,q.facts->>'market',q.facts->>'side',q.id''',
-      (sorted(event_ids), received, digest, candidates, received, digest)).fetchall()
+      (sorted(event_ids), received, digest, Jsonb(revisions), list(candidates), received, digest)).fetchall()
+    for row in rows:
+        if row['quote'] is None:
+            row['quote'] = dict(candidates[row['id']]['facts'], received_at=row['price_at'],
+                                receipt_sha256=row['price_digest'])
+    return rows
 
 
 def _pack(rows, received_at, digest, changes):

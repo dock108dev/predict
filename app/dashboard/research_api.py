@@ -609,7 +609,8 @@ def mount(app, *, prepared=None):
 
             return _quote_response(request, worktable.response(
                 None if basis == default_stake else basis, publish_basis,
-                request.headers.get('If-None-Match'), selection, page))
+                request.headers.get('If-None-Match'), selection, page,
+                trace_after=request.headers.get('X-Predict-Delivery-After')))
 
         def work():
             return _dashboard_packet(reads.connector, selection, options, timings=timings, focused=focused,

@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 from copy import deepcopy
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction as F
 from time import monotonic
 
@@ -1436,8 +1436,9 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
             CROSS JOIN LATERAL (SELECT COALESCE(head.active AND head.reason IS NULL AND head.priced
                 AND head.receipt_source=%s AND clock.received>%s,false) recent_book) candidate
             WHERE head.venue='novig' AND head.published_at<=%s
-              AND ((head.receipt_source=%s AND clock.received>=%s) OR head.published_at>=%s)
-            ORDER BY current_book DESC, visible DESC, head.published_at DESC, head.offer_id
+              AND ((head.receipt_source=%s AND clock.received>=%s) OR head.published_at>=%s
+                   OR head.offer_id=ANY(%s::text[]))
+            ORDER BY visible DESC, current_book DESC, head.published_at DESC, head.offer_id
             LIMIT %s
         )
         SELECT recent.*, pending.revision, schedule.xmin::text AS schedule_version
@@ -1445,11 +1446,11 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
         LEFT JOIN public.native_trading_reference_pending pending ON pending.event_id=recent.sgo_event_id
         LEFT JOIN public.current_event schedule ON schedule.provider='sportsgameodds'
             AND schedule.native_event_id=recent.sgo_event_id
-        ORDER BY current_book DESC, visible DESC, published_at DESC, offer_id
+        ORDER BY visible DESC, current_book DESC, published_at DESC, offer_id
     """, (at, until, list(view_ids), NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS),
           NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS), at,
           NOVIG_PRODUCTION_SOURCE, at - NOVIG_BOARD_RECENT, at - NOVIG_BOARD_RECENT,
-          DASHBOARD_LIVE_MAX_HEADS + 1)).fetchall()
+          list(view_ids), DASHBOARD_LIVE_MAX_HEADS + 1)).fetchall()
     heads, generations, older = [], {}, set()
     urgent = False
     for row in rows[:DASHBOARD_LIVE_MAX_HEADS]:
@@ -1546,6 +1547,7 @@ def dashboard(
             db, at=at, until=parameters['until'], previous=previous, seen=seen, view_ids=view_ids,
             interrupted=parameters['reference_interrupted'])
         timings['novig_board_heads'] = (monotonic() - start) * 1000
+        selected_at = datetime.now(timezone.utc).isoformat()
     if compact:
         start = monotonic()
         first_page_heads = _first_page_heads(db, at=at, until=parameters["until"], limit=limit)
@@ -1557,6 +1559,8 @@ def dashboard(
         qualified=qualified, stake=stake, shortest=shortest, longest=longest, filter_odds=filter_odds,
         observed=True, worktable=worktable,
     )
+    if recent_novig:
+        hydrated_at = datetime.now(timezone.utc).isoformat()
     if not worktable:
         # The direct and focused endpoints also serve ranked Markets data.
         # Games and Verify still need the observed quote after its deadlines.
@@ -1786,6 +1790,8 @@ def dashboard(
         if recent_heads is not None:
             packet['novig_refresh_ids'] = recent_heads
             packet['novig_generations'] = generations
+            packet['novig_selected_at'] = selected_at
+            packet['novig_hydrated_at'] = hydrated_at
             if deferred:
                 packet['novig_deferred_heads'] = deferred
             if sampled or deferred:

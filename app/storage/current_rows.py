@@ -171,6 +171,25 @@ def _refresh_linked_offers(execute, updates):
             (Jsonb(updates[start:start+MAX_PIPELINE_COMMANDS]),), synchronous=True)
 
 
+def _prior_offers(execute, prepared, quote_links):
+    ids = list({row['contract_id'] for row in prepared})
+    if quote_links and all(row['source']['provider'] == 'sportsgameodds' for row in prepared):
+        # Evidence order needs the exact old price and confirmation only.
+        # Avoid rebuilding quote JSON and joining both native ladders for
+        # every sportsbook outcome. Keep the general reader for native books.
+        rows = execute('''SELECT o.contract_id,o.source_at,o.source_order,o.received_order,o.revision,
+            COALESCE(o.price_value,q.facts->>'price_american') price_value,
+            o.price_units,o.quantity_units,o.native_book_id,o.facts->'book_confirmation' confirmation
+            FROM current_offer_storage o LEFT JOIN sgo_quote_revision q
+              ON (q.id,q.revision)=(o.sgo_quote_id,o.sgo_quote_revision)
+            WHERE o.contract_id=ANY(%s)''', (ids,)).fetchall()
+        if not any(row['native_book_id'] for row in rows):
+            return {row['contract_id']: row for row in rows}
+    return {row['contract_id']: row for row in execute(
+        "SELECT contract_id,source_at,source_order,received_order,revision,price_value,price_units,quantity_units,native_book_id,facts->'book_confirmation' AS confirmation FROM current_offer WHERE contract_id=ANY(%s)",
+        (ids,)).fetchall()}
+
+
 def event_id(provider, native_event_id):
     """Storage key shared by current events and their exact published witnesses."""
     return hashed([provider, native_event_id])
@@ -344,9 +363,7 @@ class CurrentRowStore:
             # The writer lock makes these batch reads stable. Update the local
             # views after each accepted write so duplicate identities retain
             # exactly the sequential read-after-write conflict semantics.
-            old_offers={r['contract_id']:r for r in execute(
-                "SELECT contract_id,source_at,source_order,received_order,revision,price_value,price_units,quantity_units,native_book_id,facts->'book_confirmation' AS confirmation FROM current_offer WHERE contract_id=ANY(%s)",
-                (list({p['contract_id'] for p in prepared}),)).fetchall()}
+            old_offers=_prior_offers(execute, prepared, quote_links)
             old_events={r['id']:r for r in execute('SELECT id,facts,expires_order,revision FROM current_event WHERE id=ANY(%s)',
                 (list({p['event_id'] for p in prepared}),)).fetchall()}
             old_contracts={r['id']:r['revision'] for r in execute('SELECT id,revision FROM current_contract WHERE id=ANY(%s)',

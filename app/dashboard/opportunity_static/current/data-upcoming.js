@@ -648,9 +648,12 @@ async function readUpcoming(state) {
     const response = await fetch('/api/research/data-upcoming?' + state.request, {
       cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
     });
-    if (response.status === 304 && state.packet) return;
+    if (response.status === 304 && state.packet) {
+      noteDeliveryResponse(null, started, response, 'games');
+      return;
+    }
     const packet = await response.json().catch(() => null);
-    noteDeliveryResponse(packet, started, response);
+    noteDeliveryResponse(packet, started, response, 'games');
     if (controller.signal.aborted) return;
     if (!response.ok || !Array.isArray(packet?.rows) || !Number.isFinite(Date.parse(packet.read_at)) || packet.partial)
       throw Error(packet?.message || packet?.error || 'Current prices could not be read.');

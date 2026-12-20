@@ -48,6 +48,32 @@ class NovigIndependentPublicationSQL(PregameFixture):
     def timing(self):
         return dict(pregame_main=True, independent_quote=True, book_valid_until=self.book['valid_until'])
 
+    async def test_catalog_filters_unrelated_strikes_without_changing_snapshot(self):
+        with self.connect() as db:
+            db.execute("""INSERT INTO sgo_quote_revision
+                (id,event_id,bookmaker_id,source_order,received_order,expires_at,revision,facts,is_current)
+                SELECT md5(id)||md5(revision),event_id,bookmaker_id,source_order,received_order,
+                    expires_at,revision,facts||'{"line":"38.5","alternate":true}'::jsonb,true
+                FROM sgo_quote_revision WHERE is_current AND bookmaker_id='fanduel'""")
+            read = native_trading.read_event
+            counts = []
+
+            def observed(*args, **kwargs):
+                rows = read(*args, **kwargs)
+                counts.append(len(rows))
+                return rows
+
+            def publish():
+                with db.transaction(force_rollback=True), patch.object(native_trading, 'read_event', observed):
+                    result = native_trading.publish(db, {'catalog': deepcopy(self.book)}, at=self.at)
+                    self.assertEqual(result['published'], 1)
+                    return db.execute('SELECT id,payload FROM native_trading_snapshot').fetchone()
+
+            with patch.object(native_trading, '_publication_strikes', return_value=None):
+                full = publish()
+            self.assertEqual(publish(), full)
+            self.assertLess(counts[1], counts[0])
+
     async def test_quote_commits_with_paid_admission_and_unrelated_publication_fence_held(self):
         with self.connect() as ordinary, ordinary.transaction():
             ordinary.execute('SELECT pg_advisory_xact_lock(%s)', (native_trading.PUBLICATION_LOCK,))

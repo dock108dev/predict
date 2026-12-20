@@ -49,7 +49,7 @@ def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, 
     return dict(affected=affected, queued=len(events), published=0, expired=0)
 
 
-def drain_references(db, *, at, paused=(), rotation=None):
+def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False):
     """Publish a bounded turn. SQL owns progress, rotation is only a retry hint."""
     from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
     from .native_trading import EXACT_MARKET_LOCK, publish
@@ -61,8 +61,10 @@ def drain_references(db, *, at, paused=(), rotation=None):
     selecting = monotonic()
     # Each changed event gets one priority turn interleaved with ordinary
     # work. SQL, not the wake-up hint, owns the latest generation.
-    resume = rotation.pop('resume', None)
-    waiting = rotation.pop('changed_events', ())
+    # A foreground probe may borrow one turn from earlier obligations.
+    # A miss must leave the existing rotation completely intact.
+    resume = None if foreground_only else rotation.get('resume')
+    waiting = rotation.get('changed_events', ())
     preferred = () if resume else waiting
     priority, args = '', ()
     if resume:
@@ -71,7 +73,9 @@ def drain_references(db, *, at, paused=(), rotation=None):
         priority, args = 'array_position(%s::text[],event_id) NULLS LAST,', (list(preferred),)
     paused_venues = sorted(venue for venue in VENUES if source_paused(venue, paused))
     visible = rotation.get('visible_offers')
-    material_due = not resume and rotation.pop('material_due', False)
+    material_due = not resume and rotation.get('material_due', False)
+    if foreground_only and (not visible or material_due):
+        return None
     recent_views = rotation.get('recent_views', ())
     fields, view_join = '', ''
     # Use the existing pending-row claim. Resolve exact foreground offer IDs
@@ -79,7 +83,7 @@ def drain_references(db, *, at, paused=(), rotation=None):
     # or valuation from a tab is trusted. Already-current heads cannot jump.
     if not resume and visible and not (material_due and preferred):
         fields = ', v.view_ids'
-        view_join = """LEFT JOIN (
+        view_join = ('' if foreground_only else 'LEFT ') + """JOIN (
             SELECT q.event_id AS view_event,array_agg(o.id) AS view_ids,min(h.pos) AS position
             FROM unnest(%s::text[]) WITH ORDINALITY AS h(id,pos)
             JOIN public.native_trading_offer o ON o.id=h.id
@@ -98,8 +102,14 @@ def drain_references(db, *, at, paused=(), rotation=None):
         ORDER BY {priority} (event_id<=%s),event_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED''',
         (*args, rotation.get('last_event', ''))).fetchone()
     if pending is None:
-        rotation.clear()
+        if not foreground_only:
+            rotation.clear()
         return None
+    if not foreground_only:
+        rotation.pop('resume', None)
+    if not resume:
+        rotation.pop('material_due', None)
+    rotation.pop('changed_events', None)
     event, revision = pending['event_id'], pending['revision']
     view_ids = pending.get('view_ids')
     jumped = bool(view_ids) or event in preferred
@@ -115,7 +125,7 @@ def drain_references(db, *, at, paused=(), rotation=None):
     if waiting and (jumped or resume):
         rotation['changed_events'] = tuple(item for item in waiting if item != event)
     if jumped:
-        rotation['resume'] = event
+        rotation.setdefault('resume', event)
     else:
         rotation['last_event'] = event
     cursor = pending['after_offer_id']
@@ -125,7 +135,7 @@ def drain_references(db, *, at, paused=(), rotation=None):
     isolated = retry.get(event, (None, ''))[1]
     # Do not hold up a visible selection behind another market in the same
     # game. After a refusal retain the existing isolated sibling retry.
-    view_filter, view_args = ('AND o.id=ANY(%s)', (view_ids,)) if view_ids and not isolated else ('', ())
+    view_filter, view_args = ('AND o.id=ANY(%s)', (view_ids,)) if view_ids and (foreground_only or not isolated) else ('', ())
     # The head carries the generation committed with its immutable snapshot.
     # A refresh above the cursor may already be current, and a blocked head
     # below it can still need work. Missing (pre-upgrade) stamps are due.
@@ -152,7 +162,8 @@ def drain_references(db, *, at, paused=(), rotation=None):
          1 if isolated else REFERENCE_BATCH)).fetchall()
     trace = dict(event_id=event, generation=revision, receipt_id=pending['receipt_id'],
                  received_at=stamp(pending['received_at']).isoformat(), started_at=stamp(at).isoformat(),
-                 material_priority=event in preferred and not view_ids, visible_priority=bool(view_ids),
+                 material_priority=bool(event in preferred and not view_ids), visible_priority=bool(view_ids),
+                 foreground_advance=foreground_only,
                  visible_count=sum(row['id'] in (visible or ()) for row in heads),
                  queue_age_ms=round((stamp(at)-stamp(pending['received_at'])).total_seconds()*1000, 3),
                  selection_ms=round((monotonic()-selecting)*1000, 3),
@@ -162,7 +173,7 @@ def drain_references(db, *, at, paused=(), rotation=None):
         db.execute('UPDATE public.native_trading_reference_pending SET completed=true WHERE event_id=%s AND revision=%s',
                    (event, revision))
         retry.pop(event, None)
-        return dict(published=0, completed=True, reference_turn=dict(trace, disposition='complete'))
+        return dict(published=0, completed=True, reference_turn=dict(trace, completed=True, disposition='complete'))
     delivery = {row['id']: dict(received_at=trace['received_at'], receipt_sha256=pending['receipt_sha256'],
                                 receipt_id=pending['receipt_id']) for row in heads}
     reason = None
@@ -210,9 +221,19 @@ def drain_references(db, *, at, paused=(), rotation=None):
                     reference_turn=dict(trace, disposition=reason))
     retry.pop(event, None)
     trace['cursor_after'] = max(cursor, *trace['heads'])
-    db.execute('''UPDATE public.native_trading_reference_pending SET after_offer_id=%s
-        WHERE event_id=%s AND revision=%s''', (trace['cursor_after'], event, revision))
-    return dict(result, reference_turn=dict(trace, disposition='published' if result['published'] else 'current'))
+    # A cursor cannot prove completion. Check for remaining eligible heads
+    # (including skipped siblings below it) on the same transaction snapshot.
+    # A finished event now needs no extra trip through the writer queue.
+    updated = db.execute('''UPDATE public.native_trading_reference_pending p SET after_offer_id=%s,
+        completed=NOT EXISTS (SELECT FROM public.native_trading_offer o
+          WHERE o.active AND o.game_link->>'status'='matched'
+            AND o.game_link->>'sgo_event_id'=p.event_id AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
+            AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM p.revision)
+        WHERE p.event_id=%s AND p.revision=%s RETURNING completed''',
+        (trace['cursor_after'], at, paused_venues, event, revision)).fetchone()
+    trace['completed'] = updated['completed']
+    return dict(result, completed=trace['completed'],
+                reference_turn=dict(trace, disposition='published' if result['published'] else 'current'))
 
 OFFER_LINE = """CASE WHEN o.family='moneyline' THEN ''
     WHEN o.family='spread' AND o.book#>>'{contract,selected_side}'='away'

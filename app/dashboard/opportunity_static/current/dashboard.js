@@ -1,6 +1,6 @@
 import {ageNode, updateRelativeAges} from './board-elements.js';
 import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey, withLiveRanking, withPreparedCompatibility} from './dashboard-committed.js';
-import {inViewport, markDelivery, noteDeliveryResponse, quoteClock} from './dashboard-delivery.js';
+import {deliveryHeaders, inViewport, markDelivery, noteDeliveryResponse, quoteClock} from './dashboard-delivery.js';
 import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, quoteDeadlineReason, quoteExecutionReason, referenceComparisons, novigDepth} from './dashboard-price-evidence.js';
@@ -2729,14 +2729,17 @@ function connectUpdates(resume = false) {
 
 async function get(path, params, signal, knownVersion) {
   const headers = knownVersion ? {'If-None-Match': `"${knownVersion}"`} : {};
+  const surface = path === '/api/research/dashboard' ? 'dashboard' : undefined;
+  if (surface) Object.assign(headers, deliveryHeaders());
   const started = performance.now();
   const response = await fetch(path + '?' + new URLSearchParams(params), {cache: 'no-store', signal, headers});
+  if (response.status === 304 || !response.ok) noteDeliveryResponse(null, started, response, surface);
   if (response.status === 304) return null;
   if (!response.ok) throw Object.assign(Error('Stored prices unavailable'), {
     status: response.status, retryAfter: response.headers.get('Retry-After'),
   });
   const packet = await response.json();
-  noteDeliveryResponse(packet, started, response);
+  noteDeliveryResponse(packet, started, response, surface);
   return packet;
 }
 

@@ -331,7 +331,7 @@ INPUT = '''SELECT ord, decode(id,'hex') id, decode(identity,'hex') identity,
                               received_at timestamptz,expires_at timestamptz,bytes integer,body jsonb)'''
 
 
-def _append(db, feed, rows, limit, collection_runway):
+def _append(db, feed, rows, limit, collection_runway, *, checked_heads=False):
     """Current-row lock owns admission order. The usage row serializes only ack."""
     from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, disk_capacity, sql_allocation_usage
     from .store import ROOT
@@ -351,10 +351,11 @@ def _append(db, feed, rows, limit, collection_runway):
         }
         bound = min(allowances, key=allowances.get)
         allowance = max(0, allowances[bound])
+        head_join = '' if checked_heads else 'LEFT JOIN odds_archive_head h USING(identity)'
+        material = '' if checked_heads else 'i.material IS DISTINCT FROM h.material AND'
         result = db.execute(f'''WITH offered AS ({INPUT}), changes AS (
-            SELECT i.* FROM offered i LEFT JOIN odds_archive_head h USING(identity)
-            WHERE i.material IS DISTINCT FROM h.material
-              AND NOT EXISTS(SELECT 1 FROM odds_archive_stage s WHERE s.id=i.id)
+            SELECT i.* FROM offered i {head_join}
+            WHERE {material} NOT EXISTS(SELECT 1 FROM odds_archive_stage s WHERE s.id=i.id)
         ), ranked AS MATERIALIZED (
             SELECT c.*,sum(bytes) OVER (ORDER BY ord)<=%s AS fits FROM changes c
         ), accepted AS (
@@ -424,12 +425,26 @@ def record(db, feed, items, *, limit=STAGING_MAX):
         with archive_write(db):
             from app.research.experiment import late_storage_commitments, ordinary_page_runway, sql_runway_bytes
 
-            if feed == 'sportsgameodds' and len(items) > MAX_BATCH_ROWS:
+            prechecked = feed == 'sportsgameodds' and len(items) > MAX_BATCH_ROWS
+            if prechecked:
                 items = _skip_confirmed_heads(db, items)
                 if not items:
                     return
             late = late_storage_commitments(db, include_holds=True)
             collection_runway = sql_runway_bytes(late['capacity_bytes'] + ordinary_page_runway())
+            # Under the usage row lock the first remaining material for
+            # each identity already differs from its head. A later batch
+            # may revisit an identity that moved (or failed to fit). In
+            # that case compare against the actual SQL head again.
+            attempted = set()
+
+            def flush():
+                _append(db, feed, list(pending.values()), limit, collection_runway,
+                        checked_heads=prechecked and attempted.isdisjoint(pending))
+                if prechecked:
+                    attempted.update(pending)
+                pending.clear()
+
             # Preserve per-identity order, but avoid writing repeated event
             # definitions seen on every side of a page.
             for item in items:
@@ -437,13 +452,12 @@ def record(db, feed, items, *, limit=STAGING_MAX):
                 if prior and prior['material'] == item['material']:
                     continue
                 if prior or len(pending) >= MAX_BATCH_ROWS or pending and size + item['bytes'] > MAX_BATCH_BYTES:
-                    _append(db, feed, list(pending.values()), limit, collection_runway)
-                    pending.clear()
+                    flush()
                     size = 0
                 pending[item['identity']] = dict(item, ord=len(pending))
                 size += item['bytes']
             if pending:
-                _append(db, feed, list(pending.values()), limit, collection_runway)
+                flush()
     except Exception:
         # An archive statement failure rolls back its savepoint, while normal
         # source admission keeps its own independently guarded transaction.

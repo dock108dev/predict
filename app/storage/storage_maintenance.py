@@ -14,6 +14,7 @@ from app.collection.current_storage_policy import (
 )
 from app.collection.odds_http import BudgetStop
 from .store import ROOT
+from .receipt_audit import TABLES as AUDIT_TABLES
 from time import monotonic
 import logging
 
@@ -35,7 +36,9 @@ COMPACT_TABLES = ('current_native_market_recovery', 'current_native_market_body'
     'acquisition_receipt', 'sgo_event_evidence', 'sgo_quote_revision', 'current_sgo_history', 'latest_board', 'latest_dashboard', 'current_grid_projection',
     'current_result_unit', 'current_native_book', 'current_native_catalog_recovery',
     'comparison_snapshot', 'comparison_snapshot_result', 'comparison_publication', 'data_runtime', 'current_grid_blob',
-    'odds_archive_head', 'odds_archive_stage', *BOARD_TABLES)
+    # Pruning logical audit rows alone cannot release their physical cap.
+    # Reclaim only measured bloat via the existing guarded maintenance owner.
+    'odds_archive_head', 'odds_archive_stage', *AUDIT_TABLES, *BOARD_TABLES)
 MIN_REUSABLE_BYTES = 4 * 1024 * 1024
 HOT_TABLES = ('current_acquisition_image_parts','current_acquisition_market',
               'current_native_market_body','native_ladder_revision','native_book_revision','current_offer_storage',

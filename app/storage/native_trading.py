@@ -396,16 +396,23 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         if not exact_quote and SNAPSHOT_BUDGET - retained < len(observations) * MAX_SNAPSHOT_BYTES:
             # Preserve potential ranked rows and their successor clocks. A
             # placeholder without an earlier eligible image can rotate sooner.
+            # Keep the ordered anti-join behind a planner barrier. Check
+            # historical documents only for superseded candidates, stopping
+            # after 1024 *eligible* removals, even across a protected prefix.
             expired = db.execute(
                 """WITH evict AS (
-                SELECT s.id FROM public.native_trading_snapshot s WHERE s.created_at<=%s
-                AND (s.created_at<=%s OR NOT EXISTS (
+                SELECT s.id FROM (
+                    SELECT candidate.id,candidate.offer_id,candidate.created_at
+                    FROM public.native_trading_snapshot candidate
+                    WHERE candidate.created_at<=%s AND NOT EXISTS (
+                        SELECT 1 FROM public.native_trading_offer o WHERE o.snapshot_id=candidate.id)
+                    ORDER BY candidate.created_at,candidate.id OFFSET 0
+                ) s WHERE (s.created_at<=%s OR NOT EXISTS (
                     SELECT 1 FROM public.native_trading_snapshot prior
                     WHERE prior.offer_id=s.offer_id AND prior.created_at BETWEEN %s AND s.created_at
                       AND prior.payload->>'reference' IS NOT NULL
                       AND prior.payload#>'{book,levels,0}' IS NOT NULL
                       AND (prior.payload#>>'{book,valid_until}')::timestamptz>%s))
-                AND NOT EXISTS (SELECT 1 FROM public.native_trading_offer o WHERE o.snapshot_id=s.id)
                 ORDER BY s.created_at,s.id LIMIT 1024)
                 DELETE FROM public.native_trading_snapshot s USING evict WHERE s.id=evict.id
                 RETURNING s.payload_bytes""",
@@ -489,7 +496,11 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         prior_ids = list(observations) if reference_only else ids
         priors = ({row["id"]: row for row in db.execute(prior_sql, (prior_ids,))}
                   if bulk_priors and prior_ids else {})
-        strikes = _publication_strikes(batch, priors) if exact_quote or reference_only else None
+        # Catalog writers also hold PUBLICATION_LOCK. Reading every alternate
+        # for every occurrence here can block an already paid page for seconds.
+        # A bulk prior includes both possible adopted selections. Repeated
+        # identities still need the full read as each write changes its prior.
+        strikes = _publication_strikes(batch, priors) if bulk_priors else None
         generations = {}
 
         def remember(cid, reference_until, book, ref, line_role=None):

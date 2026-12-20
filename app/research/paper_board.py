@@ -81,20 +81,37 @@ AUDIT_PUBLISHED = '''WITH recent_books AS MATERIALIZED (
         ORDER BY p.sgo_event_id,p.sgo_start DESC
     )'''
 
-DISPATCH_PUBLISHED = ('''WITH published AS MATERIALIZED (
-        SELECT DISTINCT ON (b.sgo_event_id) b.sgo_event_id AS source_event_id,b.sgo_start AS starts_at,
-            b.league,o.record->'event' AS native_event,o.game_link->'roles' AS roles,
-            e.facts AS source_event
-        FROM public.native_trading_offer o
-        JOIN public.native_trading_book_summary b ON b.offer_id=o.id
-        LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=b.sgo_event_id
-        WHERE o.starts_at>(%(at)s) AND b.sgo_start>(%(at)s)
-          AND b.sgo_start<=%(at)s+%(lead)s+%(skew)s
-          AND (%(event)s::text IS NULL OR b.sgo_event_id=%(event)s)
-          AND o.published_at<=%(at)s AND o.game_link->>'status'='matched'
-          AND NOT COALESCE((e.scheduled_start::timestamptz<>b.sgo_start OR ('''
+# A notification can arrive on every publication. Resolve each schedule once
+# and inspect the offers in the existing tie-break order. Summary active is
+# maintained by native_book_summary_changed in the same offer transaction.
+DISPATCH_PUBLISHED = ('''WITH dispatch_books AS MATERIALIZED (
+        SELECT offer_id,sgo_event_id,sgo_start,league,active
+        FROM public.native_trading_book_summary
+        WHERE sgo_start>%(at)s AND sgo_start<=%(at)s+%(lead)s+%(skew)s
+          AND (%(event)s::text IS NULL OR sgo_event_id=%(event)s)
+    ), published AS MATERIALIZED (
+        SELECT DISTINCT ON (p.sgo_event_id) p.sgo_event_id AS source_event_id,p.sgo_start AS starts_at,
+            head.league,head.native_event,head.roles,e.facts AS source_event
+        FROM (SELECT DISTINCT sgo_event_id,sgo_start FROM dispatch_books) p
+        LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=p.sgo_event_id
+        JOIN LATERAL (
+            SELECT b.league,matched.native_event,matched.roles
+            FROM (SELECT offer_id,league,active FROM dispatch_books
+                  WHERE sgo_event_id IS NOT DISTINCT FROM p.sgo_event_id AND sgo_start=p.sgo_start
+                  ORDER BY active DESC,offer_id) b
+            JOIN LATERAL (
+                SELECT o.record->'event' AS native_event,o.game_link->'roles' AS roles
+                FROM public.native_trading_offer o
+                WHERE o.id=b.offer_id AND o.starts_at>%(at)s AND o.published_at<=%(at)s
+                  AND o.game_link->>'status'='matched'
+                LIMIT 1
+            ) matched ON true
+            ORDER BY b.active DESC,b.offer_id
+            LIMIT 1
+        ) head ON true
+        WHERE NOT COALESCE((e.scheduled_start::timestamptz<>p.sgo_start OR ('''
     + phase_closed('e') + ''')),false)
-        ORDER BY b.sgo_event_id,b.sgo_start DESC,o.active DESC,o.id
+        ORDER BY p.sgo_event_id,p.sgo_start DESC
     )''')
 
 
@@ -137,7 +154,14 @@ def _due(db, at, *, audit=False, game=None):
     audit_scope = ('''WHERE pregame_start BETWEEN %(at)s+%(lead)s-%(status_window)s
                       AND %(at)s+%(lead)s''' if audit else '')
     event, start = game if game else (None, None)
-    return db.execute(published + ''', occurrences AS (
+    return db.execute(published + ''', campaigns AS MATERIALIZED (
+        SELECT c.id,c.created_at,c.payload,epoch.board_active_at,retired.cutoff_at
+        FROM public.paper_campaign c
+        CROSS JOIN public.paper_first_decision_epoch epoch
+        LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
+        WHERE epoch.singleton AND NOT EXISTS (
+            SELECT 1 FROM public.paper_campaign revision WHERE revision.payload->>'supersedes'=c.id)
+    ), occurrences AS (
         SELECT p.*,g.id AS game_id,g.schedule_id AS tracked_schedule_id,g.state AS tracked_state,
             CASE WHEN (g.event->>'starts_at')::timestamptz=p.starts_at AND g.state<>'cancelled'
                  THEN g.schedule_id END AS schedule_id,
@@ -174,7 +198,7 @@ def _due(db, at, *, audit=False, game=None):
         SELECT occurrence.*,COALESCE(clock.starts_at,occurrence.starts_at) AS pregame_start
         FROM occurrences occurrence LEFT JOIN public.pregame_clock clock
             ON (clock.source_event_id,clock.source_starts_at)=(occurrence.source_event_id,occurrence.starts_at)
-    ), due AS ''' + ('MATERIALIZED' if audit else '') + ''' (
+    ), due AS MATERIALIZED (
         SELECT *,pregame_start-%(lead)s AS target_at,pregame_start-%(lead)s+%(capture_window)s AS deadline_at
         FROM timed ''' + audit_scope + '''
     )
@@ -182,13 +206,11 @@ def _due(db, at, *, audit=False, game=None):
         CASE WHEN ''' + live_net + ''' THEN d.pregame_start ELSE d.target_at+%(window)s END AS read_until,
         ''' + ('d.target_at,saved.*' if audit else 'd.*,c.id AS campaign_id,c.payload AS config') + '''
     FROM due d
-    JOIN public.paper_campaign c ON (''' + novig + ''' OR
+    JOIN campaigns c ON (''' + novig + ''' OR
         (d.starts_at AT TIME ZONE 'America/New_York')::date
         BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date)
-    CROSS JOIN public.paper_first_decision_epoch epoch
-    LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
     ''' + decision_join + '''
-    WHERE epoch.singleton AND (''' + novig + ''' OR d.target_at>=epoch.board_active_at)
+    WHERE (''' + novig + ''' OR d.target_at>=c.board_active_at)
         AND d.target_at<=%(at)s AND ''' + window + '''
         AND (%(start)s::timestamptz IS NULL OR d.starts_at=%(start)s)
         AND c.payload->'leagues' ? d.league
@@ -196,16 +218,15 @@ def _due(db, at, *, audit=False, game=None):
             AND %(at)s<(c.payload->>'expires_at')::timestamptz
             AND (NOT (c.payload ? 'previous_experiment_id')
                 OR d.target_at >= (c.payload->>'activation_at')::timestamptz)
-            AND (retired.cutoff_at IS NULL OR %(at)s<retired.cutoff_at) ELSE true END)
+            AND (c.cutoff_at IS NULL OR %(at)s<c.cutoff_at) ELSE true END)
         AND (CASE WHEN ''' + live_net + ''' THEN
             GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<d.pregame_start
             AND GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<=%(at)s
-            AND (retired.cutoff_at IS NULL OR LEAST(%(at)s,d.pregame_start)<=retired.cutoff_at
-                AND (d.pregame_start<=%(at)s OR %(at)s<retired.cutoff_at))
+            AND (c.cutoff_at IS NULL OR LEAST(%(at)s,d.pregame_start)<=c.cutoff_at
+                AND (d.pregame_start<=%(at)s OR %(at)s<c.cutoff_at))
             ELSE c.payload->>'depth_policy'=%(policy)s AND NOT d.source_only AND NOT d.invalidated
                 AND d.target_at>=(c.payload->>'prospective_start_at')::timestamptz AND c.created_at<=d.target_at
-                AND (retired.cutoff_at IS NULL OR d.target_at<retired.cutoff_at) END)
-        AND NOT EXISTS (SELECT 1 FROM public.paper_campaign revision WHERE revision.payload->>'supersedes'=c.id)
+                AND (c.cutoff_at IS NULL OR d.target_at<c.cutoff_at) END)
         ''' + pending + '''
     ORDER BY (d.target_at+%(window)s>=%(at)s) DESC,d.target_at,d.source_event_id,c.created_at,c.id''',
         dict(at=at, live_net=paper_depth.LIVE_NET_POLICY, lead=timedelta(seconds=experiment.LATE_SECONDS),

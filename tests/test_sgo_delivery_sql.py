@@ -601,6 +601,42 @@ class SgoDeliverySQL(PregameFixture):
         if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
             Path(report, "sgo-foreground-turns.json").write_text(json.dumps(turns, indent=2) + "\n")
 
+    def test_advance_visible_before_stacked_obligations_then_repay_in_order(self):
+        from app.storage.native_trading_sgo_publication import queue_identity
+
+        early, late = CHURN
+        self.ingest_page(self.events.values(), revalue=False)
+        trader = self.trader
+        trader.last_identity_policy_check = clock()
+        trader.reference_turns_since_identity = 8
+        with self.connect() as db:
+            queue_identity(db, TARGET, kind="schedule_identity", observed_at=clock(), revision="b"*64)
+        rotation = trader.reference_rotation
+        rotation.update(resume=NATIVE, visible_offers=(self.target,), foreground_requested=True,
+                        changed_events=(late, TARGET))
+        self.ingress.sgo_monitor_admission_idle.clear()
+        self.assertIs(trader._write_maintenance(), False)
+        self.ingress.sgo_monitor_admission_idle.set()
+        first = trader._write_maintenance()["reference_turn"]
+        self.assertEqual(first["heads"], [self.target])
+        self.assertTrue(first["foreground_advance"] and first["completed"])
+        self.assertEqual(rotation["resume"], NATIVE)
+        self.assertEqual(rotation["changed_events"], (late,))
+        # Even continuous new views cannot take a second turn before
+        # prune, identity, the earlier rotation and a material event.
+        rotation["visible_offers"] = tuple(self.books[NATIVE])
+        for kind in ("prune", "identity"):
+            trader._write_maintenance()
+            self.assertEqual(trader.maintenance_operation, kind)
+        ordinary = trader._write_maintenance()["reference_turn"]
+        self.assertEqual(ordinary["event_id"], early)
+        self.assertFalse(ordinary["visible_priority"] or ordinary["material_priority"])
+        material = trader._write_maintenance()["reference_turn"]
+        self.assertTrue(material["material_priority"])
+        self.assertEqual(material["event_id"], late)
+        self.assertFalse(material["completed"])
+        self.drain_references()
+
     def test_deferred_foreground_yields_and_retry_can_only_publish_the_latest_generation(self):
         from app.storage.native_trading_sgo_publication import drain_references
 

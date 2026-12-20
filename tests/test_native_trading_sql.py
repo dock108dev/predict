@@ -2189,6 +2189,30 @@ class NativeTradingSQL(PregameFixture):
                 [{"id": "recent"}],
             )
 
+    async def test_storage_pressure_skips_heads_and_protected_prefix_before_batch_limit(self):
+        at = stamp(AT)
+        with self.connect() as db:
+            self.ingest(db, page())
+            _, book = native_book(db, at)
+            native_trading.publish(db, {"book": book}, at=at)
+            head = db.execute("SELECT snapshot_id FROM native_trading_offer").fetchone()['snapshot_id']
+            db.execute("UPDATE native_trading_snapshot SET created_at=%s WHERE id=%s",
+                       (at-timedelta(minutes=6), head))
+            # One eligible historical image protects every later successor.
+            db.execute("""INSERT INTO native_trading_snapshot VALUES
+                ('image','shown',%s,%s,%s),('recent','other',%s,1,'{}')""",
+                (at-timedelta(seconds=240),native_trading.SNAPSHOT_BUDGET,
+                 Jsonb(dict(reference={},book=dict(levels=[[1,1]],valid_until=at.isoformat()))),
+                 at-timedelta(seconds=119)))
+            db.execute("""INSERT INTO native_trading_snapshot
+                SELECT 'successor-'||i,'shown',%s,1,'{}'::jsonb FROM generate_series(1,1025) i
+                UNION ALL SELECT 'eligible-'||lpad(i::text,4,'0'),'other',%s,1,'{}'::jsonb
+                FROM generate_series(1,1025) i""", (at-timedelta(seconds=180),at-timedelta(seconds=120)))
+            native_trading.publish(db, {"fixture": {}}, at=at)
+            retained = {row['id'] for row in db.execute("SELECT id FROM native_trading_snapshot")}
+            self.assertEqual(retained, {head,'image','recent','eligible-1025'} |
+                             {f'successor-{n}' for n in range(1,1026)})
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         with self.connect() as db:

@@ -1,8 +1,8 @@
 """Publish Dashboard worktables for the default and active custom stakes."""
 
 import asyncio
-from collections import OrderedDict
-from dataclasses import dataclass
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field
 from datetime import timedelta
 from collections.abc import Awaitable, Callable
 from time import monotonic
@@ -39,6 +39,8 @@ class Page:
     novig_snapshot: DashboardSnapshot | None = None
     novig_failed: bool = False
     projection: DashboardSnapshot | None = None
+    trace_until: float = 0
+    turns: deque = field(default_factory=lambda: deque(maxlen=16))
 
 
 class DashboardWorktable:
@@ -55,6 +57,7 @@ class DashboardWorktable:
         self.build_novig = build_novig
         self.novig_wake = asyncio.Event()
         self.novig_notice = None
+        self.novig_queued_at = None
         self.novig = {'unknown': True} if availability else {}
 
     def invalidate_default(self):
@@ -67,6 +70,8 @@ class DashboardWorktable:
         self.invalidate_novig()
 
     def invalidate_novig(self, notice=None):
+        if not self.novig_wake.is_set():
+            self.novig_queued_at = utc().isoformat()
         if notice:
             self.novig_notice = notice
         self.novig_wake.set()
@@ -75,6 +80,8 @@ class DashboardWorktable:
         """One coalesced Novig read lane independent of the wide publisher."""
         while True:
             await self.novig_wake.wait()
+            cycle = monotonic()
+            queued_at = self.novig_queued_at
             self.novig_wake.clear()
             notice, self.novig_notice = self.novig_notice, None
             retry = False
@@ -82,6 +89,7 @@ class DashboardWorktable:
                 if monotonic() - page.touched >= ACTIVE_SECONDS:
                     continue
                 started = monotonic()
+                started_at = utc().isoformat()
                 try:
                     previous = page.novig_snapshot
                     if previous and previous.novig_generations:
@@ -106,6 +114,9 @@ class DashboardWorktable:
                     continue
                 hydrated = len(snapshot.novig_reads or {})
                 deferred = snapshot.packet.pop('novig_deferred_heads', 0)
+                if started < page.trace_until:
+                    included = {row['id']: row['revision'] for row, *_ in snapshot._quotes()}
+                    excluded = [cid for cid in snapshot.novig_reads or () if cid not in included]
                 if page.novig_snapshot:
                     snapshot.retain_novig(page.novig_snapshot,
                                           keep_removals_since=snapshot.at - timedelta(seconds=VIEW_TTL['dashboard']))
@@ -114,11 +125,18 @@ class DashboardWorktable:
                 # row's exact revision establishes whether this read included it.
                 frame = snapshot.packet
                 delivery = dict(version=frame['snapshot_version'], ready_at=built_at.isoformat(),
+                                queued_at=queued_at, started_at=started_at,
+                                selected_at=frame.pop('novig_selected_at', None),
+                                hydrated_at=frame.pop('novig_hydrated_at', None),
                                 read_at=frame['read_at'], build_ms=frame['board_build_ms'],
                                 hydrated_heads=hydrated, recent_heads=len(snapshot.novig_generations) + deferred,
                                 deferred_heads=deferred,
                                 read_ms=frame.get('board_read_ms'), wake=notice)
                 frame['novig_delivery'] = delivery
+                if started < page.trace_until:
+                    # Record this read only. Retained rows belong to their
+                    # original ready version, even when selected again.
+                    page.turns.append(dict(delivery, included=list(included.values()), excluded=excluded))
                 page.novig_snapshot = snapshot
                 page.projection = None
                 notify(delivery)
@@ -126,7 +144,9 @@ class DashboardWorktable:
                     # Publish live and on-screen changes before decoding the
                     # inactive tail. A quiet source must still finish the read.
                     self.invalidate_novig()
-            await asyncio.sleep(NOVIG_READ_INTERVAL)
+            # Coalesce starts. A notification received during a slow build
+            # has already waited through the interval.
+            await asyncio.sleep(max(0, NOVIG_READ_INTERVAL - (monotonic() - cycle)))
             if retry and not self.novig_wake.is_set():
                 try:
                     await asyncio.wait_for(self.novig_wake.wait(), timeout=1)
@@ -163,7 +183,7 @@ class DashboardWorktable:
             except TimeoutError:
                 pass
 
-    def response(self, key, build, known_version, selection, options):
+    def response(self, key, build, known_version, selection, options, *, trace_after=None):
         started = monotonic()
         if key is None:
             page = self.default
@@ -179,6 +199,8 @@ class DashboardWorktable:
                 self.wake.set()
         inactive = monotonic() - page.touched >= ACTIVE_SECONDS
         page.touched = monotonic()
+        if trace_after is not None:
+            page.trace_until = page.touched + ACTIVE_SECONDS
         if self.build_novig and (inactive or page.novig_snapshot is None or page.novig_failed):
             self.invalidate_novig()
         at = utc()
@@ -245,6 +267,11 @@ class DashboardWorktable:
         else:
             packet = apply_saved_deadlines(apply_saved_availability(packet, self.novig), at)
         selected = monotonic()
+        if trace_after is not None:
+            turns = list(page.turns)
+            previous = next((i for i, turn in enumerate(turns) if turn['version'] == trace_after), None)
+            packet = dict(packet, delivery_turns=turns[previous + 1:] if previous is not None else turns,
+                          delivery_gap=trace_after != 'start' and previous is None)
         headers['Server-Timing'] = (f'worktable;dur={(selected - started) * 1000:.3f}, '
                                     f'projection;dur={projection_ms:.3f}, select;dur={(selected - selecting) * 1000:.3f}')
         return web.json_response(dict(packet, operation_id=uuid4().hex,

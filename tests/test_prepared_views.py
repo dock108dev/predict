@@ -433,6 +433,8 @@ def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
 
         before = response()
         board.default.failed = True  # The broad publisher cannot read a new frame.
+        traced = board.response(None, None, None, selection, DEFAULT_VIEW, trace_after='start')
+        assert json.loads(traced.body)['delivery_turns'] == []
         now = NOW + timedelta(seconds=2)
         for _ in range(10):
             board.invalidate_novig()
@@ -446,6 +448,16 @@ def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
             assert packet['snapshot_state'] == 'delayed' and packet['snapshot_built_at'] == NOW.isoformat()
             assert packet['publication_revision'] == now.isoformat()
             assert packet['novig_delivery'] == ready
+            assert 'delivery_turns' not in packet
+            def audit(after):
+                return json.loads(board.response(None, None, None, selection, DEFAULT_VIEW, trace_after=after).body)
+
+            turn, = audit('start')['delivery_turns']
+            assert turn['included'] == ['replacement-novig', 'priced-without-ev']
+            assert turn['excluded'] == ['moved-outside-window']
+            assert turn['version'] == ready['version']
+            assert not audit(ready['version'])['delivery_turns']
+            assert audit('missing')['delivery_gap']
             assert ready['ready_at'] == now.isoformat()
             assert packet['snapshot_version'].endswith(ready['version'])
             kalshi, unmodeled = packet['rows']
@@ -646,5 +658,44 @@ def test_novig_wake_survives_protected_read_and_preserves_ready_identity(tmp_pat
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_pending_novig_notice_uses_elapsed_build_time_for_cadence(tmp_path):
+    async def check():
+        publications = asyncio.Queue()
+        elapsed = 0.0
+        builds = []
+        notice = dict(revision='b' * 64, commit_observed_at=NOW.isoformat())
+
+        async def read(key):
+            nonlocal elapsed
+            builds.append(elapsed)
+            if len(builds) == 1:
+                board.invalidate_novig(notice)
+                elapsed += 0.6
+            return DashboardSnapshot(dict(rows=[], read_at=(NOW + timedelta(seconds=builds[-1])).isoformat()))
+
+        sleep = asyncio.sleep
+
+        async def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            await sleep(0)
+
+        board = DashboardWorktable(PreparedViews(tmp_path), None, build_novig=read)
+        board.invalidate_novig()
+        with (patch('app.dashboard.dashboard_worktable.monotonic', side_effect=lambda: elapsed),
+              patch('app.dashboard.dashboard_worktable.asyncio.sleep', side_effect=advance)):
+            task = asyncio.create_task(board.run_novig(publications.put_nowait))
+            try:
+                await asyncio.wait_for(publications.get(), 1)
+                ready = await asyncio.wait_for(publications.get(), 1)
+                assert ready['wake'] == notice
+                assert builds == [0, 0.6]
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(check())

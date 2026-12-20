@@ -67,7 +67,7 @@ def scripted_turn(db, event, ids, *, revision='a', cursor='', held=True):
     db.transaction.return_value = nullcontext()
     db.execute.side_effect = [Mock(fetchone=lambda: pending), Mock(fetchall=lambda: rows),
                               Mock(fetchone=lambda: dict(held=held, key=-7)),
-                              Mock(fetchone=lambda: dict(pid=42, operation='insert'))]
+                              Mock(fetchone=lambda: dict(pid=42, operation='insert', completed=False))]
 
 
 @pytest.mark.parametrize('failure', ['busy', 'capacity', 'disk', 'serialization'])
@@ -93,7 +93,7 @@ def test_deferred_generation_rotates_and_isolates_failed_batch(monkeypatch, fail
     second = drain_references(db, at=AT, rotation=rotation)
     assert db.execute.call_args_list[0].args[1] == ('a',)
     assert second['reference_turn']['cursor_after'] == '3'
-    assert db.execute.call_args.args[1] == ('3', 'b', 'a'*64)
+    assert db.execute.call_args.args[1] == ('3', AT, [], 'b', 'a'*64)
     assert publish.call_args.kwargs['reference_only']
     assert publish.call_args.kwargs['sgo_delivery']['3']['receipt_id'] == 'sgo:a'
     scripted_turn(db, 'a', ['2'])
@@ -104,7 +104,7 @@ def test_deferred_generation_rotates_and_isolates_failed_batch(monkeypatch, fail
     scripted_turn(db, 'a', ['1', '2'], revision='c')
     drain_references(db, at=AT, rotation=rotation)
     assert db.execute.call_args_list[1].args[1][-1] == REFERENCE_BATCH
-    assert db.execute.call_args.args[1] == ('2', 'a', 'c'*64)
+    assert db.execute.call_args.args[1] == ('2', AT, [], 'a', 'c'*64)
     assert 'revision=%s' in db.execute.call_args.args[0]
 
 
@@ -236,3 +236,43 @@ def test_failed_references_yield_to_identity_but_never_preempt_protected_work(mo
     assert worker._write_maintenance()['published'] == 1
     identity.assert_called_once_with(db, at=AT, paused=set(), check_policy=True)
     assert reference.call_count == 8
+
+
+def test_new_visible_demand_promotes_waiting_ticket_once_at_catalog_boundary():
+    import asyncio
+
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        worker = NativeTrading(None, now=lambda: AT)
+        worker.reference_rotation["resume"] = "previous-material"
+        order = []
+
+        async def visit(label, **options):
+            async with worker._publication_slot(**options):
+                order.append(label)
+
+        for repaying in (False, True):
+            worker.reference_rotation["material_due"] = repaying
+            worker.view_requested = False
+            async with worker._publication_slot(due=False):
+                queue = [asyncio.create_task(visit("catalog", due=False)),
+                         asyncio.create_task(visit("maintenance", due=False, maintenance=True)),
+                         asyncio.create_task(visit("due", due=True))]
+                await asyncio.sleep(0)
+                assert worker.maintenance_ticket == worker.ordinary_publications[-1]
+                worker.note_visible(("1" if repaying else "0") * 64)
+            await asyncio.gather(*queue)
+            assert worker.maintenance_ticket is None
+        assert order == ["due", "maintenance", "catalog", "due", "catalog", "maintenance"]
+
+    asyncio.run(asyncio.wait_for(exercise(), 2))
+
+
+def test_visible_probe_miss_preserves_ordinary_and_material_obligations():
+    db = Mock()
+    db.execute.return_value.fetchone.return_value = None
+    rotation = dict(resume="first", last_event="prior", changed_events=("next",), visible_offers=("0"*64,))
+    before = deepcopy(rotation)
+    assert drain_references(db, at=AT, rotation=rotation, foreground_only=True) is None
+    assert rotation == before

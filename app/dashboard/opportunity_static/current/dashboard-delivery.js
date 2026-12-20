@@ -31,12 +31,69 @@ export function quoteClock() {
   });
 }
 
-export function noteDeliveryResponse(packet, started, response) {
+// Opt-in, in-memory audit for this document only. Never retain URLs, HTTP
+// credentials, order details or raw response bodies. Record responses before
+// deciding whether to merge them, so losing a race cannot erase the evidence.
+const tracing = typeof location !== 'undefined' && ['/', '/games'].includes(location.pathname)
+  && new URLSearchParams(location.search).get('delivery_trace') === '1';
+const history = [];
+const traceOperations = new WeakMap();
+let serial = 0;
+let afterTurn = 'start';
+
+export function deliveryHeaders() {
+  return tracing ? {'X-Predict-Delivery-After': afterTurn} : {};
+}
+
+function record(detail) {
+  const item = {index: ++serial, at: new Date().toISOString(), visibility: document.visibilityState, ...detail};
+  if (history.length >= 512) history.shift();
+  history.push(item);
+  return item;
+}
+
+if (tracing) {
+  const visibility = () => record({outcome: 'visibility'});
+  visibility();
+  document.addEventListener('visibilitychange', visibility);
+  const download = document.createElement('button');
+  download.type = 'button';
+  download.className = 'control-quiet';
+  download.textContent = 'Download quote trace';
+  const output = document.createElement('textarea');
+  output.setAttribute('aria-label', 'Quote trace JSON');
+  output.readOnly = true;
+  output.hidden = true;
+  download.addEventListener('click', () => {
+    const json = JSON.stringify({exported_at: new Date().toISOString(), dropped: serial - history.length, events: history});
+    output.textContent = json;
+    output.hidden = false;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
+    link.download = 'predict-quote-trace-' + Date.now() + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  });
+  document.body.append(download, output);
+}
+
+export function noteDeliveryResponse(packet, started, response, surface) {
   if (packet?.operation_id) packet.deliveryResponse = {
     clock: new Date().toISOString(), monotonic: performance.now(),
     requestAt: Number.isFinite(performance.timeOrigin + started) ? new Date(performance.timeOrigin + started).toISOString() : undefined,
     serverTiming: response?.headers?.get('Server-Timing'),
   };
+  if (!tracing || !surface) return;
+  const turns = packet?.delivery_turns;
+  if (turns?.length) afterTurn = turns.at(-1).version;
+  const revisions = packet?.rows && Array.isArray(packet.rows)
+    ? deliveredQuotes(surface, packet).filter(row => (row.venue || row.book) === 'novig'
+      && row.reference !== true && row.revision).map(row => row.revision) : [];
+  const event = record({surface, outcome: response.status === 304 ? 'unchanged' : 'not_merged',
+    operation_id: packet?.operation_id, http_status: response.status, request_at: packet?.deliveryResponse?.requestAt,
+    response_at: packet?.deliveryResponse?.clock, turns, delivery_gap: packet?.delivery_gap,
+    received_revisions: [...new Set(revisions)]});
+  if (packet) traceOperations.set(packet, event);
 }
 
 function deliveredQuotes(surface, packet) {
@@ -123,6 +180,11 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
   if (!/^[0-9a-f]{32}$/.test(packet?.operation_id || '')) return;
   const name = `predict-${surface}-${outcome}`;
   const merged = performance.now();
+  const trace = traceOperations.get(packet);
+  if (trace) {
+    trace.outcome = outcome === 'visible' ? 'awaiting_paint' : outcome;
+    if (outcome === 'visible') trace.merged_at = new Date().toISOString();
+  }
   const mark = () => {
     // Keep a bounded browser-local register, available to a foreground audit.
     const earlier = performance.getEntriesByName(name, 'mark');
@@ -138,7 +200,7 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
     const exact = [...visible].slice(0, 64).map(revision => received.get(revision)).filter(Boolean);
     const shownDepth = new Set(outcome === 'visible' && surface !== 'follow' ?
       [...document.querySelectorAll('[data-depth-revision]')].filter(inViewport).map(node => node.dataset.depthRevision) : []);
-    performance.mark(name, {detail: {operation_id: packet.operation_id, publication_id: packet.snapshot_version,
+    const entry = performance.mark(name, {detail: {operation_id: packet.operation_id, publication_id: packet.snapshot_version,
       request_at: packet.deliveryResponse?.requestAt, server_timing: packet.deliveryResponse?.serverTiming,
       received_count: received.size, visible_count: visible.size,
       unchanged_repaints: [...visible].filter(key => previous?.has(key)).length,
@@ -170,10 +232,13 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
       response_at: packet.deliveryResponse?.clock, response_to_visible_ms: outcome === 'visible' && packet.deliveryResponse
         ? performance.now() - packet.deliveryResponse.monotonic : undefined,
       revisions: [...visible].slice(0, 64)}});
+    if (trace) Object.assign(trace, entry.detail, {outcome,
+      offscreen: outcome === 'visible' ? trace.received_revisions.filter(key => !visible.has(key)) : []});
   };
   if (outcome === 'visible') {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (!document.hidden && current()) mark();
+      else if (trace) trace.outcome = document.hidden ? 'hidden' : 'superseded';
     }));
   } else {
     mark();
