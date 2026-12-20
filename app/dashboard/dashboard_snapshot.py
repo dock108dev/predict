@@ -196,7 +196,8 @@ class DashboardSnapshot:
                 visible_offers += 1
                 unavailable += expired or bool(row.get('_valuation_unavailable'))
                 in_band = price is not None and earliest <= price <= latest
-                priced += bool(fresh and price)
+                has_ask = bool(fresh and price)
+                priced += has_ask
                 in_range += bool(fresh and in_band)
                 available = ev is not None and not row.get('upcoming_unranked') and not row.get('eligibility_reason')
                 rechecks += expired or row.get('eligibility_reason') == BOOK_EXPIRED
@@ -211,7 +212,7 @@ class DashboardSnapshot:
                     continue
                 ordered = available and in_band and ranked
                 modeled += bool(ordered)
-                kept.append((row, kickoff, ev if ordered else None, price is not None and not in_band, expired))
+                kept.append((row, kickoff, ev if ordered else None, price is not None and not in_band, expired, has_ask))
                 if ordered and ev > 0:
                     candidates.append(row)
             if kept:
@@ -219,13 +220,13 @@ class DashboardSnapshot:
                 options.append(kept)
         options.sort(key=lambda group: _order(group[0], view, sort))
         if current_book_first and upcoming and sort is None:
-            options.sort(key=lambda group: not any(row.get('book_status') == 'fresh' and price
-                                                   for row, _, price, _, _ in group))
+            # A current ask can have no exact reference, or exactly zero EV.
+            options.sort(key=lambda group: not any(has_ask for _, _, _, _, _, has_ask in group))
         rows = []
         for group in options[offset:offset + limit]:
             first, *others = [
                 _display(_apply_deadlines(row, at) if expired else row, view, ev, outside)
-                for row, _, ev, outside, expired in group]
+                for row, _, ev, outside, expired, _ in group]
             rows.append(dict(first, other_quotes=others))
 
         venue_books = []
@@ -262,7 +263,7 @@ class DashboardSnapshot:
 
 
 def _order(item, view, sort):
-    row, kickoff, ev, _, expired = item
+    row, kickoff, ev, _, expired, _ = item
     times = row.get('times', {})
     if sort in ('newest', 'oldest'):
         age = (times.get('state_changed_at') or times.get('confirmed_at')

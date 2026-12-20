@@ -290,6 +290,34 @@ def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_pa
         asyncio.run(exercise())
 
 
+def test_novig_fallback_prioritizes_a_current_ask_without_ev_before_paging():
+    def quote(identity, minutes, seconds, price):
+        return dict(id=identity, venue='novig', book_status='fresh',
+                    kickoff=(NOW + timedelta(minutes=minutes)).isoformat(),
+                    times=dict(received_at=(NOW + timedelta(seconds=seconds - 5)).isoformat()),
+                    posted=dict(native_price_probability=price), display=dict(posted_odds='+100' if price else None),
+                    calculation=dict(net_ev_ratio=None),
+                    liquidity=dict(best_level_quantity='31000' if price else None),
+                    quote_authority=dict(environment='production',
+                                         book_valid_until=(NOW + timedelta(seconds=seconds)).isoformat()))
+
+    board = DashboardSnapshot(dict(read_at=NOW.isoformat(), rows=[
+        quote('expired', 10, 0, '1/2'), quote('empty', 15, 4, None), quote('ask', 30, 3, '1/2')]))
+
+    def first(*, priority=True, **options):
+        packet = board.select(None, None, None, current_book_first=priority, **dict(DEFAULT_VIEW, limit=1, **options))
+        assert packet['live_total'] == 0 and packet['positive_offers'] == []
+        return packet['rows'][0]
+
+    assert first()['id'] == 'ask'
+    assert first()['liquidity']['best_level_quantity'] == '31000'
+    assert first(at=NOW + timedelta(seconds=3))['id'] == 'expired'
+    assert first(novig=dict(unknown=True))['id'] == 'expired'
+    assert first(sort='oldest')['id'] == 'expired'
+    assert first(sort='newest')['id'] == 'empty'
+    assert first(priority=False)['id'] == 'expired'
+
+
 def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
     now = NOW
     selection = dict(sport=None, family=None, venue=None)
