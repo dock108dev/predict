@@ -4,6 +4,7 @@ from bisect import bisect_right
 from datetime import timedelta
 from fractions import Fraction
 from collections import Counter, defaultdict
+from itertools import chain
 import re
 
 from app.storage.current_pregame_depth import unknown
@@ -30,6 +31,8 @@ class DashboardSnapshot:
         self.packet = packet
         self.at = stamp(packet['read_at'])
         self.stake = Fraction((packet.get('filters') or {}).get('min_depth_usd', '25'))
+        refresh_ids = packet.pop('novig_refresh_ids', None)
+        self.novig_reads = None if refresh_ids is None else dict.fromkeys(refresh_ids, self.at)
         self.groups = []
         for group in packet.pop('rows'):
             other = group.pop('other_quotes', ())
@@ -53,22 +56,47 @@ class DashboardSnapshot:
                     deadlines.add(stamp(reference))
         return sorted(deadlines)
 
+    def _quotes(self):
+        return chain.from_iterable(self.groups)
+
+    @staticmethod
+    def _group_quotes(quotes):
+        groups = defaultdict(list)
+        for item in quotes:
+            row = item[0]
+            groups[row.get('ranked_bet_id') or row.get('bet_id') or row['id']].append(item)
+        return list(groups.values())
+
+    def retain_novig(self, previous, *, keep_removals_since):
+        if (self.novig_reads is None or previous.novig_reads is None
+                or self.packet.get('fee_mode') != previous.packet.get('fee_mode')):
+            return
+        retained = [item for item in previous._quotes() if item[1] and item[1] > self.at
+                    and item[0]['id'] not in self.novig_reads]
+        retained_ids = {item[0]['id'] for item in retained}
+        old_reads = {identity: checked for identity, checked in previous.novig_reads.items()
+                     if checked >= keep_removals_since or identity in retained_ids}
+        self.novig_reads = old_reads | self.novig_reads
+        self.groups = self._group_quotes(chain(self._quotes(), retained))
+        self.quote_expiries = self._quote_expiries()
+
     def with_novig(self, novig):
-        """Replace the Novig inventory before grouping, ranking, and counting."""
-        groups = {}
-        for source, keep in ((self, lambda row: row['venue'] != 'novig'),
-                             (novig, lambda row: row['venue'] == 'novig')):
-            for group in source.groups:
-                for item in group:
-                    row = item[0]
-                    if keep(row):
-                        key = row.get('ranked_bet_id') or row.get('bet_id') or row['id']
-                        groups.setdefault(key, []).append(item)
+        """Apply complete or incremental Novig snapshots before ranking and counting."""
+        if novig.novig_reads is None:
+            remaining = (item for item in self._quotes() if item[0]['venue'] != 'novig')
+            updates = novig._quotes()
+        else:
+            checked = {identity for identity, at in novig.novig_reads.items() if at > self.at}
+            remaining = (item for item in self._quotes() if item[0]['id'] not in checked)
+            updates = (item for item in novig._quotes() if item[0]['id'] in checked)
         value = object.__new__(DashboardSnapshot)
         value.packet = dict(self.packet, read_at=novig.packet['read_at'],
                             snapshot_version=f"{self.packet['snapshot_version']}-{novig.packet['snapshot_version']}")
+        if novig.packet.get('novig_sampled'):
+            value.packet['novig_sampled'] = True
         value.at, value.stake, value.schedule = novig.at, self.stake, self.schedule
-        value.groups = list(groups.values())
+        value.novig_reads = None
+        value.groups = self._group_quotes(chain(remaining, updates))
         value.quote_expiries = value._quote_expiries()
         return value
 
@@ -86,7 +114,7 @@ class DashboardSnapshot:
         return bisect_right(self.quote_expiries, at)
 
     def select(self, sport, family, venue, *, view, offset, limit, horizon, search, sort,
-               odds_min, odds_max, filter_odds, novig=None, at=None):
+               odds_min, odds_max, filter_odds, novig=None, at=None, current_book_first=False):
         view = 'ranked' if view in (None, '') else view
         upcoming = view == 'upcoming'
         ranked = view in ('upcoming', 'ranked')
@@ -166,6 +194,9 @@ class DashboardSnapshot:
                 kept.sort(key=lambda item: _order(item, view, sort))
                 options.append(kept)
         options.sort(key=lambda group: _order(group[0], view, sort))
+        if current_book_first and upcoming and sort is None:
+            options.sort(key=lambda group: not any(row.get('book_status') == 'fresh' and price
+                                                   for row, _, price, _ in group))
         rows = []
         for group in options[offset:offset + limit]:
             first, *others = [_display(row, view, ev, outside) for row, _, ev, outside in group]

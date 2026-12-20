@@ -39,17 +39,18 @@ DASHBOARD_LIVE_MAX_HEADS = 512
 DASHBOARD_LIVE_MAX_BYTES = 512 * 1024
 DASHBOARD_PAGE_SIZE = 50
 DASHBOARD_WORKTABLE_HEAD_BATCH = 1536
+NOVIG_BOARD_RECENT = timedelta(seconds=30)
 
 
 BOOK_GAP = "native_book_gap"
 BOOK_CONFIRMATION_EXPIRED = "native_book_confirmation_expired"
 
 
-def _reference_publication_reason(game_link='o.game_link', payload='s.payload'):
+def _reference_publication_reason(game_link='o.game_link', reference_delivery_revision="s.payload->>'reference_delivery_revision'"):
     return f"""CASE WHEN EXISTS (
         SELECT 1 FROM public.native_trading_reference_pending pending
         WHERE pending.event_id={game_link}->>'sgo_event_id'
-          AND pending.revision IS DISTINCT FROM {payload}->>'reference_delivery_revision')
+          AND pending.revision IS DISTINCT FROM {reference_delivery_revision})
         THEN 'native_reference_publication_pending'
         ELSE {game_link}->>'reference_publication_reason' END"""
 
@@ -130,7 +131,7 @@ def _book_lifecycle_deadline(book, kickoff):
 
 # The same negative authority applies to the board, the detail/amount route,
 # and the coverage report. The historical evidence stays replayable as saved.
-def _reference_current(game_link, reference="(s.payload->'reference')"):
+def _reference_current(game_link, reference="(s.payload->'reference')", *, exact_lookup=False):
     return (
         "NOT COALESCE(" + phase_closed("source_event") + ",false)"
         " AND (source_event.scheduled_start IS NULL OR source_event.scheduled_start::timestamptz"
@@ -138,7 +139,7 @@ def _reference_current(game_link, reference="(s.payload->'reference')"):
         " AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE("
         f" {reference}->'required_input_prices',{reference}->'prices',"
         " '[]'::jsonb)) witness WHERE "
-        + reference_known_unavailable("witness->>'input_id'", dashboard=True)
+        + reference_known_unavailable("witness->>'input_id'", dashboard=True, exact_lookup=exact_lookup)
         + ")"
     )
 
@@ -1023,10 +1024,8 @@ def _current_market_heads(
                            f" AND ({selected_venues}{update_filter})) OR o.id=ANY(%(pins)s)")
         in_scope = f", ({scope_filter}{update_filter}) IS TRUE in_scope"
     else:
-        membership = (
-            f"WHERE (NOT %(fresh_only)s OR (o.active AND {book_eligible}))"
-            f" AND ({scope_filter})"
-        )
+        membership_scope = search_filter if worktable else f" AND ({scope_filter})"
+        membership = f"WHERE (NOT %(fresh_only)s OR (o.active AND {book_eligible})){membership_scope}"
         candidate_heads = f"(({horizon_filter}) OR o.id=ANY(%(pins)s)) AND ({selected_venues})"
         in_scope = ""
     if priced_only:
@@ -1060,8 +1059,15 @@ def _current_market_heads(
     snapshot_payload = "s.payload" if worktable else f"""CASE WHEN %(show_all)s OR %(show_upcoming)s
                 OR o.id=ANY(%(pins)s) OR (o.active AND {book_eligible}) THEN s.payload END"""
     checked_book = ""
+    pending_join = ""
+    publication_reason = _reference_publication_reason(reference_delivery_revision='snap.reference_delivery_revision')
     worktable_fields = ""
     if worktable:
+        pending_join = """LEFT JOIN public.native_trading_reference_pending pending
+            ON pending.event_id=o.game_link->>'sgo_event_id'"""
+        publication_reason = """CASE WHEN pending.event_id IS NOT NULL
+            AND pending.revision IS DISTINCT FROM snap.reference_delivery_revision
+            THEN 'native_reference_publication_pending' ELSE o.game_link->>'reference_publication_reason' END"""
         # The exact confirmation lives in the same snapshot already joined for
         # valuation. Read it once and reuse the result for every projection.
         interruption = _novig_interrupted(
@@ -1095,20 +1101,24 @@ def _current_market_heads(
         CASE WHEN %(qualified)s THEN snap.dashboard_calculation END committed_calculation""")
     snapshot_join = """JOIN LATERAL (
         SELECT payload FROM public.native_trading_snapshot WHERE id=o.snapshot_id LIMIT 1
-    ) s ON true""" if paper else "JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id"
+    ) s ON true""" if paper or worktable else "JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id"
     book_summary_join = """JOIN LATERAL (
         SELECT lifecycle_until,priced,receipt_source,received_at,reason
         FROM public.native_trading_book_summary WHERE offer_id=o.id LIMIT 1
-    ) book ON true""" if paper else "JOIN public.native_trading_book_summary book ON book.offer_id=o.id"
-    head_batches = ""
-    if worktable:
-        head_batches = " AND o.id=ANY(%(worktable_heads)s)"
+    ) book ON true""" if paper or worktable else "JOIN public.native_trading_book_summary book ON book.offer_id=o.id"
+    # The worktable freezes membership once before taking these batches. Feed
+    # that ordered list to primary-key lookups instead of rescanning each table.
+    head_source = """unnest(%(worktable_heads)s::text[]) head(id) CROSS JOIN LATERAL (
+            SELECT id,snapshot_id,reference_valid_until,active,published_at,starts_at,line_role,
+                   game_link,native_event_id,league,family,venue,book
+            FROM public.native_trading_offer WHERE id=head.id LIMIT 1
+        ) o""" if worktable else f"""public.native_trading_offer o
+            WHERE o.published_at<=%(at)s AND ({candidate_heads})"""
     query = (
         f"""WITH scoped_heads AS {head_strategy} (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,o.starts_at,o.line_role,
                  o.game_link,o.native_event_id,o.league,o.family,o.venue,o.book
-          FROM public.native_trading_offer o
-          WHERE o.published_at<=%(at)s AND ({candidate_heads}){head_batches}
+          FROM {head_source}
         ), book_heads AS {book_strategy} (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,o.starts_at,o.line_role,
                  o.game_link,o.native_event_id,o.league,o.family,o.venue,
@@ -1137,7 +1147,7 @@ def _current_market_heads(
              ELSE false END book_observed,
         {book_eligible} book_eligible,
         {execution_until} execution_valid_until,
-        o.lifecycle_until,{_reference_publication_reason()} reference_publication_reason,
+        o.lifecycle_until,{publication_reason} reference_publication_reason,
         o.game_link,o.line_role head_line_role,{line_role} line_role,rank.bet_id,rank.kickoff,
         rank.calculation->>'net_ev_ratio' net_ev_ratio,
         COALESCE(rank.calculation->>'reason',rank.liquidity->>'reference_reason',
@@ -1157,7 +1167,7 @@ def _current_market_heads(
         CASE WHEN o.reference_valid_until IS NOT NULL AND (
           o.active OR %(show_upcoming)s OR o.id=ANY(%(pins)s)) THEN
         """
-        + _reference_current("o.game_link", "snap.reference")
+        + _reference_current("o.game_link", "snap.reference", exact_lookup=worktable)
         + """ ELSE true END reference_current,
         CASE WHEN o.reference_valid_until IS NOT NULL THEN """
         + _reference_changed("snap.reference")
@@ -1168,7 +1178,7 @@ def _current_market_heads(
         o.starts_at<=%(at)s OR o.starts_at>%(until)s outside_window
         """ + in_scope + paper_fields + worktable_fields + " FROM book_heads o " + snapshot_join
         + _source_event("o.game_link")
-        + f""" LEFT JOIN LATERAL jsonb_to_record({snapshot_payload})
+        + f""" {pending_join} LEFT JOIN LATERAL jsonb_to_record({snapshot_payload})
         snap("row" jsonb, fee_mode jsonb, reference jsonb, reference_delivery_revision text,
              {'book_evidence jsonb,book jsonb,game_link jsonb,dashboard_last_known jsonb,' if worktable else ''}
              {'book jsonb' if paper else 'dashboard_depth jsonb, dashboard_calculation jsonb'}) ON true
@@ -1183,7 +1193,8 @@ def _current_market_heads(
     if worktable:
         # Fix membership in the caller's repeatable-read snapshot, then
         # hydrate bounded sets regardless of how large any venue grows.
-        heads = [row["id"] for row in db.execute(f"""SELECT o.id FROM public.native_trading_offer o
+        heads = list(ids) if ids is not None else [row["id"] for row in db.execute(
+            f"""SELECT o.id FROM public.native_trading_offer o
             WHERE o.published_at<=%(at)s AND ({candidate_heads})
             ORDER BY o.venue,o.league,o.native_event_id,o.id""", parameters)]
         rows = [
@@ -1298,6 +1309,27 @@ def current_offers(
     return offers
 
 
+def _novig_board_heads(db, *, at, until):
+    from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
+
+    # Read scalar clocks before any snapshot JSON. Current books take priority
+    # over reference-only replay and recently withdrawn or expired heads.
+    return [row['offer_id'] for row in db.execute("""
+        SELECT head.offer_id FROM public.native_trading_book_summary head
+        CROSS JOIN LATERAL (SELECT head.received_at::timestamptz received) clock
+        CROSS JOIN LATERAL (SELECT COALESCE(head.active AND head.reason IS NULL AND head.priced
+            AND head.receipt_source=%s AND clock.received>%s,false) recent_book) candidate
+        WHERE head.venue='novig' AND head.published_at<=%s
+          AND ((head.receipt_source=%s AND clock.received>=%s)
+            OR (NOT head.active AND head.published_at>=%s))
+        ORDER BY (candidate.recent_book AND head.starts_at>%s AND head.starts_at<=%s) DESC,
+                 head.published_at DESC,head.offer_id
+        LIMIT %s
+    """, (NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS), at,
+          NOVIG_PRODUCTION_SOURCE, at - NOVIG_BOARD_RECENT, at - NOVIG_BOARD_RECENT,
+          at, until, DASHBOARD_LIVE_MAX_HEADS + 1))]
+
+
 def dashboard(
     db,
     *,
@@ -1321,6 +1353,7 @@ def dashboard(
     compact=False,
     worktable=False,
     include_schedule=True,
+    recent_novig=False,
     update_scope=None,
     timings=None,
     **_,
@@ -1350,12 +1383,18 @@ def dashboard(
         pins=list(pins),
     )
     first_page_heads = None
+    recent_heads = None
+    if recent_novig:
+        start = monotonic()
+        recent_heads = _novig_board_heads(db, at=at, until=parameters['until'])
+        timings['novig_board_heads'] = (monotonic() - start) * 1000
     if compact:
         start = monotonic()
         first_page_heads = _first_page_heads(db, at=at, until=parameters["until"], limit=limit)
         timings["first_page_heads"] = (monotonic() - start) * 1000
     current, tracked, mode, search_filter, count = _current_market_heads(
         db, parameters=parameters, at=at, timings=timings, pins=pins, search=search,
+        ids=recent_heads[:DASHBOARD_LIVE_MAX_HEADS] if recent_heads is not None else None,
         update_scope=update_scope, focused=focused, compact=first_page_heads,
         qualified=qualified, stake=stake, shortest=shortest, longest=longest, filter_odds=filter_odds,
         observed=True, worktable=worktable,
@@ -1585,6 +1624,10 @@ def dashboard(
     )
     if worktable:
         packet["fee_mode"] = mode
+        if recent_heads is not None:
+            packet['novig_refresh_ids'] = recent_heads[:DASHBOARD_LIVE_MAX_HEADS]
+            if len(recent_heads) > DASHBOARD_LIVE_MAX_HEADS:
+                packet['novig_sampled'] = True
     elif live_projection and qualified:
         packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted))
         packet["fee_mode"] = mode

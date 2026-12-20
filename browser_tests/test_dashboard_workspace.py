@@ -47,14 +47,15 @@ def reply_to_initial_win_target(route, *, read_at=None):
 
 
 @pytest.mark.parametrize("width", [390, 1360])
-def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
+def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(width):
     from playwright.sync_api import expect, sync_playwright
 
     at = datetime.now(timezone.utc)
     kickoff = (at + timedelta(hours=1)).isoformat()
     previous_revision = "f" * 64
+    saved_price_revision = "8" * 64
 
-    def quote(identity, revision, label, *, saved=False):
+    def quote(identity, revision, label, *, reference=True):
         value = dict(
             offer(),
             id=identity * 64,
@@ -72,20 +73,22 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
             book_status="fresh",
             native_source={"provider": "novig"},
             upcoming=True,
-            upcoming_unranked=saved,
+            upcoming_unranked=not reference,
             display=dict(
-                posted_odds="-122", fair_odds="+100", net_ev=None if saved else "0.00%"
+                posted_odds="-122",
+                fair_odds="+100" if reference else None,
+                net_ev="0.00%" if reference else None,
             ),
             posted=dict(native_price_probability="0.55"),
             calculation=dict(
-                status="unavailable" if saved else "zero",
-                net_ev_percent=None if saved else "0",
+                status="zero" if reference else "unavailable",
+                net_ev_percent="0" if reference else None,
                 basis_usd="25",
             ),
             times=dict(source_at=at.isoformat()),
             liquidity={},
         )
-        if saved:
+        if not reference:
             value["last_calculation"] = dict(
                 id=value["id"],
                 market_id=value["market_id"],
@@ -99,8 +102,24 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
             )
         return value
 
-    saved = quote("a", "b", "Earlier EV", saved=True)
+    book_only = quote("a", "b", "Earlier EV", reference=False)
     zero = quote("c", "d", "Zero EV")
+    withdrawn = quote("e", "6", "Withdrawn Ask", reference=False)
+    withdrawn.update(book_status="withdrawn", posted={}, display=dict(posted_odds=None))
+    withdrawn["last_calculation"].update(
+        revision="7" * 64, pull_id="native:" + "7" * 64
+    )
+    withdrawn["saved_price"] = dict(
+        id=withdrawn["id"],
+        market_id=withdrawn["market_id"],
+        venue="novig",
+        revision=saved_price_revision,
+        pull_id="native:" + saved_price_revision,
+        odds="-186",
+        posted=dict(native_price_probability="0.65"),
+        observed_purchase_usd="39",
+        as_of=at.isoformat(),
+    )
     checks = []
     held = []
     failed = []
@@ -112,8 +131,8 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
         elif url.path == "/api/research/dashboard":
             route.fulfill(
                 json=dict(
-                    rows=[saved, zero],
-                    total=2,
+                    rows=[book_only, zero, withdrawn],
+                    total=3,
                     offset=0,
                     read_at=at.isoformat(),
                     source_authority="official_venue_apis",
@@ -127,9 +146,9 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
             query = {key: value[0] for key, value in parse_qs(url.query).items()}
             latest = url.path.endswith("-latest")
             checks.append(query)
-            if query["offer"] == saved["id"] and len(checks) == 1:
+            if query["offer"] == book_only["id"] and len(checks) == 1:
                 held.append(route)
-            elif query.get("revision") == previous_revision:
+            elif query.get("revision") == saved_price_revision:
                 route.fulfill(
                     status=410, json=dict(reason="novig_snapshot_unavailable")
                 )
@@ -145,10 +164,20 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
                         else "database",
                         dashboard=dict(
                             stake_usd="25",
-                            stake_ev_as_displayed="0.00%",
-                            fair_odds="+100",
-                            book=dict(ask_price="0.5"),
-                            recorded_net_win=dict(modeled_net_ev="0"),
+                            stake_ev_as_displayed="0.00%"
+                            if query["offer"] == zero["id"]
+                            else None,
+                            fair_odds="+100" if query["offer"] == zero["id"] else None,
+                            book=dict(
+                                ask_price="0.55"
+                                if query["offer"] == book_only["id"]
+                                else "0.5"
+                            ),
+                            recorded_net_win=dict(
+                                modeled_net_ev="0"
+                                if query["offer"] == zero["id"]
+                                else None
+                            ),
                         ),
                         production=dict(
                             book=dict(
@@ -184,8 +213,9 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
         ):
             return
         elif url.path == "/api/research/market-export":
-            selected = (
-                zero if parse_qs(url.query).get("offer_id") == [zero["id"]] else saved
+            identity = parse_qs(url.query)["offer_id"][0]
+            selected = next(
+                row for row in [book_only, zero, withdrawn] if row["id"] == identity
             )
             route.fulfill(
                 json=dict(
@@ -206,26 +236,28 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
         page.goto("http://predict.fixture/")
         first = page.get_by_role("row").filter(has_text="Earlier EV")
         second = page.get_by_role("row").filter(has_text="Zero EV")
-        expect(first).to_be_visible()
+        third = page.get_by_role("row").filter(has_text="Withdrawn Ask")
+        expect(first.locator(".market-posted")).to_contain_text("1.82x (-122)")
+        expect(first).to_contain_text("Saved EV")
+        expect(third.locator(".market-posted")).to_contain_text("1.54x (-186)")
+        expect(third).to_contain_text("$39.00")
         assert checks == []
         dialog = page.get_by_role("dialog")
         inspect_verify = dialog.get_by_role("button", name="Verify quote", exact=True)
 
-        def select_first():
+        def select_quote(row, label):
             if width == 1360:
-                first.get_by_role(
-                    "button", name=re.compile(r"^Verify Earlier EV")
-                ).click()
+                row.get_by_role("button", name=re.compile(f"^Verify {label}")).click()
             else:
-                first.get_by_role(
-                    "button", name=re.compile(r"Earlier EV.*View details")
+                row.get_by_role(
+                    "button", name=re.compile(f"{label}.*View details")
                 ).click()
                 inspect_verify.click()
 
-        select_first()
+        select_quote(first, "Earlier EV")
         expect(inspect_verify).to_be_disabled()
         assert checks == [
-            dict(offer=saved["id"], revision=previous_revision, stake="40")
+            dict(offer=book_only["id"], revision=book_only["revision"], stake="25")
         ]
         dialog.get_by_role("button", name="Close", exact=True).click()
         second.get_by_role("button", name=re.compile(r"Zero EV.*View details")).click()
@@ -255,24 +287,32 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
         assert checks[-1] == dict(
             offer=zero["id"], revision=zero["revision"], stake="25"
         )
-        assert any(previous_revision in url for url in failed)
+        assert any(book_only["revision"] in url for url in failed)
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
 
         dialog.get_by_role("button", name="Close", exact=True).click()
-        select_first()
+        select_quote(first, "Earlier EV")
+        expect(result.locator("code")).to_have_attribute("title", book_only["revision"])
+        expect(
+            result.get_by_role("heading", name="Recorded Markets quote")
+        ).to_be_visible()
+        expect(result).to_contain_text("55¢")
+
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        select_quote(third, "Withdrawn Ask")
         expect(page.locator("#dashboard-verification-status")).to_contain_text(
             "Exact quote evidence is unavailable. The displayed revision is outside retention."
         )
         expect(inspect_verify).to_be_enabled()
         assert checks[-1] == dict(
-            offer=saved["id"], revision=previous_revision, stake="40"
+            offer=withdrawn["id"], revision=saved_price_revision, stake="25"
         )
         result.get_by_role("button", name="Verify latest quote").click()
         expect(
             result.get_by_role("heading", name="Latest committed Markets quote")
         ).to_be_visible()
         expect(result.locator("code")).to_have_attribute("title", "e" * 64)
-        assert checks[-1] == dict(offer=saved["id"], stake="40")
+        assert checks[-1] == dict(offer=withdrawn["id"], stake="25")
         browser.close()
 
 

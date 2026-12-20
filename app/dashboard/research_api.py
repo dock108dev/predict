@@ -324,7 +324,7 @@ def mount(app, *, prepared=None):
         def build():
             packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue='novig' if novig_board else None),
                                        dict(view='upcoming', worktable=True, min_depth_usd=stake,
-                                            include_schedule=not novig_board),
+                                            include_schedule=not novig_board, recent_novig=novig_board),
                                        timings={}, publication=True, novig_board=novig_board)
             return DashboardSnapshot(packet) if packet is not None else None
 

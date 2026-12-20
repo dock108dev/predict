@@ -256,18 +256,21 @@ def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
     now = NOW
     selection = dict(sport=None, family=None, venue=None)
 
-    def quote(identity, venue, ev, *, group=None, book_seconds=5):
+    def quote(identity, venue, ev, *, group=None, book_seconds=5, revision=None):
         authority = dict(environment='production', eligible=True, reason=None,
                          book_valid_until=(NOW + timedelta(seconds=book_seconds)).isoformat(),
                          reference_valid_until=(NOW + timedelta(minutes=1)).isoformat()) if venue == 'novig' else None
-        return dict(id=identity, revision=identity, ranked_bet_id=group or identity, league='NBA', family='spread', venue=venue,
+        return dict(id=identity, revision=revision or identity, ranked_bet_id=group or identity, league='NBA', family='spread', venue=venue,
                     game='Away at Home', kickoff=(NOW + timedelta(hours=1)).isoformat(), book_status='fresh',
                     posted=dict(native_price_probability='1/2'), display=dict(posted_odds='+100'),
                     calculation=dict(net_ev_ratio=ev), quote_authority=authority,
                     liquidity=dict(best_level_purchase_usd='100'))
 
-    def frame(*rows, read_at=NOW, version='wide'):
+    def frame(*rows, read_at=NOW, version='wide', refresh_ids=None):
         return DashboardSnapshot(dict(rows=list(rows), read_at=read_at.isoformat(),
+                                      novig_refresh_ids=refresh_ids,
+                                      venue_books=[dict(venue=venue, access=dict(leagues={}))
+                                                   for venue in ('novig', 'kalshi')],
                                       snapshot_built_at=read_at.isoformat(), snapshot_version=version))
 
     async def check():
@@ -277,12 +280,14 @@ def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
 
         async def build_novig(key):
             calls.append(key)
-            return frame(quote('replacement-novig', 'novig', '-1/10', group='same'),
-                         quote('priced-without-ev', 'novig', None), read_at=now)
+            return frame(quote('novig', 'novig', '-1/10', group='same', revision='replacement-novig'),
+                         quote('priced-without-ev', 'novig', None), read_at=now,
+                         refresh_ids=['novig', 'priced-without-ev', 'moved-outside-window'])
 
         board = DashboardWorktable(PreparedViews(tmp_path), None, build_novig=build_novig)
-        board.default.snapshot = frame(quote('old-novig', 'novig', '1/5', group='same', book_seconds=1),
-                                       quote('kalshi', 'kalshi', '1/10', group='same'))
+        board.default.snapshot = frame(quote('novig', 'novig', '1/5', group='same', book_seconds=1),
+                                       quote('kalshi', 'kalshi', '1/10', group='same'),
+                                       quote('moved-outside-window', 'novig', None))
 
         def response(version=None, **options):
             return board.response(None, None, version, selection, dict(DEFAULT_VIEW, **options))
@@ -303,7 +308,7 @@ def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
             assert packet['publication_revision'] == now.isoformat()
             kalshi, unmodeled = packet['rows']
             assert kalshi['id'] == 'kalshi'
-            assert [row['id'] for row in kalshi['other_quotes']] == ['replacement-novig']
+            assert [row['revision'] for row in kalshi['other_quotes']] == ['replacement-novig']
             assert unmodeled['id'] == 'priced-without-ev' and unmodeled['book_status'] == 'fresh'
             assert packet['valuation_coverage']['priced'] == 3
             assert [row['id'] for row in packet['positive_offers']] == ['kalshi']
@@ -314,9 +319,22 @@ def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
             assert expired['rows'][0]['other_quotes'][0]['book_status'] == 'expired'
             assert expired['valuation_coverage']['priced'] == 1
 
-            board.default.snapshot = frame(quote('wide-is-newer', 'novig', '1/10', book_seconds=10),
-                                           read_at=now, version='newer')
-            assert [row['id'] for row in json.loads(response().body)['rows']] == ['wide-is-newer']
+            retained = board.default.novig_snapshot
+            overlay = frame(quote('new', 'novig', None, book_seconds=10), read_at=now, refresh_ids=['new'])
+            overlay.retain_novig(retained, keep_removals_since=NOW)
+            board.default.novig_snapshot = overlay
+            board.default.projection = None
+            board.default.snapshot = frame(quote('novig', 'novig', '1/10', book_seconds=10, revision='wide-is-newer'),
+                                           read_at=NOW + timedelta(seconds=3), version='newer')
+            merged = json.loads(response().body)
+            assert {row['revision'] for row in merged['rows']} == {'new', 'wide-is-newer'}
+
+            board.default.snapshot = None
+            partial = json.loads(response().body)
+            assert partial['novig_only'] and partial['valuation_coverage'] is None
+            assert partial['confirmed_venue_books']['venues'] == []
+            assert [entry['venue'] for entry in partial['venue_books']] == ['novig']
+            assert [row['id'] for row in partial['rows']] == ['new', 'novig', 'priced-without-ev']
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

@@ -894,14 +894,17 @@ function followButton(row) {
 function verificationSelection(row) {
   if (isMarketCoverage || row.venue !== 'novig' || row.period !== 'full_game' ||
       !['moneyline', 'spread', 'total'].includes(row.family)) return null;
-  const saved = !row.savedSnapshot && !liveEV(row) &&
-    (row.observed_board || interruptedPrice(row) || interruptedReference(row)) ? row.last_calculation : null;
-  const revision = saved?.revision || row.revision;
-  const offer = saved?.id || row.id;
+  const savedPrice = row.saved_price;
+  // Use the saved-price witness only while its posted object supplies the display.
+  const shown = !row.savedSnapshot && row.price_is_saved && savedPrice?.revision &&
+    row.posted === savedPrice.posted ? savedPrice : row;
+  const {id: offer, revision} = shown;
   if (![offer, revision].every(id => /^[0-9a-f]{64}$/.test(id))) return null;
-  const stake = saved?.basis_usd || (ev(row) !== 'EV unavailable' && row.calculation.basis_usd) ||
+  const recorded = row.last_calculation;
+  const matchingCalculation = recorded?.id === offer && recorded?.revision === revision ? recorded : null;
+  const stake = matchingCalculation?.basis_usd || (shown === row && ev(row) !== 'EV unavailable' && row.calculation.basis_usd) ||
     snapshot?.filters?.min_depth_usd || liveDefaults.min_depth_usd;
-  return {offer, revision, stake:String(stake), older:revision !== row.revision, displayedPrice:venuePrice(row)};
+  return {offer, revision, stake:String(stake), older:Boolean(matchingCalculation && revision !== row.revision), displayedPrice:venuePrice(row)};
 }
 
 function verifyButton(row) {
@@ -2332,8 +2335,11 @@ function render(packet) {
     ? `Predict collection delayed for ${delayedVenues.map(entry => bookName(entry.venue)).join(', ')}.` : '';
   if (expired) {
     showBoardStatus(expiredBoardMessage, 'unavailable');
-  } else if (packet.novig_only && !venue) {
-    showBoardStatus('Showing Novig while the full market list updates.', 'checked');
+  } else if (packet.novig_only) {
+    showBoardStatus(venue ? 'Showing recently read Novig quotes.'
+      : 'Showing recently read Novig quotes while the full market list updates.', 'checked');
+  } else if (packet.novig_sampled && (!venue || venue === 'novig')) {
+    showBoardStatus('Showing part of the latest Novig update.', 'checked');
   } else if (!boardReadFailed) {
     const due = deliveryDue(packet, now);
     if (delayedSnapshot(packet) || (!packet.worktable && due)) {
@@ -2349,7 +2355,8 @@ function render(packet) {
   previous.hidden = next.hidden = !offset && !packet.landing_sampled && packet.total <= pageSize();
   const pageStatus = byId('dashboard-page');
   const range = page.length ? `${packet.offset + 1}–${packet.offset + page.length}` +
-    (packet.landing_sampled ? ' upcoming bets' : ` of ${Math.max(packet.total, page.length)} bets`) : 'No ranked bets on this page';
+    (packet.landing_sampled ? ' upcoming bets'
+      : ` of ${Math.max(packet.total, page.length)}${packet.novig_only ? ' recent Novig' : ''} bets`) : 'No ranked bets on this page';
   if (pageStatus.textContent !== range) pageStatus.textContent = range;
   previous.disabled = (!ranked && Boolean(read)) || offset === 0;
   next.disabled = (!ranked && Boolean(read)) || (!packet.landing_sampled && offset + pageSize() >= packet.total);

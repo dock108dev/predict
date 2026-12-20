@@ -20,13 +20,16 @@ def phase_closed(alias):
         ('cancelled','canceled','postponed','final','suspended','started','delayed'))"""
 
 
-def reference_known_unavailable(identity, *, dashboard=False):
+def reference_known_unavailable(identity, *, dashboard=False, exact_lookup=False):
     line_unavailable = 'known_line.superseded_at IS NOT NULL' if dashboard else 'known_line.expired'
+    # Worktable inputs are bounded exact witnesses. Prevent PostgreSQL from
+    # loading every known-unavailable quote to serve these indexed lookups.
+    fence = ' OFFSET 0' if exact_lookup else ''
     return f"""(EXISTS(SELECT 1
         FROM public.sgo_quote_revision known_ref
         WHERE known_ref.id={identity} AND known_ref.is_current
           AND (known_ref.facts->'available'='false'::jsonb
-            OR known_ref.facts->'provider_available'='false'::jsonb))
+            OR known_ref.facts->'provider_available'='false'::jsonb){fence})
       OR EXISTS(SELECT 1 FROM public.sgo_line_presence known_line
         WHERE known_line.quote_id={identity} AND {line_unavailable}))"""
 

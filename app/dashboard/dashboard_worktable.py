@@ -87,6 +87,9 @@ class DashboardWorktable:
                 page.novig_failed = False
                 if snapshot is None or (page.novig_snapshot and snapshot.at <= page.novig_snapshot.at):
                     continue
+                if page.novig_snapshot:
+                    snapshot.retain_novig(page.novig_snapshot,
+                                          keep_removals_since=snapshot.at - timedelta(seconds=VIEW_TTL['dashboard']))
                 self.finish(snapshot, started)
                 page.novig_snapshot = snapshot
                 page.projection = None
@@ -141,7 +144,7 @@ class DashboardWorktable:
         if novig and at < stamp(novig.packet['snapshot_built_at']) + timedelta(seconds=VIEW_TTL['dashboard']):
             if snapshot is None or at >= stamp(snapshot.packet['snapshot_built_at']) + timedelta(seconds=VIEW_TTL['dashboard']):
                 if selection['venue'] in (None, 'novig'):
-                    novig_only = selection['venue'] is None
+                    novig_only = True
                     snapshot = novig
             elif novig.at > snapshot.at and novig.packet.get('fee_mode') == snapshot.packet.get('fee_mode'):
                 if page.projection is None:
@@ -184,7 +187,13 @@ class DashboardWorktable:
         if state == 'ready' and known_version == headers['ETag']:
             return web.Response(status=304, headers=headers)
         if snapshot is not None:
-            packet = snapshot.select(**selection, **options, novig=self.novig, at=at)
+            packet = snapshot.select(**selection, **options, novig=self.novig, at=at,
+                                     current_book_first=snapshot is novig)
+            if novig_only:
+                packet.update(valuation_coverage=None,
+                              confirmed_venue_books=dict(packet['confirmed_venue_books'], venues=[]),
+                              venue_books=[{name: value for name, value in entry.items() if name != 'known_markets'}
+                                           for entry in packet['venue_books'] if entry['venue'] == 'novig'])
         else:
             packet = apply_saved_deadlines(apply_saved_availability(packet, self.novig), at)
         return web.json_response(dict(packet, operation_id=uuid4().hex,
