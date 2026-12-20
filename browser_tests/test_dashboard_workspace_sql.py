@@ -385,14 +385,11 @@ class DashboardUpcoming(PregameFixture):
             await expect(offers).to_have_count(4)
             observed = offers.filter(has_text="Orlando Magic -1.5")
             await expect(observed).to_contain_text("-20.00%")
-            await expect(
-                observed.locator('td[data-label="Observed size"]')
-            ).to_have_text(re.compile(r"^\$[\d,.]+$"))
+            observed_depth = observed.locator('td[data-label="Observed size"]')
+            await expect(observed_depth).to_contain_text("$500.00")
+            await expect(observed_depth).to_contain_text("200,000 contracts at 25¢")
             observed_price = await observed.locator(
                 'td[data-label="Posted odds"]'
-            ).inner_text()
-            observed_size = await observed.locator(
-                'td[data-label="Observed size"]'
             ).inner_text()
             gap = offers.filter(has_text="Orlando Magic -2.5")
             await expect(gap).to_contain_text("No exact sportsbook reference")
@@ -410,9 +407,9 @@ class DashboardUpcoming(PregameFixture):
             await expect(thin.locator('td[data-label="Recorded EV"]')).to_contain_text(
                 "0.00%"
             )
-            await expect(thin.locator('td[data-label="Observed size"]')).to_have_text(
-                re.compile(r"^\$[\d,.]+$")
-            )
+            thin_depth = thin.locator('td[data-label="Observed size"]')
+            await expect(thin_depth).to_contain_text("$10.00")
+            await expect(thin_depth).to_contain_text("4,000 contracts at 25¢")
             bounded = await tab.request.get(
                 str(
                     server.make_url(
@@ -475,16 +472,14 @@ class DashboardUpcoming(PregameFixture):
             await expect(observed.locator('td[data-label="Posted odds"]')).to_have_text(
                 observed_price
             )
-            await expect(
-                observed.locator('td[data-label="Observed size"]')
-            ).to_have_text(observed_size)
+            await expect(observed_depth).to_contain_text("$500.00")
+            await expect(observed_depth).to_contain_text("200,000 contracts at 25¢")
             await expect(observed).to_contain_text("-20.00%")
             await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text(
                 "+300"
             )
-            await expect(thin.locator('td[data-label="Observed size"]')).to_have_text(
-                re.compile(r"^\$[\d,.]+$")
-            )
+            await expect(thin_depth).to_contain_text("$10.00")
+            await expect(thin_depth).to_contain_text("4,000 contracts at 25¢")
             await tab.locator(".dashboard-more-filters > summary").click()
             await tab.get_by_label("Show", exact=True).select_option("ranked")
             await expect(
