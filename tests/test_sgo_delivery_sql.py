@@ -492,6 +492,52 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(turn()["event_id"], late)
         self.drain_references()
 
+    def test_multiple_material_events_share_turns_and_use_latest_sql_generation(self):
+        from app.collection.native_trading import _merge_changed_events
+        from app.storage.native_trading_sgo_publication import drain_references
+
+        early, late = CHURN
+        self.ingest_page([self.events[early]], revalue=False)
+        changed = [deepcopy(self.events[event]) for event in (TARGET, NATIVE, late)]
+        for game in changed:
+            game["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        self.ingest_page(changed, revalue=False)
+        rotation = dict(changed_events=(TARGET, NATIVE, late))
+        self.assertCountEqual(self.ingress.metrics["recent_sgo_preparations"][-1]["dashboard_changed_events"],
+                              rotation["changed_events"])
+        turns = []
+
+        def turn():
+            with self.connect() as db, db.transaction():
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                result = drain_references(db, at=clock(), rotation=rotation)
+            turns.append(result["reference_turn"])
+
+        turn()
+        self.assertEqual(rotation.get("changed_events"), (NATIVE, late))
+        # Another receipt supersedes a waiting event while the next ordinary
+        # turn is owed. Its generation comes from SQL, never the wake hint.
+        changed[1]["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+125", lastUpdatedAt=clock().isoformat())
+        newest = self.ingest_page([changed[1]], revalue=False)
+        rotation["changed_events"] = _merge_changed_events(
+            rotation["changed_events"], self.ingress.metrics["recent_sgo_preparations"][-1]["dashboard_changed_events"])
+        self.assertEqual(rotation["changed_events"], (NATIVE, late))
+        turn()
+        self.assertEqual(rotation["changed_events"], (NATIVE, late))
+        turn()
+        self.assertEqual(rotation["changed_events"], (late,))
+        turn()
+        self.assertEqual([(t["event_id"], t["material_priority"]) for t in turns],
+                         [(TARGET, True), (early, False), (NATIVE, True), (late, False)])
+        self.assertNotEqual(turns[0]["generation"], turns[2]["generation"])
+        native_id, = self.books[NATIVE]
+        self.assertEqual(self.snapshot(native_id)["snapshot"]["sgo_delivery"]["receipt_sha256"],
+                         newest["receipt_sha256"])
+        self.assertFalse(rotation.get("changed_events"))
+        self.drain_references()
+        if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
+            Path(report, "sgo-material-rotation.json").write_text(json.dumps(turns, indent=2) + "\n")
+
     def test_locked_market_yields_to_other_event_and_head_across_generation_change(self):
         from app.storage.native_trading_sgo_publication import drain_references
 

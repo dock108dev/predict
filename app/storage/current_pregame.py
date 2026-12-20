@@ -467,6 +467,7 @@ def calculate_game(db, job, context, *, at):
     )
     updates = []
     price_updates = []
+    price_removals = []
     complete = 0
     context.db = db
     accepted = set()
@@ -653,7 +654,7 @@ def calculate_game(db, job, context, *, at):
                 )
             )
         else:
-            db.execute("DELETE FROM current_pregame_price WHERE contract_id=%s", (cid,))
+            price_removals.append(cid)
         if payload:
             payload["input_revision"] = revision
         prior = previous.get(cid)
@@ -684,6 +685,10 @@ def calculate_game(db, job, context, *, at):
             )
         )
         complete += payload is not None
+    if price_removals:
+        # Retire unusable prices even under a previous game key. The game
+        # cleanup below keeps accepted contracts, including these refusals.
+        db.execute("DELETE FROM current_pregame_price WHERE contract_id=ANY(%s)", (price_removals,))
     if price_updates:
         with db.cursor() as cursor:
             cursor.executemany(

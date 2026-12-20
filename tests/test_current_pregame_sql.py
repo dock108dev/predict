@@ -608,10 +608,10 @@ class CurrentPregameSQL(PregameFixture):
         from tests.test_fee_pricing import rule
 
         data = page()
-        venues = ("kalshi", "polymarket_us", "novig", "prophetx")
+        venues = ("kalshi", "novig", "prophetx")
         for side, odd in enumerate(data["data"][0]["odds"].values()):
             template = deepcopy(odd["byBookmaker"]["prophetx"])
-            for venue in ("kalshi", "polymarket", "novig"):
+            for venue in ("kalshi", "pinnacle", "polymarket", "novig"):
                 odd["byBookmaker"][venue] = deepcopy(template)
             for book in odd["byBookmaker"].values():
                 book["altLines"] = [
@@ -642,7 +642,9 @@ class CurrentPregameSQL(PregameFixture):
                 )
                 self.assertEqual(len(expanded["rows"]), 102)
             self.assertEqual(len(records), 408)
-            # SGO's original polymarket alias cannot borrow US venue fees.
+            # Pinnacle supplies the fourth current price. The Polymarket
+            # alias stays outside Current and cannot borrow US venue fees.
+            self.assertEqual({r["quote"]["venue"] for r in records}, {*venues, "pinnacle"})
             self.assertEqual(sum(row["complete"] for row in result), 306)
             self.assertEqual(complete["total"], 102)
             self.assertEqual(beyond["total"], 102)
@@ -658,6 +660,39 @@ class CurrentPregameSQL(PregameFixture):
                 "dense current game: 408 offers, 306 fee-bound calculations, 102 exact bets, admission-through-read seconds",
                 monotonic() - started,
             )
+
+    async def test_withdrawn_prices_are_removed_in_one_batch_even_after_reschedule(self):
+        data = page()
+        for side, odd in enumerate(data["data"][0]["odds"].values()):
+            book = odd["byBookmaker"]["prophetx"]
+            book["altLines"] = [
+                dict(book, spread=str((1 if side else -1) * (n + 2.5)))
+                for n in range(50)
+            ]
+        with self.connect() as db:
+            self.ingest(db, data)
+            self.process(db)
+            prices = [r["contract_id"] for r in db.execute(
+                "SELECT contract_id FROM current_pregame_price ORDER BY contract_id"
+            )]
+            self.assertEqual(len(prices), 102)
+            withdrawn = prices[1:]
+            db.execute("UPDATE current_pregame_price SET game_key='previous' WHERE contract_id=%s",
+                       (withdrawn[0],))
+            db.execute("""UPDATE current_offer_storage SET facts=jsonb_set(facts,'{state}','"unavailable"')
+                WHERE contract_id=ANY(%s)""", (withdrawn,))
+            with patch.object(db, "execute", wraps=db.execute) as execute:
+                result = self.process(db)
+            self.assertEqual([r["offers"] for r in result], [102])
+            self.assertEqual([r["contract_id"] for r in db.execute(
+                "SELECT contract_id FROM current_pregame_price"
+            )], prices[:1])
+            self.assertEqual(db.execute(
+                "SELECT count(*) n FROM current_pregame_calculation WHERE reason='price_withdrawn'"
+            ).fetchone()["n"], len(withdrawn))
+            deletes = [call for call in execute.call_args_list
+                       if str(call.args[0]).startswith("DELETE FROM current_pregame_price")]
+            self.assertLessEqual(len(deletes), 2, result)
 
     async def test_shared_reference_does_not_mask_one_venues_scoring_conflict(self):
         from app.fees import pricing

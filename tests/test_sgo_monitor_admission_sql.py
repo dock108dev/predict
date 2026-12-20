@@ -1061,6 +1061,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         sink = self.service.sink
         async with asyncio.timeout(10):
             with (self.connect() as current, self.connect() as next_current,
+                  patch.object(current_database, 'prepare_sgo_current',
+                               wraps=current_database.prepare_sgo_current) as prepare_records,
                   patch.object(current_database, 'wait_for_current_rows', observe_wait)):
                 prepare = sink.prepare
                 held = False
@@ -1103,6 +1105,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         self.assertEqual(result.receipt_sha256, digest)
         sample = sink.metrics['recent_sgo_preparations'][-1]
         self.assertEqual(sample['receipt_sha256'], digest)
+        prepare_records.assert_called_once()
+        self.assertIn('sgo_preparation_reused', sample['timings'])
         self.assertGreaterEqual(sample['transaction_retries'], 2)
         self.assertEqual([attempt['reason'] for attempt in sample['retry_attempts']].count('SgoCurrentRowsBusy'), 1)
         self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)

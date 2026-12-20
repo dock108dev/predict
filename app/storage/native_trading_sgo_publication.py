@@ -58,11 +58,11 @@ def drain_references(db, *, at, paused=(), rotation=None):
         return None
     rotation = {} if rotation is None else rotation
     selecting = monotonic()
-    # Only the first turn after a material page may jump the rotation.
-    # Subsequent work resumes where it left off, even if new pages keep
-    # arriving. SQL, not the wake-up hint, owns the latest generation.
+    # Each changed event gets one priority turn interleaved with ordinary
+    # work. SQL, not the wake-up hint, owns the latest generation.
     resume = rotation.pop('resume', None)
-    preferred = () if resume else rotation.pop('changed_events', ())
+    waiting = rotation.pop('changed_events', ())
+    preferred = () if resume else waiting
     priority, args = '', ()
     if resume:
         priority, args = '(event_id=%s),', (resume,)
@@ -76,6 +76,11 @@ def drain_references(db, *, at, paused=(), rotation=None):
         return None
     event, revision = pending['event_id'], pending['revision']
     jumped = event in preferred
+    # An ordinary turn may itself serve one of the waiting games. Retire
+    # just that hint. If no preferred game was selectable, fall back to
+    # the durable queue rather than carrying stale hints indefinitely.
+    if waiting and (jumped or resume):
+        rotation['changed_events'] = tuple(item for item in waiting if item != event)
     if jumped:
         rotation['resume'] = event
     else:

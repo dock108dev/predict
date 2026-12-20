@@ -23,6 +23,18 @@ from tests.test_sgo_monitor_admission_sql import full_slate_pages
 AT = datetime(2026, 12, 20, 14, 32, tzinfo=timezone.utc)
 
 
+def test_prepared_page_cannot_be_reused_for_changed_inputs():
+    from app.collection.current_database import _SgoPreparation
+    from app.dashboard.current_contract import packed_size
+
+    row = dict(receipt_sha256='b' * 64, prices=[dict(line='1/2', team='Montréal', price='+120')])
+    retry = _SgoPreparation()
+    assert retry.measure(row) == retry.measure(deepcopy(row)) == packed_size(row)
+    row['prices'][0]['price'] = '+121'
+    with pytest.raises(ValueError, match='sgo_page_changed_during_retry'):
+        retry.measure(row)
+
+
 def test_prepared_sgo_batch_is_identical_and_does_not_mutate_accepted_records():
     traces = []
     for group in full_slate_pages(AT):
@@ -102,6 +114,13 @@ def test_paused_source_never_opens_a_reference_turn():
     db.execute.assert_not_called()
 
 
+def test_material_hints_are_bounded_and_keep_the_earliest_unserved_game():
+    from app.collection.native_trading import MAX_REFERENCE_HINTS, _merge_changed_events
+
+    events = tuple(map(str, range(MAX_REFERENCE_HINTS + 1)))
+    assert _merge_changed_events(events[:2], events) == events[:-1]
+
+
 def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypatch):
     import asyncio
     from types import SimpleNamespace
@@ -114,6 +133,7 @@ def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypat
         service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(), sink=sink)
         worker = NativeTrading(SimpleNamespace(service=service, _near_checkpoint=lambda: False), now=lambda: AT)
         worker.maintenance_work.clear()
+        worker.reference_rotation["changed_events"] = ("earlier", "material")
         finished = asyncio.Event()
         order = []
 
@@ -135,14 +155,15 @@ def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypat
             catalog = asyncio.create_task(visit("catalog"))
             due = asyncio.create_task(visit("due", due=True))
             await asyncio.sleep(0)
-            sink.native_reference_wake(("material",))
+            sink.native_reference_wake(("material", "second"))
+            sink.native_reference_wake(("second", "third"))
             await asyncio.sleep(0)
         try:
             await asyncio.gather(due, catalog, finished.wait())
         finally:
             maintenance.cancel()
             await asyncio.gather(maintenance, return_exceptions=True)
-        assert order == ["due", ("material",), "catalog"]
+        assert order == ["due", ("earlier", "material", "second", "third"), "catalog"]
         status = worker.progress["workers"]["native_publication_maintenance"]
         assert status["published_references"] == 2
         turn, = status["reference_turns"]

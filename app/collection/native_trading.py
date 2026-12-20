@@ -43,6 +43,14 @@ TURN_PAUSE_SECONDS = 2
 PUBLICATION_MAINTENANCE_INTERVAL = timedelta(minutes=1)
 SGO_MONITOR_ADMISSION_PENDING = 'sgo_monitor_admission_pending'
 REST_STALL_TURNS = 2
+# Match the publication owner's maximum number of active game anchors.
+# SQL remains authoritative if an event falls outside the hint buffer.
+MAX_REFERENCE_HINTS = 4096
+
+
+def _merge_changed_events(waiting, incoming):
+    """Keep the earliest position when successive receipts change the same game."""
+    return tuple(islice(dict.fromkeys((*waiting, *incoming)), MAX_REFERENCE_HINTS))
 
 
 class QuotePublicationExpired(Exception):
@@ -464,9 +472,12 @@ class NativeTrading:
 
         worker = self.progress["workers"].setdefault("native_publication_maintenance", {})
         sink = getattr(getattr(self.owner, 'service', None), 'sink', None)
+
         def wake(changed_events=()):
             if changed_events:
-                self.changed_reference_events = tuple(changed_events)
+                # A receipt can commit during the worker thread's SQL turn.
+                # Only merge into that thread's rotation at the next boundary.
+                self.changed_reference_events = _merge_changed_events(self.changed_reference_events, changed_events)
             self.maintenance_work.set()
 
         if sink is not None:
@@ -492,7 +503,8 @@ class NativeTrading:
                             wait_ms = round((monotonic()-waiting)*1000, 3)
                             worker.update(slot_wait_ms=wait_ms, stage='maintenance')
                             if self.changed_reference_events:
-                                self.reference_rotation['changed_events'] = self.changed_reference_events
+                                self.reference_rotation['changed_events'] = _merge_changed_events(
+                                    self.reference_rotation.get('changed_events', ()), self.changed_reference_events)
                                 self.changed_reference_events = ()
                             result = await owned_thread(self._write_maintenance)
                     except Exception:
@@ -633,10 +645,10 @@ class NativeTrading:
         waiters = self.due_publications if due else self.ordinary_publications
         ticket = object()
         async with turn:
-            # Give the first changed reference a boundary before queued
-            # catalog chunks. Never jump a due quote or take back-to-back
-            # priority turns when another ordinary writer is waiting.
-            if maintenance and self.changed_reference_events and not self.last_slot_maintenance:
+            # Material turns can precede queued catalog chunks. The intervening
+            # ordinary turn rejoins FIFO, and due quotes always go first.
+            if (maintenance and not self.last_slot_maintenance and not self.reference_rotation.get('resume')
+                    and (self.changed_reference_events or self.reference_rotation.get('changed_events'))):
                 waiters.appendleft(ticket)
             else:
                 waiters.append(ticket)

@@ -21,6 +21,27 @@ class SgoCurrentRowsBusy(LockNotAvailable):
     """The sportsbook writer rolled back before it could acquire current rows."""
 
 
+class _SgoPreparation:
+    """One paid command. Only reusable before the SQL writer takes its turn."""
+
+    def __init__(self):
+        self.fingerprint = self.prepared = None
+
+    def measure(self, row):
+        from hashlib import sha256
+        from app.dashboard.current_contract import canonical_chunks
+
+        size, digest = 0, sha256()
+        for chunk in canonical_chunks(row):
+            data = chunk.encode()
+            size += len(data)
+            digest.update(data)
+        if self.fingerprint is not None and self.fingerprint != digest.digest():
+            raise ValueError('sgo_page_changed_during_retry')
+        self.fingerprint = digest.digest()
+        return size
+
+
 def wait_for_current_rows():
     from app.storage.current_rows import LOCK
 
@@ -256,6 +277,8 @@ class DatabaseIngressSink:
         receipt = row.get('receipt_sha256') if isinstance(row, dict) and row.get('source')=='sportsgameodds' else None
         receipt_only = isinstance(row, dict) and row.get('type') == 'sgo_receipt_only'
         monitor_receipt = receipt and row.get('collection_mode') == 'monitor'
+        if receipt and row['type'] == 'current_aggregate_records':
+            precomputed = _SgoPreparation()
         submission = monotonic() if receipt else None
         yielded_current_rows = False
         retry_seconds = retry_backoff_seconds = 0.0
@@ -422,9 +445,10 @@ class DatabaseIngressSink:
                 raise ValueError('current_ingress_type_unsupported: use admitted current records or native observations')
             if 'body' in row or 'batches' in row:
                 raise ValueError('current_ingress_raw_payload_unsupported: use admitted current records')
+            replay = precomputed if isinstance(precomputed, _SgoPreparation) else None
             observation_bytes = None
             if row['type']!='coverage_inventory':
-                observation_bytes = packed_size(row)
+                observation_bytes = replay.measure(row) if replay else packed_size(row)
                 if observation_bytes>self.config['ingress_bytes']:raise ValueError('Current ingress observation capacity')
             if row['type'] in ('novig_native_records','sgo_status','oddslink_prophetx_records'):
                 candidate=self.reducer
@@ -582,15 +606,20 @@ class DatabaseIngressSink:
             if sgo_links is not None:
                 from app.storage.sportsgameodds_reference import validate_rows
 
-                phase('sgo_reference_validation')
-                reference_body = validate_rows(row['sgo_reference_rows'])
-                # Detach and hash the normalized batch before taking any SQL
-                # writer fence. A lifecycle edit creates a new record below
-                # and must be prepared from that edited occurrence instead.
                 from app.storage.current_rows import prepare as prepare_current
 
-                phase('sgo_current_preparation')
-                prepared_sgo = prepare_sgo_current(records)
+                # Reuse only immutable input work after losing a writer lock.
+                # Page membership, lifecycle and all SQL guards run afresh.
+                if replay and replay.prepared is not None:
+                    phase('sgo_preparation_reused')
+                    reference_body, prepared_sgo = replay.prepared
+                else:
+                    phase('sgo_reference_validation')
+                    reference_body = validate_rows(row['sgo_reference_rows'])
+                    phase('sgo_current_preparation')
+                    prepared_sgo = prepare_sgo_current(records)
+                    if replay:
+                        replay.prepared = reference_body, prepared_sgo
             phase('sql_connection')
             with connect() as db:
                 require_disk_space(Path(__file__).resolve().parents[2]/'.local/postgres')
@@ -636,6 +665,9 @@ class DatabaseIngressSink:
                         if not db.execute('SELECT pg_try_advisory_xact_lock(%s) acquired',
                                           (STORAGE_ADMISSION_LOCK,)).fetchone()['acquired']:
                             raise LockNotAvailable('current_storage_admission_busy')
+                    # After this point a rollback must rebuild the batch.
+                    if replay:
+                        replay.prepared = None
                     phase('sql_admission')
                     if sgo_links is not None:
                         if sql_usage(db)>=SQL_BYTE_CAP:raise ValueError('current_database_storage_cap')

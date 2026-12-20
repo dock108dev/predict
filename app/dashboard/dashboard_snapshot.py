@@ -124,8 +124,22 @@ class DashboardSnapshot:
                 book = stamp(value)
             if value := authority.get('reference_valid_until'):
                 reference = stamp(value)
-        return row, stamp(row['kickoff']) if row.get('kickoff') else None, (
-            Fraction(price) if price else None), Fraction(ev) if ev is not None else None, book, reference
+        # These identities and sort clocks are immutable for a revision.
+        # A Novig wake should not parse the entire slate's timestamps again.
+        kickoff = stamp(row['kickoff']) if row.get('kickoff') else None
+        native = row.get('native_source', {})
+        native_id = native.get('native_event_id')
+        event = row.get('source_event_id') or row.get('canonical_game_id')
+        member = stamp(row['member_start']) if row.get('member_start') else kickoff
+        row['_member'] = (f"{row['venue']}:{native_id}" if native_id else event, member)
+        if market := native.get('native_market_id'):
+            row['_market_key'] = (native_id, market)
+        times = row.get('times', {})
+        age = (times.get('state_changed_at') or times.get('confirmed_at')
+               or times.get('source_at') or times.get('received_at'))
+        row['_age_clock'] = stamp(age).timestamp() if age else None
+        return (row, kickoff, Fraction(price) if price else None,
+                Fraction(ev) if ev is not None else None, book, reference)
 
     def quote_expiry_revision(self, at):
         return bisect_right(self.quote_expiries, at)
@@ -155,13 +169,9 @@ class DashboardSnapshot:
                 if (kickoff and kickoff > until or sport and row.get('league') != sport
                         or family and row.get('family') != family):
                     continue
-                event = row.get('source_event_id') or row.get('canonical_game_id')
-                native = row.get('native_source', {})
-                native_id = native.get('native_event_id')
-                covered_event = f"{row['venue']}:{native_id}" if native_id else event
-                member_start = stamp(row["member_start"]) if row.get("member_start") else kickoff
-                if ((covered_event, member_start) not in matching_members
-                        and not _search(term, row.get('game'), event, native_id)):
+                if term and row['_member'] not in matching_members and not _search(
+                        term, row.get('game'), row.get('source_event_id') or row.get('canonical_game_id'),
+                        row.get('native_source', {}).get('native_event_id')):
                     continue
                 if novig and _unconfirmed_novig(row, novig):
                     row, ev = _unconfirm_novig(row), None
@@ -176,8 +186,7 @@ class DashboardSnapshot:
                     if updated is not row:
                         row, ev = updated, None
                 fresh = not expired and row.get('book_status') == 'fresh'
-                if market := native.get('native_market_id'):
-                    market_key = native.get('native_event_id'), market
+                if market_key := row.get('_market_key'):
                     known_markets[row['venue']].add(market_key)
                     authority = row.get('quote_authority') or {}
                     deadline = (authority.get('book_valid_until') if authority.get('environment') == 'production'
@@ -192,7 +201,8 @@ class DashboardSnapshot:
                             last_priced[row['venue']] = max(last_priced.get(row['venue'], ''), received)
                 if venue and row.get('venue') != venue:
                     continue
-                represented.add((covered_event, member_start))
+                if schedule:
+                    represented.add(row['_member'])
                 visible_offers += 1
                 unavailable += expired or bool(row.get('_valuation_unavailable'))
                 in_band = price is not None and earliest <= price <= latest
@@ -216,7 +226,8 @@ class DashboardSnapshot:
                 if ordered and ev > 0:
                     candidates.append(row)
             if kept:
-                kept.sort(key=lambda item: _order(item, view, sort))
+                if len(kept) > 1:
+                    kept.sort(key=lambda item: _order(item, view, sort))
                 options.append(kept)
         options.sort(key=lambda group: _order(group[0], view, sort))
         if current_book_first and upcoming and sort is None:
@@ -264,12 +275,10 @@ class DashboardSnapshot:
 
 def _order(item, view, sort):
     row, kickoff, ev, _, expired, _ = item
-    times = row.get('times', {})
     if sort in ('newest', 'oldest'):
-        age = (times.get('state_changed_at') or times.get('confirmed_at')
-               or times.get('source_at') or times.get('received_at'))
-        clock = stamp(age).timestamp() if age else 0
-        return ev is None, not age, -clock if sort == 'newest' else clock, row['id']
+        age = row['_age_clock']
+        clock = age or 0
+        return ev is None, age is None, -clock if sort == 'newest' else clock, row['id']
     kickoff = kickoff.timestamp() if kickoff else 0
     if view == 'all':
         return kickoff, row.get('line_role') != 'main', row['id']
