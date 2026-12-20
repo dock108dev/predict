@@ -50,7 +50,7 @@ def test_batch_archives_only_replaced_returned_revisions():
         assert upsert_rows(db, rows, dashboard_changes=[]) == len(accepted)
         archive.assert_called_once_with(db, 'reference', [next(
             candidate for candidate in candidates.fetchall.return_value if candidate['id'] == previous[0]['id'])],
-            stored_quotes=True)
+            stored_quotes=True, page_usage=None)
     statement, params = db.execute.call_args.args
     assert 'jsonb_to_recordset' in statement and params[1].obj == [row for row in rows if row in accepted]
 
@@ -99,6 +99,30 @@ class SportsGameOddsReferenceSQL(unittest.TestCase):
         odd['byBookmaker']['novig'] = book
         odd['byBookmaker']['fanduel'] = deepcopy(book)
         return parse_page(json.dumps(data).encode(), received)
+
+    def test_statement_queue_preserves_confirmation_silence_and_multi_game_changes(self):
+        db = self.db
+        rows = [row for event in ('q1', 'q2') for row in prepare_page(self.page(event_id=event))]
+
+        def queued():
+            return [row['native_event_id'] for row in db.execute(
+                "SELECT native_event_id FROM current_pregame_work WHERE provider='sportsgameodds' "
+                "AND native_event_id IN ('q1','q2') ORDER BY 1")]
+
+        with db.transaction(force_rollback=True):
+            upsert_rows(db, rows, dashboard_changes=[])
+            self.assertEqual(queued(), ['q1', 'q2'])
+            db.execute('DELETE FROM current_pregame_work')
+            db.execute("UPDATE sgo_quote_revision SET checked_order=received_order+1 WHERE is_current")
+            self.assertEqual(queued(), [])
+            db.execute("UPDATE sgo_quote_revision SET is_current=false WHERE event_id='q1'")
+            self.assertEqual(queued(), ['q1'])
+            db.execute("UPDATE sgo_quote_revision SET facts=jsonb_set(facts,'{available}','false') "
+                       "WHERE event_id='q2'")
+            self.assertEqual(queued(), ['q1', 'q2'])
+            db.execute('DELETE FROM current_pregame_work')
+            db.execute("DELETE FROM sgo_quote_revision WHERE event_id IN ('q1','q2')")
+            self.assertEqual(queued(), ['q1', 'q2'])
 
     def test_dashboard_strikes_preserve_both_signs_and_conflicting_novig_links(self):
         with self.db.transaction():

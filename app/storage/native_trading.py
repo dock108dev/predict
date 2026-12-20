@@ -360,11 +360,12 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         # Every writer of an exact market participates, including ordinary
         # catalog and deferred reference writes. Due quotes do not need the
         # global publication fence held by unrelated markets.
-        for venue, event, market in sorted({(book.get('venue'), book.get('event_id'), book.get('market_id'))
-                                           for book in observations.values()}, key=repr):
-            if venue == 'novig' and event and market:
-                db.execute('SELECT pg_advisory_xact_lock(%s,hashtext(%s))',
-                           (EXACT_MARKET_LOCK, event + '|' + market))
+        markets = sorted({(book.get('event_id'), book.get('market_id')) for book in observations.values()
+                          if book.get('venue') == 'novig' and book.get('event_id') and book.get('market_id')})
+        if markets:
+            db.execute('''SELECT pg_advisory_xact_lock(%s,hashtext(market))
+                FROM unnest(%s::text[]) WITH ORDINALITY AS m(market,pos) ORDER BY pos''',
+                (EXACT_MARKET_LOCK, [event + '|' + market for event, market in markets]))
         if prune:
             db.execute('''DELETE FROM public.native_trading_reference_pending p WHERE p.event_id IN (
                 SELECT pending.event_id FROM public.native_trading_reference_pending pending

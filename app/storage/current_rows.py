@@ -157,7 +157,8 @@ def _refresh_linked_offers(execute, updates):
                 sgo_quote_id text,sgo_quote_revision text)
         ), contracts AS (
             UPDATE current_contract_storage c SET facts=i.contract,revision=i.contract_revision
-            FROM incoming i WHERE c.id=i.contract_id AND c.active AND c.revision<>i.contract_revision
+            FROM incoming i WHERE i.contract IS NOT NULL AND c.id=i.contract_id
+                AND c.active AND c.revision<>i.contract_revision
         )
         UPDATE current_offer_storage o SET price_value=NULL,price_units=i.price_units,
             quantity_units=i.quantity_units,source_at=i.source_at,source_order=i.source_order,
@@ -442,7 +443,10 @@ class CurrentRowStore:
                 if (material_rows is None and batch_depth and link and old and cid in old_contracts and source['provider']=='sportsgameodds'
                         and not p['missing'] and not p['depth'] and not old.get('native_book_id')):
                     original=p['quote']['original']
-                    updates.append(dict(contract_id=cid, contract=p['contract'], contract_revision=cf,
+                    # Membership and revision were read under LOCK. Do not
+                    # re-upload the full contract for a price-only change.
+                    contract = p['contract'] if old_contracts[cid] != cf else None
+                    updates.append(dict(contract_id=cid, contract=contract, contract_revision=cf,
                         price_units=original['units'], quantity_units=original['quantity_units'],
                         source_at=p['source_at'], source_order=str(p['source_order']) if p['source_order'] is not None else None,
                         received_at=p['received_at'], received_order=str(p['received_order']),

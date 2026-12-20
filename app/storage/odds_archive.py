@@ -65,7 +65,7 @@ def facts_without_transport(facts):
     return facts
 
 
-def normalized_definition(prepared, event, event_revision, contract_revision, *, link=None):
+def normalized_definition(prepared, event, event_revision, contract_revision, *, link=None, event_cache=None):
     # A schedule or lifecycle change can replace the event after preparation.
     # Only the exact accepted definition may use the earlier projection.
     projection = prepared.get('archive_definition')
@@ -93,9 +93,14 @@ def normalized_definition(prepared, event, event_revision, contract_revision, *,
     if link:
         data['reference_identity'] = link[0]
     expiry = (stamp(event['scheduled_start']) + timedelta(days=2)).isoformat()
-    event_observation = observation(feed, 'event', prepared['event_id'], source['native_event_id'],
-                                    None, prepared['received_at'], event_revision,
-                                    facts_without_transport(event), expires_at=expiry)
+    key = feed, prepared['event_id'], source['native_event_id'], prepared['received_at'], event_revision
+    event_observation = event_cache.get(key) if event_cache is not None else None
+    if event_observation is None:
+        event_observation = observation(feed, 'event', prepared['event_id'], source['native_event_id'],
+                                        None, prepared['received_at'], event_revision,
+                                        facts_without_transport(event), expires_at=expiry)
+        if event_cache is not None:
+            event_cache[key] = event_observation
     definition = observation(feed, 'definition', prepared['contract_id'], source['native_event_id'],
                              None, prepared['received_at'], contract_revision, data,
                              expires_at=expiry)
@@ -161,7 +166,7 @@ def sgo_material(facts):
 def _sgo_observations(row):
     facts = row['facts']
     if not sgo_pregame(facts):
-        return (), None
+        return (), None, None
     event = row['event_id']
     feed = 'sportsgameodds'
     source, received = facts['source_at'], facts['received_at']
@@ -187,22 +192,21 @@ def _sgo_observations(row):
         observation(feed, 'event', event, event, source, received, evidence, event_facts,
                     expires_at=expiry),
     ]
-    return items, material
+    # Prepare the potential same-price witness before taking the source
+    # writer fence. Its inclusion still depends on the actual displaced head.
+    clock = observation(feed, 'quote_clock', row['id'], event, source, received, evidence, [],
+                        material=int(exact_time(source) // 300), expires_at=expiry) if source else None
+    return items, material, clock
 
 
 def sgo_quote(row, previous=None, *, projection=None):
-    items, material = projection if projection is not None else _sgo_observations(row)
+    items, material, clock = projection if projection is not None else _sgo_observations(row)
     if not items:
         return ()
     # Compare against the exact prior owner under the writer lock, including
     # on retry. Never mutate an earlier attempt's prepared items.
-    facts = row['facts']
-    source = facts['source_at']
-    if source and previous and sgo_material(previous['facts']) == material:
-        evidence = [row['revision'], facts['receipt_sha256'], facts['source_at_original']]
-        return [*items, observation('sportsgameodds', 'quote_clock', row['id'], row['event_id'],
-                                   source, facts['received_at'], evidence, [],
-                                   material=int(exact_time(source) // 300), expires_at=items[0]['expires_at'])]
+    if clock and previous and sgo_material(previous['facts']) == material:
+        return [*items, clock]
     return items
 
 
@@ -218,11 +222,14 @@ def prepare_sgo(rows, offers, links):
             projections[row['id']] = _sgo_observations(row)
         except Exception:
             continue
+    # Retain exact occurrence and receipt identity. A page may have
+    # hundreds of contracts backed by one immutable event observation.
+    events = {}
     for offer in offers:
         link = links[offer['contract_id']]
         try:
             items = normalized_definition(offer, offer['event'], offer['event_revision'],
-                                          offer['contract_revision'], link=link)
+                                          offer['contract_revision'], link=link, event_cache=events)
         except Exception:
             continue
         offer['archive_definition'] = link, items

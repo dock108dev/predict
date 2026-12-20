@@ -182,11 +182,16 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
             # Do not wait on an exact REST writer while holding source maintenance.
             markets = {(b['event_id'], b['market_id']): row['id'] for row in heads
                        if (b := row['book']).get('venue') == 'novig' and b.get('event_id') and b.get('market_id')}
-            for (native, market), head in sorted(markets.items()):
-                lock = db.execute('''SELECT hashtext(%s) AS key,
-                    pg_try_advisory_xact_lock(%s,hashtext(%s)) AS held''',
-                    (native+'|'+market, EXACT_MARKET_LOCK, native+'|'+market)).fetchone()
-                if not lock['held']:
+            ordered = sorted(markets.items())
+            if ordered:
+                # A failed probe rolls back every lock in this savepoint.
+                # Keep the first blocked head as the isolated retry cursor.
+                locks = db.execute('''SELECT pos,hashtext(market) AS key,
+                    pg_try_advisory_xact_lock(%s,hashtext(market)) AS held
+                    FROM unnest(%s::text[]) WITH ORDINALITY AS m(market,pos) ORDER BY pos''',
+                    (EXACT_MARKET_LOCK, [native+'|'+market for (native, market), _ in ordered]))
+                if lock := next((item for item in locks if not item['held']), None):
+                    head = ordered[lock['pos'] - 1][1]
                     trace.update(blocked_head=head, lock_class=EXACT_MARKET_LOCK, lock_key=lock['key'])
                     holder = db.execute("""SELECT l.pid,a.application_name,
                         CASE WHEN a.query ILIKE 'INSERT %%' THEN 'insert'

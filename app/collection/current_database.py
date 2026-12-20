@@ -604,7 +604,7 @@ class DatabaseIngressSink:
                 raw_batch=dict(events=row['raw_payload'],dispositions=[dict(venue=v,family=f,**aggregate_inventory(row['raw_payload'],v,f,records))
                     for v in ('novig','prophetx','pinnacle') for f in ('moneyline','spread','total')])
             if sgo_links is not None:
-                from app.storage.sportsgameodds_reference import validate_rows
+                from app.storage.sportsgameodds_reference import prepare_routes, validate_rows
 
                 from app.storage.current_rows import prepare as prepare_current
 
@@ -612,7 +612,7 @@ class DatabaseIngressSink:
                 # Page membership, lifecycle and all SQL guards run afresh.
                 if replay and replay.prepared is not None:
                     phase('sgo_preparation_reused')
-                    reference_body, prepared_sgo, archive_inputs = replay.prepared
+                    reference_body, prepared_sgo, archive_inputs, routes = replay.prepared
                 else:
                     phase('sgo_reference_validation')
                     reference_body = validate_rows(row['sgo_reference_rows'])
@@ -622,8 +622,9 @@ class DatabaseIngressSink:
 
                     phase('sgo_archive_preparation')
                     archive_inputs = prepare_sgo(row['sgo_reference_rows'], prepared_sgo.values(), sgo_links)
+                    routes = prepare_routes(row['sgo_reference_rows'])
                     if replay:
-                        replay.prepared = reference_body, prepared_sgo, archive_inputs
+                        replay.prepared = reference_body, prepared_sgo, archive_inputs, routes
             phase('sql_connection')
             with connect() as db:
                 require_disk_space(Path(__file__).resolve().parents[2]/'.local/postgres')
@@ -712,18 +713,16 @@ class DatabaseIngressSink:
                         quote_outcomes = {} if receipt is not None else None
                         accepted_frames = set() if receipt is not None else None
                         phase('sgo_reference')
-                        reference_timings = {}
+                        reference_timings, page_usage = {}, {}
                         upsert_validated_rows(db, row['sgo_reference_rows'], reference_body,
                                               dashboard_changes=quote_changes, last_seen_changes=last_seen_changes,
-                                              audit=quote_outcomes, timings=reference_timings, archive_inputs=archive_inputs)
+                                              audit=quote_outcomes, timings=reference_timings, archive_inputs=archive_inputs,
+                                              routes=routes, page_usage=page_usage)
                         phase('sgo_offer_links')
                         sgo_links = current_offer_quote_links(db, sgo_links)
                         records = [record for record in records if contract_id(record) in sgo_links]
                         phase('sgo_frames')
-                        if accepted_frames is None:
-                            upsert_frames(db, row['sgo_event_frames'])
-                        else:
-                            upsert_frames(db, row['sgo_event_frames'], accepted=accepted_frames)
+                        upsert_frames(db, row['sgo_event_frames'], accepted=accepted_frames, page_usage=page_usage)
                         phase('sgo_event_lifecycle')
                         lifecycle_changes, records = apply_event_lifecycle(
                             db, row['sgo_event_frames'], row['sgo_reference_rows'], records,

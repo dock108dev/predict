@@ -648,6 +648,10 @@ def test_novig_wake_survives_protected_read_and_preserves_ready_identity(tmp_pat
             assert builds == [None, None]
             ready = board.default.novig_snapshot.packet['novig_delivery']
             assert ready['wake'] == notice
+            wait = ready['protected_capture']
+            assert wait['refusals'] == 1
+            assert wait['first_attempt_at'] <= wait['last_refused_at'] <= ready['started_at']
+            assert board.default.capture_wait is None
             updates.novig_board_ready(ready)
             updates.publish([dict(notice, revision='b' * 64)])
             message = json.loads(queue.get_nowait().removeprefix(b'data: '))

@@ -39,6 +39,7 @@ class Page:
     novig_snapshot: DashboardSnapshot | None = None
     novig_failed: bool = False
     projection: DashboardSnapshot | None = None
+    capture_wait: dict | None = None
     trace_until: float = 0
     turns: deque = field(default_factory=lambda: deque(maxlen=16))
 
@@ -85,7 +86,10 @@ class DashboardWorktable:
             self.novig_wake.clear()
             notice, self.novig_notice = self.novig_notice, None
             retry = False
-            for key, page in [(None, self.default), *self.scopes.items()]:
+            # A recently viewed custom stake should not wait for an idle
+            # default projection. Still service every active scope per wake.
+            pages = [(None, self.default), *self.scopes.items()]
+            for key, page in sorted(pages, key=lambda pair: -pair[1].touched):
                 if monotonic() - page.touched >= ACTIVE_SECONDS:
                     continue
                 started = monotonic()
@@ -107,7 +111,12 @@ class DashboardWorktable:
                 page.novig_failed = False
                 if snapshot is None:
                     # A protected capture deferred the read. The original
-                    # commit may be the last notice for this market.
+                    # commit may be the last notice for this market. Keep
+                    # one interval per scope, independent of coalesced wakes.
+                    if page.capture_wait is None:
+                        page.capture_wait = dict(first_attempt_at=started_at, refusals=0)
+                    page.capture_wait.update(last_refused_at=utc().isoformat(),
+                                             refusals=page.capture_wait['refusals'] + 1)
                     retry = True
                     continue
                 if page.novig_snapshot and snapshot.at <= page.novig_snapshot.at:
@@ -132,6 +141,9 @@ class DashboardWorktable:
                                 hydrated_heads=hydrated, recent_heads=len(snapshot.novig_generations) + deferred,
                                 deferred_heads=deferred,
                                 read_ms=frame.get('board_read_ms'), wake=notice)
+                if page.capture_wait:
+                    delivery['protected_capture'] = page.capture_wait
+                    page.capture_wait = None
                 frame['novig_delivery'] = delivery
                 if started < page.trace_until:
                     # Record this read only. Retained rows belong to their
@@ -146,8 +158,16 @@ class DashboardWorktable:
                     self.invalidate_novig()
             # Coalesce starts. A notification received during a slow build
             # has already waited through the interval.
-            await asyncio.sleep(max(0, NOVIG_READ_INTERVAL - (monotonic() - cycle)))
+            # A fresh quote cannot bypass protected capture. Coalesce
+            # repeated notices into a single eligibility probe per second.
+            protected = any(page.capture_wait for _, page in pages
+                            if monotonic() - page.touched < ACTIVE_SECONDS)
+            interval = 1 if protected else NOVIG_READ_INTERVAL
+            await asyncio.sleep(max(0, interval - (monotonic() - cycle)))
             if retry and not self.novig_wake.is_set():
+                if protected:
+                    self.invalidate_novig(notice)
+                    continue
                 try:
                     await asyncio.wait_for(self.novig_wake.wait(), timeout=1)
                 except TimeoutError:

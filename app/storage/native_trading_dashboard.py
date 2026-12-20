@@ -41,9 +41,9 @@ DASHBOARD_PAGE_SIZE = 50
 DASHBOARD_WORKTABLE_HEAD_BATCH = 512
 NOVIG_HEAD_BATCH = 128
 NOVIG_BOARD_RECENT = timedelta(seconds=30)
-# Populate some older observations on every turn, even under a succession
-# of new books. The remaining tail is drained on the next quiet turn.
-NOVIG_BACKGROUND_HEADS = 24
+# Repay three old pairs even on a busy turn. Larger unseen expired tails
+# must not delay a fresh pair or occupy the next wake for a full read.
+NOVIG_BACKGROUND_HEADS = 6
 
 
 BOOK_GAP = "native_book_gap"
@@ -860,16 +860,20 @@ def _worktable_reference_sql():
             FROM jsonb_array_elements({_reference_witnesses('snap.reference')})
                 WITH ORDINALITY entries(witness,position)
             LEFT JOIN LATERAL (
-                SELECT CASE WHEN {_reference_state_matches()}
-                         AND current_input.facts->'available'='true'::jsonb
-                         AND (o.venue<>'novig' OR current_input.facts->'provider_available'='true'::jsonb)
-                    THEN to_timestamp(COALESCE(current_input.checked_order,current_input.received_order)) END checked_at,
-                    current_input.facts->'available'='false'::jsonb OR
-                        current_input.facts->'provider_available'='false'::jsonb unavailable,
-                    NOT ({_reference_state_matches()}) changed
-                FROM public.sgo_quote_revision current_input
-                WHERE current_input.id=witness->>'input_id' AND current_input.is_current
-                LIMIT 1
+                SELECT CASE WHEN confirmed.same_price AND confirmed.available='true'::jsonb
+                         AND (o.venue<>'novig' OR confirmed.provider_available='true'::jsonb)
+                    THEN to_timestamp(confirmed.checked_order) END checked_at,
+                    confirmed.available='false'::jsonb OR confirmed.provider_available='false'::jsonb unavailable,
+                    NOT confirmed.same_price changed
+                FROM (
+                    SELECT {_reference_state_matches()} same_price,
+                        current_input.facts->'available' available,
+                        current_input.facts->'provider_available' provider_available,
+                        COALESCE(current_input.checked_order,current_input.received_order) checked_order
+                    FROM public.sgo_quote_revision current_input
+                    WHERE current_input.id=witness->>'input_id' AND current_input.is_current
+                    LIMIT 1
+                ) confirmed
             ) matched ON true
             LEFT JOIN LATERAL (
                 SELECT true superseded FROM public.sgo_line_presence
@@ -1469,7 +1473,7 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
     deferred = 0
     # After a protected pause the first read can be entirely expired.
     # Limit that work too so the next live notice need only wait for one
-    # slice. Quiet turns drain twice as much as foreground turns.
+    # slice. A protected pause can accumulate hundreds of stale offers.
     budget = NOVIG_BACKGROUND_HEADS if urgent else 2 * NOVIG_BACKGROUND_HEADS
     if len(older) > budget:
         # Never defer a withdrawal, an empty current receipt, a visible

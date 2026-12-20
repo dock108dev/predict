@@ -266,3 +266,25 @@ def test_fresh_reschedule_cannot_fall_back_to_the_selected_kickoff():
         assert attempt['started_at'] is None and not worker.attempted
 
     asyncio.run(run())
+
+
+def test_queued_exact_pairs_observe_original_deadlines_then_fifo():
+    async def run():
+        worker = _worker(lambda: CUTOFF)
+        order = []
+
+        async def batches(*args):
+            for name, seconds in (('later', 5), ('first', 2), ('second', 2)):
+                yield True, {name: {}}, dict(pregame_main=True,
+                    book_valid_until=(CUTOFF + timedelta(seconds=seconds)).isoformat())
+
+        async def save(batch, *, timing):
+            order.append((next(iter(batch)), timing['ordered_queue_depth']))
+            return True
+
+        worker._novig_batches = batches
+        worker.save = save
+        assert await worker.read_novig(None, worker.bindings, CUTOFF)
+        assert order == [('first', 1), ('second', 2), ('later', 0)]
+
+    asyncio.run(asyncio.wait_for(run(), 2))

@@ -616,8 +616,8 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
             db.execute('CREATE TABLE protected_test_hold (amount integer)')
             db.execute('INSERT INTO protected_test_hold VALUES (34)')
             before = db.execute('SELECT count(*) n FROM current_offer').fetchone()['n']
-        def fail_after_frame(db, frames):
-            upsert_frames(db, frames)
+        def fail_after_frame(db, frames, **options):
+            upsert_frames(db, frames, **options)
             raise RuntimeError('fixture failure after frame insert')
         with patch('app.collection.current_database.connect',side_effect=self.connect), \
              patch('app.collection.current_database.utc',return_value=AT), \

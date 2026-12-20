@@ -103,8 +103,9 @@ def observe(db, rows, *, include_alternates=False, events=(), received_at=None, 
             scope_received=excluded.scope_received,missing_since=NULL,expired=false
           WHERE excluded.last_seen>sgo_line_presence.scope_received
           RETURNING quote_id
-        ) SELECT p.quote_id FROM sgo_line_presence p JOIN advanced USING(quote_id)
-          WHERE p.expired""",
+        ) SELECT a.quote_id FROM advanced a CROSS JOIN LATERAL (
+            SELECT 1 FROM sgo_line_presence p WHERE p.quote_id=a.quote_id AND p.expired LIMIT 1
+          ) restored""",
         (Jsonb(incoming),),
     ).fetchall()
     scope_rows = []

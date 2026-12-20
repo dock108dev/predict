@@ -133,6 +133,7 @@ class NativeTrading:
         self.exact_publication_turn = asyncio.Lock()
         self.publication_active = False
         self.last_slot_maintenance = False
+        self.reference_backlog = False
         self.due_publications = deque()
         self.ordinary_publications = deque()
         self.pending_publications = {}
@@ -602,6 +603,11 @@ class NativeTrading:
                         raise
                     if result is not None:
                         self.maintenance_work.set()
+                    # A useful turn proves there may be more debt. After a
+                    # refusal or an empty probe rejoin ordinary FIFO instead.
+                    self.reference_backlog = bool(result and result.get('reference_turn')
+                                                  and result.get('published')
+                                                  and result.get('state') != 'deferred')
                     if result is not False and not self.maintenance_refusal:
                         worker["last_completed_at"] = self.now().isoformat()
                         sample['commit_observed_by'] = worker['last_completed_at']
@@ -771,10 +777,11 @@ class NativeTrading:
         async with turn:
             if maintenance:
                 self.maintenance_ticket = ticket
-            # Priority turns can precede queued catalog chunks. The intervening
-            # ordinary turn rejoins FIFO, and due quotes always go first.
+            # Alternate productive reference work with the oldest queued
+            # catalog writer. Never jump a due quote or a repayment slot.
             if (maintenance and not self.last_slot_maintenance and (
-                    self.view_requested and self.visible_offers() and not self.reference_rotation.get('material_due')
+                    self.reference_backlog
+                    or self.view_requested and self.visible_offers() and not self.reference_rotation.get('material_due')
                     or not self.reference_rotation.get('resume') and (
                         self.changed_reference_events or self.reference_rotation.get('changed_events')))):
                 waiters.appendleft(ticket)
@@ -786,7 +793,8 @@ class NativeTrading:
                 await turn.wait_for(lambda: not self.publication_active and waiters[0] is ticket
                                     and (due or not self.due_publications))
                 self.publication_active = True
-                self.last_slot_maintenance = maintenance
+                if not due:
+                    self.last_slot_maintenance = maintenance
             finally:
                 waiters.remove(ticket)
                 if maintenance:
@@ -800,8 +808,9 @@ class NativeTrading:
                 # A paid wake can arrive while this maintenance ticket is
                 # already behind catalog chunks. Promote at the boundary,
                 # preserving due quotes and at least one intervening writer.
-                if (not self.last_slot_maintenance and self.maintenance_ticket and self.view_requested
-                        and not self.reference_rotation.get('material_due') and self.visible_offers()):
+                if (not self.last_slot_maintenance and self.maintenance_ticket and (
+                        self.reference_backlog or self.view_requested
+                        and not self.reference_rotation.get('material_due') and self.visible_offers())):
                     self.ordinary_publications.remove(self.maintenance_ticket)
                     self.ordinary_publications.appendleft(self.maintenance_ticket)
                 turn.notify_all()
@@ -1662,7 +1671,14 @@ class NativeTrading:
                             rows = deque(batch.items())
                             rows.rotate(-list(batch).index(cursor) - 1)
                             batch = dict(rows)
-                    await queue.put((priority, next(orders), iter(batch.items()),
+                    # One quote per market in this turn. For equal service
+                    # classes spend the shortest remaining evidence first.
+                    order = next(orders)
+                    if timing is not None:
+                        deadline = timing.get('book_valid_until')
+                        order = (stamp(deadline).timestamp() if deadline else float('inf'), order)
+                        timing['ordered_queue_depth'] = queue.qsize()
+                    await queue.put((priority, order, iter(batch.items()),
                                        len(batch), timing, monotonic()))
                     queued = True
             await catalog_batches.put((3, next(orders), None, 0, None, None))

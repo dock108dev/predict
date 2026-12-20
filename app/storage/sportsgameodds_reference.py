@@ -48,7 +48,7 @@ def offer_quote_link(record, references):
     return identity, witness['revision']
 
 
-def archive_revisions(db, kind, rows, *, stored_quotes=False):
+def archive_revisions(db, kind, rows, *, stored_quotes=False, page_usage=None):
     """Best-effort prior witnesses, bounded independently of current facts.
 
     The caller holds LOCK and supplies only replaced revisions. Rotate the
@@ -59,7 +59,11 @@ def archive_revisions(db, kind, rows, *, stored_quotes=False):
         return 0
     from app.collection.current_storage_policy import SQL_BYTE_CAP, sql_usage
     runway = max(0, (SQL_BYTE_CAP - HISTORY_RUNWAY - sql_usage(db)) // 2)
-    used = db.execute('SELECT COALESCE(sum(payload_bytes),0) n FROM current_sgo_history').fetchone()['n']
+    # The source lock spans both reference and frame writes. Reuse the
+    # actual post-rotation total only within this attempt, never its runway.
+    used = page_usage.get('bytes') if page_usage is not None else None
+    if used is None:
+        used = db.execute('SELECT COALESCE(sum(payload_bytes),0) n FROM current_sgo_history').fetchone()['n']
     # Check only the displaced keys. A frequent market can have hundreds
     # of unrelated historical revisions for an identical selection.
     keys = [(row['id'], row['revision']) if kind == 'reference'
@@ -73,11 +77,11 @@ def archive_revisions(db, kind, rows, *, stored_quotes=False):
     candidates = []
     requested = skipped_capacity = skipped_runway = 0
     for row, (identity, revision) in zip(rows, keys, strict=True):
-        facts = row['facts']
-        size = len(encoded(facts))
         if (identity, revision) in existing:
             continue
         existing.add((identity, revision))
+        facts = row['facts']
+        size = len(encoded(facts))
         if requested + size > HISTORY_BYTES:
             skipped_capacity += 1
             continue
@@ -108,7 +112,9 @@ def archive_revisions(db, kind, rows, *, stored_quotes=False):
             RETURNING h.payload_bytes''', (needed,)).fetchall()
         if not removed:
             break
-        needed = max(0, needed - sum(r['payload_bytes'] for r in removed))
+        released = sum(r['payload_bytes'] for r in removed)
+        used -= released
+        needed = max(0, needed - released)
         evicted += len(removed)
     saved = 0
     if needed:
@@ -130,6 +136,11 @@ def archive_revisions(db, kind, rows, *, stored_quotes=False):
         skipped_capacity=skipped_capacity+%s,skipped_runway=skipped_runway+%s,
         evicted_capacity=evicted_capacity+%s
         WHERE kind='history_state' AND event_id='' ''', (saved, skipped_capacity, skipped_runway, evicted))
+    if page_usage is not None:
+        if saved == len(candidates):
+            page_usage['bytes'] = used + requested
+        else:
+            page_usage.clear()
     return saved
 
 
@@ -241,8 +252,15 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
                                  last_seen_changes=last_seen_changes)
 
 
+def prepare_routes(rows):
+    """Only the incoming selection identity is immutable across writer retries."""
+    from .native_trading_sgo_publication import change
+
+    return {row['id']: change(row, material=False, kind='confirmed') for row in rows}
+
+
 def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_changes=None, audit=None, timings=None,
-                          archive_inputs=None):
+                          archive_inputs=None, routes=None, page_usage=None):
     """Admit the same rows and wire body produced by validate_rows."""
     last = monotonic()
 
@@ -278,6 +296,7 @@ def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_c
     changes = dashboard_changes if dashboard_changes is not None else []
     measure("capacity")
     count = advance_quotes(db, rows, previous, selected_ids, input_json, measure=measure, archive_inputs=archive_inputs,
+                           routes=routes, page_usage=page_usage,
                            dashboard_changes=changes, last_seen_changes=last_seen_changes, audit=audit)
     if dashboard_changes is None and changes:
         from .native_trading_sgo_publication import publish_page
@@ -400,7 +419,7 @@ def quote_candidates(db, input_json):
 
 
 def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_changes, measure,
-                   last_seen_changes=None, audit=None, archive_inputs=None):
+                   last_seen_changes=None, audit=None, archive_inputs=None, routes=None, page_usage=None):
     """Advance the existing reference winner without rewriting its source body."""
     from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
 
@@ -411,16 +430,16 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
     from .native_trading_sgo_publication import change as dashboard_change
     from .sgo_last_seen import changed as last_seen_change
 
+    if routes is None:
+        routes = prepare_routes(rows)
     price_source_orders = {}
     for row in rows:
         facts = row['facts']
         if row['id'] in confirmed:
             if audit is not None:
                 audit[row['id']] = ('unchanged', confirmed[row['id']], None)
-            delivery = dashboard_change(dict(row, revision=confirmed[row['id']]),
-                                        material=False, kind='confirmed')
-            if delivery:
-                dashboard_changes.append((delivery, facts))
+            if route := routes[row['id']]:
+                dashboard_changes.append((dict(route, revision=confirmed[row['id']]), facts))
         elif row['id'] in selected_ids:
             prior = previous.get(row['id'])
             earlier = prior['facts'] if prior else {}
@@ -442,7 +461,8 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
             if not facts['available'] and not earlier.get('available'):
                 continue
             kind = 'withdrawn' if not facts['available'] else 'changed' if material else 'confirmed'
-            delivery = dashboard_change(row, material=material, kind=kind)
+            route = routes[row['id']]
+            delivery = dict(route, material=material, kind=kind) if route else None
             if delivery:
                 dashboard_changes.append((delivery, facts))
             if material and prior and earlier['available']:
@@ -500,7 +520,7 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
             facts=CASE WHEN q.is_current THEN q.facts ELSE excluded.facts END''',
         (Jsonb(price_source_orders), input_json if all_selected else Jsonb(selected), sorted(CURRENT_VENUES)))
     measure("head_write")
-    archive_revisions(db, 'reference', replaced, stored_quotes=True)
+    archive_revisions(db, 'reference', replaced, stored_quotes=True, page_usage=page_usage)
     measure("history")
     if odds_archive.enabled():
         with odds_archive.capture(db) as archive:
@@ -1011,7 +1031,7 @@ def _prepare_frames(page, rows):
     return frames
 
 
-def upsert_frames(db, frames, *, accepted=None):
+def upsert_frames(db, frames, *, accepted=None, page_usage=None):
     """Write only newer page witnesses under the source-ingress transaction."""
     if not isinstance(frames, list) or len(frames) > 100 or len(encoded(frames)) > MAX_BYTES:
         raise ValueError('sgo frame page capacity')
@@ -1085,7 +1105,7 @@ def upsert_frames(db, frames, *, accepted=None):
             accepted.add(key)
         if key in previous:
             replaced.append(previous[key])
-    archive_revisions(db, 'frame', replaced)
+    archive_revisions(db, 'frame', replaced, page_usage=page_usage)
     return len(advanced)
 
 

@@ -66,7 +66,7 @@ def scripted_turn(db, event, ids, *, revision='a', cursor='', held=True):
     db.reset_mock()
     db.transaction.return_value = nullcontext()
     db.execute.side_effect = [Mock(fetchone=lambda: pending), Mock(fetchall=lambda: rows),
-                              Mock(fetchone=lambda: dict(held=held, key=-7)),
+                              [dict(held=held, pos=1, key=-7)],
                               Mock(fetchone=lambda: dict(pid=42, operation='insert', completed=False))]
 
 
@@ -276,3 +276,31 @@ def test_visible_probe_miss_preserves_ordinary_and_material_obligations():
     before = deepcopy(rotation)
     assert drain_references(db, at=AT, rotation=rotation, foreground_only=True) is None
     assert rotation == before
+
+
+def test_productive_backlog_alternates_with_oldest_catalog_even_across_due_quotes():
+    import asyncio
+
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        worker = NativeTrading(None, now=lambda: AT)
+        worker.reference_backlog = True
+        order = []
+
+        async def visit(label, **options):
+            async with worker._publication_slot(**options):
+                order.append(label)
+
+        for previous in (False, True):
+            async with worker._publication_slot(due=False, maintenance=previous):
+                queue = [asyncio.create_task(visit("first", due=False)),
+                         asyncio.create_task(visit("second", due=False)),
+                         asyncio.create_task(visit("maintenance", due=False, maintenance=True)),
+                         asyncio.create_task(visit("due", due=True))]
+                await asyncio.sleep(0)
+            await asyncio.gather(*queue)
+        assert order == ["due", "maintenance", "first", "second",
+                         "due", "first", "maintenance", "second"]
+
+    asyncio.run(asyncio.wait_for(exercise(), 2))
