@@ -716,32 +716,34 @@ deadline.cancel()
     async def test_real_ingress_lock_timeout_advances_then_eventually_recovers(self):
         from app.storage import latest_board as latest
         from app.storage.current_rows import LOCK
-        import threading
-        held=threading.Event();release=threading.Event();failed=[]
-        def block():
-            with self.connect() as blocker,blocker.transaction():
-                blocker.execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
-                held.set();release.wait(10)
-        thread=threading.Thread(target=block);thread.start();self.assertTrue(held.wait(5))
-        original=latest._reconcile
-        def real_attempt(db,**kwargs):
-            try:return original(db,**kwargs)
-            except LockNotAvailable:
-                failed.extend(kwargs['event_ids']);release.set();thread.join(5)
-                raise
-        try:
-            with self.connect() as db,patch.object(latest,'_reconcile',side_effect=real_attempt):
-                db.execute("SET lock_timeout='100ms'")
-                admission={'estimates_window_turn':3}
-                first=latest.reconcile(db,at=self.at.isoformat(),admission=admission)
-                self.assertTrue(failed)
-                self.assertTrue(first['published'])
-                self.assertTrue(admission.get('estimates_rotation_after'))
-                reasons=db.execute("SELECT reason FROM current_pipeline_attempt WHERE event_id=ANY(%s) AND branch='metrics'",(failed,)).fetchall()
-                self.assertTrue(any(r['reason']=='attempt_LockNotAvailable' for r in reasons))
-                latest.reconcile(db,at=self.at.isoformat(),admission=admission)
-                self.assertTrue(db.execute('SELECT 1 FROM latest_board WHERE publication_events ?| %s',(failed,)).fetchone())
-        finally:release.set();thread.join(5)
+        failed = []
+        publish = latest.publish
+
+        def blocked_publish(db, **kwargs):
+            if failed:
+                return publish(db, **kwargs)
+            # Hold the real lock only across the first publication. A timer
+            # started before planning can expire in independent calculations
+            # and leave the write uncontested on a busy runner.
+            with self.connect() as blocker, blocker.transaction():
+                blocker.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
+                try:
+                    return publish(db, **kwargs)
+                except LockNotAvailable:
+                    failed.extend(kwargs['status']['capture_events'])
+                    raise
+
+        with self.connect() as db, patch.object(latest, 'publish', side_effect=blocked_publish):
+            db.execute("SET lock_timeout='100ms'")
+            admission = {'estimates_window_turn': 3}
+            first = latest.reconcile(db, at=self.at.isoformat(), admission=admission)
+            self.assertTrue(failed)
+            self.assertTrue(first['published'])
+            self.assertTrue(admission.get('estimates_rotation_after'))
+            reasons = db.execute("SELECT reason FROM current_pipeline_attempt WHERE event_id=ANY(%s) AND branch='metrics'", (failed,)).fetchall()
+            self.assertTrue(any(r['reason'] == 'attempt_LockNotAvailable' for r in reasons))
+            latest.reconcile(db, at=self.at.isoformat(), admission=admission)
+            self.assertTrue(db.execute('SELECT 1 FROM latest_board WHERE publication_events ?| %s', (failed,)).fetchone())
 
     async def test_admitted_capture_expansion_rotates_and_later_publishes(self):
         from app.storage import latest_board as latest
