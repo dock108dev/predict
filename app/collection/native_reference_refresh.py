@@ -111,7 +111,8 @@ class NativeReferenceRefresh:
             worker.metrics['manual_reference_refresh'] = dict(manual, reason='protected_tminus10_capture_due')
             return False
         previous_scan = self.next_scan
-        event_ids, include_alternates = self.plan(at, horizon, object_limit=maximum, manual=manual)
+        mode = {'manual': manual} if manual else {}
+        event_ids, include_alternates = self.plan(at, horizon, object_limit=maximum, **mode)
         self.next_scan = at + self.spacing(plan, 1)
         try:
             if not event_ids:
