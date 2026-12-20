@@ -180,6 +180,10 @@ def test_deferred_delivery_retains_exact_pair_revisions_even_when_withdrawn():
     assert set(inputs) == {row['id'] for row in prices}
     assert inputs[prices[0]['id']]['available'] is False
     assert all(inputs[row['id']]['revision'] == row['revision'] for row in prices)
+    prices[0]['facts'].update(checked_receipt_sha256='same-body', checked_at='2026-12-20 03:00:00+00')
+    prices[1]['facts'].update(checked_receipt_sha256='same-body', checked_at='2026-12-20 02:59:59+00')
+    triggering = delivery_inputs(record, prices, receipt_sha256='same-body', received_at='2026-12-19T22:00:00-05:00')
+    assert set(triggering) == {prices[0]['id']}
 
 
 def test_reciprocal_rejection_has_one_receipt_item_and_both_exact_destinations(monkeypatch):

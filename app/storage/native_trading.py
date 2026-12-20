@@ -286,19 +286,23 @@ def event_league(record):
     return record["event"]["competition"]
 
 
-def delivery_inputs(record, observations, *, receipt_sha256=None):
+def delivery_inputs(record, observations, *, receipt_sha256=None, received_at=None):
     """Retain exact paired input revisions attributable to the triggering receipt."""
     from app.comparison.pregame_reference import target
 
     contract = expected(record)
     wanted = target(contract['family'], contract['selected_side'], contract['signed_line'])
+    received_at = stamp(received_at) if received_at is not None else None
     inputs = {}
     for row in observations:
         facts = row['facts']
         if facts.get('market') != contract['family'] or facts.get('period') != 'game':
             continue
         checked_receipt = facts.get('checked_receipt_sha256') or facts.get('receipt_sha256')
+        checked_at = facts.get('checked_at') or facts.get('received_at')
         if receipt_sha256 is not None and checked_receipt != receipt_sha256:
+            continue
+        if received_at is not None and (not checked_at or stamp(checked_at) != received_at):
             continue
         try:
             line = target(facts['market'], facts.get('canonical_side', facts['side']), facts.get('line'))
@@ -640,7 +644,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 payload["sgo_delivery"] = dict(sgo_delivery[cid])
                 delivery = payload['sgo_delivery']
                 if 'inputs' not in delivery:
-                    delivery['inputs'] = delivery_inputs(record, rows, receipt_sha256=delivery['receipt_sha256'])
+                    delivery['inputs'] = delivery_inputs(record, rows, receipt_sha256=delivery['receipt_sha256'],
+                                                         received_at=delivery['received_at'])
             snapshot_parts = [revision(receipt), receipt["received_at"], receipt["valid_until"],
                               record, game_link, ref, reason, payload["sgo_comparison"], mode,
                               payload["book_evidence"]]

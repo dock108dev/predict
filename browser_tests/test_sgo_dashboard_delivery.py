@@ -43,6 +43,10 @@ class SGODashboardDelivery(PregameFixture):
         from app.dashboard.workspace_app import create_app
         from app.storage import native_trading
         from app.storage.acquisition_snapshot import accept_working_receipt
+        from app.storage.native_trading_sgo_publication import (
+            REFERENCE_BATCH,
+            drain_references,
+        )
         from app.storage.sportsgameodds_reference import prepare_frames, prepare_page
         from tests.current_fixture import InjectedTestProvider
         from tests.pregame_fixture import page as sgo_page, parse
@@ -132,7 +136,8 @@ class SGODashboardDelivery(PregameFixture):
                 SELECT test_snapshot,test_offer,created_at,payload_bytes,
                     payload || jsonb_build_object('row',payload->'row' || jsonb_build_object(
                         'id',test_offer,'bet_id',test_offer,'league',test_sport,
-                        'pull_id','native:'||test_snapshot,'revision',test_snapshot))
+                        'pull_id','native:'||test_snapshot,'revision',test_snapshot),
+                        'game_link',game_link-'sgo_event_id')
                 FROM copies RETURNING id
             )
             INSERT INTO native_trading_offer (id,venue,native_event_id,native_market_id,native_outcome_id,
@@ -140,7 +145,7 @@ class SGODashboardDelivery(PregameFixture):
                 snapshot_id,book,record,game_link,book_valid_until,reference_valid_until,net_ev,active)
             SELECT test_offer,venue,native_event_id,test_offer,native_outcome_id,canonical_game_id,
                 test_sport,family,line_role,starts_at,discovered_at,published_at,
-                saved.id,book,record,game_link || '{"status":"fixture_capacity"}'::jsonb,
+                saved.id,book,record,(game_link-'sgo_event_id') || '{"status":"fixture_capacity"}'::jsonb,
                 book_valid_until,reference_valid_until,net_ev,active
             FROM copies JOIN saved ON saved.id=copies.test_snapshot""",
                 (filler["market_id"],),
@@ -200,7 +205,39 @@ class SGODashboardDelivery(PregameFixture):
         )
         self.enterContext(patch("app.storage.store.connect", self.connect))
 
-        async def commit_reference(data, *, material=True, retry=False):
+        def read_head(db):
+            return db.execute(
+                """SELECT s.payload FROM native_trading_offer o
+                   JOIN native_trading_snapshot s ON s.id=o.snapshot_id WHERE o.id=%s""",
+                (initial["id"],),
+            ).fetchone()["payload"]
+
+        def drain_fixture_references():
+            with self.connect() as db:
+                with db.transaction():
+                    db.execute(
+                        "SELECT pg_advisory_xact_lock(%s)",
+                        (native_trading.PUBLICATION_LOCK,),
+                    )
+                    projected = drain_references(db, at=datetime.now(timezone.utc))
+                    self.assertEqual(projected["state"], "ready", projected)
+                    self.assertLessEqual(projected["published"], REFERENCE_BATCH)
+                    self.assertEqual(projected["published"], 2)
+                commit_observed = datetime.now(timezone.utc)
+                with db.transaction():
+                    db.execute(
+                        "SELECT pg_advisory_xact_lock(%s)",
+                        (native_trading.PUBLICATION_LOCK,),
+                    )
+                    self.assertEqual(
+                        drain_references(db, at=commit_observed),
+                        dict(published=0, completed=True),
+                    )
+                return read_head(db), commit_observed
+
+        async def commit_reference(data, *, retry=False):
+            with self.connect() as db:
+                before = read_head(db)
             received = datetime.now(timezone.utc)
             self.at = received
             self.state.write(self.service)
@@ -235,6 +272,8 @@ class SGODashboardDelivery(PregameFixture):
             self.assertNotIn("polymarket", params["bookmakerID"].split(","))
             attempt = ingress.metrics["recent_sgo_preparations"][-1]
             self.assertEqual(attempt["transaction_retries"], int(retry))
+            self.assertEqual(attempt["dashboard_offers"], 2)
+            self.assertEqual(attempt["dashboard_published_offers"], 0)
             with ledger._connect() as ledger_db:
                 (trace,) = ledger_db.execute(
                     """SELECT t.query,t.response_sha256,r.charged
@@ -245,11 +284,12 @@ class SGODashboardDelivery(PregameFixture):
             self.assertEqual(json.loads(trace[0]), params)
             self.assertEqual(trace[1:], (page.receipt_sha256, 1))
             with self.connect() as db:
-                commit = db.execute(
-                    """SELECT s.payload FROM native_trading_offer o
-                       JOIN native_trading_snapshot s ON s.id=o.snapshot_id WHERE o.id=%s""",
-                    (initial["id"],),
-                ).fetchone()["payload"]
+                self.assertEqual(read_head(db), before)
+                (pending,) = db.execute(
+                    """SELECT revision,completed,receipt_id FROM native_trading_reference_pending
+                    WHERE event_id=%s AND receipt_sha256=%s""",
+                    (fixture_event, page.receipt_sha256),
+                )
                 (indexed,) = db.execute(
                     """SELECT p.request_scope,r.receipt_sha256
                     FROM market_pull_receipt r JOIN market_pull p USING(pull_id)
@@ -269,25 +309,58 @@ class SGODashboardDelivery(PregameFixture):
             self.assertEqual(
                 indexed, dict(request_scope=params, receipt_sha256=page.receipt_sha256)
             )
-            if material:
-                witness = commit["sgo_delivery"]
-                self.assertEqual(witness["received_at"], received.isoformat())
-                self.assertEqual(witness["receipt_sha256"], attempt["receipt_sha256"])
-                self.assertEqual(witness["receipt_id"], "sgo:" + page.attempt_id)
-                self.assertTrue(witness["inputs"])
-                self.assertTrue(
-                    set(witness["inputs"]).issubset(
-                        {link["id"] for link in saved_item["destinations"]["links"]}
-                    )
-                )
-            else:
-                self.assertEqual(commit["row"], initial)
-                self.assertEqual(attempt["dashboard_offers"], 0)
-            committed = datetime.fromisoformat(attempt["sql_committed_at"])
+            self.assertFalse(pending["completed"])
+            self.assertEqual(pending["receipt_id"], "sgo:" + page.attempt_id)
+            commit, committed = await asyncio.to_thread(drain_fixture_references)
+            paid_committed = datetime.fromisoformat(attempt["sql_committed_at"])
+            self.assertLess(paid_committed, committed)
+            self.assertEqual(commit["book"], before["book"])
+            self.assertEqual(commit["reference_delivery_revision"], pending["revision"])
+            witness = commit["sgo_delivery"]
+            self.assertEqual(datetime.fromisoformat(witness["received_at"]), received)
+            self.assertEqual(witness["receipt_sha256"], attempt["receipt_sha256"])
+            self.assertEqual(witness["receipt_id"], pending["receipt_id"])
+            inputs = witness["inputs"]
+            self.assertTrue(inputs)
+            with self.connect() as db:
+                confirmed = db.execute(
+                    """SELECT id,revision,facts->'available' available,
+                        to_timestamp(checked_order) checked_at FROM sgo_quote_revision
+                    WHERE id=ANY(%s) AND is_current AND checked_receipt_sha256=%s""",
+                    (list(inputs), page.receipt_sha256),
+                ).fetchall()
+            self.assertEqual({item["checked_at"] for item in confirmed}, {received})
+            self.assertEqual(
+                {
+                    item["id"]: (item["revision"], item["available"])
+                    for item in confirmed
+                },
+                {
+                    identity: (item["revision"], item["available"])
+                    for identity, item in inputs.items()
+                },
+            )
+            self.assertEqual(
+                {item["kind"] for item in inputs.values()}, {"committed_reference"}
+            )
+            destinations = saved_item["destinations"]
+            indexed_inputs = {
+                link["id"]: link["revision"]
+                for link in destinations["links"]
+                if link["kind"] == "reference"
+            }
+            self.assertTrue(
+                set(inputs).issubset({item["id"] for item in prepare_page(page)}),
+                (set(inputs), set(indexed_inputs)),
+            )
+            self.assertTrue(set(inputs).issubset(indexed_inputs))
+            for identity in inputs.keys() & indexed_inputs.keys():
+                self.assertEqual(inputs[identity]["revision"], indexed_inputs[identity])
             return commit["row"], {
                 "receipt_ms": received.timestamp() * 1000,
                 "checked_at": received.isoformat(),
                 "commit_ms": committed.timestamp() * 1000,
+                "paid_commit_ms": paid_committed.timestamp() * 1000,
                 "sql_lock_ms": attempt["sql_lock_wait_seconds"] * 1000,
                 "receipt_id": "sgo:" + page.attempt_id,
                 "pull_id": page.pull_id,
@@ -530,9 +603,7 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertTrue(await asyncio.to_thread(focused_admitted.wait, 5))
                 before_busy = len(full_reads)
                 async with tab.expect_response(scoped_busy):
-                    unchanged, reconfirmed = await commit_reference(
-                        deepcopy(schedule), material=False
-                    )
+                    unchanged, reconfirmed = await commit_reference(deepcopy(schedule))
                 async with tab.expect_response(scoped_busy):
                     await tab.wait_for_function(
                         "at => window.sgoFollowResult?.preview_offer?.reference_checked_at === at",
@@ -562,7 +633,7 @@ class SGODashboardDelivery(PregameFixture):
                 "at => window.sgoFollowResult?.preview_offer?.reference_as_of === at",
                 arg=initial["reference_as_of"],
             )
-            self.assertEqual(unchanged["revision"], initial["revision"])
+            self.assertNotEqual(unchanged["revision"], initial["revision"])
             self.assertEqual(unchanged["display"], initial["display"])
             self.assertTrue(
                 await row.evaluate("element => element === window.originalRow")
@@ -651,9 +722,9 @@ class SGODashboardDelivery(PregameFixture):
                         data_offer["basis"]["basis_usd"],
                     )
 
-            await same_current_values(initial, list_view=True)
+            await same_current_values(unchanged, list_view=True)
             await game.get_by_role("link").click()
-            await same_current_values(initial)
+            await same_current_values(unchanged)
 
             changed_page = deepcopy(schedule)
             books = changed_page["data"][0]["odds"]["points-home-game-sp-home"][
@@ -849,6 +920,12 @@ class SGODashboardDelivery(PregameFixture):
                     browser_responses=browser_responses,
                     viewport_marks=exact_visible_marks,
                     receipt_to_commit_ms=round(committed - receipt, 1),
+                    receipt_to_paid_commit_ms=round(
+                        clocks["paid_commit_ms"] - receipt, 1
+                    ),
+                    paid_commit_to_native_commit_ms=round(
+                        committed - clocks["paid_commit_ms"], 1
+                    ),
                     sql_lock_ms=round(clocks["sql_lock_ms"], 1),
                     in_viewport={
                         surface: frame["visible"]

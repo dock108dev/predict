@@ -416,7 +416,7 @@ class NativeTrading:
         from .bulk_checkpoint import owned_thread
 
         worker = self.progress["workers"].setdefault("native_publication_maintenance", {})
-        sink = getattr(self.owner.service, 'sink', None)
+        sink = getattr(getattr(self.owner, 'service', None), 'sink', None)
         wake = self.maintenance_work.set
         if sink is not None:
             sink.native_reference_wake = wake
