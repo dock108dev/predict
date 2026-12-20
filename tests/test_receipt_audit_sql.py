@@ -25,6 +25,8 @@ from app.collection.sportsgameodds_transport import PageResponse
 from app.collection.sportsgameodds_worker import SportsGameOddsWorker
 from app.comparison import fee_mode
 from app.storage.current_rows import contract_id
+from app.storage.native_trading import PUBLICATION_LOCK
+from app.storage.native_trading_sgo_publication import drain_references
 from app.storage.store import stamp
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
 from tests.pregame_fixture import page
@@ -255,7 +257,8 @@ class ReceiptAuditSQL(LatestBoardFixture):
                 self.assertEqual(set(requests[0]), {"matched-market", "absent-market"})
                 with self.connect() as db:
                     older = db.execute("""
-                        SELECT snapshot_id,book FROM native_trading_offer WHERE native_market_id='matched-market'
+                        SELECT snapshot_id,book,game_link->>'sgo_event_id' AS source_event_id
+                        FROM native_trading_offer WHERE native_market_id='matched-market'
                     """).fetchone()
                     self.assertIsNone(db.execute("""
                         SELECT 1 FROM native_trading_offer WHERE native_market_id='absent-market' AND net_ev IS NOT NULL
@@ -277,6 +280,21 @@ class ReceiptAuditSQL(LatestBoardFixture):
                 )
                 later = await worker._fetch(params)
                 with self.connect() as db:
+                    pending = db.execute("""
+                        SELECT receipt_id,received_at,completed FROM native_trading_reference_pending
+                        WHERE event_id=%s
+                    """, (older["source_event_id"],)).fetchone()
+                    self.assertEqual(pending, dict(receipt_id="sgo:" + later.attempt_id,
+                                                   received_at=stamp(later.received_at), completed=False))
+                    previous_head = db.execute("""
+                        SELECT snapshot_id FROM native_trading_offer WHERE native_market_id='matched-market'
+                    """).fetchone()
+                    self.assertEqual(older["snapshot_id"], previous_head["snapshot_id"])
+                    # This fixture owns no maintenance loop. Run its normal
+                    # bounded reference transaction after paid admission.
+                    with db.transaction():
+                        db.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
+                        drain_references(db, at=self.at)
                     newer = db.execute("""
                         SELECT snapshot_id FROM native_trading_offer WHERE native_market_id='matched-market'
                     """).fetchone()
