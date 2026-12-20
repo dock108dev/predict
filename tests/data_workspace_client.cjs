@@ -79,7 +79,7 @@ function harness(query=initial,{mobile=false}={}){
   ['dashboard-committed.js','compareReadTimes'],
   ['workspace-quote-lanes.js','quoteFreshnessChanges,quoteWasInterrupted'],
   ['dashboard-price-evidence.js','calculationReason,quoteExecutionReason,novigDepth,afterFeeOdds'],
-  ['dashboard-delivery.js','quoteClock,markDelivery,noteDeliveryResponse,inViewport'],
+  ['dashboard-delivery.js','quoteClock,markDelivery,noteDeliveryResponse,inViewport,deliveryHeaders'],
   ['price-math.js','priceMath,nativePriceMath'],
  ]) Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/'+file,'utf8'))+';return {'+exports+'};})()',context));
  context.bookName=context.venue;
