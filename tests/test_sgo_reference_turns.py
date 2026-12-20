@@ -121,6 +121,35 @@ def test_material_hints_are_bounded_and_keep_the_earliest_unserved_game():
     assert _merge_changed_events(events[:2], events) == events[:-1]
 
 
+def test_foreground_hints_are_bounded_and_heartbeats_expire_without_waking_sql(monkeypatch):
+    from app.collection import native_trading as collector
+    from app.storage.native_trading_views import VIEW_LIMIT, VIEW_TTL, valid_view_ids
+
+    worker = collector.NativeTrading(None)
+    seconds = 0
+    monkeypatch.setattr(collector, "monotonic", lambda: seconds)
+    worker.maintenance_work.clear()
+    ids = [f"{number:064x}" for number in range(5 * VIEW_LIMIT)]
+    for invalid in (ids[0], None, [0], [None], [], ids[:VIEW_LIMIT + 1]):
+        assert not valid_view_ids(invalid)
+    for bad in ("", "1", "g" * 64, "A" * 64, ids[0] + ",!", ",".join(ids[:VIEW_LIMIT + 1])):
+        worker.note_visible(bad)
+    assert not worker.maintenance_work.is_set() and not worker.visible_offers()
+    for start in range(0, len(ids), VIEW_LIMIT):
+        worker.note_visible(",".join(ids[start:start + VIEW_LIMIT]))
+    assert worker.maintenance_work.is_set()
+    assert len(worker.visible_offers()) == 4 * VIEW_LIMIT
+    assert not set(ids[:VIEW_LIMIT]).intersection(worker.visible_offers())
+    worker.maintenance_work.clear()
+    seconds += 10
+    worker.note_visible(",".join([ids[-1], ids[-1]]))
+    assert not worker.maintenance_work.is_set()
+    seconds = VIEW_TTL
+    assert worker.visible_offers() == (ids[-1],)
+    seconds += 10
+    assert not worker.visible_offers()
+
+
 def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypatch):
     import asyncio
     from types import SimpleNamespace

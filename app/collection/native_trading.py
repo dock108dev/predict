@@ -5,6 +5,7 @@ from collections import Counter, defaultdict, deque
 from contextlib import aclosing, asynccontextmanager
 from datetime import timedelta
 from itertools import count, islice
+from threading import Event
 from time import monotonic
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from app.comparison.source_clock import native_dashboard_refresh_lead
 from app.diagnostics import failure, failure_details
 from app.research.experiment import LATE_SECONDS, utc
 from app.research.paper_board import READ_WINDOW, in_final_pregame_window
+from app.storage.native_trading_views import VIEW_CHANNEL, merge_view_deadlines, valid_view_ids
 from app.storage.store import connect, stamp
 
 from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
@@ -116,6 +118,9 @@ class NativeTrading:
         self.reference_rotation = {}
         self.reference_turns_since_identity = 0
         self.changed_reference_events = ()
+        self.view_ready = asyncio.Event()
+        self.view_deadlines = {}
+        self.view_requested = False
         self.maintenance_refusal = None
         self.maintenance_work = asyncio.Event()
         self.maintenance_work.set()
@@ -395,6 +400,47 @@ class NativeTrading:
                 )
             return result
 
+    def visible_offers(self):
+        now = monotonic()
+        self.view_deadlines = {cid: end for cid, end in self.view_deadlines.items() if end > now}
+        return tuple(self.view_deadlines)
+
+    def note_visible(self, payload):
+        ids = payload.split(',')
+        if not valid_view_ids(ids):
+            return
+        # Heartbeats extend the hint without issuing new work.
+        now = monotonic()
+        if any(self.view_deadlines.get(cid, 0) <= now for cid in ids):
+            self.view_requested = True
+            self.maintenance_work.set()
+        self.view_deadlines = merge_view_deadlines(self.view_deadlines, ids, now)
+
+    async def listen_views(self):
+        """One autocommit listener. Hints carry no authority over source facts."""
+        from .bulk_checkpoint import owned_thread
+
+        loop = asyncio.get_running_loop()
+        stopping = Event()
+
+        def listen():
+            with self.connector() as db:
+                db.execute(f"LISTEN {VIEW_CHANNEL}")
+                loop.call_soon_threadsafe(self.view_ready.set)
+                while not stopping.is_set():
+                    for notice in db.notifies(timeout=.5, stop_after=1):
+                        loop.call_soon_threadsafe(self.note_visible, notice.payload)
+
+        worker = asyncio.create_task(owned_thread(listen))
+        try:
+            await asyncio.shield(worker)
+        finally:
+            stopping.set()
+            try:
+                await worker
+            finally:
+                self.view_ready.clear()
+
     def _maintenance_window_open(self):
         monitor_idle = self.monitor_admission_idle()
         if not self.enabled():
@@ -474,6 +520,8 @@ class NativeTrading:
         sink = getattr(getattr(self.owner, 'service', None), 'sink', None)
 
         def wake(changed_events=()):
+            if self.visible_offers():
+                self.view_requested = True
             if changed_events:
                 # A receipt can commit during the worker thread's SQL turn.
                 # Only merge into that thread's rotation at the next boundary.
@@ -502,16 +550,19 @@ class NativeTrading:
                         async with self._publication_slot(due=False, maintenance=True):
                             wait_ms = round((monotonic()-waiting)*1000, 3)
                             worker.update(slot_wait_ms=wait_ms, stage='maintenance')
+                            self.reference_rotation['visible_offers'] = self.visible_offers()
+                            if not self.reference_rotation.get('resume'):
+                                self.view_requested = False
                             if self.changed_reference_events:
                                 self.reference_rotation['changed_events'] = _merge_changed_events(
                                     self.reference_rotation.get('changed_events', ()), self.changed_reference_events)
                                 self.changed_reference_events = ()
                             result = await owned_thread(self._write_maintenance)
                     except Exception:
-                        wake()
+                        self.maintenance_work.set()
                         raise
                     if result is not None:
-                        wake()
+                        self.maintenance_work.set()
                     if result is not False:
                         worker["last_completed_at"] = self.now().isoformat()
                     if result and (turn := result.get("reference_turn")):
@@ -645,10 +696,11 @@ class NativeTrading:
         waiters = self.due_publications if due else self.ordinary_publications
         ticket = object()
         async with turn:
-            # Material turns can precede queued catalog chunks. The intervening
+            # Priority turns can precede queued catalog chunks. The intervening
             # ordinary turn rejoins FIFO, and due quotes always go first.
             if (maintenance and not self.last_slot_maintenance and not self.reference_rotation.get('resume')
-                    and (self.changed_reference_events or self.reference_rotation.get('changed_events'))):
+                    and (self.changed_reference_events or self.reference_rotation.get('changed_events')
+                         or self.view_requested and self.visible_offers())):
                 waiters.appendleft(ticket)
             else:
                 waiters.append(ticket)
@@ -1933,6 +1985,7 @@ class NativeTrading:
                 tasks.create_task(supervise("native_discovery", self.discovery))
                 tasks.create_task(supervise("native_stream_continuity",
                     lambda _novig, _native: self.stream_gaps(stream)))
+                tasks.create_task(self.supervise("native_view_listener", self.listen_views))
                 tasks.create_task(self.supervise("native_publication_maintenance", self.maintain_publication))
                 for venue in BOOKS_PER_TURN:
                     tasks.create_task(

@@ -365,7 +365,7 @@ def _binding_projection(games, providers):
             for identity in g['provider_candidate_ids']}) for g in games]
 
 
-def retain_bindings(db, game_date, *, at):
+def _binding_candidate(db, game_date, *, at):
     slates = schedule_revisions(db, game_date, at=at, source=None)
     if not slates:
         return None
@@ -374,9 +374,23 @@ def retain_bindings(db, game_date, *, at):
         games=_binding_projection(_bindings(slates[0], slates[1:], providers), providers))
     if len(encoded(facts)) > MAX_PARSED_BYTES:
         raise ValueError('mens_d1_binding_revision_too_large')
-    identity = hashed([slates[0]['id'], facts])
+    return hashed([slates[0]['id'], facts]), slates[0]['id'], facts
+
+
+def binding_needed(db, game_date, *, at):
+    """An absent slate or an already retained immutable projection needs no write."""
+    candidate = _binding_candidate(db, game_date, at=at)
+    return bool(candidate and not db.execute(
+        "SELECT 1 FROM public.mens_d1_binding WHERE id=%s", (candidate[0],)).fetchone())
+
+
+def retain_bindings(db, game_date, *, at):
+    candidate = _binding_candidate(db, game_date, at=at)
+    if not candidate:
+        return None
+    identity, schedule_id, facts = candidate
     db.execute("""INSERT INTO public.mens_d1_binding(id,schedule_revision_id,facts)
-        VALUES (%s,%s,%s) ON CONFLICT (id) DO NOTHING""", (identity, slates[0]['id'], Jsonb(facts)))
+        VALUES (%s,%s,%s) ON CONFLICT (id) DO NOTHING""", (identity, schedule_id, Jsonb(facts)))
     return identity
 
 

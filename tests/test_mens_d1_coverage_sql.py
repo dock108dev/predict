@@ -14,7 +14,7 @@ from app.collection import mens_d1_cbbd as cbbd
 from app.collection import mens_d1_jobs as jobs
 from app.collection import mens_d1_public_export as public_export
 from app.collection.mens_d1_source import SourceReceipt, load_membership, source_url
-from app.research import records
+from app.research import records, result_scope
 from app.storage import mens_d1_coverage as coverage
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
@@ -89,6 +89,69 @@ class MensD1CoverageSQL(LatestBoardFixture):
         with self.connect() as db:
             db.execute('TRUNCATE public.mens_d1_source_state,public.mens_d1_job CASCADE')
             db.execute('TRUNCATE public.ev_experiment_record CASCADE')
+            db.execute("DELETE FROM public.sgo_event_evidence WHERE kind='frame'")
+
+    def test_plan_groups_frozen_tickets_by_eastern_day_but_rechecks_before_claim(self):
+        target = dict(provider='sportsgameodds', source_event_id='college', league='NCAAB',
+                      starts_at=TIP, home='home', away='away')
+        row = dict(source_game_id='bet', status='scheduled', scheduled_start=TIP, teams=[
+            dict(display_role=role, canonical_id=role) for role in ('home', 'away')])
+        tickets = [dict(event=target), dict(event=dict(target, league='NBA', source_event_id='pro'))]
+        with (self.connect() as db, patch.object(result_scope, 'events', return_value=tickets) as events,
+              patch.object(coverage, '_team', side_effect=lambda team, source: team),
+              patch.object(coverage, 'schedule_revisions', return_value=[dict(facts=[row])])):
+            for source_id in ('bet', 'other'):
+                jobs._job(db, DAY, source_id, 'detail', MORNING, MORNING + timedelta(hours=1),
+                          data=dict(game=dict(source_game_id=source_id)))
+            jobs.plan(db, MORNING, authority(), None)
+            events.assert_called_once_with(db)
+            planned = db.execute("""SELECT * FROM public.mens_d1_job
+                WHERE kind IN ('detail','results') ORDER BY purpose""").fetchall()
+            self.assertEqual([job['game_date'] for job in planned], [DAY] * 5)
+            self.assertEqual([job['state'] for job in planned],
+                             ['pending', 'coalesced', 'pending', 'pending', 'pending'])
+            events.return_value = []
+            self.assertIsNone(jobs.claim(db, MORNING, authority()))
+            events.assert_called_with(db, day=DAY)
+            result = db.execute("SELECT last_reason FROM public.mens_d1_job WHERE purpose='bet'").fetchone()
+            self.assertEqual(result['last_reason'], result_scope.EXCLUDED)
+            self.assertFalse(db.execute("SELECT 1 FROM public.mens_d1_attempt").fetchone())
+
+    def test_binding_refresh_skips_empty_and_identical_days_and_rechecks_changes_under_lock(self):
+        with self.connect() as db:
+            jobs.plan(db, MORNING, authority(), None)
+            persist(db, MORNING, [game('binding', ('Duke', 'North Carolina'), neutral=True)])
+            # Replay the retained slate at its historical date on any test host.
+            slate = coverage.schedule_revisions(db, DAY, at=max(coverage.utc(), MORNING + timedelta(minutes=1)))
+            at = MORNING + timedelta(minutes=1)
+            scheduler = jobs.DailyCoverageJobs(SimpleNamespace(), connector=self.connect)
+            frame = dict(starts_at=TIP, received_at=MORNING.isoformat(), receipt_sha256='b' * 64, members=[['a']],
+                event_context=dict(league='NCAAB', phase='pregame', teams=dict(
+                    home=dict(id='duke', name='Duke'), away=dict(id='unc', name='North Carolina')), status={}))
+            lock = records._writer_lock
+
+            def changed_before_lock(writer):
+                db.execute("""INSERT INTO public.sgo_event_evidence(kind,event_id,received_order,expires_at,payload_bytes,facts)
+                    VALUES ('frame','new-provider',1,%s,1,%s)""", (stamp(TIP) + timedelta(days=1), Jsonb(frame)))
+                lock(writer)
+
+            with (patch.object(scheduler, 'stopped', return_value=False),
+                  patch.object(scheduler, 'pressure', return_value=False),
+                  patch.object(coverage, 'schedule_revisions', side_effect=lambda db, day, **kw: slate if day == DAY else [])):
+                with patch.object(records, 'retention_usage', return_value=dict(total=records.TOTAL_BYTE_CAP, reserved=0)):
+                    scheduler._refresh_bindings(at, authority())
+                with patch.object(jobs, '_late_capture_due', return_value=True):
+                    scheduler._refresh_bindings(at, authority())
+                self.assertFalse(db.execute("SELECT 1 FROM public.mens_d1_binding").fetchone())
+                with (patch.object(records, '_writer_lock', side_effect=changed_before_lock) as writer,
+                      patch.object(records, 'retention_usage', wraps=records.retention_usage) as usage):
+                    scheduler._refresh_bindings(at, authority())
+                    scheduler._refresh_bindings(at, authority())
+                    writer.assert_called_once()
+                    usage.assert_called_once_with(writer.call_args.args[0], protect_late=True, at=at)
+                bindings = db.execute("SELECT facts FROM public.mens_d1_binding").fetchall()
+                self.assertEqual(len(bindings), 1)
+                self.assertEqual(bindings[0]['facts']['games'][0]['provider_event_id'], 'new-provider')
 
     async def test_cbbd_scheduler_retains_schedule_and_raw_receipts_without_unbet_results(self):
         at = MORNING

@@ -66,6 +66,12 @@ def facts_without_transport(facts):
 
 
 def normalized_definition(prepared, event, event_revision, contract_revision, *, link=None):
+    # A schedule or lifecycle change can replace the event after preparation.
+    # Only the exact accepted definition may use the earlier projection.
+    projection = prepared.get('archive_definition')
+    if (projection is not None and projection[0] == link and event_revision == prepared['event_revision']
+            and contract_revision == prepared['contract_revision']):
+        return projection[1]
     source = prepared['source']
     feed = source['provider']
     quote = prepared['quote']
@@ -152,10 +158,10 @@ def sgo_material(facts):
             facts['unavailable_reason'], facts['fair']]
 
 
-def sgo_quote(row, previous=None):
+def _sgo_observations(row):
     facts = row['facts']
     if not sgo_pregame(facts):
-        return ()
+        return (), None
     event = row['event_id']
     feed = 'sportsgameodds'
     source, received = facts['source_at'], facts['received_at']
@@ -181,12 +187,46 @@ def sgo_quote(row, previous=None):
         observation(feed, 'event', event, event, source, received, evidence, event_facts,
                     expires_at=expiry),
     ]
-    # A material change already carries both clocks. Witness thinning applies
-    # only when the existing reference stayed economically identical.
+    return items, material
+
+
+def sgo_quote(row, previous=None, *, projection=None):
+    items, material = projection if projection is not None else _sgo_observations(row)
+    if not items:
+        return ()
+    # Compare against the exact prior owner under the writer lock, including
+    # on retry. Never mutate an earlier attempt's prepared items.
+    facts = row['facts']
+    source = facts['source_at']
     if source and previous and sgo_material(previous['facts']) == material:
-        items.append(observation(feed, 'quote_clock', row['id'], event, source, received, evidence,
-                                 [], material=int(exact_time(source) // 300), expires_at=expiry))
+        evidence = [row['revision'], facts['receipt_sha256'], facts['source_at_original']]
+        return [*items, observation('sportsgameodds', 'quote_clock', row['id'], row['event_id'],
+                                   source, facts['received_at'], evidence, [],
+                                   material=int(exact_time(source) // 300), expires_at=items[0]['expires_at'])]
     return items
+
+
+def prepare_sgo(rows, offers, links):
+    """Prepare one validated page. Selection, ordering and staging stay in SQL admission."""
+    projections = {}
+    if not enabled():
+        return projections
+    # A projection error belongs to capture() only if its quote wins. Leave
+    # that item on the ordinary path so a gap cannot reject paid evidence.
+    for row in rows:
+        try:
+            projections[row['id']] = _sgo_observations(row)
+        except Exception:
+            continue
+    for offer in offers:
+        link = links[offer['contract_id']]
+        try:
+            items = normalized_definition(offer, offer['event'], offer['event_revision'],
+                                          offer['contract_revision'], link=link)
+        except Exception:
+            continue
+        offer['archive_definition'] = link, items
+    return projections
 
 
 def source_status(feed, state, at):

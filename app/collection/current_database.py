@@ -612,14 +612,18 @@ class DatabaseIngressSink:
                 # Page membership, lifecycle and all SQL guards run afresh.
                 if replay and replay.prepared is not None:
                     phase('sgo_preparation_reused')
-                    reference_body, prepared_sgo = replay.prepared
+                    reference_body, prepared_sgo, archive_inputs = replay.prepared
                 else:
                     phase('sgo_reference_validation')
                     reference_body = validate_rows(row['sgo_reference_rows'])
                     phase('sgo_current_preparation')
                     prepared_sgo = prepare_sgo_current(records)
+                    from app.storage.odds_archive import prepare_sgo
+
+                    phase('sgo_archive_preparation')
+                    archive_inputs = prepare_sgo(row['sgo_reference_rows'], prepared_sgo.values(), sgo_links)
                     if replay:
-                        replay.prepared = reference_body, prepared_sgo
+                        replay.prepared = reference_body, prepared_sgo, archive_inputs
             phase('sql_connection')
             with connect() as db:
                 require_disk_space(Path(__file__).resolve().parents[2]/'.local/postgres')
@@ -711,7 +715,7 @@ class DatabaseIngressSink:
                         reference_timings = {}
                         upsert_validated_rows(db, row['sgo_reference_rows'], reference_body,
                                               dashboard_changes=quote_changes, last_seen_changes=last_seen_changes,
-                                              audit=quote_outcomes, timings=reference_timings)
+                                              audit=quote_outcomes, timings=reference_timings, archive_inputs=archive_inputs)
                         phase('sgo_offer_links')
                         sgo_links = current_offer_quote_links(db, sgo_links)
                         records = [record for record in records if contract_id(record) in sgo_links]

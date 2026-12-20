@@ -27,6 +27,7 @@ from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
 from .desk_delivery import gzip_allowed, timing_header
 from .local_security import HEADERS, PublicRequestError
 from .raw_price_api import RawReads
+from .visible_offers import VisibleOffers
 
 CATALOG_READ_CAPACITY = 4
 # The existing browser deadline is 15s and a SQL statement can consume 10s.
@@ -96,8 +97,10 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
         if publication:
             from app.collection.mens_d1_jobs import _late_capture_due
 
+            started = monotonic()
             if _late_capture_due(db, at):
                 return None
+            timings['capture_check'] = (monotonic() - started) * 1000
         if coverage_path:
             started = monotonic()
             packet = coverage(db, at=at, **selection)
@@ -113,9 +116,12 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
             packet['pre_read_ms'] = pre_read_ms
         if update_scope := options.get('update_scope'):
             packet['update_scope'] = update_scope
+        started = monotonic()
         packet.update(dashboard_books(db, at=at, sport=selection['sport'], family=selection['family'],
                                       focused=focused, timings=timings, horizon=horizon,
                                       worktable=options.get('worktable', False)))
+        if publication:
+            timings['book_status'] = (monotonic() - started) * 1000
         if not focused and not publication and 'positive_offers' in packet:
             packet.update(focused_updates=True, focused_scopes=True)
         return packet
@@ -288,6 +294,8 @@ def mount(app, *, prepared=None):
     mount_data_browser(app)
     mount_workspace(app)
     reads = CatalogReads(connect)
+    demand = VisibleOffers(reads.connector if prepared is not None else None)
+    visible_ids = demand.visible_ids
     gate = asyncio.Semaphore(CATALOG_READ_CAPACITY)
     focused_reads = _FocusedReads()
     # A busy ordinary read cannot delay either exact-price path.
@@ -332,16 +340,23 @@ def mount(app, *, prepared=None):
         return await joined_thread(__name__, 'catalog_read_after_cancellation', fn, *args)
 
     async def publish_dashboard(stake, *, novig_board=False, previous_novig=None):
+        view_ids = visible_ids() if novig_board else ()
+        requested = monotonic()
+
         def build():
-            timings = {}
+            timings = dict(worker_wait=(monotonic() - requested) * 1000)
             packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue='novig' if novig_board else None),
                                        dict(view='upcoming', worktable=True, min_depth_usd=stake,
                                             include_schedule=not novig_board, recent_novig=novig_board,
-                                            previous_novig=previous_novig),
+                                            previous_novig=previous_novig, view_ids=view_ids),
                                        timings=timings, publication=True, novig_board=novig_board)
-            if packet is not None:
-                packet['board_read_ms'] = {name: round(value, 3) for name, value in timings.items()}
-            return DashboardSnapshot(packet) if packet is not None else None
+            if packet is None:
+                return None
+            started = monotonic()
+            snapshot = DashboardSnapshot(packet)
+            timings['snapshot'] = (monotonic() - started) * 1000
+            packet['board_read_ms'] = {name: round(value, 3) for name, value in timings.items()}
+            return snapshot
 
         return await joined(build)
 
@@ -925,6 +940,7 @@ def mount(app, *, prepared=None):
     app.router.add_get('/api/research/dashboard', dashboard)
     app.router.add_get('/api/research/dashboard-live', dashboard)
     app.router.add_get('/api/research/dashboard-updates', updates.stream)
+    app.router.add_post('/api/research/dashboard-visible', demand.report)
     app.router.add_get('/api/research/dashboard-coverage', dashboard)
     app.router.add_post('/api/research/dashboard-liquidity', dashboard_liquidity)
     app.router.add_post('/api/research/dashboard-pair', dashboard_pair)

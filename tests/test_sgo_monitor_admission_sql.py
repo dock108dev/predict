@@ -262,6 +262,43 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         accounting = worker.ledger.status(worker.window_id)
         self.assertEqual((accounting['charged'], accounting['held']), (1,0))
 
+    async def test_manual_returned_game_without_available_quotes_retains_its_disposition(self):
+        from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+        worker, transport, monitor = await self.monitor_fixture()
+        status = await monitor.status()
+        events = authored_events(clock())
+        available, closed = [event['eventID'] for event in events]
+        for event in events:
+            key = event['eventID']
+            worker.events[key] = dict(event_id=key, league=LEAGUE, phase='pregame',
+                                      starts_at=event['status']['startsAt'], received_at=clock().isoformat())
+        for odd in events[1]['odds'].values():
+            for quote in odd['byBookmaker'].values():
+                quote['available'] = False
+        transport.bodies.append(json.dumps(dict(success=True, data=events)).encode())
+        lane = NativeReferenceRefresh(worker)
+        worker.queue_manual_reference_refresh()
+        self.assertTrue(await lane(status))
+        sweep = worker.metrics['manual_reference_refresh']
+        self.assertEqual((sweep['state'], sweep['returned_events'], sweep['committed_events'],
+                          sweep['missing_events']), ('partial', 2, 1, 0))
+        page, = sweep['pages']
+        self.assertEqual(page['returned_event_ids'], [available, closed])
+        self.assertEqual(page['confirmed_families'], {available: ['moneyline', 'spread', 'total']})
+        self.assertEqual((len(transport.receipts), sweep['charged_objects']), (1, 2))
+        with self.connect() as db:
+            saved, = db.execute("""SELECT p.details->'reference_evidence' AS evidence, r.membership
+                FROM market_pull p JOIN market_pull_receipt r USING(pull_id)
+                WHERE p.pull_id=%s AND r.attempt_id=%s""", (page['pull_id'], page['attempt_id'])).fetchall()
+        self.assertEqual(saved['membership']['event_ids'], [available, closed])
+        self.assertEqual(saved['evidence']['attempt_id'], page['attempt_id'])
+        unavailable = saved['evidence']['events'][closed]
+        self.assertEqual(unavailable['families'], [])
+        requested_books = set(transport.receipts[0]['params']['bookmakerID'].split(','))
+        self.assertEqual(unavailable['counts'], {'withdrawn': sum(
+            len(requested_books.intersection(odd['byBookmaker'])) for odd in events[1]['odds'].values())})
+
     async def test_monitor_rejects_paid_window_violations_before_admission(self):
         worker, transport, monitor = await self.monitor_fixture()
         charged = 0
@@ -1026,6 +1063,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
     async def test_busy_current_rows_yield_publication_and_preserve_protected_storage_priority(self):
         from app.collection import current_database
         from app.research.records import LOCK as STORAGE_LOCK
+        from app.storage import odds_archive
         from app.storage.current_rows import LOCK as CURRENT_LOCK
 
         worker, transport, monitor = await self.monitor_fixture()
@@ -1061,6 +1099,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         sink = self.service.sink
         async with asyncio.timeout(10):
             with (self.connect() as current, self.connect() as next_current,
+                  patch.dict(os.environ, PREDICT_ODDS_ARCHIVE_CAPTURE='1'),
+                  patch.object(odds_archive, 'prepare_sgo', wraps=odds_archive.prepare_sgo) as prepare_archive,
                   patch.object(current_database, 'prepare_sgo_current',
                                wraps=current_database.prepare_sgo_current) as prepare_records,
                   patch.object(current_database, 'wait_for_current_rows', observe_wait)):
@@ -1106,7 +1146,11 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         sample = sink.metrics['recent_sgo_preparations'][-1]
         self.assertEqual(sample['receipt_sha256'], digest)
         prepare_records.assert_called_once()
+        prepare_archive.assert_called_once()
+        self.assertTrue(prepare_archive.call_args.args[0])
+        self.assertIn('sgo_archive_preparation', sample['retry_attempts'][0]['timings'])
         self.assertIn('sgo_preparation_reused', sample['timings'])
+        self.assertNotIn('sgo_archive_preparation', sample['timings'])
         self.assertGreaterEqual(sample['transaction_retries'], 2)
         self.assertEqual([attempt['reason'] for attempt in sample['retry_attempts']].count('SgoCurrentRowsBusy'), 1)
         self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)

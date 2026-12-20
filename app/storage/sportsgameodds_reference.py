@@ -65,9 +65,10 @@ def archive_revisions(db, kind, rows, *, stored_quotes=False):
     keys = [(row['id'], row['revision']) if kind == 'reference'
             else (row['event_id'], hashed(row['facts'])) for row in rows]
     existing = {(r['identity'], r['revision']) for r in db.execute(
-        '''SELECT h.identity,h.revision FROM current_sgo_history h
-           JOIN unnest(%s::text[],%s::text[]) AS displaced(identity,revision)
-           USING(identity,revision) WHERE h.kind=%s''',
+        '''SELECT d.identity,d.revision FROM unnest(%s::text[],%s::text[]) AS d(identity,revision)
+           CROSS JOIN LATERAL (SELECT 1 FROM current_sgo_history h
+               WHERE h.kind=%s AND (h.identity,h.revision)=(d.identity,d.revision)
+               LIMIT 1) present''',
         (*map(list, zip(*keys)), kind)).fetchall()}
     candidates = []
     requested = skipped_capacity = skipped_runway = 0
@@ -240,7 +241,8 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
                                  last_seen_changes=last_seen_changes)
 
 
-def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_changes=None, audit=None, timings=None):
+def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_changes=None, audit=None, timings=None,
+                          archive_inputs=None):
     """Admit the same rows and wire body produced by validate_rows."""
     last = monotonic()
 
@@ -275,7 +277,7 @@ def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_c
             raise ValueError('sgo reference storage capacity')
     changes = dashboard_changes if dashboard_changes is not None else []
     measure("capacity")
-    count = advance_quotes(db, rows, previous, selected_ids, input_json, measure=measure,
+    count = advance_quotes(db, rows, previous, selected_ids, input_json, measure=measure, archive_inputs=archive_inputs,
                            dashboard_changes=changes, last_seen_changes=last_seen_changes, audit=audit)
     if dashboard_changes is None and changes:
         from .native_trading_sgo_publication import publish_page
@@ -398,7 +400,7 @@ def quote_candidates(db, input_json):
 
 
 def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_changes, measure,
-                   last_seen_changes=None, audit=None):
+                   last_seen_changes=None, audit=None, archive_inputs=None):
     """Advance the existing reference winner without rewriting its source body."""
     from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
 
@@ -502,7 +504,8 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
     measure("history")
     if odds_archive.enabled():
         with odds_archive.capture(db) as archive:
-            archive.extend(('sportsgameodds', odds_archive.sgo_quote, (row,previous.get(row['id'])), {})
+            archive.extend(('sportsgameodds', odds_archive.sgo_quote, (row,previous.get(row['id'])),
+                            {'projection': archive_inputs.get(row['id'])} if archive_inputs else {})
                            for row in selected
                            if row['id'] not in previous or row['revision'] != previous[row['id']]['revision'])
     from app.comparison.sgo_reference import BEST_BOOKS

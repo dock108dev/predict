@@ -192,10 +192,11 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
             ),
         )
 
-    interrupted = dict(quote('interrupted', 12, 10, reason='native_book_gap'),
+    interrupted = dict(quote('interrupted', 3, 11, reason='native_book_gap'),
                        book_status='needs_recheck', eligibility_reason='native_book_gap',
+                       display=dict(fair_odds=None),
                        calculation=dict(net_ev_ratio=None),
-                       saved_reference=dict(odds='+105', valid_until=(NOW + timedelta(seconds=10)).isoformat()))
+                       saved_reference=dict(odds='+105', valid_until=(NOW + timedelta(seconds=11)).isoformat()))
     worktable = DashboardWorktable(PreparedViews(tmp_path), None)
     worktable.default.snapshot = DashboardSnapshot(dict(
         rows=[quote('eligible', 6, 2), quote('alternate', 4, 4, reason='alternate_line'),
@@ -253,10 +254,15 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
         rows = {row['id']: row for row in json.loads(after_fair.body)['rows']}
         saved = rows['book-first']
         assert saved['fair_is_saved'] and saved['book_status'] == 'expired'
-        gap = rows['interrupted']
+        assert rows['interrupted']['saved_reference']['valid_until']
+        assert response(after_fair.headers['ETag']).status == 304
+        at = NOW + timedelta(seconds=11)
+        after_saved = response(after_fair.headers['ETag'])
+        assert after_saved.status == 200
+        gap = next(row for row in json.loads(after_saved.body)['rows'] if row['id'] == 'interrupted')
         assert gap['fair_is_saved'] and gap['book_status'] == 'needs_recheck'
         assert gap['eligibility_reason'] == 'native_book_gap' and gap['saved_reference']['valid_until'] is None
-        assert response(after_fair.headers['ETag']).status == 304
+        assert response(after_saved.headers['ETag']).status == 304
 
 
 def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_path):
@@ -316,6 +322,73 @@ def test_novig_fallback_prioritizes_a_current_ask_without_ev_before_paging():
     assert first(sort='oldest')['id'] == 'expired'
     assert first(sort='newest')['id'] == 'empty'
     assert first(priority=False)['id'] == 'expired'
+
+
+def test_novig_overlay_reuses_only_unchanged_groups_inside_both_deadlines():
+    from app.dashboard import dashboard_snapshot
+
+    def clock(seconds):
+        return (NOW + timedelta(seconds=seconds)).isoformat()
+
+    def quote(index, *, group=None, sequence=0, quantity='15'):
+        return dict(
+            id=str(index), revision=f'{index}-{sequence}', ranked_bet_id=str(group or index),
+            venue='novig', league='NBA', family='spread', game='Away at Home', kickoff=clock(3600),
+            native_source=dict(native_event_id='game', native_market_id=str((index + 1) // 2)),
+            times=dict(confirmed_at=clock(sequence)), book_status='fresh',
+            display=dict(fair_odds='+100'), calculation=dict(net_ev_ratio='1/20'),
+            posted=dict(native_price_probability='1/2'),
+            liquidity=dict(best_level_purchase_usd='50', best_level_quantity=quantity),
+            quote_authority=dict(environment='production', eligible=True,
+                                 book_valid_until=clock(5 if index == 128 else 8),
+                                 reference_valid_until=clock(4 if index == 128 else 9)))
+
+    def wide():
+        return DashboardSnapshot(dict(rows=[quote(i) for i in range(300)], snapshot_version='base',
+                                      venue_books=[dict(venue='novig', access=dict(leagues={}))],
+                                      read_at=clock(0)))
+
+    def update(base, seconds, **changes):
+        overlay = DashboardSnapshot(dict(
+            rows=[quote(0, sequence=seconds, **changes)], novig_refresh_ids=['0', '299'],
+            snapshot_version=f'live-{seconds}', read_at=clock(seconds)))
+        return base.with_novig(overlay)
+
+    def select(board, seconds, **overrides):
+        options = dict(DEFAULT_VIEW, search='Away', sort='newest', limit=300)
+        return board.select(None, None, 'novig', at=NOW + timedelta(seconds=seconds), **(options | overrides))
+
+    base = wide()
+    first = select(update(base, 1), 1)
+    assert first['stored_offers'] == first['total'] == 299
+    with patch.object(dashboard_snapshot, '_search', wraps=dashboard_snapshot._search) as search:
+        second = select(update(base, 2, quantity='31'), 2)
+        assert search.call_count < 299
+    assert second['rows'][0]['liquidity']['best_level_quantity'] == '31'
+    assert second['rows'][0]['revision'] == '0-2'
+    assert second == select(update(wide(), 2, quantity='31'), 2)
+
+    # Preserve both sides of a group that changes identity across blocks.
+    moved = update(base, 3, group=129)
+    third = select(moved, 3)
+    assert third['total'] == 298 and third['stored_offers'] == 299
+    assert third['rows'][0]['other_quotes'][0]['id'] == '129'
+    assert third == select(update(wide(), 3, group=129), 3)
+    assert select(moved, 3, offset=2, limit=1)['rows'] == third['rows'][2:3]
+
+    def side(seconds):
+        return next(row for row in select(moved, seconds)['rows'] if row['id'] == '128')
+
+    assert side(4)['fair_is_saved'] and side(4)['liquidity']['best_level_quantity'] == '15'
+    assert side(5)['book_status'] == 'expired'
+    # The adjacent block still holds the second side of that market.
+    assert select(moved, 5)['venue_books'] == third['venue_books']
+    assert select(moved, 5, novig=dict(interrupted_through=clock(3)))['live_total'] == 0
+    assert select(moved, 5)['live_total'] == 297
+    assert select(moved, 5, horizon=timedelta(minutes=10))['total'] == 0
+    assert select(moved, 5, search='Other')['total'] == 0
+    assert select(moved, 5, odds_min=110, filter_odds=True)['total'] == 0
+    assert select(moved, 8, view='fresh')['rows'] == []
 
 
 def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):

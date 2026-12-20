@@ -10,6 +10,7 @@ from app.collection.current_policy import source_paused
 from app.comparison.pregame_reference import target
 from app.comparison.sgo_reference import BEST_BOOKS
 from app.comparison.snapshot_fee_outcome import VENUES
+from .native_trading_views import VIEW_CAPACITY
 from .pregame_clock import KICKOFF_TOLERANCE
 from .paper_t10_trail import LEAD
 
@@ -68,14 +69,46 @@ def drain_references(db, *, at, paused=(), rotation=None):
         priority, args = '(event_id=%s),', (resume,)
     elif preferred:
         priority, args = 'array_position(%s::text[],event_id) NULLS LAST,', (list(preferred),)
-    pending = db.execute(f'''SELECT * FROM public.native_trading_reference_pending WHERE NOT completed
-        ORDER BY {priority} (event_id<=%s),event_id LIMIT 1 FOR UPDATE SKIP LOCKED''',
+    paused_venues = sorted(venue for venue in VENUES if source_paused(venue, paused))
+    visible = rotation.get('visible_offers')
+    material_due = not resume and rotation.pop('material_due', False)
+    recent_views = rotation.get('recent_views', ())
+    fields, view_join = '', ''
+    # Use the existing pending-row claim. Resolve exact foreground offer IDs
+    # against SQL only when a priority turn is available. No generation, game
+    # or valuation from a tab is trusted. Already-current heads cannot jump.
+    if not resume and visible and not (material_due and preferred):
+        fields = ', v.view_ids'
+        view_join = """LEFT JOIN (
+            SELECT q.event_id AS view_event,array_agg(o.id) AS view_ids,min(h.pos) AS position
+            FROM unnest(%s::text[]) WITH ORDINALITY AS h(id,pos)
+            JOIN public.native_trading_offer o ON o.id=h.id
+            JOIN public.native_trading_reference_pending q ON q.event_id=o.game_link->>'sgo_event_id'
+            WHERE NOT q.completed AND o.active AND o.game_link->>'status'='matched'
+              AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
+              AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM q.revision
+            GROUP BY q.event_id
+        ) v ON v.view_event=p.event_id"""
+        # Among visible games, try unserved views first, then the least
+        # recently tried game. Two locked games must not alternate forever.
+        priority = '(v.view_event IS NULL),array_position(%s::text[],v.view_event) NULLS FIRST,v.position,' + priority
+        args = (list(visible), at, paused_venues, list(recent_views), *args)
+    pending = db.execute(f'''SELECT p.*{fields} FROM public.native_trading_reference_pending p
+        {view_join} WHERE NOT completed
+        ORDER BY {priority} (event_id<=%s),event_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED''',
         (*args, rotation.get('last_event', ''))).fetchone()
     if pending is None:
         rotation.clear()
         return None
     event, revision = pending['event_id'], pending['revision']
-    jumped = event in preferred
+    view_ids = pending.get('view_ids')
+    jumped = bool(view_ids) or event in preferred
+    if view_ids:
+        prior = tuple(item for item in recent_views if item != event)
+        rotation['recent_views'] = (*prior, event)[-VIEW_CAPACITY:]
+        # Repeated demand, including a locked head, must yield to both the
+        # ordinary rotation and the rest of a page's changed games.
+        rotation['material_due'] = True
     # An ordinary turn may itself serve one of the waiting games. Retire
     # just that hint. If no preferred game was selectable, fall back to
     # the durable queue rather than carrying stale hints indefinitely.
@@ -90,7 +123,9 @@ def drain_references(db, *, at, paused=(), rotation=None):
     if event in retry and retry[event][0] != revision:
         del retry[event]
     isolated = retry.get(event, (None, ''))[1]
-    paused_venues = sorted(venue for venue in VENUES if source_paused(venue, paused))
+    # Do not hold up a visible selection behind another market in the same
+    # game. After a refusal retain the existing isolated sibling retry.
+    view_filter, view_args = ('AND o.id=ANY(%s)', (view_ids,)) if view_ids and not isolated else ('', ())
     # The head carries the generation committed with its immutable snapshot.
     # A refresh above the cursor may already be current, and a blocked head
     # below it can still need work. Missing (pre-upgrade) stamps are due.
@@ -98,26 +133,27 @@ def drain_references(db, *, at, paused=(), rotation=None):
     # Production clock lives on the book. Only recently published Novig
     # mains could still have that deadline, so leave other books compressed.
     recent = stamp(at) - timedelta(seconds=BOOK_FRESH_SECONDS)
-    heads = db.execute('''SELECT o.id,o.book,o.record FROM public.native_trading_offer o
+    heads = db.execute(f'''SELECT o.id,o.book,o.record FROM public.native_trading_offer o
         WHERE o.active AND o.game_link->>'status'='matched'
           AND o.game_link->>'sgo_event_id'=%s AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
-          AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM %s
+          AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM %s {view_filter}
         ORDER BY CASE WHEN %s<>'' THEN (o.id<=%s)::integer ELSE 0 END,
           CASE WHEN %s<>'' THEN o.id END,
           CASE WHEN o.venue='novig' AND o.line_role='main' AND o.published_at>=%s AND o.book_valid_until>%s
               THEN CASE WHEN (o.book->>'valid_until')::timestamptz>%s AND o.book->>'reason' IS NULL
-                  AND o.book#>'{levels,0}' IS NOT NULL THEN (o.book->>'valid_until')::timestamptz END
+                  AND o.book#>'{{levels,0}}' IS NOT NULL THEN (o.book->>'valid_until')::timestamptz END
               END NULLS LAST,
           CASE WHEN o.line_role='main' AND o.book_valid_until>%s
               THEN o.book_valid_until END NULLS LAST,
           (o.book_valid_until>%s) DESC NULLS LAST,
           (o.reference_valid_until IS NOT NULL) DESC, (o.venue='novig') DESC,
           (o.line_role='main') DESC, o.id LIMIT %s''',
-        (event, at, paused_venues, revision, isolated, isolated, isolated, recent, at, at, at, at,
+        (event, at, paused_venues, revision, *view_args, isolated, isolated, isolated, recent, at, at, at, at,
          1 if isolated else REFERENCE_BATCH)).fetchall()
     trace = dict(event_id=event, generation=revision, receipt_id=pending['receipt_id'],
                  received_at=stamp(pending['received_at']).isoformat(), started_at=stamp(at).isoformat(),
-                 material_priority=jumped,
+                 material_priority=event in preferred and not view_ids, visible_priority=bool(view_ids),
+                 visible_count=sum(row['id'] in (visible or ()) for row in heads),
                  queue_age_ms=round((stamp(at)-stamp(pending['received_at'])).total_seconds()*1000, 3),
                  selection_ms=round((monotonic()-selecting)*1000, 3),
                  cursor_before=cursor, cursor_after=cursor, heads=[row['id'] for row in heads])

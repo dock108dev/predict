@@ -51,7 +51,10 @@ class SgoDeliverySQL(PregameFixture):
         self.service.config.update(aggregate_provider="sportsgameodds", sports=["NBA"], families=["spread"])
         self.state.write(self.service)
         with self.connect() as db:
-            db.execute("TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot,native_trading_sgo_game")
+            # Keep the disposable generation fence aligned with each test's
+            # clock. Some cases deliberately advance beyond the book deadline.
+            db.execute("""TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot,
+                        native_trading_sgo_game,native_trading_reference_pending""")
             db.execute("DELETE FROM public.delivery_clock WHERE provider='sportsgameodds'")
         self.ingress = DatabaseIngressSink(SimpleNamespace(provider=self.service), self.service.config)
         self.service.sink = self.ingress
@@ -537,6 +540,160 @@ class SgoDeliverySQL(PregameFixture):
         self.drain_references()
         if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
             Path(report, "sgo-material-rotation.json").write_text(json.dumps(turns, indent=2) + "\n")
+
+    async def test_foreground_exact_heads_jump_queued_games_then_yield_to_ordinary_and_material_work(self):
+        from app.storage.native_trading_views import VIEW_CHANNEL
+
+        early, late = CHURN
+        changed = [deepcopy(self.events[event]) for event in (TARGET, late)]
+        for game in changed:
+            game["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        receipt = self.ingest_page([*changed, self.events[early]], revalue=False)
+        trader = self.trader
+        trader.last_pruned = trader.last_identity_policy_check = clock()
+        trader.changed_reference_events = (TARGET, late)
+        trader.maintenance_work.clear()
+        locked, *_, current, visible = sorted(self.books[late])
+        before = self.snapshot(visible)
+        now = clock()
+        book = dict(self.books[late][current], sequence=11, source_at=now.isoformat(), received_at=now.isoformat(),
+                    valid_until=(now + timedelta(seconds=5)).isoformat())
+        self.assertEqual(trader.write({current: book}, exact_quote=True)["published"], 1)
+        direct = self.snapshot(current)
+        tasks = [asyncio.create_task(trader.listen_views())]
+        try:
+            await asyncio.wait_for(trader.view_ready.wait(), 3)
+            with self.connect() as db:
+                db.execute("SELECT pg_notify(%s,%s)", (VIEW_CHANNEL, ",".join((current, visible, "0" * 64))))
+            await asyncio.wait_for(trader.maintenance_work.wait(), 3)
+            with self.connect() as holder, holder.transaction():
+                # A lock on an unrelated market in the same game must not
+                # hold up the foreground selection beyond the first batch.
+                other = self.books[late][locked]
+                holder.execute("SELECT pg_advisory_xact_lock(%s,hashtext(%s))",
+                    (native_trading.EXACT_MARKET_LOCK, other["event_id"] + "|" + other["market_id"]))
+                tasks.append(asyncio.create_task(trader.maintain_publication()))
+                async with asyncio.timeout(8):
+                    while True:
+                        await asyncio.sleep(.01)
+                        turns = trader.progress["workers"]["native_publication_maintenance"].get("reference_turns", [])
+                        if len(turns) >= 3:
+                            break
+                first, ordinary, material = turns[:3]
+                self.assertEqual([t["event_id"] for t in turns[:3]], [late, early, TARGET])
+                self.assertTrue(first["visible_priority"])
+                self.assertEqual(first["heads"], [visible])
+                self.assertEqual(first["published"], 1)
+                self.assertFalse(ordinary["visible_priority"] or ordinary["material_priority"])
+                self.assertTrue(material["material_priority"])
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.assertFalse(trader.view_ready.is_set())
+        after = self.snapshot(visible)
+        self.assertNotEqual(after["snapshot_id"], before["snapshot_id"])
+        self.assertEqual(after["snapshot"]["book"], before["snapshot"]["book"])
+        self.assertEqual(after["snapshot"]["sgo_delivery"]["receipt_sha256"], receipt["receipt_sha256"])
+        self.drain_references()
+        self.assertEqual(self.snapshot(current), direct)
+        self.assertEqual(self.snapshot(visible), after)
+        if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
+            Path(report, "sgo-foreground-turns.json").write_text(json.dumps(turns, indent=2) + "\n")
+
+    def test_deferred_foreground_yields_and_retry_can_only_publish_the_latest_generation(self):
+        from app.storage.native_trading_sgo_publication import drain_references
+
+        early, late = CHURN
+        edited = deepcopy(self.events[late])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        self.ingest_page([edited, self.events[early], self.events[TARGET]], revalue=False)
+        head = max(self.books[late])
+        rotation = dict(visible_offers=(head,), changed_events=(TARGET, late))
+
+        def turn():
+            with self.connect() as db, db.transaction():
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                return drain_references(db, at=clock(), rotation=rotation)["reference_turn"]
+
+        with self.connect() as holder, holder.transaction():
+            book = self.books[late][head]
+            holder.execute("SELECT pg_advisory_xact_lock(%s,hashtext(%s))",
+                (native_trading.EXACT_MARKET_LOCK, book["event_id"] + "|" + book["market_id"]))
+            failed = turn()
+            self.assertEqual(failed["disposition"], "native_market_busy")
+            self.assertEqual(failed["heads"], [head])
+            self.assertEqual(failed["cursor_before"], failed["cursor_after"])
+            self.assertEqual(turn()["event_id"], early)
+            self.assertEqual(turn()["event_id"], TARGET)
+            edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+135", lastUpdatedAt=clock().isoformat())
+            newer = self.ingest_page([edited], revalue=False)
+        # The ordinary turn can itself reach the game. No stale generation
+        # or blocked-head hint can be used to value the fresh selection.
+        turn()
+        retried = turn()
+        self.assertEqual(retried["heads"], [head])
+        self.assertNotEqual(retried["generation"], failed["generation"])
+        self.assertEqual(self.snapshot(head)["snapshot"]["sgo_delivery"]["receipt_sha256"], newer["receipt_sha256"])
+        self.drain_references()
+
+    def test_two_locked_foreground_games_cannot_starve_a_third_view(self):
+        from app.storage.native_trading_sgo_publication import drain_references
+
+        self.ingest_page(self.events.values(), revalue=False)
+        early, late = CHURN
+        first, = self.books[NATIVE]
+        tail = max(self.books[late])
+        rotation = dict(visible_offers=(first, self.target, tail))
+
+        def turn():
+            with self.connect() as db, db.transaction():
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                return drain_references(db, at=clock(), rotation=rotation)["reference_turn"]
+
+        with self.connect() as holder, holder.transaction():
+            for book in (self.books[NATIVE][first], self.books[TARGET][self.target]):
+                holder.execute("SELECT pg_advisory_xact_lock(%s,hashtext(%s))",
+                    (native_trading.EXACT_MARKET_LOCK, book["event_id"] + "|" + book["market_id"]))
+            turns = [turn() for _ in range(5)]
+            self.assertEqual([t["event_id"] for t in turns], [NATIVE, early, TARGET, late, late])
+            self.assertEqual([t["disposition"] for t in turns[::2]],
+                             ["native_market_busy", "native_market_busy", "published"])
+            self.assertEqual(turns[-1]["heads"], [tail])
+            self.assertTrue(turns[-1]["visible_priority"])
+        self.drain_references()
+
+    def test_stale_foreground_snapshot_cannot_replace_independent_novig_commit(self):
+        from app.storage.native_trading_sgo_publication import drain_references
+
+        changed = deepcopy(self.events[TARGET])
+        changed["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        self.ingest_page([changed, self.events[CHURN[0]]], revalue=False)
+        rotation = dict(visible_offers=(self.target,))
+        with self.connect() as db, db.transaction():
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+            # The exact book can publish after the maintenance snapshot
+            # but before maintenance acquires the per-market lock.
+            now = clock()
+            fresh = dict(self.books[TARGET][self.target], sequence=11, source_at=now.isoformat(),
+                         received_at=now.isoformat(), valid_until=(now + timedelta(seconds=5)).isoformat())
+            self.assertEqual(self.trader.write({self.target: fresh}, exact_quote=True)["published"], 1)
+            direct = self.snapshot()
+            stale = drain_references(db, at=clock(), rotation=rotation)["reference_turn"]
+            self.assertEqual(stale["disposition"], "native_reference_publication_busy")
+            self.assertEqual(stale["sqlstate"], "40001")
+            self.assertEqual(stale["cursor_after"], "")
+        with self.connect() as db, db.transaction():
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+            next_turn = drain_references(db, at=clock(), rotation=rotation)["reference_turn"]
+            self.assertEqual(next_turn["event_id"], CHURN[0])
+            self.assertEqual(next_turn["disposition"], "published")
+        self.drain_references()
+        self.assertEqual(self.snapshot(), direct)
+        if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
+            Path(report, "sgo-foreground-serialization.json").write_text(
+                json.dumps([stale, next_turn], indent=2) + "\n")
 
     def test_locked_market_yields_to_other_event_and_head_across_generation_change(self):
         from app.storage.native_trading_sgo_publication import drain_references

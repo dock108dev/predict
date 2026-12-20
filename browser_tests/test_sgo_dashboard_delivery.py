@@ -22,6 +22,77 @@ class SGODashboardDelivery(PregameFixture):
         await LatestBoardFixture.asyncSetUp(self)
         await super().asyncSetUp()
 
+    async def test_live_and_visible_heads_publish_before_an_expired_tail(self):
+        from copy import deepcopy
+
+        from app.collection.native_trading_identity import expected
+        from app.dashboard.dashboard_snapshot import DashboardSnapshot
+        from app.storage import native_trading, native_trading_dashboard
+        from app.storage.store import stamp
+        from tests.novig_paper_fixture import production_receipt
+        from tests.pregame_fixture import AT, page
+        from tests.test_native_trading_sql import native_book
+
+        at = stamp(AT)
+        now = at + timedelta(seconds=12)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, prototype = native_book(db, at)
+
+            def publish(name, when, *, empty=False):
+                book = deepcopy(prototype)
+                book["_record"]["quote"]["source"]["native_market_id"] = name
+                book["contract"].update(expected(book["_record"]))
+                book.update(
+                    market_id=name,
+                    source_at=when.isoformat(),
+                    received_at=when.isoformat(),
+                    valid_until=(when + timedelta(seconds=5)).isoformat(),
+                )
+                if empty:
+                    book.update(levels=[], complete=True)
+                identity = native_trading.contract_id(book["_record"])
+                native_trading.publish(db, {identity: production_receipt(book)}, at=when)
+                return identity
+
+            older = {publish(f"old-{i}", at) for i in range(6)}
+            visible = max(older)
+            current = publish("current", now - timedelta(seconds=1))
+            empty = publish("empty", now - timedelta(seconds=1), empty=True)
+
+            def read(previous=None):
+                packet = native_trading.dashboard(
+                    db, at=now, until=now + native_trading.HORIZON, venue="novig",
+                    view="upcoming", worktable=True, recent_novig=True, include_schedule=False,
+                    view_ids=(visible,),
+                    previous_novig=(
+                        previous.packet["fee_mode"], previous.expired_novig_generations(),
+                        previous.novig_generations,
+                    ) if previous else None,
+                )
+                return DashboardSnapshot(dict(packet, read_at=now.isoformat()))
+
+            complete = read().novig_reads.keys()
+            self.assertTrue(older | {current, empty} <= complete)
+            with patch.object(native_trading_dashboard, "NOVIG_BACKGROUND_HEADS", 1):
+                first = read()
+                self.assertEqual(first.packet["novig_deferred_heads"], 4)
+                self.assertTrue({current, empty, visible} <= first.novig_reads.keys())
+                self.assertEqual(first.novig_reads.keys(), first.novig_generations.keys())
+                now += timedelta(milliseconds=250)
+                drained = read(first)
+                drained.retain_novig(first, keep_removals_since=at)
+                self.assertFalse(drained.packet.get("novig_sampled"))
+                self.assertEqual(drained.novig_reads.keys(), complete)
+                # A new urgent receipt must not postpone a withdrawal on an
+                # already inspected, now off-screen observation.
+                withdrawn = min(older)
+                db.execute("UPDATE native_trading_offer SET active=false,published_at=%s WHERE id=%s",
+                           (now, withdrawn))
+                latest = publish("next", now)
+                changed = read(drained)
+                self.assertTrue({withdrawn, latest, current, empty, visible} <= changed.novig_reads.keys())
+
     async def test_accepted_sgo_price_and_withdrawal_paint_in_dashboard_and_follow(
         self,
     ):
@@ -1217,6 +1288,12 @@ class SGODashboardDelivery(PregameFixture):
         provider.database_mode = True
         provider.status = lambda: {}
         initial, _ = await collect()
+        reported = {"dashboard": set(), "games": set()}
+
+        def watch_view(surface, response):
+            if urlparse(response.url).path == "/api/research/dashboard-visible" and response.ok:
+                reported[surface].update(response.request.post_data_json)
+
         with (
             patch("app.dashboard.research_api.connect", self.connect),
             patch("app.dashboard.workspace_collection.connect", self.connect),
@@ -1228,6 +1305,7 @@ class SGODashboardDelivery(PregameFixture):
             async with TestServer(app) as server, async_playwright() as playwright:
                 browser = await playwright.chromium.launch()
                 tab = await browser.new_page(viewport=dict(width=1280, height=850))
+                tab.on("response", lambda response: watch_view("dashboard", response))
                 await tab.add_init_script("""window.EventSource = class extends EventSource {
                   constructor(...args) {
                     super(...args);
@@ -1297,6 +1375,7 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertEqual(requests.count(f"{MARKETS_PATH}/{market_id}/book"), 3)
                 await dialog.get_by_role("button", name="Close", exact=True).click()
                 games = await browser.new_page()
+                games.on("response", lambda response: watch_view("games", response))
                 await games.goto(str(server.make_url("/games")))
                 await games.locator("[data-upcoming-id]").get_by_role("link").click()
                 spread = games.locator('[data-upcoming-anchor="spread"]')
@@ -1347,8 +1426,12 @@ class SGODashboardDelivery(PregameFixture):
                     changes.append(dict(width=width, sequence=sequence, receipt_at=empty_clocks["receipt_at"],
                                         commit_at=empty_clocks["commit_observed_by"], empty_revision=empty["snapshot_id"],
                                         observed_by=now().isoformat(), book_valid_until=empty["book"]["valid_until"]))
+                for surface, identities in reported.items():
+                    self.assertIn(initial["id"], identities, surface)
+                    self.assertNotIn(updated["snapshot_id"], identities, surface)
                 if report := environ.get("PREDICT_CI_REPORT_ROOT"):
                     Path(report, "novig-markets-source-to-screen.json").write_text(json.dumps({
+                        "visible_offer_ids": {key: sorted(ids) for key, ids in reported.items()},
                         "revision": updated["snapshot_id"],
                         "sequence": updated["book"]["sequence"],
                         "reference_checked_at": reference_at.isoformat(),

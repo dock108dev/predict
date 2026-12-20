@@ -84,9 +84,10 @@ class DashboardWorktable:
                 started = monotonic()
                 try:
                     previous = page.novig_snapshot
-                    if previous and (expired := previous.expired_novig_generations()):
+                    if previous and previous.novig_generations:
                         snapshot = await self.build_novig(
-                            key, previous_novig=(previous.packet['fee_mode'], expired))
+                            key, previous_novig=(previous.packet['fee_mode'], previous.expired_novig_generations(),
+                                                 previous.novig_generations))
                     else:
                         snapshot = await self.build_novig(key)
                 except Exception as error:
@@ -104,6 +105,7 @@ class DashboardWorktable:
                 if page.novig_snapshot and snapshot.at <= page.novig_snapshot.at:
                     continue
                 hydrated = len(snapshot.novig_reads or {})
+                deferred = snapshot.packet.pop('novig_deferred_heads', 0)
                 if page.novig_snapshot:
                     snapshot.retain_novig(page.novig_snapshot,
                                           keep_removals_since=snapshot.at - timedelta(seconds=VIEW_TTL['dashboard']))
@@ -113,12 +115,17 @@ class DashboardWorktable:
                 frame = snapshot.packet
                 delivery = dict(version=frame['snapshot_version'], ready_at=built_at.isoformat(),
                                 read_at=frame['read_at'], build_ms=frame['board_build_ms'],
-                                hydrated_heads=hydrated, recent_heads=len(snapshot.novig_generations),
+                                hydrated_heads=hydrated, recent_heads=len(snapshot.novig_generations) + deferred,
+                                deferred_heads=deferred,
                                 read_ms=frame.get('board_read_ms'), wake=notice)
                 frame['novig_delivery'] = delivery
                 page.novig_snapshot = snapshot
                 page.projection = None
                 notify(delivery)
+                if deferred:
+                    # Publish live and on-screen changes before decoding the
+                    # inactive tail. A quiet source must still finish the read.
+                    self.invalidate_novig()
             await asyncio.sleep(NOVIG_READ_INTERVAL)
             if retry and not self.novig_wake.is_set():
                 try:
@@ -178,6 +185,7 @@ class DashboardWorktable:
         snapshot = page.snapshot
         novig = page.novig_snapshot
         novig_only = False
+        projection_ms = 0
         if novig and at < stamp(novig.packet['snapshot_built_at']) + timedelta(seconds=VIEW_TTL['dashboard']):
             if snapshot is None or at >= stamp(snapshot.packet['snapshot_built_at']) + timedelta(seconds=VIEW_TTL['dashboard']):
                 if selection['venue'] in (None, 'novig'):
@@ -185,7 +193,9 @@ class DashboardWorktable:
                     snapshot = novig
             elif novig.at > snapshot.at and novig.packet.get('fee_mode') == snapshot.packet.get('fee_mode'):
                 if page.projection is None:
+                    projecting = monotonic()
                     page.projection = snapshot.with_novig(novig)
+                    projection_ms = (monotonic() - projecting) * 1000
                 snapshot = page.projection
         packet = snapshot.packet if snapshot is not None else None
         default_landing = key is None and not any(selection.values()) and options == DEFAULT_VIEW
@@ -223,6 +233,7 @@ class DashboardWorktable:
         headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': f'worktable;dur={(monotonic() - started) * 1000:.3f}'}
         if state == 'ready' and known_version == headers['ETag']:
             return web.Response(status=304, headers=headers)
+        selecting = monotonic()
         if snapshot is not None:
             packet = snapshot.select(**selection, **options, novig=self.novig, at=at,
                                      current_book_first=snapshot is novig)
@@ -233,7 +244,9 @@ class DashboardWorktable:
                                            for entry in packet['venue_books'] if entry['venue'] == 'novig'])
         else:
             packet = apply_saved_deadlines(apply_saved_availability(packet, self.novig), at)
-        headers['Server-Timing'] = f'worktable;dur={(monotonic() - started) * 1000:.3f}'
+        selected = monotonic()
+        headers['Server-Timing'] = (f'worktable;dur={(selected - started) * 1000:.3f}, '
+                                    f'projection;dur={projection_ms:.3f}, select;dur={(selected - selecting) * 1000:.3f}')
         return web.json_response(dict(packet, operation_id=uuid4().hex,
                                       snapshot_etag=etag, snapshot_state=state,
                                       availability_revision=availability_revision,

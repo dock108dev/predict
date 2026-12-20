@@ -493,6 +493,37 @@ def test_sgo_archives_only_pregame_quotes_and_page_members():
     assert by_event['live']['expires_at'] == next(frame['expires_at'] for frame in frames if frame['event_id']=='live')
 
 
+def test_prepared_sgo_archive_rechecks_prior_price_and_admitted_schedule(monkeypatch):
+    from app.collection.current_database import prepare_sgo_current
+    from app.collection.sportsgameodds_adapter import parse_page
+    from app.collection.sportsgameodds_current_rows import current_rows
+    from app.storage import odds_archive as archive
+    from app.storage.sportsgameodds_reference import prepare_page
+    from app.storage.store import hashed
+    from tests.test_sportsgameodds_adapter import AT, response
+
+    monkeypatch.setenv('PREDICT_ODDS_ARCHIVE_CAPTURE', '1')
+    data = response()
+    book = data['data'][0]['odds']['points-home-game-sp-home']['byBookmaker']
+    book['novig'] = book.pop('book')
+    page = parse_page(json.dumps(data).encode(), AT)
+    row, = prepare_page(page)
+    offer, = prepare_sgo_current(current_rows(page, page.receipt_sha256)[0]).values()
+    link = row['id'], row['revision']
+    original = dict(offer)
+    projection = archive.prepare_sgo([row], [offer], {offer['contract_id']: link})[row['id']]
+    changed = dict(row, facts=dict(row['facts'], price_american='+200'))
+    for prior in (row, changed, None, row):
+        items = archive.sgo_quote(row, prior, projection=projection)
+        assert items == archive.sgo_quote(row, prior)
+        assert [i['body'][1] for i in items].count('quote_clock') == int(prior is row)
+    for event, accepted_link in ((offer['event'], link), (offer['event'], None),
+                                 (dict(offer['event'], scheduled_start=AT), link)):
+        args = event, hashed(event), offer['contract_revision']
+        assert archive.normalized_definition(offer, *args, link=accepted_link) == (
+            archive.normalized_definition(original, *args, link=accepted_link))
+
+
 def test_sgo_live_quote_stays_current_until_short_working_expiry(db, monkeypatch):
     from app.collection.sportsgameodds_adapter import parse_page
     from app.storage.sportsgameodds_reference import (

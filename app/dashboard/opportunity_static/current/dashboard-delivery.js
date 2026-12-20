@@ -54,6 +54,69 @@ export function inViewport(element) {
     && bounds.top < innerHeight && bounds.left < innerWidth;
 }
 
+// Give foreground selections an early writer turn. The browser supplies only
+// stable offer IDs. The writer still resolves the generation from committed SQL.
+let foreground;
+let wake;
+let sending = false;
+let changedWhileSending = false;
+let lastReport;
+let nextReport = 0;
+
+function scheduleView(delay) {
+  clearTimeout(wake);
+  if (!document.hidden && foreground) wake = setTimeout(reportView, delay);
+}
+
+async function reportView() {
+  if (!foreground || document.hidden) return;
+  if (sending) {
+    changedWhileSending = true;
+    return;
+  }
+  if (!foreground.current()) {
+    foreground = undefined;
+    return;
+  }
+  const ids = new Set();
+  const visible = foreground.visible || foreground.revisions();
+  foreground.visible = null;
+  for (const revision of visible) {
+    const row = foreground.received.get(revision);
+    const id = row?.offer_id || row?.id;
+    if (row && row.reference !== true && /^[a-f0-9]{64}$/.test(id)) ids.add(id);
+    if (ids.size >= 60) break;
+  }
+  const body = JSON.stringify([...ids]);
+  if (ids.size && (body !== lastReport || performance.now() >= nextReport)) {
+    sending = true;
+    changedWhileSending = false;
+    try {
+      const result = await fetch('/api/research/dashboard-visible', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body,
+        signal: AbortSignal.timeout(3000),
+      });
+      if (result.ok) {
+        lastReport = body;
+        nextReport = performance.now() + 10000;
+      }
+    } catch {
+      // A lost hint leaves ordinary fair rotation and quote delivery intact.
+    } finally {
+      sending = false;
+    }
+    if (changedWhileSending) return scheduleView(0);
+    if (body !== lastReport) return scheduleView(3000);
+  }
+  scheduleView(Math.max(1000, nextReport - performance.now()));
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('scroll', () => scheduleView(120), {capture: true, passive: true});
+  window.addEventListener('resize', () => scheduleView(120));
+  document.addEventListener('visibilitychange', () => scheduleView(0));
+}
+
 const lastPaint = new Map();
 
 export function markDelivery(surface, packet, outcome, {current, revisions} = {}) {
@@ -68,6 +131,10 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
     const previous = lastPaint.get(surface);
     if (outcome === 'visible') lastPaint.set(surface, visible);
     const received = new Map(deliveredQuotes(surface, packet).filter(row => row.revision).map(row => [row.revision, row]));
+    if (outcome === 'visible' && (surface === 'dashboard' || surface === 'games')) {
+      foreground = {current, revisions, received, visible};
+      scheduleView(0);
+    }
     const exact = [...visible].slice(0, 64).map(revision => received.get(revision)).filter(Boolean);
     const shownDepth = new Set(outcome === 'visible' && surface !== 'follow' ?
       [...document.querySelectorAll('[data-depth-revision]')].filter(inViewport).map(node => node.dataset.depthRevision) : []);

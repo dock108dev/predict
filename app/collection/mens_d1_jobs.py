@@ -31,12 +31,13 @@ MAX_STORAGE_RESERVATION = 3 * (source.MAX_FIRECRAWL_RESPONSE_BYTES + coverage.MA
 BLOCKED_REASON = 'sports_reference_private_hosted_use_and_firecrawl_account_unverified'
 
 
-def _ticket_occurrences(db, day, source_id, *, at, facts=None):
+def _ticket_occurrences(db, day, source_id, *, at, facts=None, tickets=None):
     """Only verified source slate occurrences with a frozen experiment bet."""
     from app.research import result_scope
 
-    targets = [target['event'] for target in result_scope.events(db, day=day)
-               if target['event']['league'] == 'NCAAB']
+    if tickets is None:
+        tickets = result_scope.events(db, day=day)
+    targets = [ticket['event'] for ticket in tickets if ticket['event']['league'] == 'NCAAB']
     if not targets:
         return {}
     revisions = coverage.schedule_revisions(db, day, at=at, source=source_id)
@@ -92,12 +93,15 @@ def _admitted_rows(db, job, rows, at):
     return admitted
 
 
+def _matches_result(job, matches):
+    return bool(matches and (job['kind'] != 'detail'
+                            or job['input']['game']['source_game_id'] in matches))
+
+
 def _result_authorized(db, job, at):
     if job['kind'] not in ('results', 'detail'):
         return True
-    matches = _ticket_rows(db, job['game_date'], job['source'], at=at)
-    return bool(matches and (job['kind'] != 'detail'
-                            or job['input']['game']['source_game_id'] in matches))
+    return _matches_result(job, _ticket_rows(db, job['game_date'], job['source'], at=at))
 
 
 @dataclass(frozen=True)
@@ -216,6 +220,8 @@ def _source_state(db, source_id, at, state, blocked_reason, budget=None, *, init
 
 
 def plan(db, at, approved, blocked_reason, *, source_id=SOURCE, configured=False):
+    from app.research import result_scope
+
     local_day = at.astimezone(coverage.EASTERN).date()
     state = ('paused' if (configured or approved) and blocked_reason else 'active' if approved else
              'configured' if configured else 'disabled')
@@ -223,9 +229,24 @@ def plan(db, at, approved, blocked_reason, *, source_id=SOURCE, configured=False
                   initialize=state == 'configured')
     for day in (local_day, local_day + timedelta(days=1)):
         _schedule_jobs(db, day, at, source_id)
+
+    # events(day=...) decodes the whole frozen ticket population before filtering.
+    # Share one snapshot within this plan only. Claim, dispatch and receipt each
+    # still check the current ticket population independently.
+    tickets = {}
+    for ticket in result_scope.events(db):
+        day = stamp(ticket['event']['starts_at']).astimezone(coverage.EASTERN).date()
+        tickets.setdefault(day, []).append(ticket)
+    matches = {}
+
+    def ticket_rows(day):
+        if day not in matches:
+            matches[day] = set(_ticket_occurrences(db, day, source_id, at=at, tickets=tickets.get(day, ())))
+        return matches[day]
+
     for offset in (-2, -1, 0, 1):
         day = local_day + timedelta(days=offset)
-        if _ticket_rows(db, day, source_id, at=at):
+        if ticket_rows(day):
             _result_jobs(db, day, source_id)
     db.execute("""UPDATE public.mens_d1_attempt SET settled_at=%s,reserved_storage_bytes=0,disposition='unknown',
         error='attempt_interrupted_credit_charge_unknown' WHERE source=%s
@@ -238,14 +259,12 @@ def plan(db, at, approved, blocked_reason, *, source_id=SOURCE, configured=False
     db.execute("""UPDATE public.mens_d1_job SET state='expired',
         last_reason=COALESCE(last_reason,'job_window_elapsed')
         WHERE source=%s AND state='pending' AND expires_at<=%s""", (source_id, at))
-    from app.research.result_scope import EXCLUDED
-
     for job in db.execute("""SELECT * FROM public.mens_d1_job
         WHERE source=%s AND state='pending' AND kind IN ('results','detail')""", (source_id,)):
-        if not _result_authorized(db, job, at):
+        if not _matches_result(job, ticket_rows(job['game_date'])):
             db.execute("""UPDATE public.mens_d1_job SET state='coalesced',last_reason=%s
                 WHERE (source,game_date,purpose)=(%s,%s,%s)""",
-                (EXCLUDED, source_id, job['game_date'], job['purpose']))
+                (result_scope.EXCLUDED, source_id, job['game_date'], job['purpose']))
 
 
 def _late_capture_due(db, at):
@@ -532,10 +551,16 @@ class DailyCoverageJobs:
                 (coverage.PUBLIC_SOURCE, today - timedelta(days=1), today + timedelta(days=1))).fetchone()['present']:
                 return
             for day in (today - timedelta(days=1), today, today + timedelta(days=1)):
-                if self.stopped(source_id):
+                if self.stopped(source_id) or self.pressure():
                     break
+                # This hint can only skip a no-op. Rebuild from the authoritative
+                # schedule and provider evidence under the writer lock for any insert.
+                if not coverage.binding_needed(db, day, at=at):
+                    continue
                 with db.transaction():
                     records._writer_lock(db)
+                    if self.stopped(source_id) or self.pressure():
+                        break
                     usage = records.retention_usage(db, protect_late=True, at=at)
                     if (usage['total'] + usage['reserved'] + coverage.MAX_PARSED_BYTES > records.TOTAL_BYTE_CAP
                             or _late_capture_due(db, at)):

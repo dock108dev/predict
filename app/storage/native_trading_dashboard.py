@@ -41,6 +41,9 @@ DASHBOARD_PAGE_SIZE = 50
 DASHBOARD_WORKTABLE_HEAD_BATCH = 512
 NOVIG_HEAD_BATCH = 128
 NOVIG_BOARD_RECENT = timedelta(seconds=30)
+# Populate some older observations on every turn, even under a succession
+# of new books. The remaining tail is drained on the next quiet turn.
+NOVIG_BACKGROUND_HEADS = 24
 
 
 BOOK_GAP = "native_book_gap"
@@ -1211,12 +1214,17 @@ def _current_market_heads(
             WHERE o.published_at<=%(at)s AND ({candidate_heads})
             ORDER BY o.venue,o.league,o.native_event_id,o.id""", parameters)]
         batch = NOVIG_HEAD_BATCH if ids is not None else DASHBOARD_WORKTABLE_HEAD_BATCH
-        rows = [
-            row
-            for start in range(0, len(heads), batch)
-            for row in db.execute(query, dict(parameters,
-                worktable_heads=heads[start:start + batch])).fetchall()
-        ]
+        rows = []
+        executing = decoding = 0
+        for offset in range(0, len(heads), batch):
+            began = monotonic()
+            cursor = db.execute(query, dict(parameters, worktable_heads=heads[offset:offset + batch]))
+            received = monotonic()
+            rows.extend(cursor.fetchall())
+            executing += received - began
+            decoding += monotonic() - received
+        timings['head_execute'] = executing * 1000
+        timings['head_decode'] = decoding * 1000
     else:
         rows = db.execute(query, parameters).fetchall()
     timings["eligibility"] = (monotonic() - start) * 1000
@@ -1227,7 +1235,11 @@ def _current_market_heads(
     tracked = {}
     pinned_ids = set(pins)
     _head_reference_checks(db, rows, at=at, hydrated=hydrated)
-    reference_interrupted = any(row["venue"] == "novig" for row in rows) and _reference_interrupted(db, at)
+    if worktable:
+        timings['head_witnesses'] = (monotonic() - start) * 1000
+    reference_interrupted = parameters.get('reference_interrupted')
+    if reference_interrupted is None:
+        reference_interrupted = any(row["venue"] == "novig" for row in rows) and _reference_interrupted(db, at)
     for found in rows:
         if found["bet_id"] is None:
             continue
@@ -1329,7 +1341,7 @@ def current_offers(
     return offers
 
 
-def _novig_board_heads(db, *, at, until, previous):
+def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
     from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
 
     # Read scalar clocks before any snapshot JSON. Current books take priority
@@ -1343,14 +1355,17 @@ def _novig_board_heads(db, *, at, until, previous):
     rows = db.execute("""
         WITH recent AS MATERIALIZED (
             SELECT head.offer_id, head.published_at, head.xmin::text AS version, head.sgo_event_id,
-                   candidate.recent_book AND head.starts_at>%s AND head.starts_at<=%s AS current_book
+                   candidate.recent_book AND head.starts_at>%s AND head.starts_at<=%s AS current_book,
+                   head.offer_id=ANY(%s::text[]) AS visible,
+                   COALESCE(head.active AND head.reason IS NULL AND head.receipt_source=%s
+                            AND clock.received<=%s, false) AS old_receipt
             FROM public.native_trading_book_summary head
             CROSS JOIN LATERAL (SELECT head.received_at::timestamptz received) clock
             CROSS JOIN LATERAL (SELECT COALESCE(head.active AND head.reason IS NULL AND head.priced
                 AND head.receipt_source=%s AND clock.received>%s,false) recent_book) candidate
             WHERE head.venue='novig' AND head.published_at<=%s
               AND ((head.receipt_source=%s AND clock.received>=%s) OR head.published_at>=%s)
-            ORDER BY current_book DESC, head.published_at DESC, head.offer_id
+            ORDER BY current_book DESC, visible DESC, head.published_at DESC, head.offer_id
             LIMIT %s
         )
         SELECT recent.*, pending.revision, schedule.xmin::text AS schedule_version
@@ -1358,21 +1373,36 @@ def _novig_board_heads(db, *, at, until, previous):
         LEFT JOIN public.native_trading_reference_pending pending ON pending.event_id=recent.sgo_event_id
         LEFT JOIN public.current_event schedule ON schedule.provider='sportsgameodds'
             AND schedule.native_event_id=recent.sgo_event_id
-        ORDER BY current_book DESC, published_at DESC, offer_id
-    """, (at, until,
+        ORDER BY current_book DESC, visible DESC, published_at DESC, offer_id
+    """, (at, until, list(view_ids), NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS),
           NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS), at,
           NOVIG_PRODUCTION_SOURCE, at - NOVIG_BOARD_RECENT, at - NOVIG_BOARD_RECENT,
           DASHBOARD_LIVE_MAX_HEADS + 1)).fetchall()
-    heads, generations = [], {}
+    heads, generations, older = [], {}, set()
+    urgent = False
     for row in rows[:DASHBOARD_LIVE_MAX_HEADS]:
         identity = row['offer_id']
-        generation = row['version'], row['published_at'], row['revision'], row['schedule_version']
+        generation = row['version'], row['published_at'], row['revision'], row['schedule_version'], interrupted
         generations[identity] = generation
         # Always recheck live authority. Only an unchanged, already expired
         # Production image can be retained instead of decoding its JSON again.
-        if previous.get(identity) != generation:
-            heads.append(identity)
-    return heads, generations, len(rows) > DASHBOARD_LIVE_MAX_HEADS
+        if previous.get(identity) == generation and not row['visible']:
+            continue
+        heads.append(identity)
+        if row['visible'] or not row['old_receipt']:
+            urgent |= seen.get(identity) != generation
+        elif identity not in seen:
+            older.add(identity)
+    deferred = 0
+    if urgent and len(older) > NOVIG_BACKGROUND_HEADS:
+        # Never defer a withdrawal, an empty current receipt, a visible
+        # selection or any change to an already observed generation.
+        tail = [identity for identity in heads if identity in older][NOVIG_BACKGROUND_HEADS:]
+        for identity in tail:
+            generations.pop(identity)
+        heads = [identity for identity in heads if identity in generations]
+        deferred = len(tail)
+    return heads, generations, len(rows) > DASHBOARD_LIVE_MAX_HEADS, deferred
 
 
 def dashboard(
@@ -1400,6 +1430,7 @@ def dashboard(
     include_schedule=True,
     recent_novig=False,
     previous_novig=None,
+    view_ids=(),
     update_scope=None,
     timings=None,
     **_,
@@ -1434,11 +1465,14 @@ def dashboard(
         from app.comparison.fee_mode import read as read_fee_mode
 
         start = monotonic()
-        previous = {}
+        previous = seen = {}
         if previous_novig and previous_novig[0] == read_fee_mode(db):
             previous = previous_novig[1]
-        recent_heads, generations, sampled = _novig_board_heads(
-            db, at=at, until=parameters['until'], previous=previous)
+            seen = previous_novig[2] if len(previous_novig) > 2 else previous
+        parameters['reference_interrupted'] = _reference_interrupted(db, at)
+        recent_heads, generations, sampled, deferred = _novig_board_heads(
+            db, at=at, until=parameters['until'], previous=previous, seen=seen, view_ids=view_ids,
+            interrupted=parameters['reference_interrupted'])
         timings['novig_board_heads'] = (monotonic() - start) * 1000
     if compact:
         start = monotonic()
@@ -1611,7 +1645,8 @@ def dashboard(
         displayed = {row["snapshot_id"]: row for row in (*visible, *tracked.values())}
     else:
         displayed = _dashboard_displayed(db, ids, show_witnesses=upcoming or (live_projection and qualified))
-    reference_interrupted = bool(displayed) and _reference_interrupted(db, at)
+    reference_interrupted = (parameters['reference_interrupted'] if recent_novig
+                             else bool(displayed) and _reference_interrupted(db, at))
     if upcoming and not worktable:
         # A current head can outlive the recent-history window. Recover its
         # original admitted valuation at the default stake for visible rows
@@ -1679,7 +1714,9 @@ def dashboard(
         if recent_heads is not None:
             packet['novig_refresh_ids'] = recent_heads
             packet['novig_generations'] = generations
-            if sampled:
+            if deferred:
+                packet['novig_deferred_heads'] = deferred
+            if sampled or deferred:
                 packet['novig_sampled'] = True
     elif live_projection and qualified:
         packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted))

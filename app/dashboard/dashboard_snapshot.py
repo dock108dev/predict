@@ -26,6 +26,67 @@ def _search(value, title, *identities):
     return len(sides) == len(teams) == 2 and all(team.startswith(side) for team, side in zip(teams, sides))
 
 
+def _bet(row):
+    return row.get('ranked_bet_id') or row.get('bet_id') or row['id']
+
+
+class _Block:
+    """Retain a single filtered result for a bounded set of complete bets."""
+
+    def __init__(self, groups):
+        self.groups = groups
+        self.bets = {_bet(group[0][0]) for group in groups}
+        self.offers = set()
+        expiries, kickoffs = set(), set()
+        for row, kickoff, _, _, book, reference in chain.from_iterable(groups):
+            self.offers.add(row['id'])
+            if kickoff:
+                kickoffs.add(kickoff)
+            if book:
+                expiries.add(book)
+            if reference and (not book or reference < book or row.get('display', {}).get('fair_odds')
+                              or row.get('saved_reference')):
+                expiries.add(reference)
+        self.expiries, self.kickoffs = sorted(expiries), sorted(kickoffs)
+        self.patch = self.cache = None
+
+    def replace(self, checked, pending):
+        removed = self.offers.intersection(checked)
+        changes = {key: pending[key] for key in self.bets.intersection(pending.keys())}
+        if not (removed or changes):
+            return self
+        if self.patch is None or self.patch[:2] != (removed, changes):
+            groups, used = [], []
+            for group in self.groups:
+                kept = [item for item in group if item[0]['id'] not in removed]
+                if kept:
+                    key = _bet(kept[0][0])
+                    if key in changes:
+                        kept.extend(changes[key])
+                        used.append(key)
+                    groups.append(kept)
+            self.patch = removed, changes, used, _Block(groups)
+        # Fully replaced bets follow the overlay's order after retained bets.
+        for key in self.patch[2]:
+            pending.pop(key)
+        return self.patch[3]
+
+
+def _blocks(groups):
+    # Bound invalidation by quote count. A bet with many alternative venue
+    # quotes stays intact because we choose the best side before pagination.
+    blocks, part, size = [], [], 0
+    for group in groups:
+        if part and size + len(group) > 128:
+            blocks.append(_Block(part))
+            part, size = [], 0
+        part.append(group)
+        size += len(group)
+    if part:
+        blocks.append(_Block(part))
+    return blocks
+
+
 class DashboardSnapshot:
     def __init__(self, packet):
         self.packet = packet
@@ -38,20 +99,17 @@ class DashboardSnapshot:
         for group in packet.pop('rows'):
             other = group.pop('other_quotes', ())
             self.groups.append([self._quote(row) for row in (group, *other)])
+        self.blocks = _blocks(self.groups)
+        # The publisher groups by bet and occurrence. Saved projections can
+        # have split groups. Normalize those once when merging live quotes.
+        self._overlay_blocks = None
         self.quote_expiries = self._quote_expiries()
         self.schedule = [(stamp(game['kickoff']), game) for game in packet.pop('scheduled_games', ())]
         for key in ('positive_offers', 'schedule_only', 'tracked_offers', 'ranked_offers'):
             packet.pop(key, None)
 
     def _quote_expiries(self):
-        deadlines = set()
-        for group in self.groups:
-            for row, _, _, _, book, reference in group:
-                if book:
-                    deadlines.add(book)
-                if reference and (not book or reference < book or row.get('display', {}).get('fair_odds')):
-                    deadlines.add(reference)
-        return sorted(deadlines)
+        return sorted({deadline for block in self.blocks for deadline in block.expiries})
 
     def _quotes(self):
         return chain.from_iterable(self.groups)
@@ -71,7 +129,7 @@ class DashboardSnapshot:
         groups = defaultdict(list)
         for item in quotes:
             row = item[0]
-            groups[row.get('ranked_bet_id') or row.get('bet_id') or row['id']].append(item)
+            groups[_bet(row)].append(item)
         return list(groups.values())
 
     def retain_novig(self, previous, *, keep_removals_since):
@@ -85,16 +143,17 @@ class DashboardSnapshot:
                      if checked >= keep_removals_since or identity in retained_ids}
         self.novig_reads = old_reads | self.novig_reads
         self.groups = self._group_quotes(chain(self._quotes(), retained))
+        self.blocks = _blocks(self.groups)
+        self._overlay_blocks = None
         self.quote_expiries = self._quote_expiries()
 
     def with_novig(self, novig):
         """Apply complete or incremental Novig snapshots before ranking and counting."""
         if novig.novig_reads is None:
-            remaining = (item for item in self._quotes() if item[0]['venue'] != 'novig')
+            checked = {item[0]['id'] for item in self._quotes() if item[0]['venue'] == 'novig'}
             updates = novig._quotes()
         else:
             checked = {identity for identity, at in novig.novig_reads.items() if at > self.at}
-            remaining = (item for item in self._quotes() if item[0]['id'] not in checked)
             updates = (item for item in novig._quotes() if item[0]['id'] in checked)
         value = object.__new__(DashboardSnapshot)
         value.packet = dict(self.packet, read_at=novig.packet['read_at'],
@@ -106,7 +165,17 @@ class DashboardSnapshot:
         value.at, value.stake, value.schedule = novig.at, self.stake, self.schedule
         value.novig_reads = None
         value.novig_generations = {}
-        value.groups = self._group_quotes(chain(remaining, updates))
+        pending = defaultdict(list)
+        for item in updates:
+            pending[_bet(item[0])].append(item)
+        if self._overlay_blocks is None:
+            self._overlay_blocks = self.blocks
+            if len(set().union(*(block.bets for block in self.blocks))) != len(self.groups):
+                self._overlay_blocks = _blocks(self._group_quotes(self._quotes()))
+        value.blocks = [block.replace(checked, pending) for block in self._overlay_blocks]
+        value._overlay_blocks = None
+        value.blocks.extend(_blocks(list(pending.values())))
+        value.groups = list(chain.from_iterable(block.groups for block in value.blocks))
         value.quote_expiries = value._quote_expiries()
         return value
 
@@ -158,12 +227,88 @@ class DashboardSnapshot:
                     and schedule_matches(game, search)]
         matching_members = {(member["event_id"], stamp(member["kickoff"]))
                             for game in schedule for member in game.get("members", ())}
+        # A page can change without a new publication. Cache only membership,
+        # ordering and counts for matching scopes between clock boundaries.
+        # Health text, pagination and the visible quotes are rendered anew.
+        key = (sport, family, venue, view, term, sort, odds_min, odds_max, filter_odds,
+               bool(schedule), matching_members if term else None,
+               (novig or {}).get('unknown'), (novig or {}).get('interrupted_through'))
+        represented, options, candidates = set(), [], []
+        book_markets = defaultdict(dict)
+        known_markets = defaultdict(set)
+        last_priced = {}
+        totals = Counter()
+        for block in self.blocks:
+            selection = key, bisect_right(block.expiries, at), bisect_right(block.kickoffs, until)
+            if block.cache is None or block.cache[0] != selection:
+                result = self._match(block.groups, sport, family, venue, view, term, sort, earliest, latest,
+                                     filter_odds, schedule, matching_members, novig, at, until, ranked)
+                block.cache = selection, result
+            members, matches, positive, known, books, last, counts = block.cache[1]
+            totals.update(counts)
+            represented.update(members)
+            options.extend(matches)
+            candidates.extend(positive)
+            for name, keys in known.items():
+                known_markets[name].update(keys)
+            for name, deadlines in books.items():
+                bucket = book_markets[name]
+                for market, deadline in deadlines.items():
+                    bucket[market] = max(bucket.get(market, ''), deadline)
+            for name, clock in last.items():
+                last_priced[name] = max(last_priced.get(name, ''), clock)
+        options.sort(key=lambda entry: entry[0])
+        options = [group for _, group in options]
+        if current_book_first and upcoming and sort is None:
+            # A current ask can have no exact reference, or exactly zero EV.
+            options.sort(key=lambda group: not any(has_ask for _, _, _, _, _, has_ask in group))
+        rows = []
+        for group in options[offset:offset + limit]:
+            first, *others = [
+                _display(_apply_deadlines(row, at) if expired else row, view, ev, outside)
+                for row, _, ev, outside, expired, _ in group]
+            rows.append(dict(first, other_quotes=others))
+
+        venue_books = []
+        venue_summary = []
+        for original in self.packet.get('venue_books', ()):
+            name, access = original['venue'], original['access']
+            expiries = Counter(book_markets[name].values())
+            scope_access = dict(access, leagues={key: reason for key, reason in access['leagues'].items()
+                                                 if not sport or key == sport})
+            if name == 'novig' and novig:
+                scope_access = _novig_access(scope_access, novig)
+            venue_books.append(dict(original, known_markets=len(known_markets[name]), access=scope_access,
+                                    last_priced_book_received_at=last_priced.get(name),
+                                    expiries=[dict(at=at, count=count) for at, count in sorted(expiries.items())]))
+            venue_summary.append(dict(venue=name, confirmed_priced_markets=len(book_markets[name]),
+                                      next_expiry_at=min(expiries, default=None)))
+        schedule, schedule_only = schedule_display(schedule, represented, represented_only=bool(family or venue))
+        return dict(
+            self.packet, rows=rows, total=len(options), offset=offset, stored_offers=totals['stored_offers'],
+            live_total=sum(group[0][2] is not None for group in options) if ranked else 0,
+            filters=dict(min_depth_usd=str(self.stake),
+                         odds_min=odds_min, odds_max=odds_max) if ranked else None,
+            valuation_coverage={key: totals[key] for key in ('priced', 'in_odds_range', 'at_price_minimum',
+                                                             'current_reference', 'modeled', 'execution_recheck')},
+            availability=dict(price_available=bool(totals['priced']), inputs_unavailable=bool(totals['unavailable']),
+                              pull_incomplete=False),
+            scheduled_games=schedule, schedule_only=schedule_only,
+            positive_offers=[_display(row, view, True, False) for row in candidates],
+            venue_books=venue_books,
+            confirmed_venue_books=dict(scope=dict(sport=sport, family=family,
+                                                     horizon_seconds=int(horizon.total_seconds())),
+                                       read_at=self.packet['read_at'], venues=venue_summary),
+        )
+
+    def _match(self, groups, sport, family, venue, view, term, sort, earliest, latest,
+               filter_odds, schedule, matching_members, novig, at, until, ranked):
         represented, options, candidates = set(), [], []
         book_markets = defaultdict(dict)
         known_markets = defaultdict(set)
         last_priced = {}
         priced = modeled = rechecks = in_range = at_size = referenced = visible_offers = unavailable = 0
-        for group in self.groups:
+        for group in groups:
             kept = []
             for row, kickoff, price, ev, book, reference in group:
                 if (kickoff and kickoff > until or sport and row.get('league') != sport
@@ -228,49 +373,11 @@ class DashboardSnapshot:
             if kept:
                 if len(kept) > 1:
                     kept.sort(key=lambda item: _order(item, view, sort))
-                options.append(kept)
-        options.sort(key=lambda group: _order(group[0], view, sort))
-        if current_book_first and upcoming and sort is None:
-            # A current ask can have no exact reference, or exactly zero EV.
-            options.sort(key=lambda group: not any(has_ask for _, _, _, _, _, has_ask in group))
-        rows = []
-        for group in options[offset:offset + limit]:
-            first, *others = [
-                _display(_apply_deadlines(row, at) if expired else row, view, ev, outside)
-                for row, _, ev, outside, expired, _ in group]
-            rows.append(dict(first, other_quotes=others))
-
-        venue_books = []
-        venue_summary = []
-        for original in self.packet.get('venue_books', ()):
-            name, access = original['venue'], original['access']
-            expiries = Counter(book_markets[name].values())
-            scope_access = dict(access, leagues={key: reason for key, reason in access['leagues'].items()
-                                                 if not sport or key == sport})
-            if name == 'novig' and novig:
-                scope_access = _novig_access(scope_access, novig)
-            venue_books.append(dict(original, known_markets=len(known_markets[name]), access=scope_access,
-                                    last_priced_book_received_at=last_priced.get(name),
-                                    expiries=[dict(at=at, count=count) for at, count in sorted(expiries.items())]))
-            venue_summary.append(dict(venue=name, confirmed_priced_markets=len(book_markets[name]),
-                                      next_expiry_at=min(expiries, default=None)))
-        schedule, schedule_only = schedule_display(schedule, represented, represented_only=bool(family or venue))
-        return dict(
-            self.packet, rows=rows, total=len(options), offset=offset, stored_offers=visible_offers,
-            live_total=sum(group[0][2] is not None for group in options) if ranked else 0,
-            filters=dict(min_depth_usd=str(self.stake),
-                         odds_min=odds_min, odds_max=odds_max) if ranked else None,
-            valuation_coverage=dict(priced=priced, in_odds_range=in_range, at_price_minimum=at_size,
-                                    current_reference=referenced, modeled=modeled, execution_recheck=rechecks),
-            availability=dict(price_available=bool(priced), inputs_unavailable=bool(unavailable),
-                              pull_incomplete=False),
-            scheduled_games=schedule, schedule_only=schedule_only,
-            positive_offers=[_display(row, view, True, False) for row in candidates],
-            venue_books=venue_books,
-            confirmed_venue_books=dict(scope=dict(sport=sport, family=family,
-                                                     horizon_seconds=int(horizon.total_seconds())),
-                                       read_at=self.packet['read_at'], venues=venue_summary),
-        )
+                options.append((_order(kept[0], view, sort), kept))
+        counts = dict(priced=priced, modeled=modeled, execution_recheck=rechecks, in_odds_range=in_range,
+                      at_price_minimum=at_size, current_reference=referenced, stored_offers=visible_offers,
+                      unavailable=unavailable)
+        return represented, options, candidates, known_markets, book_markets, last_priced, counts
 
 
 def _order(item, view, sort):
