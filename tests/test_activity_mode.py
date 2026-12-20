@@ -862,6 +862,18 @@ def test_reference_refresh_paces_receipts_and_attempts(hours, minutes_since_chec
         assert worker.events["event"]["received_at"] == received.isoformat()
 
 
+def test_working_scheduler_excludes_refreshes_due_at_or_after_kickoff():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    worker = Worker()
+    worker.event_in_scope = lambda *_: True
+    worker.events = {'kickoff': dict(league='NFL', received_at=AT.isoformat(),
+                                    starts_at=(AT+timedelta(minutes=15)).isoformat())}
+    lane = NativeReferenceRefresh(worker)
+    assert lane.plan(AT, 24*3600) == ([], False)
+    assert lane.next_due_at is None
+
+
 def test_working_turn_shrinks_to_available_budget_and_rotates_past_a_refusal():
     from app.collection.native_reference_refresh import NativeReferenceRefresh
 
@@ -874,8 +886,9 @@ def test_working_turn_shrinks_to_available_budget_and_rotates_past_a_refusal():
             event_id = f'distant-{index}'
             worker.events[event_id] = dict(event_id=event_id, league='NFL',
                 starts_at=(AT+timedelta(hours=5)).isoformat(),
-                received_at=(AT-timedelta(hours=1)).isoformat())
+                received_at=(AT-timedelta(minutes=60-index)).isoformat())
         source_clocks = deepcopy(worker.events)
+        quote_lane = worker.metrics['quote_lane'] = {}
         plan = dict(available=1, working_objects_per_day=1440, reason=None)
         status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=plan)
         lane = NativeReferenceRefresh(worker)
@@ -891,12 +904,18 @@ def test_working_turn_shrinks_to_available_budget_and_rotates_past_a_refusal():
         worker._fetch = fetch
         assert not await lane(status)
         assert worker.metrics['working_skipped_turns'] == {'ordinary_storage_busy': 1}
+        assert worker.metrics['last_working_skip']['due_at'] == (AT-timedelta(minutes=45)).isoformat()
+        assert quote_lane['next_working_due_at'] == (AT-timedelta(minutes=44)).isoformat()
+        assert quote_lane['next_working_check_at'] == (AT+timedelta(minutes=1)).isoformat()
         worker.at = AT + timedelta(seconds=6)
         assert not await lane(status)
         assert requests == ['distant-0']
         worker.at = AT + timedelta(minutes=8)
         assert await lane(status)
         assert requests == ['distant-0', 'distant-1']
+        assert worker.metrics['dashboard_reference_refresh']['due_at'] == (AT-timedelta(minutes=44)).isoformat()
+        assert quote_lane['next_working_due_at'] == (AT-timedelta(minutes=43)).isoformat()
+        assert quote_lane['next_working_check_at'] == (AT+timedelta(minutes=9)).isoformat()
         assert worker.events == source_clocks
 
     asyncio.run(scenario())

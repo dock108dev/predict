@@ -134,7 +134,7 @@ def with_controls(row):
 
 def sgo_quote_lane(metrics, feed, at):
     lane = deepcopy(metrics.get('quote_lane') or dict(provider='sportsgameodds', state=feed['state']))
-    due_times = (lane.get('next_due_at') or feed.get('next_due_at'), lane.get('next_working_due_at'))
+    due_times = (lane.get('next_due_at') or feed.get('next_due_at'), lane.get('next_working_check_at'))
     scheduled = min((stamp(due) for due in due_times if due), default=None)
     lane['next_due_at'] = scheduled.isoformat() if scheduled else None
     if feed['state'] in ('failed', 'retrying') and lane['state'] != 'failed':

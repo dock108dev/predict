@@ -179,11 +179,21 @@ function mountCollectionStatus(nav) {
       const name = document.createElement('dt');
       const detail = document.createElement('dd');
       const committed = feed.last_committed_confirmation_at || feed.last_publication_at;
-      const retry = feed.retry_at || feed.next_due_at;
+      const check = feed.retry_at || feed.next_due_at;
+      const sgo = id === 'sportsgameodds';
+      const now = Date.now();
+      let checkLabel = feed.retry_at ? 'Retry' : 'Next check';
+      if (sgo) {
+        if (Date.parse(check) < now) checkLabel = feed.retry_at ? 'Retry due since' : 'Check due since';
+        else if (!feed.retry_at) checkLabel = 'Next scheduled check';
+      }
+      const scheduled = !sgo || !['paused', 'stopped', 'unavailable'].includes(feed.state);
       name.textContent = quoteLaneNames[id];
       detail.textContent = [quoteLaneState(feed), quoteLaneReason(feed) || quoteLaneStage(feed),
         committed && `Last ${feed.last_committed_confirmation_at ? 'confirmed' : 'published'} ${formattedTime(committed)}`,
-        retry && `${feed.retry_at ? 'Retry' : 'Next check'} ${formattedTime(retry)}`].filter(Boolean).join(' · ');
+        scheduled && check && `${checkLabel} ${formattedTime(check)}`,
+        scheduled && sgo && Date.parse(feed.next_working_due_at) < now &&
+          `Oldest game refresh due since ${formattedTime(feed.next_working_due_at)}`].filter(Boolean).join(' · ');
       return [name, detail];
     }));
   });

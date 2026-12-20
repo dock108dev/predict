@@ -16,7 +16,7 @@ from .sportsgameodds_schedule import response_object_charge
 
 REQUEST_SPACING = timedelta(seconds=15)
 DISTANT_EVENT_BATCH = 3
-# The cadence paces requests. An overdue check has no bearing on quote state.
+# Eligibility is per event. The daily working allocation paces dispatch.
 REFRESH_PERIOD = timedelta(minutes=15)
 
 
@@ -47,6 +47,8 @@ class NativeReferenceRefresh:
             receipt = stamp(event["received_at"])
             last_polled = stamp(event.get("last_polled_at", event["received_at"]))
             due = max(receipt, last_polled, self.attempted.get(eid, receipt)) + REFRESH_PERIOD
+            if due >= starts:
+                continue
             deadlines.append(due)
             if due <= at:
                 # Prioritize only already-due requests for a linked Novig
@@ -101,20 +103,31 @@ class NativeReferenceRefresh:
             or (self.next_scan and at < self.next_scan)
         ):
             return False
+        plan = status.get('ordinary_poll_plan')
+        maximum = min(DISTANT_EVENT_BATCH, max(1, plan['available'])) if plan is not None else DISTANT_EVENT_BATCH
+        horizon = status['settings']['monitor_horizon_seconds']
+        event_ids, include_alternates = self.plan(at, horizon, object_limit=maximum)
+        self.next_scan = at + self.spacing(plan, 1)
+        try:
+            if not event_ids:
+                self.skip('no_due_active_events', dict(attempted_at=at.isoformat()), update_status=False)
+                return False
+            return await self._refresh_turn(event_ids, include_alternates, plan, at)
+        finally:
+            if event_ids:
+                # Considered events have advanced their attempt clock. The
+                # completed turn retains its own deadline in its evidence.
+                self.plan(worker.now(), horizon, object_limit=maximum)
+            if (lane := worker.metrics.get('quote_lane')) is not None:
+                due = self.next_due_at
+                lane['next_working_due_at'] = due.isoformat() if due else None
+                lane['next_working_check_at'] = max(due, self.next_scan).isoformat() if due else None
+
+    async def _refresh_turn(self, event_ids, include_alternates, plan, at):
         from app.diagnostics import failure
         from psycopg import Error as DatabaseError
 
-        plan = status.get('ordinary_poll_plan')
-        maximum = min(DISTANT_EVENT_BATCH, max(1, plan['available'])) if plan is not None else DISTANT_EVENT_BATCH
-        event_ids, include_alternates = self.plan(at, status["settings"]["monitor_horizon_seconds"], object_limit=maximum)
-        self.next_scan = at + self.spacing(plan, 1)
-        quote_lane = worker.metrics.get('quote_lane')
-        if quote_lane is not None:
-            next_due = self.due_at or self.next_due_at
-            quote_lane['next_working_due_at'] = next_due.isoformat() if next_due else None
-        if not event_ids:
-            self.skip('no_due_active_events', dict(attempted_at=at.isoformat()), update_status=False)
-            return False
+        worker = self.worker
         timing = dict(due_at=self.due_at.isoformat(), attempted_at=at.isoformat(),
                       overdue=at > self.due_at)
         if worker.experiment_late_waiting or late_protection_until(worker, at=at):

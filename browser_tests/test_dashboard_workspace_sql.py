@@ -152,6 +152,7 @@ class DashboardUpcoming(PregameFixture):
                     "next_due_at": (at + timedelta(minutes=1)).isoformat(),
                     "last_committed_confirmation_at": initial["times"]["confirmed_at"],
                 }
+                current = datetime.now(timezone.utc)
                 feed(
                     "waiting",
                     **retry,
@@ -159,6 +160,10 @@ class DashboardUpcoming(PregameFixture):
                         "polymarket_us_rest": dict(
                             provider="polymarket_us", state="waiting", **retry
                         ),
+                        "sportsgameodds": dict(provider="sportsgameodds", state="quiet",
+                            last_committed_confirmation_at=current.isoformat(),
+                            next_due_at=(current + timedelta(minutes=2)).isoformat(),
+                            next_working_due_at=(current - timedelta(minutes=26)).isoformat()),
                     },
                 )
                 collection = tab.locator(".workspace-collection")
@@ -171,6 +176,8 @@ class DashboardUpcoming(PregameFixture):
                     "Waiting for the provider’s retry window", timeout=7000
                 )
                 await expect(diagnostics).to_contain_text("Next check")
+                await expect(diagnostics).to_contain_text(re.compile(
+                    r"Scheduled · Last confirmed .* · Next scheduled check .* · Oldest game refresh due since"))
                 await expect(banner).to_be_hidden()
                 await expect(follow).to_have_attribute(
                     "data-current-exact", exact(initial)

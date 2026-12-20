@@ -75,6 +75,24 @@ class RuntimeReadGuards(unittest.TestCase):
         self.assertEqual(report['interrupted_through'], sent)
         self.assertNotIn('interrupted_through', lane)
 
+    def test_sgo_projects_paced_check_separately_from_overdue_event(self):
+        from app.collection.runtime_work import sgo_quote_lane
+
+        overdue = (AT-timedelta(minutes=26)).isoformat()
+        monitor = (AT+timedelta(minutes=12)).isoformat()
+        paced = (AT+timedelta(seconds=90)).isoformat()
+        feed = dict(state='quiet', reason='waiting_for_scheduled_sgo_turn', next_due_at=monitor)
+        lane = dict(state='receiving', last_committed_confirmation_at=AT.isoformat(),
+                    scheduled_due_at=overdue, next_working_due_at=overdue, next_working_check_at=paced)
+        report = sgo_quote_lane(dict(quote_lane=lane), feed, AT)
+        self.assertEqual(report['state'], 'quiet')
+        self.assertEqual(report['next_due_at'], paced)
+        self.assertEqual(report['next_working_due_at'], overdue)
+        self.assertEqual(report['last_committed_confirmation_at'], AT.isoformat())
+        self.assertNotIn('interrupted_through', report)
+        del lane['next_working_check_at']
+        self.assertEqual(sgo_quote_lane(dict(quote_lane=lane), feed, AT)['next_due_at'], monitor)
+
     def test_dead_future_and_stopped_runtime_fail_closed(self):
         for row in (runtime_row(heartbeat_at=AT-timedelta(seconds=HEARTBEAT_SECONDS+1)),
                     runtime_row(heartbeat_at=AT+timedelta(seconds=1)),
