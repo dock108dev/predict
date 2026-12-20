@@ -1020,6 +1020,72 @@ def test_manual_reference_reports_omissions_and_unrequested_budget_remainder():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('dispatched', [False, True])
+def test_manual_reference_does_not_retry_unproven_storage_refusal(dispatched):
+    from app.collection.activity_collector import OrdinaryStorageBusy
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    async def scenario():
+        worker = manual_reference_worker(1)
+        lane = NativeReferenceRefresh(worker)
+        request = worker.queue_manual_reference_refresh()
+        status = dict(settings=DEFAULT_SETTINGS)
+
+        async def fetch(*_, **__):
+            retry_at = AT + timedelta(seconds=5)
+            if dispatched:
+                worker.manual_reference_batch['request_started_at'] = AT.isoformat()
+                raise OrdinaryStorageBusy(retry_at)
+            raise ActivityBudgetDelayed('ordinary_storage_busy', retry_at)
+
+        worker._fetch = AsyncMock(side_effect=fetch)
+        assert await lane(status)
+        result = worker.metrics['manual_reference_refresh']
+        assert (result['id'],result['state'],result['reason']) == (request['id'],'failed','ordinary_storage_busy')
+        assert result['requested_events'] == int(dispatched)
+        assert 'retry_at' not in result
+        assert not await lane(status)
+        worker._fetch.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_manual_reference_storage_retry_rechecks_controls_and_remaining_budget():
+    from app.collection.activity_collector import OrdinaryStorageBusy
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    async def scenario():
+        worker = manual_reference_worker(1)
+        lane = NativeReferenceRefresh(worker)
+        request = worker.queue_manual_reference_refresh()
+        plan = dict(available=1, working_objects_per_day=1440)
+        status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=plan)
+        retry_at = AT + timedelta(seconds=5)
+        worker._fetch = AsyncMock(side_effect=OrdinaryStorageBusy(retry_at))
+        assert not await lane(status)
+        result = worker.metrics['manual_reference_refresh']
+        assert (result['id'],result['state'],result['retry_at']) == (request['id'],'running',retry_at.isoformat())
+
+        worker.now = lambda: retry_at
+        worker.service.globally_stopped = True
+        assert not await lane(status)
+        worker.service.globally_stopped = False
+        worker.service.paused_sources.add('sportsgameodds')
+        assert not await lane(status)
+        worker.service.paused_sources.clear()
+        worker.experiment_late_waiting = True
+        assert not await lane(status)
+        assert result['reason'] == 'protected_tminus10_capture_due'
+        worker.experiment_late_waiting = False
+        plan.update(available=0, reason='sgo_ordinary_daily_planning_limit')
+        assert not await lane(status)
+        assert (result['state'],result['reason'],result['unrequested_events']) == ('failed',plan['reason'],1)
+        assert 'retry_at' not in result
+        worker._fetch.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
 def test_manual_reference_recovery_reports_the_original_paid_receipt():
     from app.collection.native_reference_refresh import NativeReferenceRefresh
 

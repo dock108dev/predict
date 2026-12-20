@@ -6,8 +6,8 @@ from math import ceil
 from app.storage.native_trading import PRIORITY_WINDOW
 from app.storage.paper_t10_trail import LEAD
 from app.storage.store import stamp
-from .activity_collector import ActivityBudgetDelayed, admit_dispatch, bounded_failure_reason
-from .current_policy import PregameWindowClosed, aggregate_scope
+from .activity_collector import ActivityBudgetDelayed, OrdinaryStorageBusy, admit_dispatch, bounded_failure_reason
+from .current_policy import DEFAULT, PregameWindowClosed, aggregate_scope
 from .experiment_acquisition import REQUEST_RESERVATION_SECONDS, late_protection_until
 from .sportsgameodds_adapter import exact_event_retrieval
 from .sportsgameodds_collector import AccountAdmissionDelayed
@@ -52,6 +52,10 @@ class NativeReferenceRefresh:
         if worker.experiment_late_waiting or late_protection_until(worker, at=at):
             request['reason'] = 'protected_tminus10_capture_due'
             return False
+        if (retry_at := request.get('retry_at')) and at < stamp(retry_at):
+            request['reason'] = 'ordinary_storage_busy'
+            return False
+        request.pop('retry_at', None)
         scope = set(eligible)
         remaining = [eid for eid in worker.manual_reference_slate if eid in scope]
         if not remaining:
@@ -90,6 +94,15 @@ class NativeReferenceRefresh:
                 request['reason'] = reason
                 return False
             pending = worker.pending_publication or {}
+            retries = request.get('storage_retries', 0)
+            retry_limit = worker.service.config.get('reconnect_failures', DEFAULT['reconnect_failures'])
+            if (isinstance(error, OrdinaryStorageBusy) and not batch.get('request_started_at')
+                    and not pending and retries < retry_limit):
+                # Intake refused before transport and released any provisional
+                # hold. Keep the unpaid members of the original frozen slate.
+                worker.manual_reference_batch = None
+                request.update(reason=reason, retry_at=error.retry_at.isoformat(), storage_retries=retries+1)
+                return False
             if (pending.get('manual_reference_refresh') or {}).get('id') == request['id']:
                 request['reason'] = reason
                 charge = pending.get('charged_objects', len(event_ids))

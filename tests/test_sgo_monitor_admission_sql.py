@@ -878,6 +878,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                                                  (trace['attempt_id'],)).fetchone())
 
     async def test_manual_full_slate_with_existing_quotes_and_native_heads(self):
+        from psycopg.errors import LockNotAvailable
+
         from app.collection.native_reference_refresh import NativeReferenceRefresh
         from app.collection.sportsgameodds_adapter import parse_page
         from app.collection.sportsgameodds_current_rows import current_rows
@@ -919,12 +921,35 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         lane = NativeReferenceRefresh(worker)
         lane.next_scan = at + timedelta(minutes=10)
         request = worker.queue_manual_reference_refresh()
-        for i in range(len(pages)):
+        for i in range(len(pages)-1):
             self.assertTrue(await lane(status))
             self.assertEqual(len(transport.receipts), i+1)
+        with patch.object(worker, '_renew_pull', side_effect=LockNotAvailable('fixture storage busy')) as renew:
+            self.assertFalse(await lane(status))
+            self.assertFalse(await lane(status))
+            renew.assert_called_once()
+        pending = worker.metrics['manual_reference_refresh']
+        self.assertEqual((pending['id'],pending['state'],pending['reason']),
+                         (request['id'],'running','ordinary_storage_busy'))
+        self.assertEqual((pending['requested_events'],pending['unrequested_events']), (50,13))
+        self.assertEqual(len(transport.receipts), 2)
+        with worker.ledger._connect() as db:
+            refused, = db.execute('''SELECT r.charged,t.dispatch_at FROM sgo_request_trace t
+                JOIN sgo_object_reservation r ON r.id=t.reservation_id
+                WHERE t.transport_outcome='not_dispatched' AND t.transport_reason='eligibility_interrupted' ''').fetchall()
+        self.assertEqual(refused, (0,None))
+        balance = worker.ledger.status(worker.window_id)
+        self.assertEqual((balance['charged'],balance['held']), (50,0))
+        retry_at = stamp(pending['retry_at'])
+        with patch.object(worker, 'now', return_value=retry_at):
+            self.assertTrue(await lane(status))
+        self.assertEqual([r['params']['eventIDs'].split(',') for r in transport.receipts],
+                         [[event['eventID'] for event in group] for group in pages])
         result = worker.metrics['manual_reference_refresh']
         self.assertEqual(result['id'], request['id'])
         self.assertEqual(result['state'], 'complete')
+        self.assertEqual(result['storage_retries'], 1)
+        self.assertNotIn('retry_at', result)
         self.assertEqual([len(page['confirmed_event_ids']) for page in result['pages']], [25,25,13])
         self.assertEqual([result[k] for k in ('planned_events','requested_events','returned_events','committed_events')],
                          [63]*4)
@@ -943,6 +968,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             Path(report, 'sgo-full-slate.json').write_text(json.dumps(dict(
                 fixture='PostgreSQL, synthetic pregame slate and simulated transport',
                 sweep=result, queue_to_last_source_commit=sql_seconds, pages=samples,
+                fixture_advanced_retry_clock=True,
                 native_heads=sum(turns), drain_sql_seconds=seconds, turns=turns,
                 sql_heads_per_second=sum(turns)/seconds), indent=2, default=str)+'\n')
 

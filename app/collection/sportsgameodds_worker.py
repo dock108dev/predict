@@ -215,6 +215,7 @@ class SportsGameOddsWorker:
 
     def finish_manual_reference_refresh(self, reason=None):
         result = self.metrics['manual_reference_refresh']
+        result.pop('retry_at', None)
         planned = result.get('planned_events', 0)
         if not reason and result['returned_events'] < planned:
             reason = 'sgo_exact_event_retrieval_incomplete'
@@ -337,7 +338,7 @@ class SportsGameOddsWorker:
     async def dispatch_in_scope(self, params):
         from psycopg.errors import LockNotAvailable, QueryCanceled
 
-        from .activity_collector import ActivityBudgetDelayed, budget_admit
+        from .activity_collector import ActivityBudgetDelayed, OrdinaryStorageBusy, budget_admit
         from .bulk_checkpoint import owned_thread
         from .experiment_acquisition import late_protection_until
 
@@ -348,7 +349,7 @@ class SportsGameOddsWorker:
         try:
             renewed = await owned_thread(self._renew_pull, self.collector.pull_id)
         except (LockNotAvailable, QueryCanceled) as exc:
-            raise ActivityBudgetDelayed('ordinary_storage_busy', self.now()+timedelta(seconds=5)) from exc
+            raise OrdinaryStorageBusy(self.now()+timedelta(seconds=5)) from exc
         if not renewed:
             raise ValueError('ordinary_page_storage_reservation_expired')
         if self.ordinary_dispatch_deadline is not None and self.now() >= self.ordinary_dispatch_deadline:
@@ -1129,7 +1130,7 @@ class SportsGameOddsWorker:
         from psycopg import OperationalError
         from psycopg.errors import LockNotAvailable, QueryCanceled
 
-        from .activity_collector import ActivityBudgetDelayed, bounded_failure_reason, budget_admit, check_monitor_window
+        from .activity_collector import ActivityBudgetDelayed, OrdinaryStorageBusy, bounded_failure_reason, budget_admit, check_monitor_window
         from .odds_http import BudgetStop
 
         if self.pending_publication:
@@ -1148,7 +1149,7 @@ class SportsGameOddsWorker:
             try:
                 pull_id = await owned_thread(self._begin_pull, params)
             except (LockNotAvailable, QueryCanceled) as exc:
-                raise ActivityBudgetDelayed('ordinary_storage_busy', self.now()+timedelta(seconds=5)) from exc
+                raise OrdinaryStorageBusy(self.now()+timedelta(seconds=5)) from exc
             self.collector.pull_id = pull_id
             self.collector.parent_attempt_id = parent_attempt_id
             self.collector.lane = (self.collection_run or {}).get('kind')
@@ -1284,7 +1285,7 @@ class SportsGameOddsWorker:
                 if pull_id:
                     # Storage admission raises this only before transport, and
                     # the collector releases any provisional financial hold.
-                    storage_retry = isinstance(exc, ActivityBudgetDelayed) and str(exc) == 'ordinary_storage_busy'
+                    storage_retry = isinstance(exc, OrdinaryStorageBusy)
                     keep_cursor = bool(params.get('cursor')) and not isinstance(exc, RejectedCursor) and (
                         storage_retry or not getattr(self.service, 'activity_mode_enabled', False))
                     try:

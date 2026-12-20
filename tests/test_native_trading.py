@@ -317,6 +317,49 @@ def test_due_main_novig_write_passes_queued_catalog_without_interrupting_active_
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize('with_due', [False, True])
+def test_publication_turn_serves_waiting_maintenance_between_catalog_batches(with_due):
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        worker = NativeTrading(None, now=lambda: AT)
+        first_started = asyncio.Event()
+        release_first = asyncio.Event()
+        order = []
+
+        async def catalog():
+            for batch in range(3):
+                async with worker._publication_slot(due=False):
+                    order.append(f'catalog {batch}')
+                    if batch == 0:
+                        first_started.set()
+                        await release_first.wait()
+                    await asyncio.sleep(0)
+
+        async def visit(label, *, due=False, independent=False):
+            async with worker._publication_slot(due=due, independent=independent):
+                order.append(label)
+
+        active = asyncio.create_task(catalog())
+        await first_started.wait()
+        cancelled = asyncio.create_task(visit('cancelled'))
+        maintenance = asyncio.create_task(visit('maintenance'))
+        due = asyncio.create_task(visit('due', due=True)) if with_due else None
+        await visit('independent', independent=True)
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        release_first.set()
+        await asyncio.gather(active, maintenance, *([due] if due else []))
+        expected = ['catalog 0', 'independent']
+        if with_due:
+            expected.append('due')
+        assert order == [*expected, 'maintenance', 'catalog 1', 'catalog 2']
+
+    asyncio.run(asyncio.wait_for(exercise(), 2))
+
+
 def test_publication_maintenance_drains_its_work_and_rechecks_when_quiet(monkeypatch):
     from app.collection import native_trading as collector
 

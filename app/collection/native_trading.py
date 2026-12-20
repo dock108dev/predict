@@ -1,7 +1,7 @@
 """Independent native discovery and paced, deduplicated Dashboard book refresh."""
 
 import asyncio
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from contextlib import aclosing, asynccontextmanager
 from datetime import timedelta
 from itertools import count, islice
@@ -112,7 +112,8 @@ class NativeTrading:
         self.publication_turn = asyncio.Condition()
         self.exact_publication_turn = asyncio.Lock()
         self.publication_active = False
-        self.due_publications = 0
+        self.due_publications = deque()
+        self.ordinary_publications = deque()
         self.pending_publications = {}
         self.prophetx = None
         self.stream = None
@@ -593,13 +594,18 @@ class NativeTrading:
                 yield
             return
         turn = self.publication_turn
+        waiters = self.due_publications if due else self.ordinary_publications
+        ticket = object()
         async with turn:
-            self.due_publications += int(due)
+            waiters.append(ticket)
             try:
-                await turn.wait_for(lambda: not self.publication_active and (due or not self.due_publications))
+                # Give queued work the next transaction boundary even if the
+                # preceding writer is ready to submit another catalog chunk.
+                await turn.wait_for(lambda: not self.publication_active and waiters[0] is ticket
+                                    and (due or not self.due_publications))
                 self.publication_active = True
             finally:
-                self.due_publications -= int(due)
+                waiters.remove(ticket)
                 turn.notify_all()
         try:
             yield

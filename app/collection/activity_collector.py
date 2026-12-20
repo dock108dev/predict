@@ -24,6 +24,13 @@ class ActivityBudgetDelayed(RuntimeError):
         self.retry_at = retry_at
 
 
+class OrdinaryStorageBusy(ActivityBudgetDelayed):
+    """Ordinary intake could not acquire storage before provider dispatch."""
+
+    def __init__(self, retry_at):
+        super().__init__('ordinary_storage_busy', retry_at)
+
+
 def bounded_failure_reason(error):
     reason = str(error)
     if isinstance(error, (ValueError, BudgetStop)) and reason in {
