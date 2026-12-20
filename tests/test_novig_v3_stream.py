@@ -176,3 +176,71 @@ def test_same_sequence_snapshot_conflict_revokes_offer(channel):
         owner.apply(conflicting,T2)
     _,fixture=sample()
     assert owner.evidence(fixture['native_event'],fixture['native_market'],'outcome',at=T2) is None
+
+
+def test_documented_snapshot_and_partial_fill_preserve_price_time_priority():
+    owner = StreamBook('event', 'market')
+    documented = snapshot()
+    documented['snapshot']['market']['book']['orders'] = {'other': [
+        dict(orderId='older', price='0.665', qty=110),
+        dict(orderId='later', price='0.665', qty=250),
+        dict(orderId='deeper', price='0.660', qty=250),
+    ]}
+    owner.apply(documented, T0)
+    owner.apply(delta(book=dict(seq=11, deltas=[
+        dict(kind='add', orderId='new', outcomeId='other', price='0.670', qty=250),
+        dict(kind='update', orderId='later', remaining=150),
+        dict(kind='remove', orderId='older', reason='fill'),
+        dict(kind='update', orderId='outside-snapshot', remaining=10),
+        dict(kind='remove', orderId='outside-snapshot', reason='cancel'),
+    ])), T1)
+    assert owner.book_seq == 11
+    assert owner.orders['other'] == [dict(orderId='new', price='0.670', qty=250),
+                                     dict(orderId='later', price='0.665', qty=150),
+                                     dict(orderId='deeper', price='0.660', qty=250)]
+    owner.apply(delta(book=dict(seq=12, deltas=[
+        dict(kind='add', orderId='same-price', outcomeId='other', price='0.665', qty=100)
+    ])), T2)
+    assert [item['orderId'] for item in owner.orders['other']] == ['new', 'later', 'same-price', 'deeper']
+
+
+def test_tracked_depth_depletion_revokes_even_when_new_deeper_order_is_known():
+    owner = StreamBook('event', 'market')
+    owner.apply(snapshot(), T0)
+    owner.apply(delta(book=dict(seq=11, deltas=[
+        dict(kind='add', orderId='below-boundary', outcomeId='other', price='0.4', qty=200),
+        dict(kind='remove', orderId='order', reason='fill'),
+    ])), T1)
+    assert owner.orders is None and owner.book_at is None
+    assert owner.book_seq == 11 and owner.gap == 'novig_tracked_depth_depleted'
+
+
+def test_documented_partial_fill_batch_is_atomic_on_invalid_remaining():
+    owner = StreamBook('event', 'market')
+    owner.apply(snapshot(), T0)
+    with pytest.raises(ValueError, match='invalid_remaining'):
+        owner.apply(delta(book=dict(seq=11, deltas=[
+            dict(kind='add', orderId='new', outcomeId='other', price='0.6', qty=100),
+            dict(kind='update', orderId='order', remaining=101),
+        ])), T1)
+    assert owner.orders is None and owner.book_seq == 10
+
+
+def test_documented_optional_null_channels_do_not_revoke_valid_book():
+    owner = StreamBook('event', 'market')
+    packet = snapshot()
+    packet['snapshot']['market'].update(bbo=None, trades=None)
+    owner.apply(packet, T0)
+    change = delta(book=dict(seq=11, deltas=[dict(kind='update', orderId='order', remaining=50)]))
+    change['delta']['market'].update(lifecycle=None)
+    owner.apply(change, T1)
+    assert owner.book_seq == 11 and owner.orders['other'][0]['qty'] == 50
+
+
+def test_depleted_snapshot_boundary_requires_new_depth_even_with_better_orders():
+    owner = StreamBook('event', 'market')
+    packet = snapshot()
+    packet['snapshot']['market']['book']['orders']['other'].append(dict(orderId='boundary', price='0.4', qty=100))
+    owner.apply(packet, T0)
+    owner.apply(delta(book=dict(seq=11, deltas=[dict(kind='remove', orderId='boundary', reason='fill')])), T1)
+    assert owner.orders is None and owner.gap == 'novig_tracked_depth_depleted'

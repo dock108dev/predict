@@ -9,6 +9,8 @@
     "tests/test_paper_experiments_sql.py": "Required disposable PostgreSQL lane: acquisition previews, persisted paper runs and frozen evidence.",
     "tests/test_paper_first_decision_wave_sql.py": "Required disposable PostgreSQL lane: protected overlapping checkpoints, committed first decisions and recovery.",
     "tests/test_paper_price_audit_sql.py": "Required disposable PostgreSQL lane: frozen Novig price audits, independent simulation and saved sportsbook evidence.",
+    "tests/test_paper_audit_capacity_sql.py": "Required disposable PostgreSQL 16 lane: named audit-capacity rollback, sibling and next-wave progress, immutable bounded evidence and exact replay after native pruning; unrelated subsystem faults propagate.",
+    "tests/test_novig_independent_publication_sql.py": "Required disposable PostgreSQL 16 lane: independent exact Novig quote commit overlapping ordinary and paid sportsbook work, original-clock expiry and current-reference guards.",
     "tests/test_paper_result_queue_sql.py": "Required disposable PostgreSQL lane: automatic grading outbox, recovery, result versions and immutable saved runs.",
     "tests/test_sql_fixture_template.py": "Required disposable PostgreSQL lane: all exact migration digests are cloned from a sealed empty template while each class retains independent data, schema changes and storage epoch.",
     "tests/test_market_board_sql.py": "Required disposable PostgreSQL lane: scoped acquisition replacement before market ranking/pagination, exact main/alternate selection and frozen revision reads across SQL lease expiry; zero provider requests.",

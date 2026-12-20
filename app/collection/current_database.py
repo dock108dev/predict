@@ -642,7 +642,7 @@ class DatabaseIngressSink:
                              receipt_sha256=row.get('receipt_sha256'),payload=raw_batch)
                     if sgo_links is not None:
                         from app.storage.current_rows import contract_id
-                        from app.storage.native_trading_sgo_publication import line_changes as dashboard_lines, publish_page
+                        from app.storage.native_trading_sgo_publication import line_changes as dashboard_lines, queue_page
                         from app.storage.sportsgameodds_reference import (
                             apply_event_lifecycle, current_offer_quote_links, notify_dashboard_reference_change,
                             upsert_frames, upsert_validated_rows, withdraw_current_offers,
@@ -720,7 +720,7 @@ class DatabaseIngressSink:
                         from app.storage.delivery_clocks import sgo_admitted
                         sgo_admitted(db, set(row['event_scopes'].values()), row['received_at'])
                         phase('sgo_dashboard_publication')
-                        dashboard_publication = publish_page(
+                        dashboard_publication = queue_page(
                             db, dashboard_changes, received_at=row['received_at'], receipt_sha256=row['receipt_sha256'],
                             paused=owner['paused_sources'] if revoked is not None and owner else (), at=utc(),
                             receipt_id=f"sgo:{receipt['attempt_id']}" if receipt is not None else None,

@@ -117,6 +117,31 @@ RAW_FAILURE_SOURCES = {
     "app/storage/storage_maintenance.py",
 }
 FOCUSED_BACKEND_TESTS = {
+    "app/research/novig_stream_shadow.py": (
+        {"tests/test_novig_stream_shadow.py", "tests/test_novig_v3_stream.py"},
+        set(),
+    ),
+    **dict.fromkeys(
+        {
+            "app/research/paper_board.py",
+            "app/research/paper_price_audit.py",
+            "app/research/paper_audit_storage.py",
+        },
+        (
+            {"tests/test_paper_audit_storage.py", "tests/test_paper_exact_fence.py"},
+            {"tests/test_paper_audit_capacity_sql.py"},
+        ),
+    ),
+    **dict.fromkeys(
+        {
+            "app/collection/native_trading.py",
+            "app/collection/current_database.py",
+            "app/storage/native_trading.py",
+            "app/storage/native_trading_dashboard.py",
+            "app/storage/native_trading_sgo_publication.py",
+        },
+        ({"tests/test_novig_independent_publication.py"}, {"tests/test_novig_independent_publication_sql.py"}),
+    ),
     NOVIG_STREAM_SOURCE: (NOVIG_STREAM_TESTS, {NOVIG_SIGNED_INGRESS_SQL}),
     ORDINARY_PUBLICATION_SOURCE: (
         {"tests/test_novig_live_fee.py"},
@@ -125,7 +150,8 @@ FOCUSED_BACKEND_TESTS = {
     **dict.fromkeys(
         PAPER_CONNECTION_SOURCES,
         (
-            {"tests/test_execution_framework.py", "tests/test_novig_paper_automation.py", "tests/test_novig_verify_api.py"},
+            {"tests/test_execution_framework.py", "tests/test_novig_paper_automation.py", "tests/test_novig_verify_api.py",
+             "tests/test_paper_exact_fence.py"},
             {"tests/test_execution_framework.py::ExecutionSQL", "tests/test_novig_paper_automation.py::AutomationSQL"},
         ),
     ),

@@ -539,14 +539,23 @@ def _authority(db, item, *, evidence=None):
 def _validate(db, item, order, stop, send_by):
     from app.collection.runtime_status import AUTHORITY_LOCK
     from app.research import records
-    from app.storage.native_trading import PUBLICATION_LOCK
     from app.storage.pregame_clock import CLOCK_LOCK
+    from .paper_board import QuoteAuthorityBusy, _lock_novig_inputs
 
     if stop.is_set():
         return 'paper_worker_stopping', send_by
-    for lock in (PUBLICATION_LOCK, records.CURRENT_LOCK, records.LOCK, AUTHORITY_LOCK):
+    for lock in (records.CURRENT_LOCK, records.LOCK, AUTHORITY_LOCK):
         if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s) AS held', (lock,)).fetchone()['held']:
             return 'paper_current_authority_busy', send_by
+    decision = item['payload']
+    try:
+        # Web keeps its existing source-writer fence and read-only grants.
+        # Exact market writers also fence independent quote publication.
+        if not _lock_novig_inputs(db, decision['source_event_id'], decision['source_book'], decision['reference'],
+                                  row_locks=False):
+            return 'paper_source_reference_unavailable', send_by
+    except QuoteAuthorityBusy:
+        return 'paper_current_authority_busy', send_by
     if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s,hashtext(%s)) AS held',
                       (CLOCK_LOCK, item['payload']['source_event_id'])).fetchone()['held']:
         return 'paper_schedule_authority_busy', send_by
@@ -708,6 +717,9 @@ def tick(connector=connect, *, adapter_factory=NovigPaper, stop=None):
                     _save_skip(db, item, 'paper_connection_unavailable', {})
             return
         for item in pending:
+            from .paper_audit_storage import hydrate
+
+            item = hydrate(db, item)
             if stop.is_set():
                 break
             if item['dispatched_at']:

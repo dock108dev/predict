@@ -45,6 +45,15 @@ BOOK_GAP = "native_book_gap"
 BOOK_CONFIRMATION_EXPIRED = "native_book_confirmation_expired"
 
 
+def _reference_publication_reason(game_link='o.game_link', payload='s.payload'):
+    return f"""CASE WHEN EXISTS (
+        SELECT 1 FROM public.native_trading_reference_pending pending
+        WHERE pending.event_id={game_link}->>'sgo_event_id'
+          AND pending.revision IS DISTINCT FROM {payload}->>'reference_delivery_revision')
+        THEN 'native_reference_publication_pending'
+        ELSE {game_link}->>'reference_publication_reason' END"""
+
+
 _STREAM_BOOK_PAIRS = ",".join(f"('{venue}','{source}')" for venue, source in sorted(STREAM_BOOK_SOURCES))
 
 
@@ -1128,7 +1137,7 @@ def _current_market_heads(
              ELSE false END book_observed,
         {book_eligible} book_eligible,
         {execution_until} execution_valid_until,
-        o.lifecycle_until,o.game_link->>'reference_publication_reason' reference_publication_reason,
+        o.lifecycle_until,{_reference_publication_reason()} reference_publication_reason,
         o.game_link,o.line_role head_line_role,{line_role} line_role,rank.bet_id,rank.kickoff,
         rank.calculation->>'net_ev_ratio' net_ev_ratio,
         COALESCE(rank.calculation->>'reason',rank.liquidity->>'reference_reason',
@@ -1160,7 +1169,7 @@ def _current_market_heads(
         """ + in_scope + paper_fields + worktable_fields + " FROM book_heads o " + snapshot_join
         + _source_event("o.game_link")
         + f""" LEFT JOIN LATERAL jsonb_to_record({snapshot_payload})
-        snap("row" jsonb, fee_mode jsonb, reference jsonb,
+        snap("row" jsonb, fee_mode jsonb, reference jsonb, reference_delivery_revision text,
              {'book_evidence jsonb,book jsonb,game_link jsonb,dashboard_last_known jsonb,' if worktable else ''}
              {'book jsonb' if paper else 'dashboard_depth jsonb, dashboard_calculation jsonb'}) ON true
         {checked_book}
@@ -1674,7 +1683,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
         + _schedule_changed("(s.payload->'game_link')")
         + " schedule_changed, "
         "s.payload#>>'{row,liquidity,reference_valid_until}' reference_valid_until, "
-        "o.game_link->>'reference_publication_reason' reference_publication_reason, "
+        + _reference_publication_reason() + " reference_publication_reason, "
         "COALESCE(o.active AND o.book=s.payload->'book', false) book_current "
     )
     join = " FROM public.native_trading_snapshot s LEFT JOIN public.native_trading_offer o ON o.id=s.offer_id "
@@ -2004,7 +2013,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
     rows = db.execute(
         f"""SELECT o.venue,o.league,o.family,o.line_role,o.native_event_id,o.native_market_id,
         o.starts_at,o.active,o.reference_valid_until, assessed.eligible book_eligible,
-        o.game_link->>'reference_publication_reason' reference_publication_reason,
+        {_reference_publication_reason()} reference_publication_reason,
         o.game_link->>'status' match_status,o.game_link->>'reason' match_reason,
         CASE WHEN checks.schedule_changed THEN 'native_schedule_changed'
              ELSE COALESCE(book.reason, CASE WHEN checks.interrupted THEN '{BOOK_GAP}' END,

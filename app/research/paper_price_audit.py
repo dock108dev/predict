@@ -13,6 +13,7 @@ from app.storage.native_trading_dashboard import current_offers
 from app.storage.pregame_clock import KICKOFF_TOLERANCE
 from app.storage.pregame_quote_evidence import market_link
 from app.storage.store import stamp
+from . import paper_audit_storage
 
 PAIRING_SECONDS = 30
 QUOTE_KEYS = ('event_id', 'market_id', 'outcome_id', 'opposite_outcome_id', 'payout_usd')
@@ -106,7 +107,7 @@ def freeze_decision(db, row, ticket, offer, *, observed_at, decided_at):
             line_role=offer['line_role'],
             market_rules=contract['market_identity']['rules'],
             occurrence=offer['game_link'],
-            source_book={key: value for key, value in book.items() if key not in ('_record', 'native_orders')},
+            source_book={key: value for key, value in book.items() if key != '_record'},
         )
         decision['reference'].update(
             reference_checked_at=(authority['reference_checked_at'].isoformat()
@@ -118,11 +119,7 @@ def freeze_decision(db, row, ticket, offer, *, observed_at, decided_at):
     if config['variant'] == 'post_only':
         decision['resting_intent'] = {name: ticket.get(name) for name in (
             'limit_price', 'fill_state', 'queue_state', 'book_bid', 'book_ask', 'quote_expires_at')}
-    db.execute('''INSERT INTO public.paper_price_audit_decision
-        (campaign_id,ticket_id,game_id,schedule_id,target_at,decided_at,payload)
-        VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING''',
-        (row['campaign_id'], ticket['id'], row['game_id'], row['schedule_id'],
-         row['target_at'], decided_at, Jsonb(decision)))
+    paper_audit_storage.store(db, row, ticket['id'], decided_at, decision)
     return decision
 
 
@@ -275,7 +272,7 @@ def read_audit(db, campaign_id, ticket_id):
     if row is None:
         return None
 
-    return project_audit(row)
+    return project_audit(paper_audit_storage.hydrate(db, row))
 
 
 def project_audit(row):
@@ -312,12 +309,13 @@ def pending(db, table, *, baseline=False):
         raise ValueError('Unknown price audit stage.')
     # LIMIT bounds one poll under a simultaneous slate. The oldest awaiting
     # exact decision remains visible after collector restarts.
-    return db.execute(f'''SELECT d.campaign_id,d.ticket_id,d.payload
+    rows = db.execute(f'''SELECT d.campaign_id,d.ticket_id,d.payload
         FROM public.paper_price_audit_decision d
         WHERE (%s=false OR d.payload->>'variant'='win_25') AND NOT EXISTS (
             SELECT 1 FROM public.paper_price_audit_{table} s
             WHERE (s.campaign_id,s.ticket_id)=(d.campaign_id,d.ticket_id))
         ORDER BY d.decided_at,d.ticket_id LIMIT 8''', (baseline,)).fetchall()
+    return [paper_audit_storage.hydrate(db, row) for row in rows]
 
 
 def save_stage(db, stage, pending_row, captured_at, payload, screenshot=None):

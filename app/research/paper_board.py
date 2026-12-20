@@ -10,7 +10,7 @@ from sqlite3 import Error as JournalError
 from time import sleep
 
 from psycopg import DataError
-from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
+from psycopg.errors import CheckViolation, LockNotAvailable, QueryCanceled, SerializationFailure
 from psycopg.types.json import Jsonb
 
 from app.storage import paper_t10_trail, pregame_clock
@@ -32,6 +32,7 @@ from app.storage.store import hashed, stamp
 
 from . import experiment, paper, paper_campaigns, paper_depth, records
 from .paper_ledger import DECISION_GRACE, reference_math
+from .paper_audit_storage import AuditCapacityExceeded
 
 
 READ_WINDOW = timedelta(seconds=10)
@@ -462,6 +463,38 @@ def _post_only_intent(row, offer, at, until, rejections):
 
 def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=0, observation=None,
           winning_offer=None, post_only=None):
+    # Only this named record-capacity failure is safe to contain. A savepoint
+    # rolls back the decision, required audit and any Paper handoff together.
+    try:
+        with db.transaction():
+            return _save_required(db, row, state, reason, at, tickets, offers,
+                                  sizing_errors=sizing_errors, observation=observation,
+                                  winning_offer=winning_offer, post_only=post_only)
+    except (CheckViolation, AuditCapacityExceeded) as error:
+        constraint = (error.diag.constraint_name if isinstance(error, CheckViolation)
+                      else 'paper_price_audit_evidence_capacity')
+        if constraint not in ('paper_price_audit_decision_payload_check', 'paper_price_audit_evidence_capacity') or not winning_offer:
+            raise
+        revision = winning_offer['snapshot_id']
+        rejection = 'decision_audit_capacity_exceeded'
+        book = winning_offer['book']
+        disposition = dict(version='paper-audit-disposition-1', reason=rejection,
+                           constraint=constraint, sqlstate=getattr(error, 'sqlstate', None),
+                           offer_id=winning_offer['offer_id'], offer_revision=revision,
+                           source_event_id=row['source_event_id'], source_start_at=row['starts_at'].isoformat(),
+                           observed_at=at.isoformat(), sequence=book.get('sequence'))
+        db.execute('''INSERT INTO public.paper_audit_disposition
+            (campaign_id,game_id,schedule_id,target_at,offer_revision,reason,payload)
+            VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING''',
+            (row['campaign_id'],row['game_id'],row['schedule_id'],row['target_at'],revision,
+             rejection,Jsonb(disposition)))
+        _record_assessment(db, row, {}, None, 0, {rejection: 1}, {rejection: revision},
+                           state='rejected', selected=winning_offer, authority=rejection)
+        return 0
+
+
+def _save_required(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=0, observation=None,
+                   winning_offer=None, post_only=None):
     variant = _novig_variant(row)
     if variant and winning_offer:
         book = winning_offer['book']
@@ -613,12 +646,49 @@ def _read_occurrence(db, game, rows, at, *, observed=False, venue=None, post_onl
         return None, None, 'dashboard_evidence_malformed'
 
 
+def _lock_novig_inputs(db, source_event_id, book, reference, *, confirmations=None, row_locks=True):
+    """Fence exact quote and reference inputs through decision or signed send."""
+    from app.storage.native_trading import EXACT_MARKET_LOCK
+    from app.storage.native_trading_sgo_publication import REFERENCE_EVENT_LOCK
+
+    for namespace, key, owner in (
+        (EXACT_MARKET_LOCK, book['event_id']+'|'+book['market_id'], 'exact_market_writer'),
+        (REFERENCE_EVENT_LOCK, source_event_id, 'exact_reference_writer'),
+    ):
+        if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s,hashtext(%s)) AS held',
+                          (namespace,key)).fetchone()['held']:
+            raise QuoteAuthorityBusy(owner)
+    prices = reference.get('required_input_prices') or reference.get('qualifying_prices') or reference.get('prices') or ()
+    ids = sorted({price['input_id'] for price in prices if price.get('input_id')})
+    if not ids:
+        return False
+    fence = ' FOR SHARE NOWAIT' if row_locks else ''
+    try:
+        db.execute('''SELECT native_event_id FROM public.current_event
+            WHERE provider='sportsgameodds' AND native_event_id=%s'''+fence, (source_event_id,))
+        db.execute('''SELECT event_id FROM public.current_sgo_event_frame
+            WHERE event_id=%s'''+fence, (source_event_id,))
+        quotes = db.execute('''SELECT id,revision,is_current FROM public.sgo_quote_revision
+            WHERE id=ANY(%s) AND is_current ORDER BY id'''+fence, (ids,)).fetchall()
+        db.execute('''SELECT quote_id FROM public.sgo_line_presence
+            WHERE quote_id=ANY(%s) ORDER BY quote_id'''+fence, (ids,))
+    except LockNotAvailable as error:
+        raise QuoteAuthorityBusy('exact_reference_input_writer') from error
+    if len(quotes) != len(ids) or not all(quote['is_current'] for quote in quotes):
+        return False
+    if confirmations is not None:
+        sampled = {item['input_id']:item['input_revision'] for item in confirmations}
+        return all(sampled.get(quote['id']) == quote['revision'] for quote in quotes)
+    return True
+
+
 def _lock_current_quote(db, row, offer, *, lock_aliases=False):
     # Keep unrelated venue publications out of the decision's critical path.
     # Freeze new links for journal aliases and this game's clock through commit.
     stream = stream_witness(offer['book'])
-    locks = [(records.CURRENT_LOCK, 'current_input_writer')]
-    if lock_aliases:
+    novig = offer['book']['venue'] == 'novig'
+    locks = [] if novig else [(records.CURRENT_LOCK, 'current_input_writer')]
+    if lock_aliases and not novig:
         locks.insert(0, (PUBLICATION_LOCK, 'native_publication_writer'))
     if stream:
         locks.extend(((AUTHORITY_LOCK, 'runtime_authority_writer'), (RUNTIME_LOCK + 1, 'stream_authority_writer')))
@@ -626,6 +696,9 @@ def _lock_current_quote(db, row, offer, *, lock_aliases=False):
         for lock, owner in locks:
             if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s) AS held', (lock,)).fetchone()['held']:
                 raise QuoteAuthorityBusy(owner)
+        if novig and not _lock_novig_inputs(db, row['source_event_id'], offer['book'], offer['reference'],
+                                          confirmations=offer.get('reference_confirmations')):
+            return False
         if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s,hashtext(%s)) AS held',
                           (pregame_clock.CLOCK_LOCK, row['source_event_id'])).fetchone()['held']:
             raise QuoteAuthorityBusy('pregame_clock_writer')

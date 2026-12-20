@@ -164,7 +164,9 @@ def _trails(db, values):
 
 
 def _audits(db, values):
-    return _rows(db, '''SELECT d.campaign_id,d.ticket_id,d.game_id,d.schedule_id,d.target_at,
+    from .paper_audit_storage import hydrate
+
+    rows = _rows(db, '''SELECT d.campaign_id,d.ticket_id,d.game_id,d.schedule_id,d.target_at,
                d.decided_at,d.payload,s.payload AS dispatch,r.payload AS reference,
                (r.screenshot IS NOT NULL) AS screenshot_available
         FROM public.paper_price_audit_decision d
@@ -172,6 +174,7 @@ def _audits(db, values):
         LEFT JOIN public.paper_price_audit_sportsbook r USING (campaign_id,ticket_id)
         WHERE d.campaign_id=ANY(%(ids)s) AND d.decided_at>=%(opened)s AND d.decided_at<%(through)s
         ORDER BY d.decided_at,d.campaign_id,d.ticket_id''', values, limit=experiment_analytics.MAX_TICKETS)
+    return [hydrate(db, row) for row in rows]
 
 
 def _occurrence(row):

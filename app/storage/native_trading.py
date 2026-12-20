@@ -50,6 +50,10 @@ from .native_trading_values import (
 
 
 PUBLICATION_LOCK = 901128
+EXACT_MARKET_LOCK = 901129
+EXACT_QUOTE_LOCK = 901130
+# Ordinary native publication is limited to this many selections per turn.
+PUBLICATION_BATCH = 24
 DASHBOARD_UPDATES_CHANNEL = "predict_native_dashboard"
 REFERENCE_AGE = timedelta(seconds=CURRENT_DESK_MAX_AGE_SECONDS)
 MAX_SNAPSHOT_BYTES = 512 * 1024
@@ -282,7 +286,30 @@ def event_league(record):
     return record["event"]["competition"]
 
 
-def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None, identity_only=False):
+def delivery_inputs(record, observations):
+    """Retain exact committed paired input revisions, including withdrawals."""
+    from app.comparison.pregame_reference import target
+
+    contract = expected(record)
+    wanted = target(contract['family'], contract['selected_side'], contract['signed_line'])
+    inputs = {}
+    for row in observations:
+        facts = row['facts']
+        if facts.get('market') != contract['family'] or facts.get('period') != 'game':
+            continue
+        try:
+            line = target(facts['market'], facts.get('canonical_side', facts['side']), facts.get('line'))
+        except (ArithmeticError, KeyError, TypeError, ValueError):
+            continue
+        if line == wanted:
+            inputs[row['id']] = dict(revision=row['revision'], kind='committed_reference',
+                available=facts.get('available'), received_at=facts.get('received_at'),
+                checked_at=facts.get('checked_at'), receipt_sha256=facts.get('checked_receipt_sha256')
+                or facts.get('receipt_sha256'))
+    return inputs
+
+
+def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None, identity_only=False, exact_quote=False):
     """One ordered current observation per exact native selection across restarts."""
     at = stamp(at)
     from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, board_sql_usage, require_disk_space
@@ -293,8 +320,32 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
 
     setup_started = monotonic()
     with db.transaction():
-        db.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
+        if len(observations) > PUBLICATION_BATCH:
+            raise ValueError('native_publication_batch_bound')
+        if exact_quote:
+            identities = {(book.get('venue'), book.get('event_id'), book.get('market_id'))
+                          for book in observations.values()}
+            if (len(observations) > 2 or len(identities) != 1 or prune or reference_only
+                    or next(iter(identities))[0] != 'novig'):
+                raise ValueError('novig_exact_publication_scope')
+            db.execute('SELECT pg_advisory_xact_lock(%s)', (EXACT_QUOTE_LOCK,))
+        else:
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
+        # Every writer of an exact market participates, including ordinary
+        # catalog and deferred reference writes. Due quotes do not need the
+        # global publication fence held by unrelated markets.
+        for venue, event, market in sorted({(book.get('venue'), book.get('event_id'), book.get('market_id'))
+                                           for book in observations.values()}, key=repr):
+            if venue == 'novig' and event and market:
+                db.execute('SELECT pg_advisory_xact_lock(%s,hashtext(%s))',
+                           (EXACT_MARKET_LOCK, event + '|' + market))
         if prune:
+            db.execute('''DELETE FROM public.native_trading_reference_pending p WHERE p.event_id IN (
+                SELECT pending.event_id FROM public.native_trading_reference_pending pending
+                WHERE pending.completed AND pending.received_at<%s
+                  AND NOT EXISTS (SELECT 1 FROM public.native_trading_offer o
+                      WHERE o.game_link->>'sgo_event_id'=pending.event_id)
+                ORDER BY pending.received_at,pending.event_id LIMIT 128)''', (at-HORIZON,))
             receipt_audit.prune(db, at)
             sgo_receipt_audit.repair_receipt_only(db, at)
             db.execute("DELETE FROM public.pregame_clock WHERE source_starts_at<=%s", (at - PAST_OFFER_AGE,))
@@ -316,7 +367,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         retained = db.execute(
             "SELECT COALESCE(sum(payload_bytes),0) n FROM public.native_trading_snapshot"
         ).fetchone()["n"]
-        if SNAPSHOT_BUDGET - retained < len(observations) * MAX_SNAPSHOT_BYTES:
+        if not exact_quote and SNAPSHOT_BUDGET - retained < len(observations) * MAX_SNAPSHOT_BYTES:
             # Preserve potential ranked rows and their successor clocks. A
             # placeholder without an earlier eligible image can rotate sooner.
             expired = db.execute(
@@ -336,7 +387,11 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                  at - DASHBOARD_EVIDENCE_AGE, at - DASHBOARD_LAST_SEEN),
             ).fetchall()
             retained -= sum(row["payload_bytes"] for row in expired)
-        available = min(runway, SNAPSHOT_BUDGET - retained)
+        # One independently serialized Novig pair may overlap one ordinary
+        # native batch. Reserve that whole batch conservatively; never run
+        # eviction on the deadline-bearing quote transaction.
+        margin = PUBLICATION_BATCH * MAX_SNAPSHOT_BYTES if exact_quote else 0
+        available = min(runway, SNAPSHOT_BUDGET - retained) - margin
         if available <= 0:
             return dict(
                 state="deferred", reason="native_snapshot_capacity", published=0
@@ -574,11 +629,19 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 book_evidence=evidence,
             )
             payload["sgo_comparison"] = audit(record, receipt, rows)
+            if eid:
+                pending = db.execute('''SELECT revision FROM public.native_trading_reference_pending
+                    WHERE event_id=%s''', (eid,)).fetchone()
+                if pending:
+                    payload['reference_delivery_revision'] = pending['revision']
             if sgo_delivery is not None:
-                payload["sgo_delivery"] = sgo_delivery[cid]
+                payload["sgo_delivery"] = dict(sgo_delivery[cid])
+                payload['sgo_delivery'].setdefault('inputs', delivery_inputs(record, rows))
             snapshot_parts = [revision(receipt), receipt["received_at"], receipt["valid_until"],
                               record, game_link, ref, reason, payload["sgo_comparison"], mode,
                               payload["book_evidence"]]
+            if payload.get('reference_delivery_revision'):
+                snapshot_parts.append(payload['reference_delivery_revision'])
             current_row = payload["row"]
             if main_line is not None:
                 current_row.update(line_role=main_line["role"], main_line=main_line)

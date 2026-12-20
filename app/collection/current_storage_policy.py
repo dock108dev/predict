@@ -37,7 +37,7 @@ BOARD_SQL_BYTE_CAP = 512 * MIB
 # exact revisions. Protected captures and saved research use the shared cap.
 BOARD_TABLES = (
     'native_trading_offer', 'native_trading_snapshot', 'native_trading_book_summary',
-    'native_trading_sgo_game',
+    'native_trading_sgo_game', 'native_trading_reference_pending',
 )
 FREE_DISK_BYTE_FLOOR = GIB
 WRITER_TABLES = ('data_runtime', 'data_runtime_command', 'comparison_publication',

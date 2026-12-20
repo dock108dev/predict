@@ -5,6 +5,168 @@ The [Predict redesign delivery tracker](../../design/redesign-delivery.md) recor
 Paths under `.local/` and `test-results/` refer to evidence retained in the
 original checkout. Use the linked release or workflow for hosted records.
 
+## December 19 — Novig freshness, exact Verify, and Paper readiness
+
+The [guarded release](https://github.com/dock108dev/predict/actions/runs/50545932955)
+installed `0c9c2f73f0bcb4e91aeb56af801094fa5028747a` on healthy hosted web,
+collector, and archive roles at schema 154. The baseline was
+`a54eae8658994f2d93ea786e6f7421395248d5d0`. Its watch covered 137 exact
+revisions. All 14 witnessed T−10 occurrences assessed an expired or missing
+Novig book and zero qualified.
+
+Markets applies both book and sportsbook deadlines before ranking, counting,
+and New +EV. Open browsers remove expired authority with their local clock,
+including on delayed and 304 responses. Upcoming shows saved odds and EV
+with labels, and comparable alternate lines remain visible. Verify opens the
+displayed revision. If evidence was pruned, Verify reports it unavailable and
+offers a separate server-resolved Verify latest quote action.
+
+Provider fetches already had separate workers. A shared publication advisory
+lock was held across a Polymarket inventory read. A recurring sample identified
+that holder, and the read now runs outside the short publication fence with an
+exact witness recheck at write. In a separate Sacramento State–Fresno State
+Under 165.5 trace, HTTP took 126 ms, settled SportsGameOdds admission took
+13.419 s, and the publication lock took 4.741 ms. The revision committed
+11.506 s after book expiry. Due Novig main books now wait before starting
+HTTP if that paid turn is active and pass queued catalog work at the next
+publication boundary. The T−10 trail records actual Win $25 attempts and
+commits. A PostgreSQL 40001 in the optional trail write was isolated to a
+savepoint after an observed rollback of useful quote work.
+
+Signed Paper verifies exact kickoff, ordered participants, reciprocal outcomes,
+line and settlement before bounding full-size cash, price, fees and net-win EV.
+The witnessed college aliases pass with schedule and signed catalog evidence.
+The Morehead control follows the existing identity path. A disposable signed
+fixture sent once and reconciled a $25.03788 net win. Wrong selection,
+insufficient depth, and worse economics produced zero sends. The +3% after-fee
+floor and existing adverse-price and risk controls govern the decision.
+
+The guarded release passed 529 portable, 121 PostgreSQL, and 88 Chromium
+results including subtests, plus the exact source-to-screen replay. The
+five-second clock fixture on the installed revision observed commit with
+4.584 s remaining, rendered the same revision in Markets and Games, and
+recorded the Win $25 decision read at 4.150 s remaining. Signed-in Verify and
+the phone Games source export
+reopened the same exact Colorado–Purdue Under 139.5 revision. Paper confirmed
+the selection and its 56¢ full-size limit exceeded the saved 50.5¢ ask.
+
+The first two observed waves were transitional. The 4:20 p.m. ET wave opened
+before the first candidate collector started and sampled nine occurrences.
+Eight had an accepted book, three had an offer-commit witness, and zero had
+both inputs current for Win $25. The 4:23 wave had one occurrence with no
+linked Novig head and no book attempt. Neither wave reached Paper.
+
+The 4:50 p.m. ET wave on `9d41a09f` observed all six scheduled occurrences.
+Seattle–Philadelphia reached the exact decision read with 1.420 s on the
+book and current sportsbook references. Its −1.36% recorded after-fee EV
+was below the floor. The other five lacked a current decision-ready quote.
+Across the wave, three had accepted books and two had no retained book
+selection. The remaining Nicholls–Incarnate Word plan recorded settled
+admission and turn cutoffs.
+All six closed without a qualifier or Paper work.
+
+The 4:50 wave also caught a native transaction still holding its advisory key
+about 12 s after enqueueing the exact quote notice inside the transaction. The
+follow-up commits exact quotes before separately running routine prune and
+identity maintenance. A separate PostgreSQL connection could observe the exact
+quote and notice while identity work was still pending. The workload still
+has a shared paid SportsGameOdds path. One settled NFL receipt affected 2,392
+native offers, spent 22.487 s in inline revaluation and deferred at the
+existing snapshot cap. Its archive staging took 0.355 s and its sportsbook
+receipt committed.
+
+The fully covered 5:20 p.m. ET wave on `0c9c2f73` finished with three scheduled,
+three observed, three read with both Production clocks current, and zero
+qualified after revalidation. All three had accepted book attempts and
+commits. The Paper identity, economics, and signed order stages were unreached.
+Colorado–Purdue Over 139.5 was +5.83% after fees and read with 1.858 s of book
+life. The authority recheck found the shared current-input writer busy.
+Stephen F. Austin–UT Rio Grande Valley Over 143.5 was −2.54%, and the later
+current Old Dominion–South Alabama Over 131.5 was −3.19%. Two games closed
+with `pregame_game_invalidated` after valid earlier reads. The third closed
+without a trade at its decision deadline. Paid reference revaluation and
+already active current-input transactions remain the observed operating limits.
+
+The before and after hosted checks matched the campaign policy, Collection
+and Paper controls, source pauses, quota configuration and holds, and the
+243 original window decisions, 15 prior frozen nominations, and 10 grades.
+Natural observation added window decisions and created zero Paper intents.
+
+The baseline evidence is under `.local/novig-live-hour-20261219/`. Exact
+release receipts, retained traces, signed-in verification, and the natural
+funnels are in `.local/novig-reliable-20261219/closeout.md`.
+
+### Three-hour watch and Novig API research
+
+Two of 20 full-window games reached Win $25 with both inputs current,
+against zero witnessed of 14 in the original baseline. The Xavier
++264 candidate failed the 16 KiB decision-audit check and stopped the
+dispatcher. Seventeen of the 18 later full-window games still committed a
+timely Novig book. Their sportsbook status at decision time is unknown.
+The dispatcher remained failed at the 10:06 p.m. ET hosted recheck on
+`0c9c2f73`. [Watch and exact traces](../../../.local/novig-watch-three-hours-20261219/report.md)
+
+Open engineering is to contain decision audit failures per occurrence
+and give exact Novig books a short independent commit. The research
+supports a read-only signed Production book stream for pregame, with
+exact REST reconciliation and fallback. The dedicated hosted read key
+is absent. Local replays also reproduced rejection of the documented
+book snapshot and partial-fill update by the existing in-play parser.
+SportsGameOdds stays on the existing cadence.
+[API research, protocol evidence, and engineering sequence](../../../.local/novig-api-research-20261219/report.md)
+
+### Active assignment — Win $25 recovery and independent Novig quotes
+
+Lead owns integration on the existing `main` checkout. Restore and verify
+Win $25 through the guarded release first. Isolate a deterministic audit
+capacity failure to its occurrence, preserve atomic decision and intent
+evidence, and prove that the next eligible occurrence is still assessed.
+The 10:13 p.m. ET hosted recheck confirmed the same `23514` failure at
+`0c9c2f73`, while collector and grading health continued.
+
+Give Novig a deadline-aware collector and a short exact-market commit.
+Keep the SportsGameOdds 15-minute schedule and paid admission accounting.
+Qualify signed read-only pregame streaming in shadow against exact REST
+books before considering it for quote authority. The key and hosted
+provider access are separate from dispatcher recovery and the REST
+publication repair. Finish with signed-in Markets, Games and Verify,
+an exact Win $25 trace, and a stage-by-stage natural occurrence funnel
+when a slate is available.
+
+### Recovery implementation — release blocked in this session
+
+The dispatcher containment is preserved separately in
+`.local/novig-recovery-20261219/dispatcher-containment.patch`. No recovery
+commit or guarded release has occurred. Git cannot create `.git/index.lock`,
+hosted SSH is denied, and `gh` reports the existing credential invalid.
+Disposable PostgreSQL 16.15 cannot initialize shared memory; local fixture
+socket binding is also denied. Database, Chromium, full-size signed Paper,
+and source-to-screen integration remain unverified.
+
+Signed-in hosted Admin at 10:19 p.m. ET still showed the decision worker
+stopped, due/committed 9/0, and its last decision check at 6:26:32 p.m.
+Collection and grading continued separately. Read-only exact Verify opened
+the saved Ottawa–Chicago Over 5.5 revision `04f4399f63d3`; Production was
+53¢ and signed Paper 53.5¢, with the same selection confirmed and a higher
+Paper limit. These are baseline observations, not post-release acceptance.
+
+Large-audit storage, independent Novig publication and their exact input
+fences are saved as uncommitted changes in this checkout. The combined focused
+portable run passed 327 tests and 16 subtests, excluding 14 database-backed
+cases; the quote/selector run passed 149 (overlapping counts). Lint passes
+across all 27 changed Python files. The independent
+first-repair patch passes `git apply --check --cached` against the baseline
+index and includes the required role grant and SQL routing. Nothing is staged.
+At the 10:30 p.m. ET signed-in recheck, the dispatcher was still stopped with
+its last check unchanged; recent due counts had fallen to zero as windows closed.
+
+The dedicated local Production
+stream read key is unavailable; live account limits, exact stream-versus-REST
+comparisons and a real reconnect remain unverified. REST remains authority,
+and no SportsGameOdds schedule configuration has been changed.
+[Recovery evidence and blockers](../novig-recovery-20261219.md) ·
+[Stream fixtures and qualification gap](../novig-stream-shadow-20261219.md)
+
 ## December 19 — Workspace cleanup assignment
 
 Released on `1b3509e0a9d6d68ae3b0491c8d483c713f62dd67`, verified healthy on
@@ -38,6 +200,16 @@ The log groups repeated issue types and preserves exact request links. Source
 jobs, storage, mapping, and retired balance evidence are available on demand.
 Archive, result collection, accounting limits, and owner controls retain their
 existing runtime behavior.
+
+The [guarded release](https://github.com/dock108dev/predict/actions/runs/50525878146)
+installed `a54eae8658994f2d93ea786e6f7421395248d5d0` on healthy web, collector,
+and archive roles at schema 154. CI passed 377 portable, 2 PostgreSQL, and 30
+Chromium tests, including the source-to-screen replay. The signed-in overview
+showed Collection running, Novig Paper active, and one current maintenance
+notice. Storage's live drill-down showed headroom for scheduled intake, due
+captures, and optional saves at that read, with 55 captures awaiting export.
+Usage showed the active SportsGameOdds account. Browser evidence and release
+receipts are in `.local/admin-simplification/`.
 
 ## December 19 — On-demand Markets Verify
 

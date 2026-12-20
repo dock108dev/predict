@@ -66,7 +66,11 @@ def _orders(raw, *, snapshot):
 def _order(value, seen, *, snapshot):
     if not isinstance(value,dict):
         raise ValueError('novig_invalid_order')
-    oid=value.get('order' if snapshot else 'orderId')
+    # Production documents orderId. Accept retained pre-v3 fixtures only when
+    # their legacy spelling is unambiguous; normalize every stored image.
+    if 'orderId' in value and 'order' in value and value['orderId'] != value['order']:
+        raise ValueError('novig_invalid_order')
+    oid=value.get('orderId', value.get('order'))
     p=value.get('price'); qty=value.get('qty')
     try:
         price=Decimal(p)
@@ -88,6 +92,7 @@ class StreamBook:
         self.orders=None;self.transition=None;self.reset_at=None;self.book_at=None
         self.reset_book_seq=None;self.book_source_at=None
         self.frames=[];self.connected=True;self.gap=None;self.pending_snapshot_nonce=None
+        self.depth_floor={}
 
     def revoke(self, reason):
         self.orders=None;self.transition=None;self.frames=[];self.book_at=None;self.pending_snapshot_nonce=None
@@ -114,6 +119,7 @@ class StreamBook:
             value=payload[self.market_id]
             if not isinstance(value,dict) or value.get('eventId')!=self.event_id:
                 raise ValueError('novig_stream_event_conflict')
+            value={key:item for key,item in value.items() if item is not None}
             if not set(value).issubset({'eventId','lifecycle','book'}):raise ValueError('novig_stream_channel_unknown')
             staged=deepcopy(self)
             staged.position+=1
@@ -153,6 +159,8 @@ class StreamBook:
                 return
             self.pending_snapshot_nonce=None
             self.book_seq=seq;self.orders=orders;self.book_at=received_at
+            self.depth_floor={side:Decimal(rows[-1]['price']) for side,rows in orders.items() if rows}
+            self.gap=None
             if self.transition and self.phase=='OPEN_INGAME' and self.status=='OPEN':
                 from app.storage.store import hashed
                 source_book=dict(marketId=self.market_id,seq=seq,
@@ -188,13 +196,31 @@ class StreamBook:
                 orders=deepcopy(self.orders); removed={}
                 for change in item['deltas']:
                     kind=change['kind']
-                    if kind=='remove':
-                        locations=[(side,i) for side,rows in orders.items() for i,o in enumerate(rows) if o['orderId']==change['order']]
+                    if kind in ('remove','update'):
+                        oid=change.get('orderId',change.get('order'))
+                        if not isinstance(oid,str) or not oid:raise ValueError('novig_invalid_order')
+                        locations=[(side,i) for side,rows in orders.items() for i,o in enumerate(rows) if o['orderId']==oid]
+                        if not locations and 'orderId' in change:
+                            # Deltas cover deeper levels outside our snapshot.
+                            # Their unknown orders are explicitly ignorable.
+                            continue
                         if len(locations)!=1:raise ValueError('novig_unknown_order')
-                        side,i=locations[0];removed[change['order']]=(side,i,orders[side].pop(i))
+                        side,i=locations[0]
+                        if kind=='remove':
+                            removed[oid]=(side,i,orders[side].pop(i))
+                        else:
+                            remaining=change.get('remaining')
+                            if type(remaining) is not int or not 0 <= remaining < orders[side][i]['qty']:
+                                raise ValueError('novig_invalid_remaining')
+                            if remaining:
+                                orders[side][i]['qty']=remaining
+                            else:
+                                removed[oid]=(side,i,orders[side].pop(i))
                     elif kind=='add':
-                        outcome=change['outcome'];seen={o['orderId'] for rows in orders.values() for o in rows}
-                        new=_order(dict(orderId=change['order'],price=change['price'],qty=change['qty']),seen,snapshot=False)
+                        outcome=change.get('outcomeId',change.get('outcome'))
+                        if not isinstance(outcome,str) or not outcome:raise ValueError('novig_invalid_book')
+                        seen={o['orderId'] for rows in orders.values() for o in rows}
+                        new=_order(dict(orderId=change.get('orderId',change.get('order')),price=change['price'],qty=change['qty']),seen,snapshot=False)
                         rows=orders.setdefault(outcome,[])
                         old=removed.get(new['orderId'])
                         if old and old[0]==outcome and old[2]['price']==new['price']:
@@ -202,7 +228,15 @@ class StreamBook:
                         else:
                             i=next((i for i,v in enumerate(rows) if Decimal(v['price']) < Decimal(new['price'])),len(rows));rows.insert(i,new)
                     else:raise ValueError('novig_unknown_book_delta')
+                # Continuous adds retain the snapshot's validation and bounds.
+                orders=_orders(orders,snapshot=False)
                 self.orders=orders;self.book_at=received_at
+                if any(not any(Decimal(row['price'])==floor for row in orders.get(side,[]))
+                       for side,floor in self.depth_floor.items()):
+                    # The snapshot boundary depleted. A deeper untracked level
+                    # may enter the requested depth (or become best). Resnapshot
+                    # before claiming exact executable depth again.
+                    self.orders=None;self.book_at=None;self.gap='novig_tracked_depth_depleted'
                 # A changed book invalidates the captured snapshot, while the
                 # continuously observed reset still governs the next image.
                 self.frames=[f for f in self.frames if 'book' not in f]

@@ -718,6 +718,18 @@ def test_changed_test_files_use_correct_lanes():
     assert plan["browser"] == [browser]
 
 
+@pytest.mark.parametrize(("source", "sql"), [
+    ("app/research/paper_board.py", "tests/test_paper_audit_capacity_sql.py"),
+    ("app/research/paper_audit_storage.py", "tests/test_paper_audit_capacity_sql.py"),
+    ("app/collection/native_trading.py", "tests/test_novig_independent_publication_sql.py"),
+    ("app/storage/native_trading_sgo_publication.py", "tests/test_novig_independent_publication_sql.py"),
+])
+def test_dispatcher_and_quote_repairs_require_executed_postgres_contracts(source, sql):
+    selection = selected(source)
+    assert sql in command(selection, "postgres")
+    assert sql not in command(selection, "portable")
+
+
 def test_local_focused_scope_includes_new_nonignored_files(tmp_path, monkeypatch):
     def git(*args):
         subprocess.run(["git", "-C", str(tmp_path), *args], check=True)

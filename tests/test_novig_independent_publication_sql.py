@@ -1,0 +1,100 @@
+"""Independent exact Novig commits and deferred reference invalidation on PG16."""
+
+from copy import deepcopy
+from datetime import timedelta
+from threading import Event
+from types import SimpleNamespace
+from unittest import skipUnless
+
+from app.collection.native_trading import NativeTrading
+from app.storage import native_trading
+from app.storage.native_trading_sgo_publication import drain_references, queue_page
+from app.storage.store import stamp
+from tests.latest_board_fixture import SOCKET
+from tests.novig_paper_fixture import production_receipt, running_sources
+from tests.pregame_fixture import AT, PregameFixture, page
+from tests.test_native_trading_sql import native_book
+
+
+@skipUnless(SOCKET, 'Disposable PostgreSQL required')
+class NovigIndependentPublicationSQL(PregameFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.at = stamp(AT)
+        with self.connect() as db:
+            db.execute('TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot,native_trading_sgo_game')
+            db.execute('DELETE FROM data_runtime')
+            db.execute('TRUNCATE native_trading_reference_pending')
+            self.ingest(db, page())
+            self.source, self.book = native_book(db, self.at)
+            self.book = production_receipt(self.book)
+            self.book['sequence'] = 1652
+            self.book['valid_until'] = (self.at + timedelta(seconds=5)).isoformat()
+            self.book['receipts'][0].update(sequence=1652, receipt_id='novig:independent-1652',
+                requested_at=(self.at-timedelta(milliseconds=346)).isoformat())
+            running_sources(db, self.at)
+        idle = Event()  # Paid admission is still active.
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(), runtime_id='fixture',
+                                  sink=SimpleNamespace(sgo_monitor_admission_idle=idle))
+        self.worker = NativeTrading(SimpleNamespace(service=service, _near_checkpoint=lambda: False),
+                                    connector=self.connect, now=lambda: self.at)
+
+    def timing(self):
+        return dict(pregame_main=True, independent_quote=True, book_valid_until=self.book['valid_until'])
+
+    async def test_quote_commits_with_paid_admission_and_unrelated_publication_fence_held(self):
+        with self.connect() as ordinary, ordinary.transaction():
+            ordinary.execute('SELECT pg_advisory_xact_lock(%s)', (native_trading.PUBLICATION_LOCK,))
+            queue_page(ordinary, [dict(event_id=self.source['id'], material=True, kind='confirmed')],
+                       received_at=self.at, receipt_sha256='2'*64)
+            timing = self.timing()
+            self.assertTrue(await self.worker.save({'exact': self.book}, timing=timing))
+            with self.connect() as observer:
+                head = observer.execute('SELECT snapshot_id,book FROM native_trading_offer').fetchone()
+                self.assertEqual(head['book']['sequence'], 1652)
+                self.assertEqual(observer.execute('SELECT count(*) n FROM native_trading_snapshot WHERE id=%s',
+                                                 (head['snapshot_id'],)).fetchone()['n'], 1)
+                self.assertEqual(observer.execute('SELECT count(*) n FROM native_trading_reference_pending').fetchone()['n'], 0)
+            self.assertEqual(timing['monitor_wait_ms'], 0)
+            self.assertLess(timing['local_publication_queue_ms'], 500)
+
+    async def test_expired_exact_quote_retains_reason_and_original_clocks_without_freeze_or_send(self):
+        expired = deepcopy(self.book)
+        expired['valid_until'] = self.at.isoformat()
+        timing = dict(self.timing(), book_valid_until=expired['valid_until'])
+        with self.connect() as db:
+            before = [db.execute('SELECT count(*) n FROM ' + table).fetchone()['n']
+                      for table in ('paper_first_decision', 'execution_order_intent')]
+        self.assertFalse(await self.worker.save({'expired': expired}, timing=timing))
+        self.assertEqual(timing['disposition'], 'native_book_confirmation_expired')
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) n FROM native_trading_snapshot').fetchone()['n'], 0)
+            self.assertEqual(db.execute('SELECT count(*) n FROM native_trading_offer').fetchone()['n'], 0)
+            after = [db.execute('SELECT count(*) n FROM ' + table).fetchone()['n']
+                     for table in ('paper_first_decision', 'execution_order_intent')]
+            self.assertEqual(after, before)
+            rejected = db.execute('SELECT reason,destinations FROM receipt_audit_item WHERE receipt_id=%s',
+                                  ('novig:independent-1652',)).fetchone()
+            self.assertEqual(rejected['reason'], 'native_book_confirmation_expired')
+            self.assertEqual(rejected['destinations'][0]['valid_until'], expired['valid_until'])
+            self.assertEqual(rejected['destinations'][0]['sequence'], 1652)
+
+    async def test_completed_reference_delivery_keeps_paused_old_heads_invalidated(self):
+        self.assertTrue(await self.worker.save({'exact': self.book}, timing=self.timing()))
+        with self.connect() as db:
+            queue_page(db, [dict(event_id=self.source['id'], material=True, kind='confirmed')],
+                       received_at=self.at+timedelta(milliseconds=1), receipt_sha256='3'*64)
+            with db.transaction():
+                result = drain_references(db, at=self.at, paused=['novig'])
+            self.assertTrue(result['completed'])
+            state = db.execute('SELECT revision,completed FROM native_trading_reference_pending').fetchone()
+            self.assertTrue(state['completed'])
+            coverage = native_trading.coverage(db, at=self.at)
+            self.assertIn('native_reference_publication_pending', str(coverage))
+            newer = deepcopy(self.book)
+            newer.update(sequence=1653, received_at=(self.at+timedelta(milliseconds=2)).isoformat())
+            newer['receipts'][0].update(received_at=newer['received_at'], sequence=1653)
+            native_trading.publish(db, {'newer': newer}, at=self.at+timedelta(milliseconds=2), exact_quote=True)
+            payload = db.execute('''SELECT s.payload FROM native_trading_offer o
+                JOIN native_trading_snapshot s ON s.id=o.snapshot_id''').fetchone()['payload']
+            self.assertEqual(payload['reference_delivery_revision'], state['revision'])

@@ -1392,7 +1392,7 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
 
 
 @pytest.mark.parametrize('settled', [False, True])
-def test_due_novig_waits_for_monitor_before_spending_book_lifetime(monkeypatch, settled):
+def test_due_novig_reads_independently_of_paid_monitor_turn(monkeypatch, settled):
     from threading import Event
 
     from app.collection.native_trading import NativeTrading, SGO_MONITOR_ADMISSION_PENDING
@@ -1415,7 +1415,7 @@ def test_due_novig_waits_for_monitor_before_spending_book_lifetime(monkeypatch, 
         monkeypatch.setattr(worker, '_record_novig_attempts', attempts.extend)
 
         async def read_book(market_id, _cutoff, *, on_dispatch):
-            assert idle.is_set() and on_dispatch(CUTOFF) is not False
+            assert on_dispatch(CUTOFF) is not False
             starts.append(market_id)
             return PublicBookDepth(None, None, 'unavailable')
 
@@ -1424,9 +1424,9 @@ def test_due_novig_waits_for_monitor_before_spending_book_lifetime(monkeypatch, 
         novig = SimpleNamespace(read_book=read_book)
         batches = [b async for b in worker._novig_batches(novig, plan, CUTOFF+timedelta(milliseconds=50))]
         assert batches == []
-        assert starts == ([mid] if settled else [])
-        assert attempts[-1]['started_at'] == (CUTOFF if settled else None)
-        assert attempts[-1]['reason'] == ('unavailable' if settled else SGO_MONITOR_ADMISSION_PENDING)
+        assert starts == [mid]
+        assert attempts[-1]['started_at'] == CUTOFF
+        assert attempts[-1]['reason'] == 'unavailable'
 
     asyncio.run(exercise())
 

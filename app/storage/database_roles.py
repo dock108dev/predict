@@ -129,6 +129,8 @@ def _grant_policy(db):
     if db.execute("SELECT to_regclass('public.native_trading_identity_pending') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT, UPDATE, DELETE', 'public', ('native_trading_identity_pending',), COLLECTOR)
         grant(db, 'INSERT, UPDATE', 'public', ('native_trading_identity_policy',), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.native_trading_reference_pending') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT, UPDATE, DELETE', 'public', ('native_trading_reference_pending',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.native_trading_book_summary') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT, UPDATE', 'public', ('native_trading_book_summary',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.paper_campaign_retirement') IS NOT NULL AS present").fetchone()['present']:
@@ -148,6 +150,9 @@ def _grant_policy(db):
     if db.execute("SELECT to_regclass('public.paper_price_audit_decision') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('paper_price_audit_decision', 'paper_price_audit_dispatch',
               'paper_price_audit_sportsbook', 'paper_price_audit_capture_claim'), COLLECTOR)
+    for table in ('paper_audit_disposition', 'paper_price_audit_evidence'):
+        if db.execute('SELECT to_regclass(%s) IS NOT NULL AS present', ('public.' + table,)).fetchone()['present']:
+            grant(db, 'INSERT', 'public', (table,), COLLECTOR)
     if db.execute("SELECT to_regclass('public.execution_configuration') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('execution_configuration', 'execution_order_event',
               'execution_control', 'execution_order_intent'), WEB)

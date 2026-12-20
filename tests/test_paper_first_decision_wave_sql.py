@@ -1117,7 +1117,7 @@ class FirstDecisionWaveSQL(WaveFixture):
         with self.connect() as db:
             campaign = fixture_campaign(db, target, live_net=True)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
-            seed_dashboard_wave(self, db, now, target, main_spread='second-at-ask')
+            game = seed_dashboard_wave(self, db, now, target, main_spread='second-at-ask')
             # A different selection and slightly different kickoff on the same
             # linked native occurrence still blocks the entire game.
             placed = dict(league='NBA', family='total', venue='novig',
@@ -1136,10 +1136,13 @@ class FirstDecisionWaveSQL(WaveFixture):
         with self.connect() as db, self.connect() as writer:
             campaign = fixture_campaign(db, target, live_net=True)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
-            seed_dashboard_wave(self, db, now, target, main_spread='second-at-ask')
+            game = seed_dashboard_wave(self, db, now, target, main_spread='second-at-ask')
             exact = paper_board._lock_current_quote
             calls, blocked = [], []
-            writer.execute('SELECT pg_advisory_lock(%s)', (CURRENT_ROWS_LOCK,))
+            from app.storage.native_trading_sgo_publication import REFERENCE_EVENT_LOCK
+
+            lock = REFERENCE_EVENT_LOCK,game['source_event_id']
+            writer.execute('SELECT pg_advisory_lock(%s,hashtext(%s))', lock)
 
             def recheck(connection, row, offer, **kwargs):
                 calls.append(offer['snapshot_id'])
@@ -1147,13 +1150,13 @@ class FirstDecisionWaveSQL(WaveFixture):
                     return exact(connection, row, offer, **kwargs)
                 except paper_board.QuoteAuthorityBusy as error:
                     blocked.append(str(error))
-                    writer.execute('SELECT pg_advisory_unlock(%s)', (CURRENT_ROWS_LOCK,))
+                    writer.execute('SELECT pg_advisory_unlock(%s,hashtext(%s))', lock)
                     raise
 
             with patch.object(paper_board, '_lock_current_quote', side_effect=recheck):
                 self.assertEqual(paper_board.publish(db), 1)
             row, = committed_rows(db, campaign)
-            self.assertEqual(blocked, ['current_input_writer'])
+            self.assertEqual(blocked, ['exact_reference_writer'])
             self.assertLess(row['first_commit_observed_at'], row['deadline_at'])
             self.assertEqual(calls, [row['payload']['tickets'][0]['frozen_quote_id']] * 2)
 
