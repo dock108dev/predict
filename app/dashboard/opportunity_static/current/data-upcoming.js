@@ -1,13 +1,15 @@
 import {dateTime, number, odds, percent, selection, venue} from './workspace-format.js';
 import {byId, link, makeRowClickable, node, readJSON} from './workspace-ui.js';
-import {afterFeeOdds, calculationReason, quoteExecutionReason} from './dashboard-price-evidence.js';
+import {afterFeeOdds, calculationReason, quoteExecutionReason, novigDepth} from './dashboard-price-evidence.js';
 import {nativeHistoryPanel} from './data-market.js';
 import {nativePriceMath, priceMath} from './price-math.js';
 import {compareReadTimes} from './dashboard-committed.js';
+import {inViewport, markDelivery, noteDeliveryResponse, quoteClock} from './dashboard-delivery.js';
 import {adjustViewport, visibleDashboardRow} from './dashboard-position.js';
 import {isTradingVenue} from './workspace-scope.js';
 import {quoteFreshnessChanges, quoteWasInterrupted, watchQuoteLanes} from './workspace-quote-lanes.js';
 
+const gamesClock = quoteClock();
 const families = {moneyline: 'Moneyline', spread: 'Spread', total: 'Total'};
 const fields = ['search', 'sport', 'hours', 'date', 'family', 'odds_min', 'odds_max'];
 const sideNames = {home: 'Home', away: 'Away', over: 'Over', under: 'Under'};
@@ -95,7 +97,9 @@ async function openMath(offer, family) {
     if (controller.signal.aborted) return;
     const source = node('details', undefined, 'price-math-source');
     source.append(node('summary', 'Source records'),link('Export this exact observation', endpoint, 'research-button'));
-    priceContent.replaceChildren(nativePriceMath(saved,offer),nativeHistoryPanel(exact,offer.book),source);
+    const depth = offer.book === 'novig' && novigDepth(offer.observed_quantity, offer.posted_probability);
+    priceContent.replaceChildren(...(depth ? [node('p', 'Saved depth · ' + depth)] : []),
+      nativePriceMath(saved,offer), nativeHistoryPanel(exact,offer.book), source);
   } catch {
     if (controller.signal.aborted) return;
     const unavailable = node('p', 'The exact saved calculation could not be read. These are the figures from the selected row.');
@@ -116,6 +120,19 @@ function mathButton(offer, family, compact = false) {
   return button;
 }
 
+function quoteState(offer) {
+  const now = gamesClock.now();
+  const authority = offer.quote_authority;
+  const production = authority?.environment === 'production';
+  const referenceChecked = offer.reference ? offer.checked_at : offer.reference_checked_at;
+  const referenceLastKnown = offer.reference_status === 'last_known' ||
+    production && Date.parse(authority.reference_valid_until) <= now ||
+    referenceChecked && quoteWasInterrupted('sportsgameodds', referenceChecked);
+  const priceLastKnown = offer.last_observed || quoteWasInterrupted(offer.quote_lane, offer.confirmed_at) ||
+    production && !(Date.parse(authority.book_valid_until) > now) || offer.reference && referenceLastKnown;
+  return {priceLastKnown, referenceLastKnown, executionIssue:quoteExecutionReason(authority, now)};
+}
+
 function lineSummary(offer, family, compact = false) {
   const item = node('span', undefined, 'data-main-line');
   if (offer.revision) item.dataset.offerRevision = offer.revision;
@@ -124,12 +141,17 @@ function lineSummary(offer, family, compact = false) {
     : odds(offer.american, 'american_odds', null, offer.book);
   item.append(node('strong', offerLabel(offer, family)), node('span', posted, 'data-main-odds'));
   const source = offer.reference ? (isTradingVenue(offer.book) ? 'SportsGameOdds quote' : 'Sportsbook reference') : null;
-  const priceLastKnown = offer.last_observed || quoteWasInterrupted(offer.quote_lane, offer.confirmed_at);
-  const referenceChecked = offer.reference ? offer.checked_at : offer.reference_checked_at;
-  const referenceLastKnown = offer.reference_status === 'last_known' ||
-    referenceChecked && quoteWasInterrupted('sportsgameodds', referenceChecked);
+  const {priceLastKnown, referenceLastKnown, executionIssue} = quoteState(offer);
   const ev = number(offer.ev);
-  const executionIssue = quoteExecutionReason(offer.quote_authority);
+  if (offer.book === 'novig' && !offer.reference) {
+    const depth = novigDepth(offer.observed_quantity, offer.posted_probability);
+    const purchase = number(offer.observed_purchase_usd);
+    const amount = purchase === null ? null : (offer.last_observed ? 'Observed size ' : '') +
+      purchase.toLocaleString('en-US', {style:'currency',currency:'USD'});
+    item.append(node('small', depth || amount ?
+      [priceLastKnown && 'Saved depth', depth, amount].filter(Boolean).join(' · ') : 'Depth unavailable', 'data-book-depth'));
+    if (depth) item.lastChild.dataset.depthRevision = offer.revision;
+  }
   if (compact) {
     const saved = priceLastKnown || referenceLastKnown;
     const meta = node('small', [venue(offer.book), source, priceLastKnown && 'Saved price'].filter(Boolean).join(' · '));
@@ -138,14 +160,15 @@ function lineSummary(offer, family, compact = false) {
     else if (!offer.reference) meta.append(' · EV unavailable');
     item.append(meta);
     if (offer.fair_odds) item.append(node('small', [
-      (saved ? 'Saved fair' : 'Fair') + ' ' + odds(offer.fair_odds),
+      (referenceLastKnown ? 'Saved fair' : 'Fair') + ' ' + odds(offer.fair_odds),
       offer.reference_book && venue(offer.reference_book),
     ].filter(Boolean).join(' · ')));
     return item;
   }
   const meta = node('small', [venue(offer.book), source,
-    priceLastKnown && 'Last known price', referenceLastKnown && 'Last known sportsbook reference',
-    offer.fair_odds && (priceLastKnown || referenceLastKnown ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds),
+    priceLastKnown && (offer.book === 'novig' ? 'Saved price' : 'Last known price'),
+    referenceLastKnown && 'Last known sportsbook reference',
+    offer.fair_odds && (referenceLastKnown ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds),
     offer.reference_book && venue(offer.reference_book)].filter(Boolean).join(' · '));
   if (ev !== null) {
     if (priceLastKnown || referenceLastKnown || executionIssue) meta.append(' · Recorded EV ' + percent(ev * 100));
@@ -153,9 +176,7 @@ function lineSummary(offer, family, compact = false) {
   }
   else if (offer.last_observed) {
     const recorded = number(offer.recorded_ev);
-    const size = number(offer.observed_purchase_usd);
     if (recorded !== null) meta.append(' · Recorded EV ' + percent(recorded));
-    if (size !== null) meta.append(' · Observed size ' + size.toLocaleString('en-US', {style:'currency',currency:'USD'}));
   }
   else if (!offer.reference) meta.append(' · EV unavailable');
   item.append(meta);
@@ -205,7 +226,8 @@ function offerList(offers, family, {showMainEvidence = false} = {}) {
     const line = node('li');
     line.append(lineSummary(offer, family));
     const effective = afterFeeOdds(offer.fee_quote);
-    if (effective && !quoteWasInterrupted(offer.quote_lane, offer.confirmed_at))
+    const {priceLastKnown, executionIssue} = quoteState(offer);
+    if (effective && !priceLastKnown)
       line.append(node('small', `${effective} after fees · $${offer.fee_quote.intended_stake_usd} stake`));
     if (offer.price_at || offer.checked_at) {
       line.append(node('small', `Observed ${dateTime(offer.price_at || offer.checked_at)}`));
@@ -218,7 +240,7 @@ function offerList(offers, family, {showMainEvidence = false} = {}) {
         offer.main_line?.source === 'sportsgameodds' ? 'SportsGameOdds' : venue(offer.book);
       line.append(node('small', 'Main line at ' + source));
     }
-    const issue = quoteExecutionReason(offer.quote_authority) ||
+    const issue = executionIssue ||
       (!offer.reference && offer.ev == null && !offer.last_observed && calculationReason(offer.basis?.reason));
     if (issue) line.append(node('small', issue));
     if (offer.attempt_id) {
@@ -372,7 +394,8 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
         offerList(unclassified, family), disclosureState, !market.main.length && !references.length));
     }
     if (alternates.length) {
-      const best = number(alternates[0].ev);
+      const state = quoteState(alternates[0]);
+      const best = state.priceLastKnown || state.referenceLastKnown ? null : number(alternates[0].ev);
       const summary = 'Alternates (' + alternates.length + ')' +
         (best === null ? '' : ' · best EV ' + percent(best * 100));
       section.append(disclosure(family + ':alternates', summary,
@@ -471,6 +494,8 @@ function closeUpdates(state) {
   clearTimeout(state.batch);
   clearTimeout(state.reconnect);
   clearTimeout(state.kickoff);
+  clearTimeout(state.expiry);
+  clearTimeout(state.reconcile);
   clearTimeout(state.retryTimer);
   state.batch = state.reconnect = state.retryTimer = undefined;
 }
@@ -581,8 +606,34 @@ function renderUpcoming(state, packet) {
   return [delayed, message].filter(Boolean).join(' ');
 }
 
+function updateDeadlines(state) {
+  clearTimeout(state.expiry);
+  if (!state.packet || document.hidden) return;
+  const now = gamesClock.now();
+  let next = Infinity;
+  for (const game of state.packet.rows) for (const market of Object.values(game.markets)) {
+    for (const lines of Object.values(market)) if (Array.isArray(lines)) for (const offer of lines) {
+      const auth = offer.quote_authority;
+      if (auth?.environment !== 'production') continue;
+      for (const at of [Date.parse(auth.book_valid_until), Date.parse(auth.reference_valid_until)]) {
+        if (at > now) next = Math.min(next, at);
+      }
+    }
+  }
+  if (!Number.isFinite(next)) return;
+  state.expiry = setTimeout(() => {
+    if (state !== upcoming || document.hidden) return;
+    if (gamesClock.now() >= next) {
+      state.rendered = undefined;
+      renderUpcoming(state, state.packet);
+    }
+    updateDeadlines(state);
+  }, Math.ceil(next - now));
+}
+
 async function readUpcoming(state) {
   clearTimeout(state.retryTimer);
+  clearTimeout(state.reconcile);
   state.retryTimer = undefined;
   const controller = new AbortController();
   state.pending = controller;
@@ -593,10 +644,13 @@ async function readUpcoming(state) {
     showLoading(state.event);
   }
   try {
+    const started = performance.now();
     const response = await fetch('/api/research/data-upcoming?' + state.request, {
       cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
     });
+    if (response.status === 304 && state.packet) return;
     const packet = await response.json().catch(() => null);
+    noteDeliveryResponse(packet, started, response);
     if (controller.signal.aborted) return;
     if (!response.ok || !Array.isArray(packet?.rows) || !Number.isFinite(Date.parse(packet.read_at)) || packet.partial)
       throw Error(packet?.message || packet?.error || 'Current prices could not be read.');
@@ -612,20 +666,32 @@ async function readUpcoming(state) {
         !Number.isFinite(Date.parse(game.starts_at)) || Object.values(game.markets).some(market => !Array.isArray(market?.main)))) {
       throw Error(state.event ? 'Game details are incomplete.' : 'The game list is incomplete.');
     }
-    if (compareReadTimes(packet.read_at, state.packet?.read_at) < 0) return;
+    if (compareReadTimes(packet.read_at, state.packet?.read_at) < 0) {
+      markDelivery('games', packet, 'superseded');
+      return;
+    }
     state.retryAt = packet.price_sources_delayed?.length ? Date.now() + 5000 : 0;
     if (packet.total_is_partial && state.packet && !state.packet.total_is_partial) {
       setStatus(delayedPriceLabel(packet) + ' Showing the last complete set of matches.');
       refresh.textContent = 'Retry prices';
       return;
     }
+    // The transaction clock, not response arrival, starts the age of a
+    // held packet. A slow read may already have crossed either deadline.
+    if (gamesClock.observe(packet.read_at, started)) state.rendered = undefined;
     state.message = renderUpcoming(state, packet);
     state.packet = packet;
+    updateDeadlines(state);
+    markDelivery('games', packet, 'visible', {
+      current: () => state === upcoming && state.packet === packet,
+      revisions: () => [...results.querySelectorAll('[data-offer-revision]')].filter(inViewport)
+        .map(item => item.dataset.offerRevision),
+    });
     clearTimeout(state.kickoff);
     const next = Math.min(...packet.rows.map(game => Date.parse(game.starts_at))
       .filter(kickoff => kickoff > Date.parse(packet.read_at)));
     if (Number.isFinite(next) && !document.hidden) {
-      state.kickoff = setTimeout(() => refreshOnSignal(state), next - Date.parse(packet.read_at));
+      state.kickoff = setTimeout(() => refreshOnSignal(state), Math.max(0, next - gamesClock.now()));
     }
     setStatus(state.message);
     refresh.textContent = reloadLabel;
@@ -641,6 +707,10 @@ async function readUpcoming(state) {
       state.pending = undefined;
       results.setAttribute('aria-busy','false');
       if (state.queued) refreshOnSignal(state);
+      else if (state === upcoming && !document.hidden && state.packet) {
+        // Reconcile missed notifications. Never overlap an in-flight read.
+        state.reconcile = setTimeout(() => refreshOnSignal(state), 5000);
+      }
     }
   }
 }
@@ -655,6 +725,11 @@ function suspendUpcoming() {
 
 function resumeUpcoming() {
   if (!upcoming || document.hidden) return;
+  if (upcoming.packet) {
+    upcoming.rendered = undefined;
+    renderUpcoming(upcoming, upcoming.packet);
+    updateDeadlines(upcoming);
+  }
   connectUpdates(upcoming);
   refreshOnSignal(upcoming);
 }

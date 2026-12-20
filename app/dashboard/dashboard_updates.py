@@ -116,8 +116,10 @@ class DashboardUpdates:
             return
         if self.on_change and any(notice['venue'] is None for notice in notices):
             self.on_change()
-        if self.on_novig and any(notice['venue'] in (None, 'novig') for notice in notices):
-            self.on_novig()
+        if self.on_novig:
+            notice = next((item for item in reversed(notices) if item['venue'] in (None, 'novig')), None)
+            if notice:
+                self.on_novig(notice)
         pending = {}
         for notice in notices:
             for queue, (_, filters) in self.clients.items():
@@ -133,16 +135,18 @@ class DashboardUpdates:
                 event["resumed"] = True
             if previous.get("novig_board_ready"):
                 event["novig_board_ready"] = True
+                event["novig_version"] = previous.get("novig_version")
+                event["novig_ready_at"] = previous.get("novig_ready_at")
             self.offer(queue, b"data: " + json.dumps(event).encode() + b"\n\n")
 
-    def novig_board_ready(self):
+    def novig_board_ready(self, delivery):
         if self.stopping.is_set():
             return
         for queue, (_, filters) in self.clients.items():
             if filters.get('venue') not in (None, 'novig'):
                 continue
             event = json.loads(queue.get_nowait().removeprefix(b'data: ')) if queue.full() else {}
-            event['novig_board_ready'] = True
+            event.update(novig_board_ready=True, novig_version=delivery['version'], novig_ready_at=delivery['ready_at'])
             self.offer(queue, b'data: ' + json.dumps(event).encode() + b'\n\n')
 
     async def listen(self):

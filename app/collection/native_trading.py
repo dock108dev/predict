@@ -14,7 +14,7 @@ from app.comparison.native_observation import (
     adopt, confirmed_after_lane_interruption, quote_lane, stream_witness,
 )
 from app.comparison.source_clock import native_dashboard_refresh_lead
-from app.diagnostics import failure
+from app.diagnostics import failure, failure_details
 from app.research.experiment import LATE_SECONDS, utc
 from app.research.paper_board import READ_WINDOW, in_final_pregame_window
 from app.storage.store import connect, stamp
@@ -47,6 +47,14 @@ REST_STALL_TURNS = 2
 
 class QuotePublicationExpired(Exception):
     """Roll back a quote whose original deadline passed during projection."""
+
+
+def _worker_failure(error):
+    # TaskGroup's outer traceback ends in __aexit__. Retain a bounded leaf
+    # location without exception messages, HTTP bodies or frame locals.
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    return failure_details(error)
 
 
 def _novig_audit_window(starts, at):
@@ -97,6 +105,8 @@ class NativeTrading:
         self.novig_priority_turn = False
         self.last_pruned = None
         self.last_identity_policy_check = None
+        self.reference_rotation = {}
+        self.reference_turns_since_identity = 0
         self.maintenance_work = asyncio.Event()
         self.maintenance_work.set()
         self.publication_turn = asyncio.Condition()
@@ -292,15 +302,26 @@ class NativeTrading:
                     if remaining <= 0:
                         return deferred('native_book_confirmation_expired')
                     db.execute("SELECT set_config('lock_timeout',%s,false)", (str(min(remaining, 500)),))
+                    if timing is not None:
+                        timing['lock_stage'] = 'exact_quote'
                     db.execute('SELECT pg_advisory_lock(%s)', (EXACT_QUOTE_LOCK,))
                     event, market = next(iter(identities))
+                    if timing is not None:
+                        timing.update(quote_fence_ms=round((monotonic() - lock_started) * 1000, 3),
+                                      lock_stage='exact_market')
+                    market_started = monotonic()
                     db.execute('SELECT pg_advisory_lock(%s,hashtext(%s))',
                                (EXACT_MARKET_LOCK, event + '|' + market))
+                    if timing is not None:
+                        timing.update(market_fence_ms=round((monotonic() - market_started) * 1000, 3),
+                                      lock_stage='authority')
                 else:
                     db.execute("SELECT pg_advisory_lock(%s)", (PUBLICATION_LOCK,))
                 if timing is not None:
                     timing["publication_lock_ms"] = round((monotonic() - lock_started) * 1000, 3)
                 db.execute("SELECT pg_advisory_lock_shared(%s)", (AUTHORITY_LOCK,))
+                if timing is not None:
+                    timing.pop('lock_stage', None)
             except LockNotAvailable:
                 return deferred("native_publication_lock_timeout")
             if not exact_quote and monitor_idle is not None and not monitor_idle.is_set():
@@ -399,11 +420,22 @@ class NativeTrading:
                 elif self.enabled('sportsgameodds') and not source_paused('sportsgameodds', paused):
                     check_policy = (self.last_identity_policy_check is None
                                     or at - self.last_identity_policy_check >= PUBLICATION_MAINTENANCE_INTERVAL)
-                    result = drain_references(db, at=at, paused=paused)
-                    if result is None:
+                    # A persistent reference refusal must not starve schedule
+                    # corrections. Give identity work one bounded turn after
+                    # eight reference turns, including failed attempts.
+                    identity_due = self.reference_turns_since_identity >= 8
+                    result = None
+                    if identity_due:
                         result = drain_identity(db, at=at, paused=paused, check_policy=check_policy)
-                    else:
-                        check_policy = False
+                        self.reference_turns_since_identity = 0
+                    if result is None:
+                        result = drain_references(db, at=at, paused=paused, rotation=self.reference_rotation)
+                        if result is not None:
+                            self.reference_turns_since_identity += 1
+                            check_policy = check_policy and identity_due
+                        elif not identity_due:
+                            result = drain_identity(db, at=at, paused=paused, check_policy=check_policy)
+                            self.reference_turns_since_identity = 0
                 else:
                     return None
             if prune:
@@ -427,6 +459,10 @@ class NativeTrading:
                         await self.maintenance_work.wait()
                 except TimeoutError:
                     pass
+                # The REST polling interval is independent of committed SGO
+                # work. Yield the writer between transactions and back off
+                # when protected, paused, or the snapshot pool is full.
+                delay = min(TURN_PAUSE_SECONDS, .2)
                 if self._maintenance_window_open():
                     self.maintenance_work.clear()
                     try:
@@ -439,7 +475,21 @@ class NativeTrading:
                         wake()
                     if result is not False:
                         worker["last_completed_at"] = self.now().isoformat()
-                await asyncio.sleep(TURN_PAUSE_SECONDS)
+                    if result and (turn := result.get("reference_turn")):
+                        latest = dict(turn, commit_observed_by=worker["last_completed_at"],
+                                      published=result["published"])
+                        worker["reference_turns"] = (worker.get("reference_turns", []) + [latest])[-12:]
+                        if result.get("state") == "deferred":
+                            worker["last_deferred_reference"] = latest
+                            if result["reason"] in ("native_storage_capacity", "native_snapshot_capacity"):
+                                delay = TURN_PAUSE_SECONDS
+                        else:
+                            delay = min(TURN_PAUSE_SECONDS, .04)
+                    elif result is None:
+                        # wait() handles idle pacing, and wakes immediately
+                        # when a paid receipt commits.
+                        delay = 0
+                await asyncio.sleep(delay)
         finally:
             if sink is not None and sink.native_reference_wake == wake:
                 sink.native_reference_wake = None
@@ -507,6 +557,13 @@ class NativeTrading:
                 if lane.get("state") not in ("recovering", "failed"):
                     lane.update(stage="publication")
 
+        if not wait_for_sgo_turn:
+            idle = self.monitor_admission_idle()
+            if idle is not None and not idle.is_set():
+                # Do not replace an outstanding ticket or wait on the local
+                # publication slot for catalog work that cannot enter SQL.
+                self.progress.update(state='deferred', reason=SGO_MONITOR_ADMISSION_PENDING)
+                return False
         tickets = {}
         for key, book in observations.items():
             if previous := self.pending_publications.get(key):
@@ -520,6 +577,8 @@ class NativeTrading:
             tickets[key] = self.pending_publications[key] = ticket
         try:
             if observations and not tickets:
+                if timing is not None:
+                    timing['disposition'] = 'superseded_before_calculation'
                 return True
             return await self._save_pending(tickets, timing=timing, wait_for_sgo_turn=wait_for_sgo_turn)
         finally:
@@ -603,14 +662,23 @@ class NativeTrading:
                                                           for book in batch.values())
                             result = dict(state='deferred', reason='native_book_confirmation_expired' if expired
                                           else 'native_publication_serialization_conflict')
-                        except (LockNotAvailable, QueryCanceled):
-                            if not any(quote_lane(book) for book in batch.values()):
+                        except (LockNotAvailable, QueryCanceled) as error:
+                            # Exact Novig and optional catalog timeouts must
+                            # leave the other publisher in the turn running.
+                            if (not independent and wait_for_sgo_turn
+                                    and not any(quote_lane(book) for book in batch.values())):
                                 raise
-                            expired = independent and all(stamp(b['valid_until']) <= self.now() for b in batch.values())
+                            if sample is not None and (independent or not wait_for_sgo_turn):
+                                sample['failure'] = _worker_failure(error)
+                            expired = independent and any(stamp(b['valid_until']) <= self.now() for b in batch.values())
                             result = dict(state="deferred", reason='native_book_confirmation_expired' if expired
                                           else "native_publication_timeout")
+                if independent and 'commit_observed_by' not in sample:
+                    # A rolled-back or retried projection is not a delivered revision.
+                    sample.pop('notice_witnesses', None)
+                    sample.pop('exact_outcomes', None)
                 reason = result.get('reason')
-                if not wait_for_sgo_turn:
+                if not wait_for_sgo_turn and reason == SGO_MONITOR_ADMISSION_PENDING:
                     break
                 if not retried and reason == 'native_publication_serialization_conflict':
                     # Concurrent markets can first register the same occurrence.
@@ -674,7 +742,11 @@ class NativeTrading:
             if result.get("state") == "ready" or result.get("published", 0):
                 self.maintenance_work.set()
             if result.get("state") == "deferred":
-                if independent and batch:
+                if not wait_for_sgo_turn:
+                    # Optional metadata does not own current book availability.
+                    self.progress.update(result)
+                    return False
+                if independent and batch and not result.get('published'):
                     await owned_thread(self._record_quote_rejection, batch, result['reason'])
                 for venue in {book["venue"] for book in batch.values()}:
                     self.progress["feed_activity"].setdefault(venue, {}).update(
@@ -1294,6 +1366,29 @@ class NativeTrading:
                                   receipts=[proof], source_at=None, received_at=proof["received_at"])
         return {cid: book for cid, book in found.items() if cid in self.bindings}
 
+    async def _publish_novig_detail(self, chunk, timing, enqueued):
+        started = monotonic()
+        timing["ordered_queue_ms"] = round((started - enqueued) * 1000, 3)
+        try:
+            accepted = await self.save(chunk, timing=timing)
+        except (Exception, asyncio.CancelledError) as error:
+            timing.update(disposition='publication_outcome_unknown', failure=_worker_failure(error))
+            raise
+        finally:
+            timing["writer_total_ms"] = round((monotonic() - started) * 1000, 3)
+        timing['accepted'] = accepted
+        if (committed := timing.get("commit_observed_by")) and (deadline := timing.get("book_valid_until")):
+            remaining = (stamp(deadline) - stamp(committed)).total_seconds()
+            timing["book_remaining_ms_at_commit"] = round(remaining * 1000, 3)
+            if timing.get('receipt_at'):
+                timing['receipt_to_commit_ms'] = round(
+                    (stamp(committed) - stamp(timing['receipt_at'])).total_seconds() * 1000, 3)
+            if timing.get('published_rows') and accepted:
+                timing['disposition'] = 'committed' if remaining > 0 else 'commit_observed_after_deadline'
+            else:
+                timing.setdefault('disposition', 'no_new_revision')
+        return accepted
+
     async def read_novig(self, novig, plan, cutoff):
         if not plan:
             return False
@@ -1302,6 +1397,7 @@ class NativeTrading:
         catalog_batches = asyncio.PriorityQueue(maxsize=2 * BOOKS_PER_TURN["novig"] + 1)
         quote_batches = asyncio.PriorityQueue(maxsize=BOOKS_PER_TURN['novig'] + 1)
         orders = count()
+        publications = []
 
         async def publish_batches(queue):
             while True:
@@ -1310,25 +1406,22 @@ class NativeTrading:
                     return
                 chunk = dict(islice(pending, WRITE_BATCH))
                 if timing is None:
-                    accepted = await self.save(chunk)
+                    # Discovery revisits optional catalog bindings. Allow the
+                    # next REST turn during paid admission. Always wait for
+                    # authoritative withdrawals.
+                    accepted = await self.save(chunk, wait_for_sgo_turn=priority == 1)
+                    if not accepted and priority == 2:
+                        self.progress['novig_catalog_deferred'] = dict(
+                            at=self.now().isoformat(), sides=remaining, reason=self.progress.get('reason'))
                 else:
-                    started = monotonic()
-                    timing["ordered_queue_ms"] = round((started - enqueued) * 1000, 3)
-                    accepted = await self.save(chunk, timing=timing)
-                    timing.update(accepted=accepted, writer_total_ms=round((monotonic() - started) * 1000, 3))
-                    if (committed := timing.get("commit_observed_by")) and (deadline := timing.get("book_valid_until")):
-                        timing["book_remaining_ms_at_commit"] = round(
-                            (stamp(deadline) - stamp(committed)).total_seconds() * 1000, 3)
-                    self.progress["novig_detail_publications"] = [
-                        *self.progress.get("novig_detail_publications", ())[-11:], timing
-                    ]
+                    accepted = await self._publish_novig_detail(chunk, timing, enqueued)
                 if accepted and remaining > len(chunk):
                     # Keep catalog order while allowing an urgent lifecycle
                     # change to pass work outside its transaction boundary.
                     queue.put_nowait((priority, order, pending, remaining - len(chunk), timing, enqueued))
 
-        queued = False
-        async with asyncio.TaskGroup() as tasks:
+        async def run_turn(tasks):
+            queued = False
             tasks.create_task(publish_batches(catalog_batches))
             tasks.create_task(publish_batches(quote_batches))
             async with aclosing(self._novig_batches(novig, plan, cutoff)) as received:
@@ -1337,6 +1430,10 @@ class NativeTrading:
                         queue = quote_batches
                         priority = 0 if timing.get('pregame_main') else 1
                         timing['independent_quote'] = True
+                        publications.append(timing)
+                        self.progress["novig_detail_publications"] = [
+                            *self.progress.get("novig_detail_publications", ())[-11:], timing
+                        ]
                     else:
                         queue = catalog_batches
                         priority = 1 if urgent else 2
@@ -1345,7 +1442,23 @@ class NativeTrading:
                     queued = True
             await catalog_batches.put((3, next(orders), None, 0, None, None))
             await quote_batches.put((3, next(orders), None, 0, None, None))
-        return queued
+            return queued
+
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                return await run_turn(tasks)
+        finally:
+            # Retain a compact disposition as long as the selected attempt,
+            # even when the shorter detailed timing ring has rotated.
+            by_operation = {attempt['operation_id']: attempt
+                            for attempt in self.progress.get('novig_recent_book_attempts', ())}
+            for timing in publications:
+                if 'writer_total_ms' not in timing:
+                    timing['disposition'] = 'interrupted_before_publication'
+                if attempt := by_operation.get(timing.get('operation_id')):
+                    attempt.update(publication=timing.get('disposition'),
+                                   published_rows=timing.get('published_rows'),
+                                   commit_observed_by=timing.get('commit_observed_by'))
 
     def _record_novig_attempts(self, attempts):
         from app.storage.paper_t10_trail import record_attempts
@@ -1406,8 +1519,20 @@ class NativeTrading:
                     self.progress.pop('novig_t10_trail_error', None)
 
         async def read_detail(eid, mid, sides, *, due_main=False):
+            operation = operations[eid, mid]
+            operation['detail_entered_at'] = self.now().isoformat()
+            operation['failure_phase'] = 'admission'
+            try:
+                return await validate_detail(eid, mid, sides, due_main)
+            except (Exception, asyncio.CancelledError) as error:
+                outcomes[eid, mid]['reason'] = ('turn_interrupted' if isinstance(error, asyncio.CancelledError)
+                                                 else 'worker_exception')
+                operation['failure'] = _worker_failure(error)
+                raise
+
+        async def validate_detail(eid, mid, sides, due_main):
             outcome = outcomes[eid, mid]
-            admission_wait_ms = 0.0
+            operation = operations[eid, mid]
 
             def dispatched(at):
                 if turn_ended or not self.enabled('novig'):
@@ -1415,7 +1540,10 @@ class NativeTrading:
                 self.attempted['novig', eid, mid] = at
                 attempts['dispatched'] += 1
                 outcome['started_at'] = at
-                operations[eid, mid]['attempt_id'] = uuid4().hex
+                operation.update(attempt_id=uuid4().hex, failure_phase='http',
+                    selection_to_http_ms=round((at - selected_at).total_seconds() * 1000, 3),
+                    admission_wait_before_http_ms=round(
+                        (at - stamp(operation['detail_entered_at'])).total_seconds() * 1000, 3))
                 if in_trail(outcome):
                     # Submit the start while the HTTP request is in flight.
                     # The single bounded final write joins these first.
@@ -1423,31 +1551,43 @@ class NativeTrading:
 
             detail = await novig.read_book(mid, cutoff, on_dispatch=dispatched)
             validation_started = monotonic()
+            operation['failure_phase'] = 'validation'
             if detail.receipt:
                 self._note_feed_responses('novig', (detail.receipt,))
                 status = detail.receipt.get('status')
                 outcome.update(http_status=status,
                                response_at=detail.receipt.get('received_at') if status is not None else None)
-                operations[eid, mid].update(receipt_sha256=detail.receipt.get('sha256'),
-                                            failure_phase=detail.receipt.get('failure_phase'))
+                operation.update(receipt_sha256=detail.receipt.get('sha256'),
+                                 receipt_id=detail.receipt.get('receipt_id'),
+                                 book_sequence=detail.receipt.get('sequence'))
+                if detail.receipt.get('requested_at') and outcome['response_at']:
+                    operation['http_ms'] = round((stamp(outcome['response_at']) -
+                                                  stamp(detail.receipt['requested_at'])).total_seconds() * 1000, 3)
             elif outcome['started_at'] is not None:
                 operations[eid, mid]['failure_phase'] = 'response_unobserved_by_cutoff'
 
             ready = {}
+            rejected = {}
             for cid, base in sides.items():
                 book = book_depth(base['_binding'], detail, self.now(), catalog=base, dashboard=True)
                 if not book.get('reason'):
                     ready[cid] = dict(book, _record=base['_record'])
-                elif outcome['reason'] is None:
-                    outcome['reason'] = book['reason']
+                else:
+                    rejected[cid] = book['reason']
+                    if outcome['reason'] is None:
+                        outcome['reason'] = book['reason']
+            if rejected:
+                operation['rejected_offers'] = rejected
             if detail.receipt:
                 self.note_receipt(physical('novig', detail.receipt, market=mid, event=eid,
                     reason=detail.reason or outcome['reason'], observations=tuple(ready.items())))
             if ready:
-                outcome['valid_until'] = max(stamp(book['valid_until']) for book in ready.values())
+                outcome['valid_until'] = min(stamp(book['valid_until']) for book in ready.values())
                 outcome['reason'] = None
-                operations[eid, mid]['validated_offers'] = sorted(ready)
-                operations[eid, mid]['book_sequence'] = detail.receipt.get('sequence')
+                operation['validated_offers'] = sorted(ready)
+                operation['failure_phase'] = None
+            elif detail.receipt and detail.receipt.get('failure_phase'):
+                operation['failure_phase'] = detail.receipt['failure_phase']
             if outcome['started_at'] is None:
                 # A shared request can return a usable receipt without this
                 # turn initiating another HTTP request for the same market.
@@ -1458,9 +1598,13 @@ class NativeTrading:
                     key = 'novig', eid, mid
                     requested = stamp(requested)
                     self.attempted[key] = max(requested, self.attempted.get(key, requested))
+                else:
+                    operation['failure_phase'] = 'admission'
             if ready:
                 return True, ready, dict(event_id=eid, market_id=mid, offer_ids=sorted(ready),
-                    pregame_main=due_main, admission_wait_before_http_ms=admission_wait_ms,
+                    pregame_main=due_main, admission_wait_before_http_ms=operation.get('admission_wait_before_http_ms'),
+                    selected_at=selected_at.isoformat(), selection_to_http_ms=operation.get('selection_to_http_ms'),
+                    http_ms=operation.get('http_ms'), receipt_id=operation.get('receipt_id'),
                     kickoff=outcome['starts_at'].isoformat() if outcome['starts_at'] else None,
                     book_sequence=operations[eid, mid]['book_sequence'],
                     book_valid_until=outcome['valid_until'].isoformat(),
@@ -1518,10 +1662,14 @@ class NativeTrading:
             for eid, wanted in pending_events.items():
                 if not self.enabled('novig') or self.now() >= cutoff:
                     break
+                renewal_started = monotonic()
                 (event, proof, reason), inventory = await asyncio.gather(
                     novig.read_event_metadata(eid, cutoff, lifecycle=True),
                     novig.read_event(eid, cutoff, moneyline=True),
                 )
+                renewal_ms = round((monotonic() - renewal_started) * 1000, 3)
+                for mid in wanted:
+                    operations[eid, mid]['metadata_ms'] = renewal_ms
                 if reason == 'native_market_withdrawn' or (event and event['status'] != 'OPEN_PREGAME'):
                     for mid in wanted:
                         outcomes[eid, mid]['reason'] = 'event_closed_or_withdrawn'
@@ -1547,6 +1695,15 @@ class NativeTrading:
                 for mid in wanted:
                     if not self.enabled('novig') or self.now() >= cutoff:
                         break
+                    starts = outcomes[eid, mid]['starts_at']
+                    # A reschedule can keep the same event, market and both
+                    # outcomes. Never send a book against the old occurrence
+                    # or attach a new kickoff to the old T−10 selection.
+                    if (not reason and proof and starts and type(event.get('startsTs')) is int
+                            and event['startsTs'] != round(starts.timestamp() * 1000)):
+                        outcomes[eid, mid]['reason'] = 'native_schedule_changed'
+                        yield True, revoke(proof, 'native_identity_changed', selected[eid, mid]), None
+                        continue
                     sides = {cid: b for cid, b in refreshed.items() if b['market_id'] == mid}
                     if not sides:
                         from app.comparison.native_observation import WITHDRAWALS
@@ -1559,7 +1716,6 @@ class NativeTrading:
                                 yield True, revoke(witness, unavailable, sides), None
                                 continue
                     at = self.now()
-                    starts = outcomes[eid, mid]['starts_at']
                     due_main = starts and _novig_confirmation_window(starts, at) and self._novig_main_line(sides)
                     result = await read_detail(eid, mid, sides, due_main=bool(due_main))
                     if result is not None:
@@ -1656,7 +1812,10 @@ class NativeTrading:
                 reason = "worker_cancelled"
             except Exception as error:
                 failure(__name__, name, error)
-                reason = "database_permission_denied" if isinstance(error, InsufficientPrivilege) else type(error).__name__
+                worker['last_failure'] = _worker_failure(error)
+                denied = isinstance(error, InsufficientPrivilege) or (
+                    isinstance(error, ExceptionGroup) and error.subgroup(InsufficientPrivilege) is not None)
+                reason = "database_permission_denied" if denied else type(error).__name__
             else:
                 reason = "worker_exited"
             failed_at = self.now()

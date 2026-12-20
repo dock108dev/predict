@@ -77,10 +77,11 @@ def anchors(db, at, *, novig_events=(), novig_starts=()):
             LEFT JOIN LATERAL (
                 SELECT s.snapshot->>'canonical_game_id' canonical_game_id
                 FROM public.market_pull_scope s JOIN public.market_pull p USING(pull_id)
-                WHERE s.event_id=e.native_event_id AND left(s.snapshot->>'canonical_game_id',10)='canonical:'
+                WHERE accepted.sgo_event_id IS NULL AND s.event_id=e.native_event_id
+                  AND left(s.snapshot->>'canonical_game_id',10)='canonical:'
                 AND s.state IN ('complete','partial') AND p.state IN ('complete','partial')
                 ORDER BY p.started_order,s.family LIMIT 1
-            ) legacy ON accepted.sgo_event_id IS NULL
+            ) legacy ON true
         )
         SELECT candidate.facts event, COALESCE(candidate.accepted,
             CASE WHEN count(*) OVER(PARTITION BY candidate.legacy)=1 AND owner.sgo_event_id IS NULL
@@ -482,10 +483,15 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             )
 
         audit_uses, audit_outcomes = [], {}
+        # Notice fan-out is per filter scope. An exact Novig pair can share
+        # that scope but has two independent offer IDs, sides and revisions.
+        exact_outcomes = {} if exact_quote and timing is not None else None
 
         def note_input(reported, cid, disposition, reason, stage, *, snapshot_id=None):
             if reference_only or not reported.get("market_id"):
                 return
+            if exact_outcomes is not None:
+                exact_outcomes[cid].update(disposition=disposition, reason=reason)
             for proof in reported.get("receipts") or ():
                 if not (receipt_id := proof.get("receipt_id")) or proof.get("status") not in (None, 200):
                     continue
@@ -515,6 +521,11 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             }
             record = incoming["_record"]
             prior = priors.get(cid) if bulk_priors else db.execute(prior_sql, ([cid],)).fetchone()
+            if exact_outcomes is not None:
+                contract = incoming["contract"]
+                exact_outcomes[cid] = dict(family=contract["family"], side=contract["selected_side"],
+                    line=contract.get("signed_line"), outcome_id=incoming["outcome_id"],
+                    prior_sequence=prior["book"].get("sequence") if prior else None)
             receipt = {
                 key: value for key, value in incoming.items() if not key.startswith("_")
             }
@@ -738,6 +749,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 continue
             if size > available:
                 deferred_reason = "native_snapshot_capacity"
+                if exact_outcomes is not None:
+                    note_input(incoming, cid, "rejected", deferred_reason, "publication")
                 break
             writes_started = monotonic() if timing is not None else None
             if game_link["status"] == "matched" and eid not in registered:
@@ -814,6 +827,16 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 material_notice = True
             if writes_started is not None:
                 writes_seconds += monotonic() - writes_started
+                if exact_outcomes is not None:
+                    # book_depth already aggregates same-price orders. Never
+                    # add the next (worse) ask, even when no EV can be priced.
+                    top = (receipt.get('levels') or [{}])[0]
+                    exact_outcomes[cid].update(revision=snapshot, sequence=receipt.get('sequence'),
+                        ask=top.get('price'), contracts=top.get('quantity'), sgo_event_id=eid,
+                        reference_checked_at=current_row.get('reference_checked_at'),
+                        reference_reason=reason, reference_generation=payload.get('reference_delivery_revision'),
+                        reference_inputs=[(item.get('input_id'), item.get('input_revision'))
+                                          for item in ((ref or {}).get('required_input_prices') or ())])
                 requested_at, _ = paper_t10_trail.receipt_facts(receipt)
                 witnesses[scope] = dict(offer_id=cid, revision=snapshot, venue=receipt["venue"],
                     event_id=receipt.get("event_id"), market_id=receipt.get("market_id"),
@@ -866,6 +889,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 (DASHBOARD_UPDATES_CHANNEL, payloads),
             )
         if timing is not None:
+            if exact_outcomes is not None:
+                timing['exact_outcomes'] = exact_outcomes
             timing.update(offer_projection_ms=round((monotonic() - projection_started) * 1000, 3),
                           exact_matches_checked=len(links), reference_events_read=len(cached),
                           matching_and_reference_ms=round(matching_seconds * 1000, 3),

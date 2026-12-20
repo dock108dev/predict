@@ -69,6 +69,8 @@ _OFFERS = """SELECT s.id AS revision,s.offer_id,s.created_at AS published_at,
     s.payload#>>'{row,family}' AS family,s.payload#>>'{row,line}' AS line,s.payload#>>'{row,side}' AS side,
     s.payload#>>'{row,kickoff}' AS kickoff,s.payload#>>'{game_link,status}' AS matching,
     s.payload#>>'{game_link,sgo_event_id}' AS game,s.payload#>>'{book,market_id}' AS native_market_id,
+    s.payload#>>'{book,event_id}' AS native_event_id,s.payload#>>'{book,outcome_id}' AS outcome_id,
+    s.payload#>>'{book,sequence}' AS book_sequence,s.payload#>>'{book,valid_until}' AS book_valid_until,
     s.payload#>>'{book,reason}' AS book_disposition,s.payload#>>'{book,received_at}' AS book_received_at,
     s.payload#>>'{book,levels,0,quantity}' AS observed_quantity,
     s.payload#>>'{row,times,confirmed_at}' AS confirmed_at,s.payload#>>'{row,times,admitted_at}' AS admitted_at,
@@ -79,6 +81,8 @@ _OFFERS = """SELECT s.id AS revision,s.offer_id,s.created_at AS published_at,
     s.payload#>>'{dashboard_depth,best_level_purchase_usd}' AS usable_size,
     s.payload#>>'{sgo_delivery,receipt_sha256}' AS reference_receipt,
     s.payload#>>'{sgo_delivery,received_at}' AS reference_received_at,
+    s.payload#>>'{row,reference_checked_at}' AS reference_checked_at,
+    s.payload->>'reference_delivery_revision' AS reference_generation,
     ARRAY(SELECT receipt->>'sha256' FROM jsonb_array_elements(s.payload#>'{book,receipts}') receipt
           WHERE receipt ? 'sha256' LIMIT 6) AS native_receipts,
     ARRAY(SELECT witness->>'input_id' FROM jsonb_array_elements(COALESCE(s.payload#>'{reference,required_input_prices}',
@@ -122,6 +126,7 @@ def _record_sets(scope, connector):
         schema = db.execute('SELECT max(version) version FROM public.schema_migration').fetchone()['version']
         status = db.execute("""SELECT status#>'{worker_health,feeds}' AS feeds,
             status#>'{background_work,progress,dashboard_depth,novig_recent_book_attempts}' AS novig_attempts,
+            status#>'{background_work,progress,dashboard_depth,novig_detail_publications}' AS novig_writes,
             heartbeat_at FROM public.data_runtime WHERE singleton""").fetchone() or {}
         paper = _section(db, _PAPER, scope)
         for row in paper['rows']:
@@ -260,7 +265,7 @@ def _foreground(scope, path):
             raise ValueError('Foreground capture exceeds its entry limit.')
         marks = []
         names = {f'predict-{surface}-{outcome}': (surface, outcome)
-                 for surface in ('dashboard', 'follow') for outcome in ('visible', 'superseded')}
+                 for surface in ('dashboard', 'follow', 'games') for outcome in ('visible', 'superseded')}
         for entry in entries:
             if not isinstance(entry, dict) or entry.get('name') not in names:
                 continue
@@ -274,15 +279,28 @@ def _foreground(scope, path):
             revisions = [value for value in item.get('revisions', ())[:64] if isinstance(value, str) and _HASH.fullmatch(value)]
             latency = item.get('response_to_visible_ms')
             publish = item.get('publication_id')
-            if publish is not None and not re.fullmatch(r'[0-9a-f]{32}', publish):
+            # The worktable can pair a base snapshot with a newer Novig overlay.
+            if publish is not None and not re.fullmatch(r'[0-9a-f]{32}(?:-[0-9a-f]{32})?', publish):
                 raise ValueError('Invalid foreground publication identifier.')
+            coverage = {key: item[key] for key in ('received_count', 'visible_count', 'outside_viewport')
+                        if outcome == 'visible' and type(item.get(key)) is int and item[key] >= 0}
+            if outcome == 'visible':
+                quotes = [quote for quote in item.get('novig', [])[:64]
+                          if isinstance(quote, dict) and quote.get('revision') in revisions]
+                ready = {quote['revision']: stamp(quote['ready_at']) for quote in quotes if quote.get('ready_at')}
+                depth = [quote['revision'] for quote in quotes if quote.get('depth_visible') is True]
+                if ready:
+                    coverage['ready_at'] = ready
+                if depth:
+                    coverage['depth_visible'] = depth
             marks.append(dict(operation_id=item['operation_id'], surface=surface, disposition=outcome,
-                publication_id=publish, revisions=revisions, observed_at=observed,
-                **{key: stamp(item[key]) for key in ('read_at','served_at','response_at') if item.get(key)},
+                publication_id=publish, revisions=revisions, observed_at=observed, **coverage,
+                **{key: stamp(item[key]) for key in ('request_at','read_at','served_at','response_at','snapshot_built_at')
+                   if item.get(key)},
                 response_to_visible_ms=round(latency, 3) if isinstance(latency, (float, int))
                 and math.isfinite(latency) and latency >= 0 else None))
         return dict(state='observed' if marks else 'empty', rows=marks)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return dict(state='unavailable', reason='foreground_capture_invalid_or_unreadable', rows=[])
 
 
@@ -296,16 +314,27 @@ def report(scope, *, connector=connect, installed_revision=None, prepared=None, 
                               else dict(state='outside_scope', rows=[]))
     attempts = []
     if scope.source in (None, 'novig') and not scope.league:
+        writes = {row['operation_id']: row for row in status.get('novig_writes') or [] if row.get('operation_id')}
         for row in reversed(status.get('novig_attempts') or []):
             if (scope.start <= stamp(row['selected_at']) < scope.end
                     and (not scope.game or row['native_event_id'] == scope.game)
-                    and (not scope.offer or scope.offer in row.get('validated_offers', ()))):
+                    and (not scope.offer or scope.offer in row.get('validated_offers', ())
+                         or scope.offer in row.get('rejected_offers', {}))):
                 attempt = {key: row.get(key) for key in ('operation_id', 'attempt_id', 'scheduled_due_at',
                     'selected_at', 'started_at', 'response_at', 'http_status', 'receipt_sha256', 'failure_phase',
-                    'native_event_id', 'market_id', 'reason', 'validated_offers')}
+                    'native_event_id', 'market_id', 'reason', 'validated_offers', 'rejected_offers', 'receipt_id',
+                    'book_sequence', 'starts_at', 'valid_until', 'publication', 'published_rows', 'commit_observed_by')}
+                write = writes.get(row.get('operation_id'), {})
+                attempt['exact_outcomes'] = {cid: item for cid, item in write.get('exact_outcomes', {}).items()
+                                             if not scope.offer or cid == scope.offer}
+                attempt['failure_type'] = (row.get('failure') or write.get('failure') or {}).get('exception')
                 attempt['latency_ms'] = dict(scheduled_wait=_milliseconds(row.get('scheduled_due_at'), row.get('started_at')),
                     selected_to_dispatch=_milliseconds(row.get('selected_at'), row.get('started_at')),
-                    http=_milliseconds(row.get('started_at'), row.get('response_at')))
+                    metadata=row.get('metadata_ms'), admission=row.get('admission_wait_before_http_ms'),
+                    http=_milliseconds(row.get('started_at'), row.get('response_at')),
+                    validation=write.get('validation_ms'), queue=write.get('ordered_queue_ms'),
+                    market_fence=write.get('market_fence_ms'),
+                    receipt_to_commit=_milliseconds(row.get('response_at'), row.get('commit_observed_by')))
                 attempts.append(attempt)
     offset = (scope.page - 1) * scope.limit
     sections['novig_attempts'] = _page(attempts[offset:offset + scope.limit + 1], scope)
@@ -324,8 +353,36 @@ def report(scope, *, connector=connect, installed_revision=None, prepared=None, 
     in_window = board_at and scope.start <= stamp(board_at) < scope.end
     board_rows = {row.get('revision') for group in board.get('rows', ())
                   for row in (group, *group.get('other_quotes', ()))} if in_window else set()
+    committed = {(cid, item['revision']): write for write in status.get('novig_writes') or ()
+                 if write.get('commit_observed_by') and write.get('published_rows')
+                 for cid, item in write.get('exact_outcomes', {}).items() if item.get('revision')}
     for row in offers:
         witnesses = [operation for operation in browser['rows'] if row['revision'] in operation['revisions']]
+        visible = sorted((operation for operation in witnesses if operation['disposition'] == 'visible'),
+                         key=lambda operation: operation['observed_at'])
+        # Snapshot creation is the projection clock. Only the writer can
+        # attest a commit, and only a visible foreground mark proves paint.
+        write = committed.get((row['offer_id'], row['revision']), {})
+        row.update(commit_observed_by=write.get('commit_observed_by'), receipt_id=write.get('receipt_id'),
+                   acquisition_operation_id=write.get('operation_id'))
+        row['first_visible'] = {}
+        row['paint'] = {}
+        for operation in visible:
+            surface, observed = operation['surface'], operation['observed_at']
+            if surface not in row['first_visible']:
+                row['first_visible'][surface] = observed
+                ready = operation.get('ready_at', {}).get(row['revision'])
+                row['paint'][surface] = dict(operation_id=operation['operation_id'], ready_at=ready,
+                    ready_to_visible_ms=_milliseconds(ready, observed),
+                    reference_to_visible_ms=_milliseconds(row.get('reference_received_at'), observed))
+            # A visible row can have its depth outside the viewport. A later
+            # frame can prove depth without rewriting the first row clock.
+            paint = row['paint'][surface]
+            if 'depth_at' not in paint and row['revision'] in operation.get('depth_visible', ()):
+                deadline = row.get('book_valid_until')
+                paint.update(depth_at=observed, depth_operation_id=operation['operation_id'],
+                    receipt_to_depth_ms=_milliseconds(row.get('book_received_at'), observed),
+                    within_deadline=observed < stamp(deadline) if deadline else None)
         row['operations'] = [operation['operation_id'] for operation in witnesses[:8]]
         row['stages'] = dict(acquisition='observed' if any(row['native_receipts']) else 'receipt_gap',
             admission='observed' if row['admitted_at'] else 'admission_clock_gap',
@@ -334,10 +391,11 @@ def report(scope, *, connector=connect, installed_revision=None, prepared=None, 
             offer_publication='stored_revision',
             board_publication='published_landing' if row['revision'] in board_rows else 'landing_frame_evidence_gap',
             http_response='observed' if witnesses else 'http_operation_evidence_gap',
-            visible='observed' if witnesses else 'visible_frame_evidence_gap')
+            visible='observed' if visible else 'visible_frame_evidence_gap')
         row['first_missing_stage'] = next((stage for stage, state in row['stages'].items()
             if state not in ('observed', 'matched', 'stored_revision', 'published_landing')), None)
-        row['latency_ms'] = dict(receipt_to_admission=_milliseconds(row['book_received_at'], row['admitted_at']),
+        row['latency_ms'] = dict(receipt_to_commit=_milliseconds(row['book_received_at'], row['commit_observed_by']),
+            receipt_to_admission=_milliseconds(row['book_received_at'], row['admitted_at']),
             admission_to_offer=_milliseconds(row['admitted_at'], row['published_at']),
             offer_to_board=_milliseconds(row['published_at'], board_at) if row['revision'] in board_rows else None)
     replay = next((row for row in offers if row['ev'] is not None), None)
@@ -350,7 +408,7 @@ def report(scope, *, connector=connect, installed_revision=None, prepared=None, 
     counts = {key: dict(Counter(row.get(key) for row in (offer['stages'] for offer in offers)))
               for key in offers[0]['stages']} if offers else {}
     timings = {}
-    for stage in ('receipt_to_admission', 'admission_to_offer', 'offer_to_board'):
+    for stage in ('receipt_to_commit', 'receipt_to_admission', 'admission_to_offer', 'offer_to_board'):
         samples = sorted((value, row['revision']) for row in offers if (value := row['latency_ms'][stage]) is not None)
         timings[stage] = dict(n=len(samples), median_ms=median(value for value, _ in samples) if samples else None,
                               worst_ms=samples[-1][0] if samples else None,

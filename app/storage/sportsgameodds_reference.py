@@ -6,6 +6,7 @@ share the calling source-ingress transaction with the product current rows.
 from decimal import Decimal
 from datetime import timedelta, timezone
 import re
+from time import monotonic
 from psycopg.types.json import Jsonb
 
 from app.storage.current_rows import LOCK
@@ -59,16 +60,20 @@ def archive_revisions(db, kind, rows, *, stored_quotes=False):
     from app.collection.current_storage_policy import SQL_BYTE_CAP, sql_usage
     runway = max(0, (SQL_BYTE_CAP - HISTORY_RUNWAY - sql_usage(db)) // 2)
     used = db.execute('SELECT COALESCE(sum(payload_bytes),0) n FROM current_sgo_history').fetchone()['n']
+    # Check only the displaced keys. A frequent market can have hundreds
+    # of unrelated historical revisions for an identical selection.
+    keys = [(row['id'], row['revision']) if kind == 'reference'
+            else (row['event_id'], hashed(row['facts'])) for row in rows]
     existing = {(r['identity'], r['revision']) for r in db.execute(
-        'SELECT identity,revision FROM current_sgo_history WHERE kind=%s AND identity=ANY(%s)',
-        (kind, [r['id'] if kind == 'reference' else r['event_id'] for r in rows])).fetchall()}
+        '''SELECT h.identity,h.revision FROM current_sgo_history h
+           JOIN unnest(%s::text[],%s::text[]) AS displaced(identity,revision)
+           USING(identity,revision) WHERE h.kind=%s''',
+        (*map(list, zip(*keys)), kind)).fetchall()}
     candidates = []
     requested = skipped_capacity = skipped_runway = 0
-    for row in rows:
+    for row, (identity, revision) in zip(rows, keys, strict=True):
         facts = row['facts']
         size = len(encoded(facts))
-        identity = row['id'] if kind == 'reference' else row['event_id']
-        revision = row['revision'] if kind == 'reference' else hashed(facts)
         if (identity, revision) in existing:
             continue
         existing.add((identity, revision))
@@ -235,8 +240,17 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
                                  last_seen_changes=last_seen_changes)
 
 
-def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_changes=None, audit=None):
+def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_changes=None, audit=None, timings=None):
     """Admit the same rows and wire body produced by validate_rows."""
+    last = monotonic()
+
+    def measure(name):
+        nonlocal last
+        if timings is not None:
+            tick = monotonic()
+            timings[name] = tick - last
+            last = tick
+
     if not rows:
         return 0
     if dashboard_changes is None:
@@ -249,6 +263,7 @@ def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_c
     # not insert a second current revision for the same identity.
     input_json = Jsonb(rows, dumps=lambda _: body)
     candidates = quote_candidates(db, input_json)
+    measure("candidate_read")
     previous = {candidate['id']: candidate for candidate in candidates if candidate['id'] is not None}
     selected_ids = {candidate['incoming_id'] for candidate in candidates if candidate['eligible']}
     growth = len(rows) - len(previous)
@@ -259,7 +274,8 @@ def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_c
         if total + growth > MAX_CURRENT_ROWS:
             raise ValueError('sgo reference storage capacity')
     changes = dashboard_changes if dashboard_changes is not None else []
-    count = advance_quotes(db, rows, previous, selected_ids, input_json,
+    measure("capacity")
+    count = advance_quotes(db, rows, previous, selected_ids, input_json, measure=measure,
                            dashboard_changes=changes, last_seen_changes=last_seen_changes, audit=audit)
     if dashboard_changes is None and changes:
         from .native_trading_sgo_publication import publish_page
@@ -351,8 +367,8 @@ def quote_candidates(db, input_json):
           AND (q.id IS NULL OR (i.received_order>=COALESCE(q.checked_order,q.received_order)
             AND (i.received_order>COALESCE(q.checked_order,q.received_order)
                 OR (q.revision<>i.revision AND i.facts#>>'{{acquisition,pull_id}}' IS NOT NULL
-                    AND (i.facts-'acquisition'-'received_at'-'receipt_sha256')=
-                        (q.facts-'acquisition'-'received_at'-'receipt_sha256')))
+                    AND (i.facts-ARRAY['acquisition','received_at','receipt_sha256'])=
+                        (q.facts-ARRAY['acquisition','received_at','receipt_sha256'])))
             AND (
             (q.revision<>i.revision AND (
               (i.source_order IS NOT NULL AND (q.source_order>q.received_order OR
@@ -364,8 +380,8 @@ def quote_candidates(db, input_json):
                   AND q.facts->'available'='true'::jsonb AND i.received_order>=q.received_order)
               OR (i.source_order IS NOT DISTINCT FROM q.source_order
                   AND i.received_order>=q.received_order AND i.facts#>>'{{acquisition,pull_id}}' IS NOT NULL
-                  AND (i.facts-'acquisition'-'received_at'-'receipt_sha256')=
-                      (q.facts-'acquisition'-'received_at'-'receipt_sha256'))
+                  AND (i.facts-ARRAY['acquisition','received_at','receipt_sha256'])=
+                      (q.facts-ARRAY['acquisition','received_at','receipt_sha256']))
               OR (i.source_order=q.source_order AND i.received_order>=q.received_order
                   AND i.facts->>'available'='false' AND q.facts->>'available'='true'
                   AND (i.facts->'provider_available'='false'::jsonb
@@ -381,7 +397,7 @@ def quote_candidates(db, input_json):
         (input_json,)).fetchall()
 
 
-def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_changes,
+def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_changes, measure,
                    last_seen_changes=None, audit=None):
     """Advance the existing reference winner without rewriting its source body."""
     from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
@@ -389,6 +405,7 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
     closures = retain_repeated_closure_receipts(db, rows, audit=audit is not None)
     confirmed = {row['id']: row['revision']
                  for row in confirm_exact_dashboard_checks(db, rows, previous, selected_ids)}
+    measure("closure_and_confirmation")
     from .native_trading_sgo_publication import change as dashboard_change
     from .sgo_last_seen import changed as last_seen_change
 
@@ -441,6 +458,7 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
                 elif row['source_order'] is not None and Decimal(row['source_order']) > Decimal(row['received_order']):
                     reason = 'source_after_receipt'
                 audit[row['id']] = ('excluded', None, reason)
+    measure("classify")
     if not selected_ids:
         return len(confirmed)
     all_selected = len(selected_ids) == len(rows)
@@ -450,6 +468,7 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
     if replaced:
         db.execute('UPDATE sgo_quote_revision SET is_current=false WHERE id=ANY(%s) AND is_current',
                    ([r['id'] for r in replaced],))
+    measure("retire")
     # A previously staged losing revision may now win a new receipt. Keep the
     # incoming head receipt exactly as the old writer did, without changing the
     # revision's source price. Offer receipts are stored with their own links.
@@ -478,7 +497,9 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
                 THEN excluded.expires_at ELSE q.expires_at END,
             facts=CASE WHEN q.is_current THEN q.facts ELSE excluded.facts END''',
         (Jsonb(price_source_orders), input_json if all_selected else Jsonb(selected), sorted(CURRENT_VENUES)))
+    measure("head_write")
     archive_revisions(db, 'reference', replaced, stored_quotes=True)
+    measure("history")
     if odds_archive.enabled():
         with odds_archive.capture(db) as archive:
             archive.extend(('sportsgameodds', odds_archive.sgo_quote, (row,previous.get(row['id'])), {})
@@ -490,6 +511,7 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
                    if row['bookmaker_id'] in BEST_BOOKS and row['id'] in previous
                    and row['facts']['available'] != previous[row['id']]['facts']['available']}
     notify_dashboard_reference_change(db, transitions, selected[0]['facts']['receipt_sha256'])
+    measure("archive_and_notify")
     return len(selected) + len(confirmed)
 
 

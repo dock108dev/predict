@@ -36,6 +36,15 @@ const reasons = {
   truncated: 'Insufficient proven depth',
 };
 
+// Show contracts at the ask, independent of how much the EV model could fill.
+const depthNumber = new Intl.NumberFormat('en-US', {maximumFractionDigits: 6});
+export function novigDepth(quantity, probability) {
+  const contracts = number(quantity), price = number(probability);
+  if (contracts === null || price === null || price <= 0 || price >= 1) return null;
+  return depthNumber.format(contracts) + (contracts === 1 ? ' contract' : ' contracts') +
+    ' at ' + depthNumber.format(price * 100) + '¢';
+}
+
 export function calculationReason(reason) {
   return reason && (reasons[reason] || readable(reason));
 }

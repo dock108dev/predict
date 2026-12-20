@@ -83,6 +83,28 @@ def authored_events(at):
     return events
 
 
+def full_slate_pages(at):
+    """Exactly 4,404 source inputs covering three main families over 63 games."""
+    from app.collection.native_reference_refresh import MANUAL_EVENT_BATCH
+
+    events = []
+    source = authored_events(at)
+    for index in range(63):
+        event = deepcopy(source[index % len(source)])
+        event['eventID'] = f'full-{index:02}'
+        event['status']['startsAt'] = (at+timedelta(hours=5, minutes=index)).isoformat()
+        for odd in event['odds'].values():
+            books = odd['byBookmaker']
+            del books['polymarket']
+            for name in ('betrivers', 'hardrockbet', 'bovada'):
+                books[name] = books['fanduel'].copy()
+            if index == 62:
+                del books['bovada']
+        events.append(event)
+    pages = [events[i:i+MANUAL_EVENT_BATCH] for i in range(0, len(events), MANUAL_EVENT_BATCH)]
+    return pages
+
+
 class PageTransport:
     def __init__(self):
         self.bodies = deque()
@@ -197,7 +219,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
 
         requested = worker.queue_manual_reference_refresh()
         self.assertEqual(len(transport.receipts), 0)
-        self.assertTrue(await lane(status))
+        with patch('app.storage.receipt_audit._has_room', return_value=False):
+            self.assertTrue(await lane(status))
         self.assertEqual([r['params']['eventIDs'] for r in transport.receipts], [event_id])
         result = worker.metrics['manual_reference_refresh']
         trace = worker.metrics['recent_page_clocks'][-1]
@@ -213,6 +236,12 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         self.assertEqual(result['receipt_sha256'], sha256(body).hexdigest())
         self.assertLessEqual(stamp(result['received_at']), stamp(result['sql_committed_at']))
         with self.connect() as db:
+            evidence = db.execute("""SELECT details->'reference_evidence' AS evidence FROM market_pull
+                WHERE pull_id=%s""", (result['pull_id'],)).fetchone()['evidence']
+            self.assertEqual(evidence['attempt_id'], result['attempt_id'])
+            self.assertEqual(sorted(evidence['events'][event_id]['families']), ['moneyline','spread','total'])
+            self.assertFalse(db.execute('SELECT 1 FROM receipt_audit_item WHERE receipt_id=%s',
+                                        ('sgo:'+result['attempt_id'],)).fetchone())
             accepted, = db.execute('SELECT receipt_sha256,membership FROM market_pull_receipt WHERE pull_id=%s',
                                    (result['pull_id'],)).fetchall()
             source = db.execute('''SELECT event_id,checked_receipt_sha256,
@@ -841,6 +870,75 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                                                (trace['pull_id'],)).fetchone()['state'], 'cancelled' if stopping else 'failed')
                     self.assertIsNone(db.execute('SELECT 1 FROM market_pull_receipt WHERE attempt_id=%s',
                                                  (trace['attempt_id'],)).fetchone())
+
+    async def test_manual_full_slate_with_existing_quotes_and_native_heads(self):
+        from app.collection.native_reference_refresh import NativeReferenceRefresh
+        from app.collection.sportsgameodds_adapter import parse_page
+        from app.collection.sportsgameodds_current_rows import current_rows
+        from app.storage.sportsgameodds_reference import prepare_frames
+
+        worker, transport, monitor = await self.monitor_fixture()
+        at = clock()
+        pages = full_slate_pages(at)
+        worker.events = {}
+        for group in pages:
+            raw = json.dumps(dict(success=True, data=group), separators=(',', ':')).encode()
+            parsed = parse_page(raw, at.isoformat())
+            worker.events.update({event['event_id']: event for event in parsed.events})
+            refs = prepare_page(parsed)
+            self.service.sink.prepare(dict(type='current_aggregate_records', source='sportsgameodds',
+                sport=LEAGUE, records=current_rows(parsed, parsed.receipt_sha256)[0], sgo_reference_rows=refs,
+                sgo_event_frames=prepare_frames(parsed, refs), receipt_sha256=parsed.receipt_sha256,
+                event_scopes={event['eventID']: LEAGUE for event in group}, complete_venues=[],
+                received_at=at.isoformat()), self.service.states)
+            for event in group:
+                event['odds'][HOME_SPREAD]['byBookmaker']['fanduel'].update(
+                    odds='+120', lastUpdatedAt=clock().isoformat())
+            transport.bodies.append(json.dumps(dict(success=True, data=group), separators=(',', ':')).encode())
+
+        per_event = 96 if os.environ.get('PREDICT_SGO_BUSY_SWEEP') == '1' else 5
+        with self.connect() as db:
+            anchors = db.execute("SELECT facts FROM current_event WHERE provider='sportsgameodds'").fetchall()
+            self.assertEqual(len(anchors), 63)
+            for anchor in anchors:
+                for start in range(0, per_event, native_storage.PUBLICATION_BATCH):
+                    books = [test_sgo_delivery_sql.SgoDeliverySQL.exact_book(self, anchor['facts'], n, at=clock())
+                             for n in range(start, min(start+native_storage.PUBLICATION_BATCH, per_event))]
+                    heads = {contract_id(book['_record']): book for book in books}
+                    self.assertEqual(native_storage.publish(db, heads, at=clock())['published'], len(books))
+            self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_offer WHERE active "
+                                        "AND game_link->>'status'='matched'").fetchone()['n'], 63*per_event)
+        status = await monitor.status()
+        status['ordinary_poll_plan'] = dict(available=100, working_objects_per_day=2222, reason=None)
+        lane = NativeReferenceRefresh(worker)
+        lane.next_scan = at + timedelta(minutes=10)
+        request = worker.queue_manual_reference_refresh()
+        for i in range(len(pages)):
+            self.assertTrue(await lane(status))
+            self.assertEqual(len(transport.receipts), i+1)
+        result = worker.metrics['manual_reference_refresh']
+        self.assertEqual(result['id'], request['id'])
+        self.assertEqual(result['state'], 'complete')
+        self.assertEqual([len(page['confirmed_event_ids']) for page in result['pages']], [25,25,13])
+        self.assertEqual([result[k] for k in ('planned_events','requested_events','returned_events','committed_events')],
+                         [63]*4)
+        self.assertTrue(all(set(families) == {'moneyline','spread','total'}
+                            for page in result['pages'] for families in page['confirmed_families'].values()))
+        paid = worker.ledger.status(worker.window_id)
+        self.assertEqual((paid['charged'],paid['held']), (63,0))
+        samples = self.service.sink.metrics['recent_sgo_preparations'][-3:]
+        self.assertEqual([s['receipt_sha256'] for s in samples], [r['receipt_sha256'] for r in transport.receipts])
+        sql_seconds = elapsed(request['requested_at'], samples[-1]['sql_committed_at'])
+        started = clock()
+        turns = await asyncio.to_thread(self.drain_monitor_reference_work)
+        seconds = elapsed(started, clock())
+        self.assertEqual(sum(turns), 63*per_event)
+        if report := os.environ.get('PREDICT_CI_REPORT_ROOT'):
+            Path(report, 'sgo-full-slate.json').write_text(json.dumps(dict(
+                fixture='PostgreSQL, synthetic pregame slate and simulated transport',
+                sweep=result, queue_to_last_source_commit=sql_seconds, pages=samples,
+                native_heads=sum(turns), drain_sql_seconds=seconds, turns=turns,
+                sql_heads_per_second=sum(turns)/seconds), indent=2, default=str)+'\n')
 
     def seed_native(self, at):
         observations = {}

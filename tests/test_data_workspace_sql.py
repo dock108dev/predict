@@ -23,6 +23,32 @@ from tests.pregame_fixture import AT, PregameFixture, page
 from tests import test_research_catalog_sql as fixtures
 
 
+def test_novig_game_depth_uses_the_displayed_quote_key_even_during_interruption():
+    at = stamp(AT)
+    witness = dict(id='offer', revision='A', market_id='market', pull_id='pull-A',
+                   odds='+178', as_of=AT, posted=dict(native_price_probability='9/25'),
+                   observed_quantity='20500', observed_purchase_usd='73.80')
+    quote = dict(id='offer', market_id='market', pull_id='pull-B', venue='novig', book_status='fresh',
+                 family='spread', period='full_game', line_role='unknown', line='16.5', side='away',
+                 selection_label='Army', native_source=dict(native_event_id='event', native_market_id='market'),
+                 display=dict(posted_odds='+186'), posted=dict(native_price_probability='.35'),
+                 calculation={}, liquidity={}, times=dict(received_at=AT), saved_price=witness)
+    head = dict(quote=quote, snapshot_id='B', reference=None, member_start=at, published_at=at)
+    current = data_upcoming._venue_line(head)
+    assert current['posted_probability'] == '.35'
+    assert 'observed_quantity' not in current  # A's depth cannot describe B.
+    quote.update(book_status='needs_recheck')
+    saved = data_upcoming._venue_line(head)
+    assert (saved['revision'], saved['pull_id'], saved['posted_probability']) == ('A', 'pull-A', '9/25')
+    assert saved['last_observed'] and saved['observed_quantity'] == '20500'
+    assert saved['observed_purchase_usd'] == '73.80' and saved['ev'] is None
+    quote.update(book_status='fresh', saved_price=dict(witness, revision='B', observed_quantity='16000',
+                                                      observed_purchase_usd='56'), book_sequence=12)
+    live = data_upcoming._venue_line(head)
+    assert live['book_sequence'] == 12 and live['observed_quantity'] == '16000'
+    assert live['ev'] is None and live['fair_odds'] is None
+
+
 def test_game_preview_compares_both_sides_on_one_exact_number():
     native = dict(side="home", line="-11", american=-104, book="novig", ev=None, offer_id="fixture-novig")
     other_number = dict(side="away", line="11.5", american=100, book="fanduel")

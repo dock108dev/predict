@@ -1,0 +1,137 @@
+"""Exercise maintenance rotation without an installed database or live feeds."""
+
+from contextlib import nullcontext
+from copy import deepcopy
+from datetime import datetime, timezone
+import json
+from time import monotonic
+from unittest.mock import Mock
+
+import pytest
+from psycopg.errors import DiskFull, SerializationFailure
+
+from app.collection.current_database import prepare_sgo_current, validate_sgo_page
+from app.collection.sportsgameodds_adapter import parse_page
+from app.collection.sportsgameodds_current_rows import current_rows
+from app.storage import native_trading
+from app.storage.current_rows import prepare
+from app.storage.native_trading_sgo_publication import REFERENCE_BATCH, drain_references
+from app.storage.sportsgameodds_reference import prepare_frames, prepare_page, validate_rows
+from tests.test_sgo_monitor_admission_sql import full_slate_pages
+
+
+AT = datetime(2026, 12, 20, 14, 32, tzinfo=timezone.utc)
+
+
+def test_prepared_sgo_batch_is_identical_and_does_not_mutate_accepted_records():
+    traces = []
+    for group in full_slate_pages(AT):
+        start = monotonic()
+        parsed = parse_page(json.dumps(dict(success=True, data=group)).encode(), AT.isoformat())
+        records = current_rows(parsed, parsed.receipt_sha256)[0]
+        refs = prepare_page(parsed)
+        page = dict(source='sportsgameodds', records=records, receipt_sha256=parsed.receipt_sha256,
+                    sgo_reference_rows=refs, sgo_event_frames=prepare_frames(parsed, refs),
+                    event_scopes={row['event_id']: row['league'] for row in parsed.events},
+                    complete_venues=[], received_at=AT.isoformat())
+        before = deepcopy(page)
+        links = validate_sgo_page(page)
+        validate_rows(refs)
+        prepared = prepare_sgo_current(records)
+        traces.append((len(group), len(refs), len(links), round(monotonic()-start, 4)))
+        assert list(prepared.values()) == [prepare(row) for row in records]
+        assert {row['contract_id'] for row in prepared.values()} == links.keys()
+        assert page == before
+    assert [row[:2] for row in traces] == [(25, 1750), (25, 1750), (13, 904)]
+    print("Portable (games, refs, offers, preparation seconds incl. fixture copy, no SQL)", traces)
+
+
+def scripted_turn(db, event, ids, *, revision='a', cursor='', held=True):
+    pending = dict(event_id=event, revision=revision*64, receipt_id='sgo:' + revision,
+                   receipt_sha256=revision*64, received_at=AT, after_offer_id=cursor)
+    rows = [dict(id=cid, book=dict(venue='novig', event_id=event, market_id='m',
+                                    valid_until=AT.isoformat()), record={}) for cid in ids]
+    db.reset_mock()
+    db.transaction.return_value = nullcontext()
+    db.execute.side_effect = [Mock(fetchone=lambda: pending), Mock(fetchall=lambda: rows),
+                              Mock(fetchone=lambda: dict(held=held, key=-7)),
+                              Mock(fetchone=lambda: dict(pid=42, operation='insert'))]
+
+
+@pytest.mark.parametrize('failure', ['busy', 'capacity', 'disk', 'serialization'])
+def test_deferred_generation_rotates_and_isolates_failed_batch(monkeypatch, failure):
+    db, rotation = Mock(), {}
+    publish = Mock(return_value=dict(state='deferred', reason='native_snapshot_capacity', published=1))
+    if failure in ('disk', 'serialization'):
+        publish.side_effect = DiskFull() if failure == 'disk' else SerializationFailure()
+    monkeypatch.setattr(native_trading, 'publish', publish)
+    scripted_turn(db, 'a', ['1', '2'], held=failure != 'busy')
+    first = drain_references(db, at=AT, rotation=rotation)
+    assert first['state'] == 'deferred' and first['published'] == 0
+    trace = first['reference_turn']
+    assert trace['cursor_before'] == trace['cursor_after'] == ''
+    assert trace['generation'] == 'a'*64 and trace['heads'] == ['1', '2']
+    assert all('UPDATE public' not in call.args[0] for call in db.execute.call_args_list)
+    if failure == 'busy':
+        assert trace['holder']['pid'] == 42 and trace['lock_key'] == -7
+        publish.assert_not_called()
+    publish.side_effect = None
+    publish.return_value = dict(state='ready', published=1)
+    scripted_turn(db, 'b', ['3'])
+    second = drain_references(db, at=AT, rotation=rotation)
+    assert db.execute.call_args_list[0].args[1] == ('a',)
+    assert second['reference_turn']['cursor_after'] == '3'
+    assert db.execute.call_args.args[1] == ('3', 'b', 'a'*64)
+    assert publish.call_args.kwargs['reference_only']
+    assert publish.call_args.kwargs['sgo_delivery']['3']['receipt_id'] == 'sgo:a'
+    scripted_turn(db, 'a', ['2'])
+    drain_references(db, at=AT, rotation=rotation)
+    assert db.execute.call_args_list[1].args[1][-1] == 1
+    assert publish.call_args.args[1]['2']['valid_until'] == AT.isoformat()
+    rotation['retry']['a'] = ('a'*64, '1')
+    scripted_turn(db, 'a', ['1', '2'], revision='c')
+    drain_references(db, at=AT, rotation=rotation)
+    assert db.execute.call_args_list[1].args[1][-1] == REFERENCE_BATCH
+    assert db.execute.call_args.args[1] == ('2', 'a', 'c'*64)
+    assert 'revision=%s' in db.execute.call_args.args[0]
+
+
+def test_paused_source_never_opens_a_reference_turn():
+    db = Mock()
+    assert drain_references(db, at=AT, paused=['sportsgameodds']) is None
+    db.execute.assert_not_called()
+
+
+def test_failed_references_yield_to_identity_but_never_preempt_protected_work(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.collection.native_trading import NativeTrading
+    from app.storage import native_trading_sgo_publication as publication
+
+    db = Mock()
+    db.transaction.return_value = nullcontext()
+    db.execute.return_value.fetchone.return_value = dict(held=True)
+    service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+    owner = SimpleNamespace(service=service, _near_checkpoint=lambda: False)
+    worker = NativeTrading(owner, connector=lambda: nullcontext(db), now=lambda: AT)
+    worker.last_pruned = AT
+    monkeypatch.setattr(worker, '_publication_pauses', lambda db: service.paused_sources)
+    reference = Mock(return_value=dict(state='deferred', reason='native_snapshot_capacity', published=0))
+    identity = Mock(return_value=dict(published=1))
+    monkeypatch.setattr(publication, 'drain_references', reference)
+    monkeypatch.setattr(publication, 'drain_identity', identity)
+    for _ in range(8):
+        assert worker._write_maintenance()['state'] == 'deferred'
+    owner._near_checkpoint = lambda: True
+    assert worker._write_maintenance() is False
+    owner._near_checkpoint = lambda: False
+    service.paused_sources.add('sportsgameodds')
+    assert worker._write_maintenance() is None
+    service.paused_sources.clear()
+    service.globally_stopped = True
+    assert worker._write_maintenance() is False
+    identity.assert_not_called()
+    service.globally_stopped = False
+    assert worker._write_maintenance()['published'] == 1
+    identity.assert_called_once_with(db, at=AT, paused=set(), check_policy=True)
+    assert reference.call_count == 8

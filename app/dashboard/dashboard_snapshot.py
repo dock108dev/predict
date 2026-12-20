@@ -52,7 +52,8 @@ class DashboardSnapshot:
                 book, reference = (authority.get(name) for name in ('book_valid_until', 'reference_valid_until'))
                 if book:
                     deadlines.add(stamp(book))
-                if reference and (not book or stamp(reference) < stamp(book)):
+                if reference and (not book or stamp(reference) < stamp(book) or
+                                  row.get('display', {}).get('fair_odds')):
                     deadlines.add(stamp(reference))
         return sorted(deadlines)
 
@@ -92,6 +93,8 @@ class DashboardSnapshot:
         value = object.__new__(DashboardSnapshot)
         value.packet = dict(self.packet, read_at=novig.packet['read_at'],
                             snapshot_version=f"{self.packet['snapshot_version']}-{novig.packet['snapshot_version']}")
+        if 'novig_delivery' in novig.packet:
+            value.packet['novig_delivery'] = novig.packet['novig_delivery']
         if novig.packet.get('novig_sampled'):
             value.packet['novig_sampled'] = True
         value.at, value.stake, value.schedule = novig.at, self.stake, self.schedule
@@ -324,6 +327,11 @@ def _apply_deadlines(row, at):
     book, reference = authority.get('book_valid_until'), authority.get('reference_valid_until')
     if not (reason := expiry_reason(at=at, book_valid_until=book, reference_valid_until=reference)):
         return row
+    if (reference and stamp(reference) <= at and
+            (row.get('display', {}).get('fair_odds') or row.get('saved_reference'))):
+        row = dict(row, fair_is_saved=True, reference_status='last_known')
+        if saved := row.get('saved_reference'):
+            row['saved_reference'] = dict(saved, valid_until=None)
     if row.get('book_status') in ('withdrawn', 'needs_recheck') or row.get('last_seen'):
         return row
 
@@ -349,10 +357,6 @@ def _apply_deadlines(row, at):
     else:
         value['liquidity'] = dict(row.get('liquidity') or {}, modeled_net_ev=None, eligible=False,
                                   supported_eligible=False, reason=reason)
-    if reference and stamp(reference) <= at and display.get('fair_odds'):
-        value.update(fair_is_saved=True, reference_status='last_known')
-        if saved := value.get('saved_reference'):
-            value['saved_reference'] = dict(saved, valid_until=None)
     return value
 
 

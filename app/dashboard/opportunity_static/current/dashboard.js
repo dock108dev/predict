@@ -1,9 +1,9 @@
 import {ageNode, updateRelativeAges} from './board-elements.js';
 import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey, withLiveRanking, withPreparedCompatibility} from './dashboard-committed.js';
-import {inViewport, markDelivery, noteDeliveryResponse} from './dashboard-delivery.js';
+import {inViewport, markDelivery, noteDeliveryResponse, quoteClock} from './dashboard-delivery.js';
 import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
-import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, quoteDeadlineReason, quoteExecutionReason, referenceComparisons} from './dashboard-price-evidence.js';
+import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, quoteDeadlineReason, quoteExecutionReason, referenceComparisons, novigDepth} from './dashboard-price-evidence.js';
 import {verificationBookReason, verificationPaperCard, verificationProductionCard, verificationReason,
   verificationSavedCard} from './dashboard-verification.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
@@ -164,36 +164,7 @@ let coverageRead;
 let coverageRetryTimer;
 let coverageRetryDelay = initialUpdatesDelay;
 let lastCoverage;
-let serverOffset;
-let earliestServerOffset = -Infinity;
-let latestRead = -Infinity;
-let latestDisplayTime = -Infinity;
-const dashboardClock = Object.assign(new EventTarget(), {
-  now() {
-    if (serverOffset === undefined) return Date.now();
-    // A later clock sample must not move a game back before kickoff.
-    latestDisplayTime = Math.max(latestDisplayTime, serverOffset + performance.now());
-    return latestDisplayTime;
-  },
-  observe(readAt, requestStarted, preReadMs = 0) {
-    const observed = Date.parse(readAt);
-    if (!Number.isFinite(observed) || !Number.isFinite(requestStarted) || observed <= latestRead) return false;
-    latestRead = observed;
-    // Server-measured work before BEGIN is a lower bound on how long the
-    // transaction could have taken to start after the browser sent the request.
-    const received = performance.now();
-    const knownDelay = Number.isFinite(preReadMs) && preReadMs >= 0 && preReadMs <= received - requestStarted ? preReadMs : 0;
-    const upper = observed - requestStarted - knownDelay;
-    const lower = observed - received;
-    if (upper < earliestServerOffset) return false;
-    earliestServerOffset = Math.max(earliestServerOffset, lower);
-    const offset = serverOffset === undefined || lower > serverOffset ? upper : Math.min(upper, serverOffset);
-    if (offset === serverOffset) return false;
-    serverOffset = offset;
-    this.dispatchEvent(new Event('change'));
-    return true;
-  },
-});
+const dashboardClock = quoteClock();
 
 function validatedThresholds(values) {
   const amount = Number(values.min_depth_usd);
@@ -472,7 +443,7 @@ function rankedQuote(row, now) {
 
 function readableUpcoming(row, now, prior) {
   const fresh = row.book_status === 'fresh' && current(row);
-  const interrupted = row.book_status === 'needs_recheck';
+  const interrupted = row.book_status === 'needs_recheck' && !row.saved_price?.posted;
   const saved = row.saved_price || prior?.saved_price || (prior?.display.posted_odds ? {
     posted: prior.posted, odds: prior.display.posted_odds,
     as_of: prior.saved_price_at || prior.times?.source_at || prior.times?.received_at,
@@ -493,17 +464,20 @@ function readableUpcoming(row, now, prior) {
 }
 
 function expireQuote(row, now) {
+  const authority = productionAuthority(row);
+  if (Date.parse(authority?.reference_valid_until) <= now) {
+    row = {...row, fair_is_saved: true, reference_status: 'last_known',
+      saved_reference: row.saved_reference && {...row.saved_reference, valid_until: null}};
+  }
   if (row.last_seen || ['withdrawn', 'needs_recheck'].includes(row.book_status)) return row;
-  const reason = quoteDeadlineReason(productionAuthority(row), now);
+  const reason = quoteDeadlineReason(authority, now);
   if (!reason) return row;
   const bookExpired = reason === 'native_book_confirmation_expired';
-  const fairExpired = Date.parse(row.quote_authority.reference_valid_until) <= now;
   const savedPrice = row.saved_price || (row.display.posted_odds && {
     posted: row.posted, odds: row.display.posted_odds, as_of: quoteAgeClock(row),
   });
   return {...row, book_status: bookExpired ? 'expired' : row.book_status, upcoming_unranked: true,
-    eligibility_reason: reason, saved_price: savedPrice, fair_is_saved: row.fair_is_saved || fairExpired,
-    saved_reference: fairExpired && row.saved_reference ? {...row.saved_reference, valid_until: null} : row.saved_reference,
+    eligibility_reason: reason, saved_price: savedPrice,
     ranked_until: undefined, dashboard_depth: undefined,
     liquidity: bookExpired ? unknownLiquidity(row.liquidity, reason) : row.liquidity,
     display: {...row.display, net_ev: null},
@@ -803,17 +777,24 @@ function unknownLiquidity(liquidity, reason) {
 
 function bookCue(row) {
   if (row.observed_board) {
-    const price = row.saved_price;
-    const purchase = number(price?.observed_purchase_usd ?? row.dashboard_depth?.available_purchase_usd);
-    const quantity = number(price?.observed_quantity);
+    const witness = row.saved_price;
+    const price = witness?.revision && witness.revision !== row.revision && !row.price_is_saved ? null : witness;
+    const purchase = number(price?.observed_purchase_usd ?? row.liquidity?.best_level_purchase_usd ??
+      (row.venue === 'novig' ? null : row.dashboard_depth?.available_purchase_usd));
+    const quantity = number(price?.observed_quantity ??
+      (row.venue === 'novig' && !row.price_is_saved ? row.liquidity?.best_level_quantity : null));
     const size = purchase ?? (row.venue === 'prophetx' ? quantity : null);
     const modeled = number(row.liquidity?.modeled_stake_usd);
     const known = size !== null ? cash.format(size) : quantity !== null
       ? `${quantity.toLocaleString('en-US', {maximumFractionDigits: 6})} units`
       : modeled !== null ? `${cash.format(modeled)} supported` : 'Size not recorded';
-    const cue = node('span', known, 'dashboard-book-cue');
+    const depth = row.venue === 'novig' && novigDepth(quantity, row.posted?.native_price_probability);
+    const cue = node('span', depth && size === null ? depth : known, 'dashboard-book-cue');
+    if (depth && size !== null) cue.append(node('small', depth));
+    if (depth) cue.dataset.depthRevision = price?.revision || row.revision;
     if (row.last_seen || row.book_status === 'withdrawn') cue.append(node('small', quoteStatus(row)));
-    else if (row.book_status === 'expired') cue.append(node('small', 'Saved book'));
+    else if (row.book_status === 'expired' || row.price_is_saved || interruptedPrice(row))
+      cue.append(node('small', 'Saved depth'));
     else if (row.book_status === 'fresh' && row.quote_authority?.environment === 'production') {
       cue.append(node('small', 'Current book'));
     }
@@ -976,6 +957,7 @@ function otherVenues(row, expanded) {
     }
     if (quote.last_seen || quote.liquidity || quote.savedSnapshot) item.append(bookCue(quote));
     if (quote.native_source && !quote.savedSnapshot) item.append(followButton(quote));
+    if (verificationSelection(quote)) item.append(verifyButton(quote));
     list.append(item);
   }
   const details = node('details', undefined, 'dashboard-other-venues');
@@ -1461,7 +1443,7 @@ function optionalPaperCheck(packet, stake) {
   return panel;
 }
 
-async function verifySelectedQuote(selected = selectedQuote?.verification, latest = false) {
+async function verifySelectedQuote(selected = selectedQuote?.verification, latest = false, live = false) {
   if (!selected || verificationRead || !inspector.open) return;
   const {offer, revision, stake} = selected;
   const controller = new AbortController();
@@ -1472,19 +1454,24 @@ async function verifySelectedQuote(selected = selectedQuote?.verification, lates
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
   inspectorVerify.disabled = true;
   verification.hidden = false;
-  verificationStatus.textContent = latest ? 'Finding the latest Markets quote and checking Novig…' :
-    'Reading the exact quote and checking Novig…';
-  verificationResults.replaceChildren();
+  verificationStatus.textContent = live ? 'Checking current Novig Production…' :
+    latest ? 'Reading the latest committed quote…' : 'Reading the displayed revision…';
+  if (live) {
+    // Retain only the immutable evidence while a fresh check is pending.
+    verificationResults.replaceChildren(verificationResults.firstElementChild);
+  } else verificationResults.replaceChildren();
   const started = performance.now();
   try {
-    const query = new URLSearchParams(latest ? {offer, stake} : {offer, revision, stake});
-    const route = latest ? '/api/markets/novig-verify-latest' : '/api/markets/novig-verify';
+    const resolveLatest = latest && !live;
+    const query = new URLSearchParams(resolveLatest ? {offer, stake} : {offer, revision, stake});
+    const route = live ? '/api/markets/novig-verify' :
+      resolveLatest ? '/api/markets/novig-recorded-latest' : '/api/markets/novig-recorded';
     const response = await fetch(route + '?' + query, {cache:'no-store', signal});
     const packet = await response.json();
     if (verificationRead !== controller) return;
     if (!response.ok) {
       verificationStatus.textContent = verificationReason(packet.reason) || 'Could not verify this quote. Try again.';
-      if (packet.reason === 'novig_snapshot_unavailable' || latest && packet.reason === 'novig_verification_busy') {
+      if (packet.reason === 'novig_snapshot_unavailable' || resolveLatest && packet.reason === 'novig_verification_busy') {
         const action = node('button', 'Verify latest quote', 'research-button');
         action.type = 'button';
         action.onclick = () => verifySelectedQuote(selected, true);
@@ -1492,20 +1479,30 @@ async function verifySelectedQuote(selected = selectedQuote?.verification, lates
       }
       return;
     }
-    const matched = latest ? packet.observation_source === 'latest_database_quote' && /^[0-9a-f]{64}$/.test(packet.revision) :
+    const matched = resolveLatest ? packet.observation_source === 'latest_database_quote' && /^[0-9a-f]{64}$/.test(packet.revision) :
       packet.revision === revision;
     if (packet.kind !== 'novig-read-only-comparison' || packet.offer_id !== offer || !matched || !packet.dashboard) {
       throw Error('Invalid verification response');
     }
     dashboardClock.observe(packet.as_of, started);
     const now = dashboardClock.now();
-    const production = verificationProductionCard(packet, now);
-    verificationResults.replaceChildren(verificationSavedCard(packet, selected, latest), production,
+    const saved = verificationSavedCard(packet, selected, latest);
+    const check = node('button', 'Check current Novig Production', 'research-button');
+    check.type = 'button';
+    // Pin a resolved latest revision too. A subsequent commit cannot move this comparison.
+    check.onclick = () => verifySelectedQuote({...selected, revision:packet.revision}, latest, true);
+    saved.append(check);
+    const production = live && verificationProductionCard(packet, now);
+    verificationResults.replaceChildren(saved, ...(live ? [production] : []),
       ...(!packet.reason ? [optionalPaperCheck(packet, stake)] : []));
+    if (!live) {
+      verificationStatus.textContent = latest ? 'Latest committed quote opened.' : 'Displayed revision opened.';
+      return;
+    }
     const bookReason = verificationBookReason(packet, now);
     verificationStatus.textContent = packet.reason ? verificationReason(packet.reason) :
       bookReason ? 'Check finished without a current Production ask.' : 'Current quote checked.';
-    if (!bookReason) {
+    if (!bookReason || (bookReason === 'production_no_ask' && Date.parse(packet.production?.book?.valid_until) > now)) {
       const until = Date.parse(packet.production.book.valid_until);
       const expire = () => {
         if (!production.isConnected) return;
@@ -1976,7 +1973,7 @@ async function refreshFollow() {
     if (!response.ok || packet.partial || !packet.result?.liquidity || !Number.isFinite(Date.parse(packet.read_at))) {
       throw Error('Stored offer unavailable');
     }
-    noteDeliveryResponse(packet);
+    noteDeliveryResponse(packet, started, response);
     if (!adoptFollow(state, packet)) {
       markDelivery('follow', packet, 'superseded');
       return;
@@ -2728,13 +2725,14 @@ function connectUpdates(resume = false) {
 
 async function get(path, params, signal, knownVersion) {
   const headers = knownVersion ? {'If-None-Match': `"${knownVersion}"`} : {};
+  const started = performance.now();
   const response = await fetch(path + '?' + new URLSearchParams(params), {cache: 'no-store', signal, headers});
   if (response.status === 304) return null;
   if (!response.ok) throw Object.assign(Error('Stored prices unavailable'), {
     status: response.status, retryAfter: response.headers.get('Retry-After'),
   });
   const packet = await response.json();
-  noteDeliveryResponse(packet);
+  noteDeliveryResponse(packet, started, response);
   return packet;
 }
 

@@ -95,6 +95,13 @@ class NovigIndependentPublicationSQL(PregameFixture):
         self.assertTrue(timing['independent_quote'])
         self.assertEqual(timing['monitor_wait_ms'], 0)
         self.assertEqual(timing['published_rows'], 1)
+        outcome, = timing['exact_outcomes'].values()
+        self.assertEqual(outcome['revision'], head['snapshot_id'])
+        self.assertEqual(outcome['reference_inputs'], [(row['input_id'], row['input_revision']) for row in inputs])
+        self.assertEqual(outcome['sequence'], 1652)
+        self.assertEqual(outcome['ask'], self.book['levels'][0]['price'])
+        self.assertEqual(outcome['contracts'], self.book['levels'][0]['quantity'])
+        self.assertGreaterEqual(timing['market_fence_ms'], 0)
         catalog = deepcopy(self.book)
         old_at = self.at - timedelta(seconds=1)
         catalog.update(catalog_only=True, sequence=None, source_at=None)
@@ -106,6 +113,40 @@ class NovigIndependentPublicationSQL(PregameFixture):
             self.assertEqual(result['published'], 0)
             self.assertEqual(db.execute('SELECT snapshot_id FROM native_trading_offer').fetchone()['snapshot_id'],
                              head['snapshot_id'])
+
+    async def test_pending_generation_same_price_depth_reprice_and_regressive_sequence(self):
+        with self.connect() as db:
+            queue_page(db, [dict(event_id=self.source['id'], material=True, kind='confirmed')],
+                       received_at=self.at, receipt_sha256='7'*64)
+            revision = db.execute('SELECT revision FROM native_trading_reference_pending').fetchone()['revision']
+        checked_at = self.at.isoformat()
+        snapshots = []
+        for sequence, price, quantity in [(1652, '.25', '20000'), (1652, '.25', '20000'),
+                                          (1653, '.25', '20500'), (1654, '.36', '10000'),
+                                          (1653, '.28', '30000')]:
+            self.at += timedelta(seconds=1)
+            image = production_receipt(dict(self.book, source_at=None, sequence=sequence,
+                received_at=self.at.isoformat(), valid_until=(self.at+timedelta(seconds=5)).isoformat(),
+                levels=[dict(price=price, quantity=quantity)]))
+            image['receipts'][0]['receipt_id'] = 'novig:' + uuid4().hex
+            timing = dict(self.timing(), book_valid_until=image['valid_until'])
+            self.assertTrue(await self.worker.save({'exact': image}, timing=timing))
+            outcome, = timing['exact_outcomes'].values()
+            if len(snapshots) == 4:
+                self.assertEqual(outcome['reason'], 'native_book_not_adopted')
+                self.assertEqual(timing['published_rows'], 0)
+                continue
+            self.assertEqual(outcome['reference_generation'], revision)
+            self.assertEqual(outcome['reference_checked_at'], checked_at)
+            self.assertEqual((outcome['ask'], outcome['contracts']), (price, quantity))
+            self.assertEqual(len(outcome['reference_inputs']), 4)
+            snapshots.append(outcome['revision'])
+        self.assertEqual(len(set(snapshots)), 4)
+        with self.connect() as db:
+            head = db.execute('SELECT snapshot_id,book FROM native_trading_offer').fetchone()
+            self.assertEqual(head['snapshot_id'], snapshots[-1])
+            self.assertEqual(head['book']['sequence'], 1654)
+            self.assertFalse(db.execute('SELECT completed FROM native_trading_reference_pending').fetchone()['completed'])
 
     async def test_different_markets_can_share_first_occurrence_registration(self):
         self.worker.monitor_admission_idle().set()

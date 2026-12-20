@@ -410,6 +410,54 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(followed["preview_offer"]["calculation"]["reason"], "reference_withdrawn")
         self.assertIsNone(followed["preview_offer"]["reference"])
 
+    def test_locked_market_yields_to_other_event_and_head_across_generation_change(self):
+        from app.storage.native_trading_sgo_publication import drain_references
+
+        event = CHURN[0]
+        edited = deepcopy(self.events[event])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(
+            odds="+120", lastUpdatedAt=clock().isoformat())
+        self.ingest_page([edited, self.events[TARGET]], revalue=False)
+        rotation, turns = {}, []
+
+        def turn():
+            with self.connect() as db, db.transaction():
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                result = drain_references(db, at=clock(), rotation=rotation)
+            turns.append(result["reference_turn"])
+            return turns[-1]
+
+        blocked_id = min(self.books[event])
+        book = self.books[event][blocked_id]
+        with self.connect() as holder, holder.transaction():
+            locked = holder.execute("SELECT pg_backend_pid() pid,pg_advisory_xact_lock(%s,hashtext(%s))",
+                (native_trading.EXACT_MARKET_LOCK, book["event_id"] + "|" + book["market_id"])).fetchone()
+            failed = turn()
+            self.assertEqual(failed["disposition"], "native_market_busy")
+            self.assertEqual(failed["holder"]["pid"], locked["pid"])
+            self.assertEqual(failed["blocked_head"], blocked_id)
+            self.assertEqual(failed["cursor_before"], failed["cursor_after"])
+            other = turn()
+            self.assertEqual(other["event_id"], TARGET)
+            self.assertEqual(other["disposition"], "published")
+            sibling = turn()
+            self.assertEqual(sibling["event_id"], event)
+            self.assertNotIn(blocked_id, sibling["heads"])
+            self.assertEqual(sibling["disposition"], "published")
+        # Restart loses the retry hint, never the missing head below the cursor.
+        self.drain_references()
+        self.assertEqual(self.snapshot(blocked_id)["snapshot"]["reference_delivery_revision"], failed["generation"])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(
+            odds="+135", lastUpdatedAt=clock().isoformat())
+        self.ingest_page([edited], revalue=False)
+        newer = turn()
+        self.assertNotEqual(newer["generation"], failed["generation"])
+        self.assertEqual(newer["cursor_before"], "")
+        self.drain_references()
+        self.assertEqual(self.snapshot(blocked_id)["snapshot"]["reference_delivery_revision"], newer["generation"])
+        if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
+            Path(report, "sgo-reference-contention.json").write_text(json.dumps(turns, indent=2) + "\n")
+
     def test_partial_native_write_rolls_back_to_savepoint_and_keeps_sgo_receipt(self):
         old = self.snapshot()
         edited = deepcopy(self.events[TARGET])

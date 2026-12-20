@@ -20,6 +20,8 @@ from .local_security import HEADERS
 
 
 ROUTE = '/api/markets/novig-verify'
+RECORDED_ROUTE = '/api/markets/novig-recorded'
+RECORDED_LATEST_ROUTE = RECORDED_ROUTE + '-latest'
 LATEST_ROUTE = '/api/markets/novig-verify-latest'
 PAPER_ROUTE = '/api/markets/novig-verify-paper'
 RETRY_AFTER = 2
@@ -61,7 +63,8 @@ def _response(packet):
     result['dashboard'] = dict(
         _pick(quote, 'game', 'selection', 'posted_odds', 'fair_odds', 'stake_usd', 'stake_ev_as_displayed'),
         book=_pick(quote.get('book'), *BOOK),
-        native_market=_pick(quote.get('native_market'), 'family', 'period', 'side', 'line', 'native_start_at'),
+        native_market=_pick(quote.get('native_market'), 'family', 'period', 'side', 'line', 'native_start_at',
+                            'event_id', 'market_id', 'outcome_id', 'opposite_outcome_id', 'payout_usd'),
         reference=_pick(quote.get('reference'), 'book', 'probability', 'fair_odds', 'selection_policy'),
         fee_mode=_pick(quote.get('fee_mode'), 'enabled', 'revision'),
         stake_calculation=_pick(quote.get('stake_calculation'), 'status', 'reason', 'basis_usd', 'net_ev_ratio'),
@@ -72,7 +75,8 @@ def _response(packet):
         result['production'] = dict(
             _pick(production, 'evidence_kind', 'reason', 'available_purchase_usd', 'stake_supported',
                   'ask_change', 'contracts_change', 'minimum_sequence', 'evaluated_at',
-                  'displayed_price_purchase_usd', 'displayed_price_stake_supported'),
+                  'displayed_price_purchase_usd', 'displayed_price_stake_supported',
+                  'displayed_price_contracts', 'displayed_price_contracts_change'),
             book=_pick(production.get('book'), *book_fields),
             book_receipt=_pick(production.get('book_receipt'), *CLOCKS),
             stake_model=_pick(production.get('stake_model'), *MODEL),
@@ -124,7 +128,7 @@ class _Verification:
 
     async def _read(self, key):
         identity, stake = key
-        if self.probe == 'paper':
+        if self.probe in ('paper', 'recorded'):
             return _response(await verify_quote(None, identity, stake=stake, connector=connect, probe=self.probe))
         async with NovigExperimentDepth() as client:
             return _response(await verify_quote(client, identity, stake=stake, connector=connect, probe=self.probe))
@@ -139,7 +143,7 @@ class _Verification:
         self.active = None
 
     async def request(self, request):
-        latest = request.path == LATEST_ROUTE
+        latest = request.path in (LATEST_ROUTE, RECORDED_LATEST_ROUTE)
         try:
             key = _request_key(request.query, latest=latest)
         except ValueError:
@@ -150,7 +154,7 @@ class _Verification:
         if turn is None and (now >= self.next_start or latest and key[0][0] == self.missing_exact):
             self.missing_exact = None
             turn = self.active = _Turn(key, asyncio.create_task(self._read(key)))
-            self.next_start = now + RETRY_AFTER
+            self.next_start = now + (0 if self.probe == 'recorded' else RETRY_AFTER)
             turn.task.add_done_callback(self._completed)
         if turn is None or turn.key != key or turn.waiters >= MAX_WAITERS:
             return _json({'reason': 'novig_verification_busy'}, status=503, headers={'Retry-After': str(RETRY_AFTER)})
@@ -178,6 +182,10 @@ class _Verification:
 
 
 def mount(app):
+    recorded = _Verification('recorded')
+    app.router.add_get(RECORDED_ROUTE, recorded.request, allow_head=False)
+    app.router.add_get(RECORDED_LATEST_ROUTE, recorded.request, allow_head=False)
+    app.on_shutdown.append(recorded.close)
     verifier = _Verification()
     paper = _Verification('paper')
     app.router.add_get(ROUTE, verifier.request, allow_head=False)

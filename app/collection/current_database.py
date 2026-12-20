@@ -159,6 +159,19 @@ def validate_sgo_page(row):
         raise ValueError('sgo_page_identity_mismatch') from None
 
 
+def prepare_sgo_current(records):
+    """Reuse only byte-identical event facts inside one validated page."""
+    from app.storage.current_rows import prepare
+    from app.storage.store import encoded
+
+    witnesses, batch, prepared = {}, {}, {}
+    for record in records:
+        event = record['event']
+        shared = witnesses.setdefault(encoded(event), event)
+        prepared[id(record)] = prepare(dict(record, event=shared), batch_events=batch)
+    return prepared
+
+
 class DatabaseIngressSink:
     """Commit source rows before attempting their recoverable local projections."""
     acknowledgment='saved-current-row-transaction'
@@ -571,6 +584,13 @@ class DatabaseIngressSink:
 
                 phase('sgo_reference_validation')
                 reference_body = validate_rows(row['sgo_reference_rows'])
+                # Detach and hash the normalized batch before taking any SQL
+                # writer fence. A lifecycle edit creates a new record below
+                # and must be prepared from that edited occurrence instead.
+                from app.storage.current_rows import prepare as prepare_current
+
+                phase('sgo_current_preparation')
+                prepared_sgo = prepare_sgo_current(records)
             phase('sql_connection')
             with connect() as db:
                 require_disk_space(Path(__file__).resolve().parents[2]/'.local/postgres')
@@ -586,6 +606,7 @@ class DatabaseIngressSink:
                         # Small indexed admission reads cost less than starting
                         # parallel workers on the shared collection host.
                         db.execute('SET LOCAL max_parallel_workers_per_gather=0')
+                        db.execute('SET LOCAL jit=off')
                         from app.storage.native_trading import PUBLICATION_LOCK
 
                         # Native and SGO writers enter through the same lock
@@ -655,9 +676,10 @@ class DatabaseIngressSink:
                         quote_outcomes = {} if receipt is not None else None
                         accepted_frames = set() if receipt is not None else None
                         phase('sgo_reference')
+                        reference_timings = {}
                         upsert_validated_rows(db, row['sgo_reference_rows'], reference_body,
                                               dashboard_changes=quote_changes, last_seen_changes=last_seen_changes,
-                                              audit=quote_outcomes)
+                                              audit=quote_outcomes, timings=reference_timings)
                         phase('sgo_offer_links')
                         sgo_links = current_offer_quote_links(db, sgo_links)
                         records = [record for record in records if contract_id(record) in sgo_links]
@@ -685,7 +707,12 @@ class DatabaseIngressSink:
                     admit=rows._upsert_prepared if storage_prepared else rows.upsert_records
                     from app.storage.native_admission_metrics import MaterialRows
                     material_rows=MaterialRows() if row['type'] in ('prediction_books','prediction_book') else None
-                    changed=admit(records,scopes=scopes,authoritative=bool(scopes),source_status=states,now=now,
+                    admitted_records = records
+                    if sgo_links is not None:
+                        admit = rows._upsert_prepared
+                        admitted_records = [prepared_sgo.get(id(record)) or prepare_current(record)
+                                            for record in records]
+                    changed=admit(admitted_records,scopes=scopes,authoritative=bool(scopes),source_status=states,now=now,
                                   **({'material_rows':material_rows} if material_rows is not None else {}),
                                   **({'quote_links':sgo_links} if sgo_links else {}))
                     if sgo_links is not None:
@@ -797,11 +824,14 @@ class DatabaseIngressSink:
                         record_sportsbook(db, occurrences, received_at=row['received_at'], at=utc())
                         if (receipt := row.get('receipt_index')) is not None:
                             from app.storage.acquisition_snapshot import accept_working_receipt
-                            from app.storage.sgo_receipt_audit import record_working
+                            from app.storage.sgo_receipt_audit import page_evidence, record_working
 
                             phase('sgo_receipt_index')
+                            summary = None
+                            if not row['checkpoint_receipt'] and (row['receipt_retrieval'] or {}).get('requested_event_ids'):
+                                summary = page_evidence(receipt, row['event_scopes'], row['sgo_reference_rows'], quote_outcomes)
                             accept_working_receipt(db, receipt, checkpoint=row['checkpoint_receipt'],
-                                                   retrieval=row['receipt_retrieval'])
+                                                   retrieval=row['receipt_retrieval'], evidence=summary)
                             phase('sgo_receipt_audit')
                             audit_state = record_working(db, receipt, scopes=row['event_scopes'], retrieval=row['receipt_retrieval'],
                                    reference_rows=row['sgo_reference_rows'], outcomes=quote_outcomes,
@@ -819,8 +849,8 @@ class DatabaseIngressSink:
                 if last_seen_projection is not None:
                     self.metrics['sgo_last_seen'] = last_seen_projection
                 projection_started = phase('post_commit_projection')
-                # Nothing below this boundary can undo or reject the admitted
-                # receipt. Dashboard price and EV were already committed together.
+                # The paid facts and generation fence are durable here.
+                # Native revaluation runs in a separate transaction.
                 self.project_committed(db, row, records, sgo_links, cohort_key, now, phase)
                 projection_finished = phase('post_commit_finalize')
             if row['type']=='coverage_inventory':
@@ -841,6 +871,7 @@ class DatabaseIngressSink:
                                           revision=change['revision']) for change, facts in quote_changes
                                      if change['kind'] in ('changed','confirmed') and facts.get('available')), None)
                 sample = dict(prepared, received_at=row['received_at'],
+                              attempt_id=(receipt or {}).get('attempt_id'), pull_id=(receipt or {}).get('pull_id'),
                               receipt_sha256=row['receipt_sha256'], receipt_audit=audit_state, dashboard_offers=dashboard_publication['affected'],
                               dashboard_queued_events=dashboard_publication['queued'],
                               dashboard_published_offers=dashboard_publication['published'],
@@ -849,7 +880,7 @@ class DatabaseIngressSink:
                               dashboard_unavailable_reason=dashboard_publication.get('reason'),
                               observation_bytes=observation_bytes, collection_mode=row.get('collection_mode'),
                               sql_committed_at=sql_committed_at,
-                              reference_confirmation=confirmation,
+                              reference_confirmation=confirmation, reference_seconds=reference_timings,
                               sql_committed_seconds=sql_committed-started if sql_committed is not None else None,
                               sql_lock_wait_seconds=lock_wait, sql_commit_seconds=commit_seconds,
                               sql_execution_seconds=max(0, sql_finished-sql_started-lock_wait-(commit_seconds or 0)),

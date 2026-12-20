@@ -718,12 +718,29 @@ class NativeTradingSQL(PregameFixture):
             admit(changed_page, changed_at, "changed-poll")
             (changed,) = dashboard(changed_at)["positive_offers"]
             self.assertNotEqual(changed["display"]["net_ev"], first["display"]["net_ev"])
+            # This fixture's original, non-Production book is minutes old.
+            # The reprice belongs in the narrow delivery lane without
+            # extending the original book receipt or conferring authority.
+            def narrow(when):
+                return native_trading.dashboard(db, at=when, until=when + native_trading.HORIZON,
+                    venue="novig", view="upcoming", worktable=True, include_schedule=False, recent_novig=True)
+
+            (replayed,) = narrow(changed_at)["rows"]
+            self.assertEqual(replayed["revision"], changed["revision"])
+            self.assertEqual(stamp(replayed["times"]["received_at"]), at)
+            self.assertEqual(replayed["book_sequence"], book["sequence"])
+            self.assertTrue(replayed["reference_keys"])
+            self.assertFalse(replayed["quote_authority"]["eligible"])
 
             withdrawn_at = changed_at + timedelta(minutes=1)
             offer["available"] = False
             admit(changed_page, withdrawn_at, "withdrawn-poll")
             self.assertEqual(dashboard(withdrawn_at, focused=True)["positive_offers"], [])
             self.assertEqual(dashboard(withdrawn_at)["positive_offers"], [])
+            (withdrawn,) = narrow(withdrawn_at)["rows"]
+            self.assertNotEqual(withdrawn["revision"], replayed["revision"])
+            self.assertIsNone(withdrawn["display"]["net_ev"])
+            self.assertEqual(withdrawn["saved_price"]["observed_quantity"], replayed["saved_price"]["observed_quantity"])
 
     async def test_fresh_book_count_survives_confirmed_unchanged_http_book(self):
         from email.utils import format_datetime

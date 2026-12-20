@@ -317,6 +317,8 @@ def _dashboard_row(row, found):
             if recorded := _stored_calculation(row, found.get('committed_depth'), found.get('committed_calculation')):
                 values['last_calculation'] = recorded
         row.update(values)
+        if "reference_keys" in found:
+            row.update(book_sequence=found.get("observed_sequence"), reference_keys=found["reference_keys"])
     if found.get("show_saved"):
         row["saved_quote"] = {
             key: deepcopy(row[key])
@@ -754,6 +756,7 @@ def _wire_ratio_bound(field, op, name):
 def _dashboard_witness_columns(saved, view, witness_scope='true'):
     return f""" ,{saved}.dashboard_last_known,{saved}.book->>'reason' snapshot_book_reason,
             {saved}.book#>>'{{levels,0,quantity}}' observed_quantity,
+            {saved}.book->'sequence' observed_sequence,
             CASE WHEN {view}->>'reference_as_of' IS NULL
                 AND {view}#>>'{{display,fair_odds}}' IS NOT NULL
                 THEN {saved}.reference END legacy_reference,
@@ -826,7 +829,7 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
     return {row["id"]: row for row in snapshots}
 
 
-def _head_reference_checks(db, rows, *, at, worktable):
+def _head_reference_checks(db, rows, *, at, hydrated):
     # Offers across venues and alternate lines share exact reference inputs.
     # Batch distinct witnesses across the whole publication and keep their
     # checks on the same transaction snapshot as the offer heads.
@@ -834,10 +837,13 @@ def _head_reference_checks(db, rows, *, at, worktable):
     for row in rows:
         strict = row["venue"] == "novig"
         witnesses = row.pop("reference_inputs")
+        if strict and hydrated:
+            row["reference_keys"] = [[item.get("input_id"), item.get("input_revision")]
+                                     for item in witnesses or () if item.get("input_id")]
         row["reference_checked_at"] = None
         if witnesses:
             inputs.setdefault((strict, hashed(witnesses)), (strict, Jsonb(witnesses), []))[2].append(row)
-        if worktable and row["view"] is not None:
+        if hydrated and row["view"] is not None:
             row["view"]["main_line_verified"] = verified_main_line(
                 row["view"].get("line_role"), {"main_line_evidence": row.pop("reference_main_line")})
             row["view"]["sportsbook_line_role"] = row.pop("sportsbook_line_role")
@@ -906,7 +912,7 @@ def _current_market_heads(
     db, *, parameters, at, timings, event=None, games=None, members=None, ids=None, pins=(),
     search=None, update_scope=None, focused=False, compact=None,
     qualified=True, stake=None, shortest=None, longest=None, filter_odds=False, priced_only=False, main_only=False,
-    paper=False, observed=False, include_recheck=False, worktable=False,
+    paper=False, observed=False, include_recheck=False, worktable=False, by_member=False,
 ):
     """Read and classify the committed offer, book and valuation together.
 
@@ -1053,7 +1059,10 @@ def _current_market_heads(
     # Fence the small focused head set before PostgreSQL joins snapshot JSON.
     # The full board can stream its broader in-scope heads through the joins.
     # Read committed book facts for both; load depth only to classify an unpriced current offer.
-    head_strategy = "MATERIALIZED" if focused or compact or paper or main_only else "NOT MATERIALIZED"
+    # Games already resolved the exact native members. Fence those keys
+    # before either JSON join, even for an all-lines detail request.
+    hydrated = worktable or by_member
+    head_strategy = "MATERIALIZED" if focused or compact or paper or main_only or by_member else "NOT MATERIALIZED"
     book_strategy = "MATERIALIZED" if priced_only else "NOT MATERIALIZED"
     book_reason = "book.reason" if worktable else f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)"
     snapshot_payload = "s.payload" if worktable else f"""CASE WHEN %(show_all)s OR %(show_upcoming)s
@@ -1078,6 +1087,7 @@ def _current_market_heads(
             SELECT COALESCE(o.book_reason, CASE WHEN {interruption} THEN '{BOOK_GAP}' END) reason
             OFFSET 0
         ) checked_book ON true"""
+    if hydrated:
         worktable_fields = f""",snap."row" AS view, snap.game_link->>'sgo_event_id' source_event_id,
             snap.reference->'main_line_evidence' reference_main_line,
             snap.reference->>'book' reference_book,
@@ -1085,6 +1095,8 @@ def _current_market_heads(
             snap.book @? '$.receipts[*] ? (@.status == 200)' has_http_book,
             true show_witnesses
             {_dashboard_witness_columns('snap', 'snap."row"')}"""
+        if by_member:
+            worktable_fields += ",snap.reference"
     # Paper needs scalar selection inputs and the identity/clock of its ledger
     # witness. Full depth, contracts, and reference documents stay in PostgreSQL
     # until a head clears the exact before-fee screen.
@@ -1101,11 +1113,11 @@ def _current_market_heads(
         CASE WHEN %(qualified)s THEN snap.dashboard_calculation END committed_calculation""")
     snapshot_join = """JOIN LATERAL (
         SELECT payload FROM public.native_trading_snapshot WHERE id=o.snapshot_id LIMIT 1
-    ) s ON true""" if paper or worktable else "JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id"
+    ) s ON true""" if paper or hydrated else "JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id"
     book_summary_join = """JOIN LATERAL (
         SELECT lifecycle_until,priced,receipt_source,received_at,reason
         FROM public.native_trading_book_summary WHERE offer_id=o.id LIMIT 1
-    ) book ON true""" if paper or worktable else "JOIN public.native_trading_book_summary book ON book.offer_id=o.id"
+    ) book ON true""" if paper or hydrated else "JOIN public.native_trading_book_summary book ON book.offer_id=o.id"
     # The worktable freezes membership once before taking these batches. Feed
     # that ordered list to primary-key lookups instead of rescanning each table.
     head_source = """unnest(%(worktable_heads)s::text[]) head(id) CROSS JOIN LATERAL (
@@ -1135,7 +1147,7 @@ def _current_market_heads(
                         jsonb_array_length(snap.reference->'required_input_prices') / 2) ELSE 0 END reference_pair_count,
         CASE WHEN {legacy_novig} AND o.line_role='unknown' AND o.reference_valid_until IS NOT NULL
              THEN {legacy_main_books_sql('snap.reference')} END legacy_main_books,
-        CASE WHEN o.venue='novig' OR %(worktable)s THEN {_reference_witnesses('snap.reference')} END reference_inputs,
+        CASE WHEN o.venue='novig' OR %(hydrated)s THEN {_reference_witnesses('snap.reference')} END reference_inputs,
         {schedule_changed} schedule_changed,
         CASE WHEN {schedule_changed} THEN 'native_schedule_changed'
              ELSE {reason_column} END book_reason,
@@ -1167,7 +1179,7 @@ def _current_market_heads(
         CASE WHEN o.reference_valid_until IS NOT NULL AND (
           o.active OR %(show_upcoming)s OR o.id=ANY(%(pins)s)) THEN
         """
-        + _reference_current("o.game_link", "snap.reference", exact_lookup=worktable)
+        + _reference_current("o.game_link", "snap.reference", exact_lookup=hydrated)
         + """ ELSE true END reference_current,
         CASE WHEN o.reference_valid_until IS NOT NULL THEN """
         + _reference_changed("snap.reference")
@@ -1180,7 +1192,7 @@ def _current_market_heads(
         + _source_event("o.game_link")
         + f""" {pending_join} LEFT JOIN LATERAL jsonb_to_record({snapshot_payload})
         snap("row" jsonb, fee_mode jsonb, reference jsonb, reference_delivery_revision text,
-             {'book_evidence jsonb,book jsonb,game_link jsonb,dashboard_last_known jsonb,' if worktable else ''}
+             {'book_evidence jsonb,book jsonb,game_link jsonb,dashboard_last_known jsonb,' if hydrated else ''}
              {'book jsonb' if paper else 'dashboard_depth jsonb, dashboard_calculation jsonb'}) ON true
         {checked_book}
         LEFT JOIN LATERAL jsonb_to_record(snap."row")
@@ -1189,7 +1201,7 @@ def _current_market_heads(
         """
         + membership
     )
-    parameters["worktable"] = worktable
+    parameters["hydrated"] = hydrated
     if worktable:
         # Fix membership in the caller's repeatable-read snapshot, then
         # hydrate bounded sets regardless of how large any venue grows.
@@ -1212,7 +1224,7 @@ def _current_market_heads(
     current = []
     tracked = {}
     pinned_ids = set(pins)
-    _head_reference_checks(db, rows, at=at, worktable=worktable)
+    _head_reference_checks(db, rows, at=at, hydrated=hydrated)
     reference_interrupted = any(row["venue"] == "novig" for row in rows) and _reference_interrupted(db, at)
     for found in rows:
         if found["bet_id"] is None:
@@ -1263,9 +1275,10 @@ def current_offers(
     if (games is not None and not games) or (members is not None and not members) or (ids is not None and not ids):
         return []
     pins = list(ids or ()) if exact else []
+    by_member = members is not None and observed and priced_only and not (paper or exact)
     rows, tracked, mode, *_ = _current_market_heads(
         db, at=at, timings={}, event=event, games=games, members=members, ids=ids, pins=pins,
-        priced_only=priced_only, main_only=main_only, include_recheck=include_recheck,
+        priced_only=priced_only, main_only=main_only, include_recheck=include_recheck, by_member=by_member,
         observed=observed,
         parameters=dict(at=at, until=min(until or at + HORIZON, at + HORIZON),
                         show_all=False, show_upcoming=True, qualified=True, fresh_only=False,
@@ -1275,10 +1288,15 @@ def current_offers(
         rows = list(tracked.values())
     stake, shortest, longest = F(DASHBOARD_MIN_DEPTH_USD), F(1), F(0)
     _rank_dashboard_depth(db, rows, at=at, mode=mode, stake=stake, shortest=shortest, longest=longest)
-    displayed = _dashboard_displayed(
-        db, {row["snapshot_id"] for row in rows}, show_witnesses=True,
-        include_reference=True, include_inputs=paper, exact=exact,
-    )
+    if by_member:
+        # Games uses the same hydrated witnesses as Markets. Avoid a second
+        # pass over the same snapshot JSON and reference checks on every wake.
+        displayed = {row["snapshot_id"]: row for row in rows}
+    else:
+        displayed = _dashboard_displayed(
+            db, {row["snapshot_id"] for row in rows}, show_witnesses=True,
+            include_reference=True, include_inputs=paper, exact=exact,
+        )
     interrupted = bool(displayed) and _reference_interrupted(db, at)
     offers = []
     for row in sorted(rows, key=lambda item: item["id"]):
@@ -1314,6 +1332,8 @@ def _novig_board_heads(db, *, at, until):
 
     # Read scalar clocks before any snapshot JSON. Current books take priority
     # over reference-only replay and recently withdrawn or expired heads.
+    # Republished references can change a row whose last native receipt is
+    # old or lacks Production authority. Hydrate it without renewing its book.
     return [row['offer_id'] for row in db.execute("""
         SELECT head.offer_id FROM public.native_trading_book_summary head
         CROSS JOIN LATERAL (SELECT head.received_at::timestamptz received) clock
@@ -1321,7 +1341,7 @@ def _novig_board_heads(db, *, at, until):
             AND head.receipt_source=%s AND clock.received>%s,false) recent_book) candidate
         WHERE head.venue='novig' AND head.published_at<=%s
           AND ((head.receipt_source=%s AND clock.received>=%s)
-            OR (NOT head.active AND head.published_at>=%s))
+            OR head.published_at>=%s)
         ORDER BY (candidate.recent_book AND head.starts_at>%s AND head.starts_at<=%s) DESC,
                  head.published_at DESC,head.offer_id
         LIMIT %s

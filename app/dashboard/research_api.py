@@ -322,10 +322,13 @@ def mount(app, *, prepared=None):
 
     async def publish_dashboard(stake, *, novig_board=False):
         def build():
+            timings = {}
             packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue='novig' if novig_board else None),
                                        dict(view='upcoming', worktable=True, min_depth_usd=stake,
                                             include_schedule=not novig_board, recent_novig=novig_board),
-                                       timings={}, publication=True, novig_board=novig_board)
+                                       timings=timings, publication=True, novig_board=novig_board)
+            if packet is not None:
+                packet['board_read_ms'] = {name: round(value, 3) for name, value in timings.items()}
             return DashboardSnapshot(packet) if packet is not None else None
 
         return await joined(build)
@@ -448,9 +451,12 @@ def mount(app, *, prepared=None):
         return market_history.last_seen(prepared, request.query)
 
     async def upcoming_games(request):
+        started = monotonic()
         async with admission():
             value = await joined(data_upcoming.read, reads.connector, dict(request.query))
-        return web.json_response(value, headers=HEADERS)
+        elapsed = (monotonic() - started) * 1000
+        return web.json_response(dict(value, operation_id=uuid4().hex, served_at=datetime.now(timezone.utc).isoformat()),
+                                 headers={**HEADERS, 'Server-Timing': f'games;dur={elapsed:.3f}'})
 
     async def game_research(request):
         query = request.query

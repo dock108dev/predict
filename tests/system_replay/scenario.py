@@ -27,6 +27,12 @@ from tests.system_replay.fixture import (
 PAINTS = """
 (offer => {
   const frames = window.replayFrames = [];
+  const delivery = window.replayDelivery = [];
+  new PerformanceObserver(list => {
+    for (const {name, detail} of list.getEntries()) {
+      if (name.startsWith('predict-')) delivery.push({name, detail});
+    }
+  }).observe({entryTypes: ['mark']});
   const seen = new Set();
   const fetch = window.fetch;
   window.fetch = async function(input, ...args) {
@@ -229,6 +235,11 @@ def publication(backend, offer_id, transition):
         receipt_id=receipt_id,
         receipt_sha256=hit["digest"],
         references=evidence,
+        native=dict(event_id=payload["book"].get("event_id"), kickoff=payload["row"]["kickoff"],
+                    family=payload["row"]["family"], side=payload["row"]["side"], line=payload["row"]["line"],
+                    market_id=payload["book"].get("market_id"), outcome_id=payload["book"].get("outcome_id"),
+                    sequence=payload["book"].get("sequence"), received_at=payload["book"].get("received_at"),
+                    ask=(payload["book"].get("levels") or [None])[0]),
         writer_wait_ms=preparation["sql_lock_wait_seconds"] * 1000,
         preparation=preparation,
         clocks=dict(
@@ -557,6 +568,13 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                          ).map(frame => frame.surface)).size === 2""",
                     arg=args,
                 )
+                # The product records a separate, double-animation-frame viewport
+                # witness. Keep the first matching revision only, never a scope
+                # representative or a later response that happened to be ready.
+                marks = await tab.evaluate("""async () => {
+                    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                    return replayDelivery;
+                }""")
                 for sample in samples:
                     visible = await tab.evaluate(
                         """([exact, surface, text]) => window.replayFrames.find(frame =>
@@ -576,6 +594,20 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                     )
                     sample["clocks"]["visible_ms"] = visible["at"]
                     clocks = sample["clocks"]
+                    matching = next((item["detail"] for item in marks
+                                     if item["name"] == f"predict-{sample['surface']}-visible"
+                                     and current["revision"] in item["detail"]["revisions"]
+                                     and item["detail"].get("response_at")
+                                     and replay_ms(item["detail"]["response_at"]) <= visible["at"]), None)
+                    sample["delivery"] = matching
+                    if matching:
+                        exact_row = next((quote for quote in matching.get("novig", ())
+                                          if quote["revision"] == current["revision"]), {})
+                        if exact_row.get("ready_at"):
+                            clocks["ready_ms"] = replay_ms(exact_row["ready_at"])
+                        for boundary in ("request", "served", "response"):
+                            if value := matching.get(boundary + "_at"):
+                                clocks[boundary + "_ms"] = replay_ms(value)
                     assert (
                         clocks["due_ms"]
                         <= clocks["dispatch_ms"]

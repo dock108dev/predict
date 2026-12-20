@@ -92,24 +92,21 @@ def observe(db, rows, *, include_alternates=False, events=(), received_at=None, 
         )
         for r in rows
     ]
-    # Older/duplicate pages cannot start, prolong, or reverse absence evidence.
+    # RETURNING includes only rows that advanced. The outer SELECT sees
+    # the pre-statement image of the same quote, so one input decode serves
+    # both the update and the list of expired rows actually restored.
     restored = db.execute(
-        """WITH incoming AS (
-      SELECT * FROM jsonb_to_recordset(%s) i(id text,event text,book text,odd text,at numeric)
-    ), changed AS (
-      SELECT p.quote_id FROM sgo_line_presence p JOIN incoming i ON i.id=p.quote_id
-      WHERE p.expired AND i.at>p.scope_received
-    ) SELECT quote_id FROM changed""",
+        """WITH advanced AS (
+          INSERT INTO sgo_line_presence(quote_id,event_id,bookmaker_id,odd_id,last_seen,scope_received)
+          SELECT id,event,book,odd,at,at FROM jsonb_to_recordset(%s) i(id text,event text,book text,odd text,at numeric)
+          ON CONFLICT(quote_id) DO UPDATE SET last_seen=excluded.last_seen,
+            scope_received=excluded.scope_received,missing_since=NULL,expired=false
+          WHERE excluded.last_seen>sgo_line_presence.scope_received
+          RETURNING quote_id
+        ) SELECT p.quote_id FROM sgo_line_presence p JOIN advanced USING(quote_id)
+          WHERE p.expired""",
         (Jsonb(incoming),),
     ).fetchall()
-    db.execute(
-        """INSERT INTO sgo_line_presence(quote_id,event_id,bookmaker_id,odd_id,last_seen,scope_received)
-      SELECT id,event,book,odd,at,at FROM jsonb_to_recordset(%s) i(id text,event text,book text,odd text,at numeric)
-      ON CONFLICT(quote_id) DO UPDATE SET last_seen=excluded.last_seen,
-      scope_received=excluded.scope_received,missing_since=NULL,expired=false
-      WHERE excluded.last_seen>sgo_line_presence.scope_received""",
-        (Jsonb(incoming),),
-    )
     scope_rows = []
     if include_alternates and events and received_at:
         from app.collection.sportsgameodds_transport import ODD_IDS

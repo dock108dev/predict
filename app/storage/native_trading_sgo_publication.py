@@ -13,7 +13,7 @@ from .pregame_clock import KICKOFF_TOLERANCE
 from .paper_t10_trail import LEAD
 
 REFERENCE_EVENT_LOCK = 901131
-REFERENCE_BATCH = 2
+REFERENCE_BATCH = 12
 
 
 def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, receipt_id=None):
@@ -27,9 +27,11 @@ def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, 
 
     events = sorted({item['event_id'] for item in changes
                      if item['material'] or item['kind'] == 'confirmed'})
-    for event in events:
-        db.execute('SELECT pg_advisory_xact_lock(%s,hashtext(%s))', (REFERENCE_EVENT_LOCK, event))
     if events:
+        # One round trip, same deterministic acquisition order as individual locks.
+        db.execute('''SELECT pg_advisory_xact_lock(%s,hashtext(event_id))
+            FROM unnest(%s::text[]) WITH ORDINALITY AS e(event_id,pos) ORDER BY pos''',
+            (REFERENCE_EVENT_LOCK, events))
         db.execute('''INSERT INTO public.native_trading_reference_pending
             (event_id,revision,received_at,receipt_sha256,receipt_id)
             SELECT event_id,%s,%s,%s,%s FROM unnest(%s::text[]) event_id
@@ -41,50 +43,104 @@ def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, 
             (hashed([receipt_sha256, stamp(received_at).isoformat(), receipt_id]), stamp(received_at),
              receipt_sha256, receipt_id, events))
     affected = db.execute('''SELECT count(*) n FROM public.native_trading_offer
-        WHERE game_link->>'sgo_event_id'=ANY(%s)''', (events,)).fetchone()['n'] if events else 0
+        WHERE active AND game_link->>'status'='matched' AND game_link->>'sgo_event_id'=ANY(%s)''', (events,)).fetchone()['n'] if events else 0
     return dict(affected=affected, queued=len(events), published=0, expired=0)
 
 
-def drain_references(db, *, at, paused=()):
-    """Two exact heads per maintenance transaction; never renew book clocks."""
-    from .native_trading import publish
+def drain_references(db, *, at, paused=(), rotation=None):
+    """Publish a bounded turn. SQL owns progress, rotation is only a retry hint."""
+    from .native_trading import EXACT_MARKET_LOCK, publish
     from .store import stamp
 
     if source_paused('sportsgameodds', paused):
         return None
+    rotation = {} if rotation is None else rotation
     pending = db.execute('''SELECT * FROM public.native_trading_reference_pending WHERE NOT completed
-        ORDER BY received_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED''').fetchone()
+        ORDER BY (event_id<=%s),event_id LIMIT 1 FOR UPDATE SKIP LOCKED''',
+        (rotation.get('last_event', ''),)).fetchone()
     if pending is None:
+        rotation.clear()
         return None
+    event, revision = pending['event_id'], pending['revision']
+    rotation['last_event'] = event
+    cursor = pending['after_offer_id']
+    retry = rotation.setdefault('retry', {})
+    if event in retry and retry[event][0] != revision:
+        del retry[event]
+    isolated = retry.get(event, (None, ''))[1]
     paused_venues = sorted(venue for venue in VENUES if source_paused(venue, paused))
-    heads = db.execute('''SELECT id,book,record FROM public.native_trading_offer
-        WHERE id>%s AND game_link->>'sgo_event_id'=%s AND starts_at>%s
-          AND NOT (venue=ANY(%s)) ORDER BY id LIMIT %s''',
-        (pending['after_offer_id'], pending['event_id'], at, paused_venues, REFERENCE_BATCH)).fetchall()
+    # A deadline-bearing main may jump the ID cursor. Never skip an older
+    # generation below it, including after a restart or a failed savepoint.
+    # A new book already valued on this generation needs no second pass.
+    heads = db.execute('''SELECT o.id,o.book,o.record FROM public.native_trading_offer o
+        JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
+        WHERE o.active AND o.game_link->>'status'='matched'
+          AND o.game_link->>'sgo_event_id'=%s AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
+          AND (o.id>%s OR s.payload->>'reference_delivery_revision' IS DISTINCT FROM %s)
+        ORDER BY CASE WHEN %s<>'' THEN (o.id<=%s)::integer ELSE 0 END,
+          CASE WHEN %s='' AND o.line_role='main' AND o.book_valid_until>%s
+              THEN o.book_valid_until END NULLS LAST, o.id LIMIT %s''',
+        (event, at, paused_venues, cursor, revision, isolated, isolated, isolated, at,
+         1 if isolated else REFERENCE_BATCH)).fetchall()
+    trace = dict(event_id=event, generation=revision, receipt_id=pending['receipt_id'],
+                 received_at=stamp(pending['received_at']).isoformat(), started_at=stamp(at).isoformat(),
+                 cursor_before=cursor, cursor_after=cursor, heads=[row['id'] for row in heads])
     if not heads:
-        # Keep the event revision after draining. Paused heads and snapshots
-        # predating a newly admitted reference book must remain invalidated.
+        # Retain the fence for paused sources and old snapshots.
         db.execute('UPDATE public.native_trading_reference_pending SET completed=true WHERE event_id=%s AND revision=%s',
-                   (pending['event_id'], pending['revision']))
-        return dict(published=0, completed=True)
-    delivery = {row['id']: dict(received_at=stamp(pending['received_at']).isoformat(),
-        receipt_sha256=pending['receipt_sha256'], receipt_id=pending['receipt_id']) for row in heads}
+                   (event, revision))
+        retry.pop(event, None)
+        return dict(published=0, completed=True, reference_turn=dict(trace, disposition='complete'))
+    delivery = {row['id']: dict(received_at=trace['received_at'], receipt_sha256=pending['receipt_sha256'],
+                                receipt_id=pending['receipt_id']) for row in heads}
+    reason = None
     try:
         with db.transaction():
+            # Do not wait on an exact REST writer while holding source maintenance.
+            markets = {(b['event_id'], b['market_id']): row['id'] for row in heads
+                       if (b := row['book']).get('venue') == 'novig' and b.get('event_id') and b.get('market_id')}
+            for (native, market), head in sorted(markets.items()):
+                lock = db.execute('''SELECT hashtext(%s) AS key,
+                    pg_try_advisory_xact_lock(%s,hashtext(%s)) AS held''',
+                    (native+'|'+market, EXACT_MARKET_LOCK, native+'|'+market)).fetchone()
+                if not lock['held']:
+                    trace.update(blocked_head=head, lock_class=EXACT_MARKET_LOCK, lock_key=lock['key'])
+                    holder = db.execute("""SELECT l.pid,a.application_name,
+                        CASE WHEN a.query ILIKE 'INSERT %%' THEN 'insert'
+                             WHEN a.query ILIKE 'UPDATE %%' THEN 'update'
+                             WHEN a.query ILIKE 'SELECT %%' THEN 'select' END AS operation
+                        FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid=l.pid
+                        WHERE l.locktype='advisory' AND l.granted AND l.objsubid=2
+                          AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                          AND l.classid::bigint=%s AND l.objid::bigint=%s LIMIT 1""",
+                        (EXACT_MARKET_LOCK, lock['key'] & 0xffffffff)).fetchone()
+                    if holder:
+                        trace['holder'] = dict(holder)
+                    raise NativePublicationDeferred('native_market_busy')
             result = publish(db, {row['id']: dict(row['book'], _record=row['record']) for row in heads},
                              at=at, reference_only=True, sgo_delivery=delivery)
             if result['state'] == 'deferred':
                 raise NativePublicationDeferred(result['reason'])
     except NativePublicationDeferred as error:
-        return dict(state='deferred', reason=str(error), published=0)
+        reason = str(error)
     except DiskFull:
-        return dict(state='deferred', reason='native_snapshot_capacity', published=0)
-    except (LockNotAvailable, QueryCanceled, SerializationFailure):
-        return dict(state='deferred', reason='native_reference_publication_busy', published=0)
-    if result['state'] == 'ready':
-        db.execute('''UPDATE public.native_trading_reference_pending SET after_offer_id=%s
-            WHERE event_id=%s AND revision=%s''', (heads[-1]['id'], pending['event_id'], pending['revision']))
-    return result
+        reason = 'native_snapshot_capacity'
+    except (LockNotAvailable, QueryCanceled, SerializationFailure) as error:
+        reason = 'native_reference_publication_busy'
+        trace['sqlstate'] = error.sqlstate
+    if reason:
+        # Rotate to another event, then isolate one head beyond this failed
+        # candidate. The SQL cursor remains unchanged until a real commit.
+        if event not in retry and len(retry) >= 4096:
+            retry.pop(next(iter(retry)))
+        retry[event] = (revision, trace.get('blocked_head', heads[0]['id']))
+        return dict(state='deferred', reason=reason, published=0,
+                    reference_turn=dict(trace, disposition=reason))
+    retry.pop(event, None)
+    trace['cursor_after'] = max(cursor, *trace['heads'])
+    db.execute('''UPDATE public.native_trading_reference_pending SET after_offer_id=%s
+        WHERE event_id=%s AND revision=%s''', (trace['cursor_after'], event, revision))
+    return dict(result, reference_turn=dict(trace, disposition='published' if result['published'] else 'current'))
 
 OFFER_LINE = """CASE WHEN o.family='moneyline' THEN ''
     WHEN o.family='spread' AND o.book#>>'{contract,selected_side}'='away'

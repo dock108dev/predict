@@ -59,6 +59,18 @@ function harness(query=initial,{mobile=false}={}){
   fetch:(url,options={})=>new Promise((resolve,reject)=>{const call={url:String(url),options,resolve,reject,settled:false,aborted:false};calls.push(call);options.signal?.addEventListener('abort',()=>{call.aborted=true;if(!call.settled){call.settled=true;reject(new DOMException('Aborted','AbortError'));}},{once:true});})};
  context.clock=value=>new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(value));
  context.watchQuoteLanes=()=>{};
+ let elapsed=0;
+ const deadlines=new Map();
+ context.performance={now:()=>elapsed};
+ context.setTimeout=(fn,delay)=>{deadlines.set(fn,elapsed+delay);return fn;};
+ context.clearTimeout=fn=>deadlines.delete(fn);
+ context.adjustViewport=()=>{};
+ context.visibleDashboardRow=()=>true;
+ $('data-upcoming-filters').elements={namedItem:()=>new Element('input')};
+ function advance(ms) {
+   elapsed+=ms;
+   for(const [fn,at] of [...deadlines]) if(at<=elapsed && deadlines.delete(fn)) fn();
+ }
  const strip=source=>source.replace(/^import .*;\n/gm,'').replace(/export /g,'');
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/comparison-board.js','utf8'))+';return {american,rational};})()',context));
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable,fairOdds};})()',context));
@@ -66,7 +78,8 @@ function harness(query=initial,{mobile=false}={}){
   ['workspace-ui.js','byId,link,makeRowClickable,node,readJSON'],
   ['dashboard-committed.js','compareReadTimes'],
   ['workspace-quote-lanes.js','quoteFreshnessChanges,quoteWasInterrupted'],
-  ['dashboard-price-evidence.js','calculationReason'],
+  ['dashboard-price-evidence.js','calculationReason,quoteExecutionReason,novigDepth,afterFeeOdds'],
+  ['dashboard-delivery.js','quoteClock,markDelivery,noteDeliveryResponse,inViewport'],
   ['price-math.js','priceMath,nativePriceMath'],
  ]) Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/'+file,'utf8'))+';return {'+exports+'};})()',context));
  context.bookName=context.venue;
@@ -79,9 +92,63 @@ function harness(query=initial,{mobile=false}={}){
  const pending=()=>calls.filter(call=>!call.settled&&!call.aborted);
  const clickOpen=()=>{const link=$('catalog-rows').querySelector('a');assert(link,'a real Open game link must be rendered');link.onclick({button:0,preventDefault(){}});};
  async function pump(){for(let n=0;n<12;n++){await tick();const call=pending()[0];if(!call)return;if(path(call)==='/api/research/games'||path(call)==='/api/research/markets')await reply(path(call),listing());else if(path(call)==='/api/research/market')await reply(path(call),marketDetail());else if(path(call)==='/api/research/game')await reply(path(call),detail());else if(path(call)==='/api/research/input')await reply(path(call),input());else throw Error('Unexpected passive route '+call.url);}throw Error('Navigation did not settle');}
- return {$,calls,count,pending,reply,clickOpen,pump,history,location,query:()=>new URLSearchParams(location.search)};
+ return {$,calls,count,pending,reply,clickOpen,pump,history,location,advance,query:()=>new URLSearchParams(location.search)};
 }
 const scenarios={
+ async quote_deadlines(){
+  // Match browser append(string) in the small repository DOM fixture.
+  Object.defineProperties(Element.prototype,{
+    firstChild:{get(){return this.children.at(0);}},lastChild:{get(){return this.children.at(-1);}},
+  });
+  const append=Element.prototype.append;
+  Element.prototype.append=function(...nodes) {
+    append.apply(this,nodes.map(value=>typeof value==='string' ? Object.assign(new Element('span'),{textContent:value}) : value));
+  };
+  const h=harness('?sport=NBA');
+  const endpoint='/api/research/data-upcoming';
+  const text=()=>h.$('data-upcoming-results').textContent;
+  const clock=ms=>new Date(Date.parse('2026-12-20T15:00:00Z')+ms).toISOString();
+  const quote={book:'novig',side:'away',line:'16.5',label:'Army',offer_id:'venue',pull_id:'pull1',revision:'A',
+    american:178,posted_probability:'9/25',observed_quantity:'20500',observed_purchase_usd:'73.80',
+    fair_odds:'+150',ev:'1/10',reference_checked_at:clock(0),
+    quote_authority:{environment:'production',eligible:true,book_valid_until:clock(4000),reference_valid_until:clock(2000)}};
+  const frame=(ms,...main)=>({read_at:clock(ms),total:1,offset:0,page_size:25,next_offset:null,rows:[{
+    id:'fixture',sport:'NBA',starts_at:clock(3600000),title:'Army at Rutgers',markets:{spread:{main}}}]});
+  await h.reply(endpoint,frame(0,quote));
+  assert.equal(h.$('data-upcoming-status').textContent,'1 game');
+  assert.match(text(),/20,500 contracts at 36¢ · \$73.80/);
+  assert.match(text(),/Fair \+150/);
+  assert.doesNotMatch(text(),/Saved/);
+  h.advance(2000);
+  assert.match(text(),/Saved fair \+150/);
+  assert.match(text(),/Recorded EV/);
+  assert.doesNotMatch(text(),/Saved price|Saved depth/);
+  h.$('data-upcoming-refresh').onclick();
+  h.advance(2000);
+  assert.match(text(),/Saved price/);
+  assert.match(text(),/Saved depth · 20,500 contracts at 36¢/);
+  await h.reply(endpoint,null,304);
+  assert.match(text(),/Saved depth/);
+  // Lost wake. Reconcile and accept a price even with no fair reference.
+  h.advance(5000);
+  const moved={...quote,revision:'B',pull_id:'pull2',posted_probability:'.35',observed_quantity:'16000',
+    observed_purchase_usd:'56',fair_odds:null,ev:null,quote_authority:{...quote.quote_authority,
+      eligible:false,reason:'reference_unavailable',book_valid_until:clock(14000),reference_valid_until:null}};
+  await h.reply(endpoint,frame(9000,moved));
+  assert.match(text(),/16,000 contracts at 35¢/);
+  assert.match(text(),/EV unavailable/);
+  assert.doesNotMatch(text(),/Saved/);
+  h.$('data-upcoming-refresh').onclick();
+  await h.reply(endpoint,frame(8000,quote));
+  assert.match(text(),/16,000 contracts at 35¢/);
+  h.$('data-upcoming-refresh').onclick();
+  h.advance(6000);
+  await h.reply(endpoint,frame(10000,{...moved,revision:'C',observed_quantity:'8000',observed_purchase_usd:'28'}));
+  assert.match(text(),/Saved depth · 8,000 contracts at 35¢/);
+  h.$('data-upcoming-refresh').onclick();
+  await h.reply(endpoint,frame(15000));
+  assert.doesNotMatch(text(),/contracts/);
+ },
  async prepared_loading_lifecycle(){
   const h=harness('?view=captures',{mobile:true}), endpoint='/api/research/markets';
   const state=(snapshot_state,rows=[])=>({schema:'predict-market-history-1',snapshot_state,rows,total:rows.length,offset:0});

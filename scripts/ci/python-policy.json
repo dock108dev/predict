@@ -1,5 +1,6 @@
 {
   "deferred": {
+    "tests/test_novig_paper_reset_flow_sql.py": "Required disposable PostgreSQL lane in scripts/ci/postgres.py for campaign reset and retained fill protection.",
     "tests/test_database_roles_sql.py": "Required disposable PostgreSQL lane: verify bootstrap and migration ownership, service access, intended writes and role transitions.",
     "tests/test_data_workspace_sql.py": "Required disposable PostgreSQL lane: passive game grouping and exact retained reads in a single bounded snapshot.",
     "tests/test_receipt_audit_sql.py": "Required in scripts/ci/postgres.py against disposable PostgreSQL: distinct intake attempts, exact judgment and publication references, and passive audit reads.",

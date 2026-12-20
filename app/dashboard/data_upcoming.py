@@ -1,8 +1,9 @@
 """Group committed current offers for Data’s upcoming lists and game detail."""
 
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from psycopg.errors import QueryCanceled
@@ -132,7 +133,7 @@ def _reference_lines(db, games, families, *, at, in_range, detail=False):
           AND q.facts->>'source_at' IS NOT NULL AND q.facts->>'price_american' IS NOT NULL
           AND COALESCE(q.checked_order,q.received_order)<=extract(epoch FROM %(at)s::timestamptz)
           AND (q.facts->>'starts_at')::timestamptz=game.starts_at
-          AND NOT ''' + reference_known_unavailable('q.id', dashboard=True) + '''
+          AND NOT ''' + reference_known_unavailable('q.id', dashboard=True, exact_lookup=True) + '''
         ORDER BY q.event_id,q.facts->>'market',q.bookmaker_id,q.id''',
         dict(events=list(events), starts=list(starts), books=list(REQUEST_BOOKS), families=families, at=at, detail=detail))
     for row in rows:
@@ -173,7 +174,7 @@ def _venue_line(mark):
             'main' if verified_main_line(role, mark['reference']) else role)
     value = dict(
         label=quote['selection_label'], side=quote['side'], line=quote['line'],
-        american=int(price), book=quote['venue'], role=role, period=quote['period'],
+        american=int(price), book=quote['venue'], role=role, period=quote['period'], family=quote['family'],
         fair_odds=display.get('fair_odds'), ev=calculation.get('net_ev_ratio'),
         reference_book=(mark['reference'] or {}).get('book'),
         basis=calculation, reference_status=quote.get('reference_status'),
@@ -192,10 +193,29 @@ def _venue_line(mark):
             'fee_mode', 'fee_is_upper_bound', 'full_size_supported', 'intended_stake_usd',
             'modeled_fee_usd', 'modeled_stake_usd', 'modeled_win_profit_usd',
         )}
+    if quote['venue'] == 'novig':
+        # Only attach size to the observation supplying this exact price.
+        witness = saved or quote.get('saved_price') or {}
+        if saved or witness.get('revision') == mark['snapshot_id']:
+            value.update(observed_quantity=witness.get('observed_quantity'),
+                         observed_purchase_usd=witness.get('observed_purchase_usd'))
+        elif depth.get('best_level_quantity') is not None:
+            value.update(observed_quantity=depth['best_level_quantity'],
+                         observed_purchase_usd=depth.get('best_level_purchase_usd'))
+        value.update(book_sequence=quote.get('book_sequence'), reference_keys=quote.get('reference_keys'),
+                     native_market_id=quote['native_source'].get('native_market_id'),
+                     received_at=clocks.get('received_at'))
     if saved:
-        value.update(last_observed=True, american=int(saved['odds']), price_at=saved['as_of'],
+        # A gap snapshot may refer to an earlier saved offer. Its evidence
+        # link and price must use the same immutable key, never the gap key.
+        value.update(offer_id=saved['id'], revision=saved['revision'], market_id=saved['market_id'],
+                     pull_id=saved['pull_id'], posted_probability=(saved.get('posted') or {}).get('native_price_probability'),
+                     book_sequence=None, reference_keys=None, received_at=None,
+                     last_observed=True, american=int(saved['odds']), price_at=saved['as_of'], confirmed_at=saved['as_of'],
                      fair_odds=(quote.get('saved_reference') or {}).get('odds'), ev=None,
                      reference_book=(quote.get('saved_reference') or {}).get('book'),
+                     reference_status=(quote.get('reference_status') if
+                         (quote.get('saved_reference') or {}).get('revision') == mark['snapshot_id'] else 'last_known'),
                      observed_purchase_usd=saved.get('observed_purchase_usd'),
                      recorded_ev=(quote.get('last_calculation') or {}).get('net_ev_percent'))
     elif quote['venue'] == 'novig':
@@ -216,6 +236,7 @@ def read(connector, query, *, at=None):
     eastern_day = date.fromisoformat(query['date']) if query.get('date') and not event else None
     horizon = timedelta(hours=int(query.get('hours') or 24) if not event else 24)
     delayed = []
+    started = monotonic()
 
     def in_range(price):
         return bool(event) or (minimum is None or price >= minimum) and (maximum is None or price <= maximum)
@@ -252,6 +273,7 @@ def read(connector, query, *, at=None):
                     native_members[native_key] = key
                     if member['membership'] == 'reviewed_neutral_schedule':
                         neutral_members.add(native_key)
+        scheduled = monotonic()
         if by_occurrence:
             try:
                 with db.transaction():
@@ -271,6 +293,7 @@ def read(connector, query, *, at=None):
                     if member in neutral_members and line['side'] in ('home', 'away'):
                         line['schedule_side'] = 'home' if line['side'] == 'away' else 'away'
                     slots[*native_members[member], quote['family']].append(line)
+        native_read = monotonic()
         try:
             with db.transaction():
                 references = _reference_lines(db, reference_members, families, at=at, in_range=in_range, detail=bool(event))
@@ -278,6 +301,7 @@ def read(connector, query, *, at=None):
             delayed.append('sportsbook')
             references = defaultdict(list)
 
+    reference_read = monotonic()
     values = []
     for (key, kickoff), row in by_occurrence.items():
         game = dict(id=key, title=row['title'], sport=row['league'], starts_at=kickoff.isoformat(), markets={},
@@ -309,7 +333,13 @@ def read(connector, query, *, at=None):
     total = len(values) if schedule_total is None else schedule_total
     rows = values[offset:offset + PAGE_SIZE] if schedule_total is None else values
     total_is_partial = bool(delayed and not event and (minimum is not None or maximum is not None))
+    # Games is built on demand. Keep completion of this specific projection
+    # separate from the SQL read clock and the later HTTP response clock.
     return dict(rows=rows, total=total, offset=offset, page_size=PAGE_SIZE,
+                snapshot_built_at=datetime.now(timezone.utc).isoformat(),
+                board_read_ms=dict(schedule=round((scheduled - started) * 1000, 3),
+                                   native=round((native_read - scheduled) * 1000, 3),
+                                   references=round((reference_read - native_read) * 1000, 3)),
                 total_is_partial=total_is_partial,
                 next_offset=offset + PAGE_SIZE if not total_is_partial and offset + PAGE_SIZE < total else None,
                 ambiguous_game=ambiguous, read_at=at.isoformat(), price_sources_delayed=delayed, provider_requests=0, scheduled_calculations=0)

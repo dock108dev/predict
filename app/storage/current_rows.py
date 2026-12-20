@@ -323,6 +323,10 @@ class CurrentRowStore:
             native_offers=[]
             former_books=set()
             offers=_OfferBatch(execute)
+            # Validated SGO pages have one observation per contract and no
+            # independent ladder. Clear stale depth with one set operation.
+            clear_depth = set()
+            batch_depth = quote_links and len({p['contract_id'] for p in prepared}) == len(prepared)
             for p in prepared:
                 source=p['source'];event=p['event'];eid=p['event_id'];cid=p['contract_id']
                 from .schedule_metadata import choose, witness
@@ -423,10 +427,16 @@ class CurrentRowStore:
                     levels = [['asks',i,str(level['price']),str(level['quantity']),original['quantity_units']]
                               for i,level in enumerate(p['depth'] or [])] if p['venue'] not in ('kalshi','polymarket_us') else []
                     depth = Jsonb(levels) if levels else None
-                    execute('UPDATE current_contract_storage SET independent_depth=%s '
-                            'WHERE id=%s AND independent_depth IS DISTINCT FROM %s',(depth,cid,depth))
+                    if batch_depth and link and depth is None:
+                        clear_depth.add(cid)
+                    else:
+                        execute('UPDATE current_contract_storage SET independent_depth=%s '
+                                'WHERE id=%s AND independent_depth IS DISTINCT FROM %s',(depth,cid,depth))
                     changed+=1
             offers.flush()
+            if clear_depth:
+                execute('UPDATE current_contract_storage SET independent_depth=NULL '
+                        'WHERE id=ANY(%s) AND independent_depth IS NOT NULL', (sorted(clear_depth),))
             if native_offers:
                 self._link_native_offers(execute, offer_ids=native_offers)
             if authoritative:

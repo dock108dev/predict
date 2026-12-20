@@ -575,3 +575,87 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
             assert popover_bounds["x"] + popover_bounds["width"] <= width
             assert page.evaluate("document.documentElement.scrollWidth") == width
         browser.close()
+
+
+def test_games_independent_deadlines_and_missed_ready_notice():
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    quote = dict(
+        book="novig", side="away", label="Army", line="16.5", american=178,
+        posted_probability="9/25", observed_quantity="20500", observed_purchase_usd="73.80",
+        offer_id="a" * 64, market_id="market", pull_id="pull", revision="b" * 64,
+        fair_odds="+150", ev="1/10", reference_checked_at=clock(0),
+        quote_authority=dict(environment="production", eligible=True,
+                             book_valid_until=clock(4), reference_valid_until=clock(2)),
+    )
+
+    def frame(seconds, *main):
+        return dict(
+            rows=[dict(id="fixture", title="Army at Rutgers", sport="NCAAB", starts_at=clock(3600),
+                       markets=dict(spread=dict(main=main, alternates=[], references=[])))],
+            read_at=clock(seconds), total=1, offset=0, page_size=25, next_offset=None,
+            operation_id=f"{seconds:032x}",
+        )
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path.startswith("/view/current/") and Path(path).name in WORKSPACE_ASSETS:
+            route.fulfill(path=ASSETS / Path(path).name)
+        elif path == "/games":
+            route.fulfill(path=ASSETS / PAGES[path])
+        elif path == "/api/research/data-upcoming":
+            if packet is None:
+                route.fulfill(status=304)
+            else:
+                route.fulfill(json=packet)
+        else:
+            route.fulfill(json={})
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        for width in (390, 1360):
+            packet = frame(0, quote)
+            page = browser.new_page(viewport={"width": width, "height": 844})
+            page.add_init_script("window.EventSource = class {close(){}};")
+            page.clock.install(time=at)
+            page.route("**/*", serve)
+            page.goto("http://predict.test/games?upcoming_game=fixture")
+            line = page.locator(".data-main-line")
+            expect(line).to_contain_text("20,500 contracts at 36¢")
+            expect(line).to_contain_text("Fair +150")
+            page.clock.fast_forward(2100)
+            expect(line).to_contain_text("Saved fair")
+            expect(line).not_to_contain_text("Saved depth")
+            packet = None
+            reload = page.get_by_role("button", name="Reload prices")
+            with page.expect_response(lambda r: r.status == 304):
+                reload.click()
+            page.clock.fast_forward(2100)
+            expect(line).to_contain_text("Saved depth · 20,500 contracts at 36¢")
+            expect(line).to_contain_text("Saved price")
+            moved = dict(
+                quote, revision="c" * 64, posted_probability=".35", american=186,
+                observed_quantity="16000", observed_purchase_usd="56", fair_odds=None, ev=None,
+                quote_authority=dict(environment="production", eligible=False,
+                                     reason="reference_unavailable", book_valid_until=clock(14)),
+            )
+            packet = frame(8, moved)
+            page.clock.fast_forward(4000)
+            expect(line).to_contain_text("16,000 contracts at 35¢")
+            expect(line).to_contain_text("EV unavailable")
+            expect(line).not_to_contain_text("Saved")
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            packet = frame(1, quote)
+            with page.expect_response("**/api/research/data-upcoming?*"):
+                reload.click()
+            expect(line).to_have_attribute("data-offer-revision", moved["revision"])
+            packet = frame(10)
+            reload.click()
+            expect(line).to_have_count(0)
+            page.close()
+        browser.close()

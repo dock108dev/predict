@@ -297,6 +297,10 @@ function receiptDetails(report, detail, items, uses) {
   }));
   summary.append(metadata);
   const breakdown = node('section', undefined, 'audit-items');
+  if (row.omitted_event_ids?.length) {
+    breakdown.append(node('h3', 'Requested games missing from this response'),
+      node('p', row.omitted_event_ids.join(', ')));
+  }
   breakdown.append(node('h3', 'Items'));
   if (!items.rows.length) {
     const empty = row.item_count === 0 ? 'This receipt returned zero items.' :
@@ -359,9 +363,17 @@ function itemDetails(item, scope) {
     'Side': item.side,
   }));
   const destinations = Array.isArray(item.destinations) ? item.destinations : item.destinations?.links || [];
+  if (item.confirmed_main_families) {
+    wrapper.append(facts({
+      'Available main references': item.confirmed_main_families.join(', ') || 'None confirmed',
+      'Main families without a confirmed price': item.unconfirmed_main_families.join(', ') || 'None',
+      'Dashboard revaluation': description(item.reference_delivery),
+      'Evidence': item.compact_evidence ? 'Committed page summary. Individual links unavailable.' : 'Item and page summary',
+    }));
+  }
   if (item.destinations?.reference_counts) wrapper.append(facts({
     'Reference outcomes': scopeSummary(item.destinations.reference_counts),
-    'Destinations without evidence': count(item.destinations.unaccounted_destination_count),
+    'Destinations without evidence': item.compact_evidence ? null : count(item.destinations.unaccounted_destination_count),
   }));
   if (destinations.length) wrapper.append(node('h4', 'Exact destinations'));
   for (const destination of destinations) {

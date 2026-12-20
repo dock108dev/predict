@@ -75,7 +75,7 @@ def read_current(connector, offer):
         return _current_head(db, offer, at), _collection_controls(db)
 
 
-def read_snapshot(connector, identity):
+def read_snapshot(connector, identity, recorded_only=False):
     offer, revision = identity
     with connector() as db, db.transaction():
         db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -91,6 +91,8 @@ def read_snapshot(connector, identity):
                                 WHERE id=%s AND offer_id=%s''', (revision, offer)).fetchone()
         if not saved:
             raise ObservationUnavailable('The exact Markets observation is outside working retention.')
+        if recorded_only:
+            return saved['payload'], None, None, at
         return saved['payload'], _current_head(db, offer, at), _collection_controls(db), at
 
 
@@ -133,6 +135,19 @@ def _stake_calculation(payload, stake):
             or F(depth.get('available_purchase_usd') or 0) < stake):
         return dict(status='unavailable', reason=depth.get('reason') or 'insufficient_displayed_size')
     return dashboard_calculation(depth) or dict(status='unavailable', reason=depth.get('reason'))
+
+
+def _depth_at_limit(book, levels):
+    """Compare both books at the original ask, including better-priced liquidity."""
+    saved = book.get('levels') or []
+    if not saved or saved[0].get('price') is None:
+        return None, None, None
+    limit = F(saved[0]['price'])
+    eligible = [level for level in levels if F(level['price']) <= limit]
+    cash = sum((F(level['price']) * F(level['quantity']) for level in eligible), F(0)) * F(book['payout_usd'])
+    contracts = sum((F(level['quantity']) for level in eligible), F(0))
+    previous = sum((F(level['quantity']) for level in saved if F(level['price']) <= limit), F(0))
+    return cash, contracts, contracts - previous
 
 
 async def check_production(client, book, record, fair, *, stake, fee_mode, current_sequence=None, refresh=None):
@@ -201,7 +216,10 @@ async def check_production(client, book, record, fair, *, stake, fee_mode, curre
     if verified_sequences and depth['sequence'] < max(verified_sequences):
         return dict(result, reason='production_sequence_regressed', minimum_sequence=max(verified_sequences))
     if refresh is not None:
+        at_saved, contracts, change = _depth_at_limit(book, depth['levels'])
         if not depth['levels']:
+            if depth.get('complete') and contracts is not None:
+                result.update(displayed_price_contracts=str(contracts), displayed_price_contracts_change=str(change))
             return dict(result, reason='production_no_ask')
         top = result['book']
         price, quantity = F(top['ask_price']), F(top['available_best_ask_quantity'])
@@ -211,9 +229,9 @@ async def check_production(client, book, record, fair, *, stake, fee_mode, curre
         saved_price = F(saved['price']) if saved.get('price') is not None else None
         # Include observed better levels. Never treat deeper quotes beyond the
         # displayed ask as cash available at the displayed price.
-        at_saved = sum((F(level['price']) * F(level['quantity']) * payout for level in depth['levels']
-                        if F(level['price']) <= saved_price), F(0)) if saved_price is not None else None
         return dict(result, available_purchase_usd=str(purchase), stake_supported=purchase >= stake,
+                    displayed_price_contracts=str(contracts) if contracts is not None else None,
+                    displayed_price_contracts_change=str(change) if change is not None else None,
                     ask_change=str(price - saved_price) if saved_price is not None else None,
                     contracts_change=str(quantity - F(saved['quantity'])) if saved.get('quantity') is not None else None,
                     displayed_price_purchase_usd=str(at_saved) if at_saved is not None else None,
@@ -229,7 +247,7 @@ async def check_production(client, book, record, fair, *, stake, fee_mode, curre
 async def verify_quote(client, identity, *, stake, connector=connect, exported=None, probe='comparison'):
     if exported is None:
         payload, current, controls, at = await joined_thread(
-            __name__, 'novig_quote_snapshot_after_cancellation', read_snapshot, connector, identity,
+            __name__, 'novig_quote_snapshot_after_cancellation', read_snapshot, connector, identity, probe == 'recorded',
         )
     else:
         payload, current, controls, at = exported, None, None, datetime.now(timezone.utc)
@@ -256,6 +274,8 @@ async def verify_quote(client, identity, *, stake, connector=connect, exported=N
         current_revision=(current or {}).get('snapshot_id'),
         current_authority=(current or {}).get('quote_authority'),
     )
+    if probe == 'recorded':
+        return packet
     if _collection_stopped(controls):
         return dict(packet, reason='novig_collection_stopped')
     state = (current or {}).get('state') or {}

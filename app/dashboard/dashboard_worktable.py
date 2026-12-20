@@ -54,6 +54,7 @@ class DashboardWorktable:
         self.availability_signal = asyncio.Event()
         self.build_novig = build_novig
         self.novig_wake = asyncio.Event()
+        self.novig_notice = None
         self.novig = {'unknown': True} if availability else {}
 
     def invalidate_default(self):
@@ -65,7 +66,9 @@ class DashboardWorktable:
         self.invalidate_default()
         self.invalidate_novig()
 
-    def invalidate_novig(self):
+    def invalidate_novig(self, notice=None):
+        if notice:
+            self.novig_notice = notice
         self.novig_wake.set()
 
     async def run_novig(self, notify):
@@ -73,6 +76,8 @@ class DashboardWorktable:
         while True:
             await self.novig_wake.wait()
             self.novig_wake.clear()
+            notice, self.novig_notice = self.novig_notice, None
+            retry = False
             for key, page in [(None, self.default), *self.scopes.items()]:
                 if monotonic() - page.touched >= ACTIVE_SECONDS:
                     continue
@@ -83,24 +88,48 @@ class DashboardWorktable:
                     if not page.novig_failed:
                         failure(__name__, 'publish_dashboard_novig', error)
                     page.novig_failed = True
+                    retry = True
                     continue
                 page.novig_failed = False
-                if snapshot is None or (page.novig_snapshot and snapshot.at <= page.novig_snapshot.at):
+                if snapshot is None:
+                    # A protected capture deferred the read. The original
+                    # commit may be the last notice for this market.
+                    retry = True
+                    continue
+                if page.novig_snapshot and snapshot.at <= page.novig_snapshot.at:
                     continue
                 if page.novig_snapshot:
                     snapshot.retain_novig(page.novig_snapshot,
                                           keep_removals_since=snapshot.at - timedelta(seconds=VIEW_TTL['dashboard']))
-                self.finish(snapshot, started)
+                built_at = self.finish(snapshot, started)
+                # A coalesced wake is representative. Only the actual hydrated
+                # row's exact revision establishes whether this read included it.
+                frame = snapshot.packet
+                delivery = dict(version=frame['snapshot_version'], ready_at=built_at.isoformat(),
+                                read_at=frame['read_at'], build_ms=frame['board_build_ms'],
+                                read_ms=frame.get('board_read_ms'), wake=notice)
+                frame['novig_delivery'] = delivery
                 page.novig_snapshot = snapshot
                 page.projection = None
-                notify()
+                notify(delivery)
             await asyncio.sleep(NOVIG_READ_INTERVAL)
+            if retry and not self.novig_wake.is_set():
+                try:
+                    await asyncio.wait_for(self.novig_wake.wait(), timeout=1)
+                except TimeoutError:
+                    self.invalidate_novig(notice)
 
     @staticmethod
     def finish(snapshot, started):
         built_at = utc()
         snapshot.packet.update(worktable=True, snapshot_built_at=built_at.isoformat(), snapshot_version=uuid4().hex,
                                board_build_ms=round((monotonic() - started) * 1000, 3))
+        # Retained rows keep the original ready clock when a later overlay
+        # updates a different offer. Do not attribute them to its wake.
+        for group in snapshot.groups:
+            for row, *_ in group:
+                if row.get('venue') == 'novig' and 'ready_version' not in row:
+                    row.update(ready_version=snapshot.packet['snapshot_version'], ready_at=built_at.isoformat())
         return built_at
 
     async def refresh_availability(self):
@@ -121,6 +150,7 @@ class DashboardWorktable:
                 pass
 
     def response(self, key, build, known_version, selection, options):
+        started = monotonic()
         if key is None:
             page = self.default
         else:
@@ -183,7 +213,7 @@ class DashboardWorktable:
         etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()},
                                    'availability': availability_revision,
                                    'quote_expiry': snapshot.quote_expiry_revision(at) if snapshot is not None else 0})
-        headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': 'worktable;desc="published rows"'}
+        headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': f'worktable;dur={(monotonic() - started) * 1000:.3f}'}
         if state == 'ready' and known_version == headers['ETag']:
             return web.Response(status=304, headers=headers)
         if snapshot is not None:
@@ -196,6 +226,7 @@ class DashboardWorktable:
                                            for entry in packet['venue_books'] if entry['venue'] == 'novig'])
         else:
             packet = apply_saved_deadlines(apply_saved_availability(packet, self.novig), at)
+        headers['Server-Timing'] = f'worktable;dur={(monotonic() - started) * 1000:.3f}'
         return web.json_response(dict(packet, operation_id=uuid4().hex,
                                       snapshot_etag=etag, snapshot_state=state,
                                       availability_revision=availability_revision,
@@ -223,6 +254,7 @@ class DashboardWorktable:
                 continue
             page.started = monotonic()
             requested = self.default_requested
+            snapshot = None
             try:
                 snapshot = await page.build()
                 # A protected capture takes priority over starting a database read.
@@ -257,7 +289,7 @@ class DashboardWorktable:
                 if page is self.default:
                     self.default_earliest = due
                     self.default_built = requested
-                    if not page.deferred and not page.failed:
+                    if snapshot is not None and not page.deferred and not page.failed:
                         deadlines = [kickoff for kickoff, _ in snapshot.schedule if kickoff > snapshot.at]
                         reconcile = DELIVERY_STATUS_SECONDS
                         if deadlines:

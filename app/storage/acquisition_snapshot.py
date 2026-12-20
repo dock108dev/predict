@@ -267,8 +267,10 @@ def accept(db, page, *, committed=False):
     _accept_receipt(db, receipt_index(page), committed=committed)
 
 
-def accept_working_receipt(db, receipt, *, checkpoint=False, retrieval=None):
+def accept_working_receipt(db, receipt, *, checkpoint=False, retrieval=None, evidence=None):
     """Index an admitted working receipt and settle its ordinary reservation."""
+    from app.collection.odds_http import BudgetStop
+
     pull_id = receipt['pull_id']
     with db.transaction():
         if checkpoint:
@@ -281,7 +283,22 @@ def accept_working_receipt(db, receipt, *, checkpoint=False, retrieval=None):
                 (Jsonb(witness), pull_id, receipt['attempt_id']))
             return
         details = dict(reason='working_surface_only', event_retrieval=retrieval) if retrieval is not None else None
-        indexed = _accept_receipt(db, receipt, final_details=details, ordinary=True, release_lease=True)
+        if details and evidence and retrieval.get('requested_event_ids'):
+            # Account for the summary in the same admission as the original membership.
+            # Never extend the pre-dispatch page reservation or alter receipt equality.
+            candidate = dict(details, reference_evidence=evidence)
+            if 2 * (len(encoded(receipt['membership'])) + len(encoded(candidate))) + 1024 <= ORDINARY_PAGE_BYTES:
+                details = candidate
+        try:
+            indexed = _accept_receipt(db, receipt, final_details=details, ordinary=True, release_lease=True)
+        except (ValueError, BudgetStop) as error:
+            # The nested transaction restored the lease. Retry only the local
+            # admission without the optional summary, with all guards intact.
+            if (not details or 'reference_evidence' not in details
+                    or str(error) not in ('research_sql_runway', 'current_observation_disk_free_floor')):
+                raise
+            del details['reference_evidence']
+            indexed = _accept_receipt(db, receipt, final_details=details, ordinary=True, release_lease=True)
         if indexed and details is not None:
             finish(db, pull_id, 'partial', details=details)
 

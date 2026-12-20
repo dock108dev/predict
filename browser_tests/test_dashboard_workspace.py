@@ -141,7 +141,8 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
             )
         elif url.path in (
             "/api/markets/novig-verify",
-            "/api/markets/novig-verify-latest",
+            "/api/markets/novig-recorded",
+            "/api/markets/novig-recorded-latest",
         ):
             query = {key: value[0] for key, value in parse_qs(url.query).items()}
             latest = url.path.endswith("-latest")
@@ -171,7 +172,9 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
                             book=dict(
                                 ask_price="0.55"
                                 if query["offer"] == book_only["id"]
-                                else "0.5"
+                                else "0.5",
+                                available_best_ask_quantity="6000",
+                                sequence=10,
                             ),
                             recorded_net_win=dict(
                                 modeled_net_ev="0"
@@ -189,6 +192,8 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
                             available_purchase_usd="22.4",
                             stake_supported=False,
                             displayed_price_purchase_usd="0",
+                            displayed_price_contracts="0",
+                            displayed_price_contracts_change="-6000",
                             displayed_price_stake_supported=False,
                             ask_change=".06",
                         ),
@@ -264,12 +269,18 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
         expect(page.locator("#dashboard-verification")).to_be_hidden()
         inspect_verify.click()
         result = page.get_by_role("region", name="Quote verification")
+        expect(result).to_contain_text("Saved contracts at ask")
+        expect(result).to_contain_text("6,000")
+        expect(result.get_by_role("heading", name="Current Novig Production")).to_have_count(0)
+        result.get_by_role("button", name="Check current Novig Production").click()
         expect(
             result.get_by_role("heading", name="Current Novig Production")
         ).to_be_visible()
         expect(result.locator("code")).to_have_attribute("title", zero["revision"])
         expect(result.get_by_text("0.00%", exact=True)).to_have_count(2)
         expect(result).to_contain_text("Available at displayed price or better")
+        expect(result).to_contain_text("-6,000")
+        expect(result).to_contain_text("+6¢")
         expect(result).to_contain_text("Insufficient depth")
         expect(result.get_by_role("heading", name="Signed Novig Paper")).to_have_count(
             0
@@ -487,6 +498,15 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width):
 
     main = quote("a", "Expiring book", 12, 30)
     alternate = quote("b", "Alternate comparison", 30, 17, alternate=True)
+    interrupted = quote("c", "Interrupted book", 30, 15)
+    interrupted.update(
+        book_status="needs_recheck",
+        eligibility_reason="native_book_gap",
+        upcoming_unranked=True,
+        calculation=dict(status="unavailable", reason="native_book_gap"),
+        saved_price=dict(posted=interrupted["posted"], odds="+125", as_of=clock(0)),
+        saved_reference=dict(odds="+100", valid_until=clock(15)),
+    )
     state = "initial"
     seen = []
 
@@ -502,7 +522,7 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width):
             is_initial = state == "initial"
             delayed = state == "delayed"
             is_ranked = parse_qs(url.query).get("view") == ["ranked"]
-            packet_rows = [alternate] if is_initial else [main, alternate]
+            packet_rows = [alternate] if is_initial else [main, alternate, interrupted]
             route.fulfill(
                 json=dict(
                     rows=packet_rows,
@@ -549,7 +569,10 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width):
         refresh.click()
         main_row = tab.get_by_role("row").filter(has_text="Expiring book")
         alternate_row = tab.get_by_role("row").filter(has_text="Alternate comparison")
+        interrupted_row = tab.get_by_role("row").filter(has_text="Interrupted book")
         expect(main_row.locator(".dashboard-quoted-ev")).to_have_text("+12.50%")
+        expect(interrupted_row).to_contain_text("Saved price")
+        expect(interrupted_row).not_to_contain_text("Saved fair")
         arrivals = tab.get_by_role("region", name="New +EV")
         expect(
             arrivals.get_by_role("button", name=re.compile("Expiring book"))
@@ -579,6 +602,7 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width):
         tab.clock.run_for(6_000)
         expect(alternate_row).to_contain_text("Saved fair")
         expect(alternate_row).to_contain_text("Saved EV")
+        expect(interrupted_row).to_contain_text("Saved fair")
         assert tab.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
 

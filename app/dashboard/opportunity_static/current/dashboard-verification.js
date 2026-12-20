@@ -1,7 +1,7 @@
 import {calculationReason} from './dashboard-price-evidence.js';
 import {nativeVenuePrice} from './pregame-prices.js';
 import {evidenceClock} from './pregame-liquidity.js';
-import {number, percent} from './workspace-format.js';
+import {number, percent, venue} from './workspace-format.js';
 import {node, usd} from './workspace-ui.js';
 
 const reasons = {
@@ -82,8 +82,11 @@ export function verificationSavedCard(packet, selected, latest = false) {
   revision.title = packet.revision;
   const saved = card(latest ? 'Latest committed Markets quote' : 'Recorded Markets quote', [
     ['Revision checked', revision], ['Ask', quotePrice(dashboard.book, dashboard.posted_odds)],
+    ['Saved contracts at ask', quantity(dashboard.book?.available_best_ask_quantity)],
+    ['Saved book sequence', String(dashboard.book?.sequence ?? unavailable)],
     [stakeEVLabel, dashboard.stake_ev_as_displayed || unavailable],
-    ['Fair odds', dashboard.fair_odds || unavailable],
+    ['Recorded fair odds', [dashboard.fair_odds || unavailable,
+      dashboard.reference?.book && venue(dashboard.reference.book)].filter(Boolean).join(' · ')],
     ...modeledFields('$25 net win', dashboard.recorded_net_win),
   ], [
     !latest && selected.older ? 'The Saved EV uses this earlier revision. The ask shown when you selected the row was ' + selected.displayedPrice + '.' : null,
@@ -109,19 +112,27 @@ export function verificationProductionCard(packet, at) {
   const book = reason ? undefined : production.book;
   const observedAt = production?.book_receipt?.received_at;
   const seq = production?.book?.sequence;
+  const empty = reason === 'production_no_ask' && production.displayed_price_contracts === '0'
+    && Date.parse(production.book?.valid_until) > at;
   return card(reason ? 'Novig Production' : 'Current Novig Production', [
     ['Ask', quotePrice(book)],
     ['Contracts at ask', quantity(book?.available_best_ask_quantity)],
+    ...(empty ? [
+      ['Contracts at displayed price or better', '0'],
+      ['Depth change at displayed limit', signed(production.displayed_price_contracts_change, quantity)],
+    ] : []),
     ...(!reason ? [
       ['Available at ask before fees', cash(production.available_purchase_usd)],
       [cashBasis(dashboard.stake_usd) + ' at current ask', production.stake_supported ? 'Covered before fees' : 'Insufficient depth'],
       ...(production.displayed_price_purchase_usd == null ? [] : [
+        ['Contracts at displayed price or better', quantity(production.displayed_price_contracts)],
+        ['Depth change at displayed limit', signed(production.displayed_price_contracts_change, quantity)],
         ['Available at displayed price or better', cash(production.displayed_price_purchase_usd)],
         [cashBasis(dashboard.stake_usd) + ' at displayed price or better',
           production.displayed_price_stake_supported ? 'Covered before fees' : 'Insufficient depth'],
       ]),
       ['Ask change', signed(production.ask_change, cents)],
-      ['Contracts change', signed(production.contracts_change, quantity)],
+      ['Change in best ask size', signed(production.contracts_change, quantity)],
     ] : []),
     ...(seq == null ? [] : [[reason ? 'Received book sequence' : 'Book sequence', String(seq)]]),
   ], [

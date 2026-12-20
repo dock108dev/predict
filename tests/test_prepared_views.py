@@ -159,6 +159,7 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
             id=identity, league='NCAAB', family='spread', venue='novig', game='Away at Home',
             kickoff=(NOW + timedelta(minutes=8)).isoformat(), book_status='fresh',
             posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'),
+            display=dict(fair_odds='+105'),
             quote_authority=dict(
                 environment='production', eligible=reason is None, reason=reason,
                 book_valid_until=(NOW + timedelta(seconds=book_seconds)).isoformat(),
@@ -166,10 +167,14 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
             ),
         )
 
+    interrupted = dict(quote('interrupted', 12, 10, reason='native_book_gap'),
+                       book_status='needs_recheck', eligibility_reason='native_book_gap',
+                       calculation=dict(net_ev_ratio=None),
+                       saved_reference=dict(odds='+105', valid_until=(NOW + timedelta(seconds=10)).isoformat()))
     worktable = DashboardWorktable(PreparedViews(tmp_path), None)
     worktable.default.snapshot = DashboardSnapshot(dict(
         rows=[quote('eligible', 6, 2), quote('alternate', 4, 4, reason='alternate_line'),
-              quote('book-first', 8, 10)], read_at=NOW.isoformat(),
+              quote('book-first', 8, 10), interrupted], read_at=NOW.isoformat(),
         snapshot_built_at=NOW.isoformat(), snapshot_version='one-snapshot',
     ))
     selection = dict(sport=None, family=None, venue=None)
@@ -218,7 +223,15 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
         book_first = response(book_expired.headers['ETag'])
         assert authority(json.loads(book_first.body), 'rows', 'book-first')['reason'] == 'native_book_confirmation_expired'
         at = NOW + timedelta(seconds=10)
-        assert response(book_first.headers['ETag']).status == 304
+        after_fair = response(book_first.headers['ETag'])
+        assert after_fair.status == 200
+        rows = {row['id']: row for row in json.loads(after_fair.body)['rows']}
+        saved = rows['book-first']
+        assert saved['fair_is_saved'] and saved['book_status'] == 'expired'
+        gap = rows['interrupted']
+        assert gap['fair_is_saved'] and gap['book_status'] == 'needs_recheck'
+        assert gap['eligibility_reason'] == 'native_book_gap' and gap['saved_reference']['valid_until'] is None
+        assert response(after_fair.headers['ETag']).status == 304
 
 
 def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_path):
@@ -297,15 +310,18 @@ def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
         now = NOW + timedelta(seconds=2)
         for _ in range(10):
             board.invalidate_novig()
-        task = asyncio.create_task(board.run_novig(lambda: published.put_nowait(True)))
+        task = asyncio.create_task(board.run_novig(published.put_nowait))
         try:
-            await asyncio.wait_for(published.get(), 1)
+            ready = await asyncio.wait_for(published.get(), 1)
             assert calls == [None]
             changed = response(before.headers['ETag'])
             packet = json.loads(changed.body)
             assert changed.status == 200 and changed.headers['ETag'] != before.headers['ETag']
             assert packet['snapshot_state'] == 'delayed' and packet['snapshot_built_at'] == NOW.isoformat()
             assert packet['publication_revision'] == now.isoformat()
+            assert packet['novig_delivery'] == ready
+            assert ready['ready_at'] == now.isoformat()
+            assert packet['snapshot_version'].endswith(ready['version'])
             kalshi, unmodeled = packet['rows']
             assert kalshi['id'] == 'kalshi'
             assert [row['revision'] for row in kalshi['other_quotes']] == ['replacement-novig']
@@ -466,3 +482,43 @@ def test_prepared_reader_rejects_oversized_index_and_linked_frame(tmp_path):
     with index.open('ab') as stream:
         stream.write(b' ' * MAX_INDEX_BYTES)
     assert reader.frame(name, at=NOW)['snapshot_state'] == 'preparing'
+
+
+def test_novig_wake_survives_protected_read_and_preserves_ready_identity(tmp_path):
+    from app.dashboard.dashboard_updates import DashboardUpdates
+
+    async def check():
+        queue = asyncio.Queue(maxsize=1)
+        builds = []
+
+        async def read(key):
+            builds.append(key)
+            if len(builds) == 1:
+                return None
+            return DashboardSnapshot(dict(rows=[], read_at=NOW.isoformat()))
+
+        board = DashboardWorktable(PreparedViews(tmp_path), None, build_novig=read)
+        updates = DashboardUpdates(None, on_novig=board.invalidate_novig)
+        updates.clients[queue] = (None, dict(venue='novig'))
+        notice = dict(sport='NBA', venue='novig', family='spread', revision='a' * 64,
+                      commit_observed_at=NOW.isoformat())
+        updates.publish([notice])
+        queue.get_nowait()
+        task = asyncio.create_task(board.run_novig(updates.novig_board_ready))
+        try:
+            await asyncio.wait_for(queue.get(), timeout=3)
+            assert builds == [None, None]
+            ready = board.default.novig_snapshot.packet['novig_delivery']
+            assert ready['wake'] == notice
+            updates.novig_board_ready(ready)
+            updates.publish([dict(notice, revision='b' * 64)])
+            message = json.loads(queue.get_nowait().removeprefix(b'data: '))
+            assert message['revision'] == 'b' * 64
+            assert message['novig_board_ready']
+            assert message['novig_version'] == ready['version']
+            assert message['novig_ready_at'] == ready['ready_at']
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())

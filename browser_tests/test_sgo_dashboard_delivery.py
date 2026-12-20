@@ -1236,6 +1236,7 @@ class SGODashboardDelivery(PregameFixture):
                 await expect(row).to_be_visible()
                 await expect(row).to_contain_text("(+233)")
                 await expect(row).to_contain_text("$60.00")
+                await row.scroll_into_view_if_needed()
                 await tab.wait_for_function("window.novigWatchReady === true")
                 sequence, opposite_bid, quantity = 11, "0.65", 16000
                 updated, timing = await collect()
@@ -1243,16 +1244,32 @@ class SGODashboardDelivery(PregameFixture):
                     "data-exact-quote", re.compile(updated["snapshot_id"]), timeout=3500)
                 await expect(row).to_contain_text("(+186)")
                 await expect(row).to_contain_text("$56.00")
+                await expect(row).to_contain_text("16,000 contracts at 35¢")
                 await expect(row).not_to_contain_text("Last known price")
+                await expect(row.locator(".dashboard-book-cue")).to_be_in_viewport()
+                delivery = await tab.wait_for_function(
+                    """revision => performance.getEntriesByName('predict-dashboard-visible')
+                    .find(mark => mark.detail.revisions.includes(revision))?.detail""",
+                    arg=updated["snapshot_id"], timeout=3000)
+                delivery = await delivery.json_value()
+                witness = next(item for item in delivery["novig"] if item["revision"] == updated["snapshot_id"])
+                self.assertEqual(witness["book_sequence"], sequence)
+                self.assertEqual(Fraction(witness["price"]), Fraction("0.35"))
+                self.assertEqual(Fraction(witness["depth"]), 16000)
+                self.assertTrue(witness["depth_visible"])
+                self.assertTrue(witness["ready_at"])
                 painted_at = now()
                 self.assertLess(painted_at, stamp(updated["book"]["valid_until"]))
                 await row.get_by_role("button", name=re.compile("View details")).click()
                 dialog = tab.get_by_role("dialog")
                 sequence, opposite_bid, quantity = 12, "0.64", 11000
+                await dialog.get_by_role("button", name="Verify quote", exact=True).click()
+                await expect(dialog.locator("#dashboard-verification")).to_contain_text("16,000")
+                self.assertEqual(requests.count(f"{MARKETS_PATH}/{market_id}/book"), 2)
                 async with tab.expect_response(
                     lambda response: urlparse(response.url).path == "/api/markets/novig-verify"
                 ) as checked:
-                    await dialog.get_by_role("button", name="Verify quote", exact=True).click()
+                    await dialog.get_by_role("button", name="Check current Novig Production").click()
                 response = await checked.value
                 self.assertTrue(response.ok, await response.text())
                 result = await response.json()
@@ -1267,6 +1284,8 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertEqual(Fraction(production_book["available_purchase_usd"]), Fraction("39.60"))
                 self.assertTrue(production_book["stake_supported"])
                 self.assertEqual(Fraction(production_book["displayed_price_purchase_usd"]), 0)
+                self.assertEqual(Fraction(production_book["displayed_price_contracts_change"]), -16000)
+                self.assertEqual(Fraction(production_book["contracts_change"]), -5000)
                 self.assertFalse(production_book["displayed_price_stake_supported"])
                 self.assertGreater(stamp(book["valid_until"]), now())
                 self.assertEqual(requests.count(f"{MARKETS_PATH}/{market_id}/book"), 3)
@@ -1278,6 +1297,7 @@ class SGODashboardDelivery(PregameFixture):
                         "receipt_at": timing["receipt_at"],
                         "commit_at": timing["commit_observed_by"],
                         "paint_observed_by": painted_at.isoformat(),
+                        "delivery": delivery,
                         "book_valid_until": updated["book"]["valid_until"],
                         "monitor_wait_ms": timing["monitor_wait_ms"],
                         "verified_book": book,

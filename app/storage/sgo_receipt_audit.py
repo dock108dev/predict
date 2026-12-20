@@ -9,6 +9,30 @@ from .receipt_audit import MAX_FACT_BYTES, RETENTION, gap, optional_write, recor
 from .store import encoded
 
 
+def page_evidence(receipt, scopes, rows, outcomes):
+    """Keep small main-family counts with ordinary exact-ID pulls, independent of the use index."""
+    members = receipt['membership']['event_ids']
+    if not members or len(members) > 25:
+        return None
+    events = {key: dict(counts={}, families=[]) for key in members if key in scopes}
+    for row in rows:
+        event = events.get(row['event_id'])
+        result = outcomes.get(row['id'])
+        if event is None or not result:
+            continue
+        disposition = result[0]
+        counts = event['counts']
+        counts[disposition] = counts.get(disposition, 0) + 1
+        facts = row['facts']
+        family = facts['market']
+        if (disposition in ('admitted', 'unchanged') and facts['available']
+                and facts.get('period') == 'game' and facts.get('alternate') is False
+                and family in ('moneyline', 'spread', 'total') and family not in event['families']):
+            event['families'].append(family)
+    evidence = dict(attempt_id=receipt['attempt_id'], events=events)
+    return evidence if events and len(encoded(evidence)) <= MAX_FACT_BYTES else None
+
+
 def _bounded(destinations):
     used = 512
     kept = []

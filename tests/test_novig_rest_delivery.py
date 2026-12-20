@@ -1,0 +1,268 @@
+"""Exercise the paced REST owner without a network listener or a paid request."""
+
+import asyncio
+from datetime import timedelta
+from email.utils import format_datetime
+import json
+from threading import Event
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app.collection.native_trading import NativeTrading, SGO_MONITOR_ADMISSION_PENDING
+from app.collection.native_trading_novig import bindings
+from app.collection.novig_experiment_depth import NovigExperimentDepth
+from app.storage.native_trading_values import projection
+from tests.test_novig_experiment_depth import CUTOFF, binding, market, receipt, uid
+
+
+def _worker(now):
+    idle = Event()  # The scheduled reference owner is busy.
+    service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(),
+                              sink=SimpleNamespace(sgo_monitor_admission_idle=idle))
+    worker = NativeTrading(SimpleNamespace(service=service, _near_checkpoint=lambda: False), now=now)
+    proof = dict(receipt(), status=200, sha256='a' * 64, source='novig_public_v3')
+    books = {}
+    for number, kind in enumerate(('SPREAD', 'MONEY', 'TOTAL'), start=10):
+        raw = dict(market(binding(number)), receipt=proof)
+        if kind == 'MONEY':
+            raw.update(marketType=kind, strike=None)
+            for side in raw['outcomes']:
+                side['name'] = side['name'].split()[0]
+        if kind == 'TOTAL':
+            raw.update(marketType=kind, strike='157.5')
+            for side, name in zip(raw['outcomes'], ('Over', 'Under'), strict=True):
+                side.update(name=name + ' 157.5', subjectId=None)
+        books[raw['marketId']] = raw
+    event = dict(eventId=uid(1), league='NCAAB', status='OPEN_PREGAME', startsTs=books[uid(10)]['startsTs'])
+    worker.bindings = bindings(event, books, proof, at=CUTOFF, dashboard=True)
+    worker._record_novig_attempts = lambda rows: None
+    return worker
+
+
+def test_all_families_use_exact_level_and_empty_opposing_side_without_fair_odds():
+    async def run():
+        now = CUTOFF
+        worker = _worker(lambda: now)
+        writes = {}
+
+        def write(rows, *, timing, exact_quote):
+            assert exact_quote and len(rows) == 2
+            assert not worker.monitor_admission_idle().is_set()
+            for row in rows.values():
+                contract = row['contract']
+                writes[contract['family'], contract['selected_side']] = row
+            timing['commit_observed_by'] = now.isoformat()
+            timing['published_rows'] = 2
+            return dict(state='ready', published=2)
+
+        def serve(request):
+            nonlocal now
+            now += timedelta(milliseconds=120)
+            mid = request.url.path.split('/')[-2]
+            opposite = binding({uid(n): n for n in range(10, 13)}[mid])['opposite_outcome_id']
+            orders = [dict(price=price, qty=qty, orderId=uid(i + 400))
+                      for i, (price, qty) in enumerate([('0.64', 20000), ('0.64', 500), ('0.63', 95000)])]
+            return httpx.Response(200, headers={'date': format_datetime(now, usegmt=True),
+                                                'cache-control': 'public, max-age=5'},
+                                  json=dict(marketId=mid, seq=4133, orders={opposite: orders}))
+
+        worker.write = write
+        plan, _ = worker._book_plan('novig')
+        assert not worker.references
+        assert len(plan) == 6
+        async with NovigExperimentDepth(transport=httpx.MockTransport(serve), clock=lambda: now) as client:
+            assert await worker.read_novig(client, plan, now + timedelta(seconds=6))
+        assert len(writes) == 6
+        for (family, side), row in writes.items():
+            assert row['sequence'] == 4133
+            view = projection(row['_record'], row, dict(canonical_game_id='fixture'), None, None,
+                              'reference_unavailable', at=now)['row']
+            assert view['display']['fair_odds'] is None and view['display']['net_ev'] is None
+            if side in ('away', 'over'):
+                best, worse = row['levels']
+                assert (best['price'], best['quantity'], worse['quantity']) == ('9/25', '20500', '95000')
+                assert view['posted']['native_price_probability'] == '0.36'
+                assert view['liquidity']['best_level_purchase_usd'] == '73.8'
+            else:
+                assert row['levels'] == [] and row['complete']
+                assert view['posted']['native_price_probability'] is None
+            assert family in ('moneyline', 'spread', 'total')
+        attempts = worker.progress['novig_recent_book_attempts']
+        publications = worker.progress['novig_detail_publications']
+        assert len(attempts) == len(publications) == 3
+        for attempt, published in zip(attempts, publications, strict=True):
+            assert attempt['receipt_id'] == published['receipt_id']
+            assert attempt['operation_id'] == published['operation_id']
+            assert published['book_sequence'] == 4133
+            assert published['http_ms'] == 120
+            assert published['disposition'] == 'committed'
+            assert published['monitor_wait_ms'] == 0
+            assert published['book_remaining_ms_at_commit'] > 0
+
+    asyncio.run(run())
+
+
+def test_optional_catalog_does_not_delay_the_next_turn_during_paid_ingress(monkeypatch):
+    async def run():
+        worker = _worker(lambda: CUTOFF)
+        sent = []
+
+        async def batches(*args):
+            yield False, {'extra': {'venue': 'novig'}}, None
+            yield True, {'quote': {'venue': 'novig'}}, {'pregame_main': False}
+
+        def write(rows, *, timing, exact_quote):
+            assert exact_quote
+            sent.extend(rows)
+            return dict(state='ready', published=1)
+
+        monkeypatch.setattr(worker, '_novig_batches', batches)
+        monkeypatch.setattr(worker, 'write', write)
+        for _ in range(2):
+            assert await asyncio.wait_for(worker.read_novig(None, {'quote': {}}, CUTOFF), 1)
+        assert sent == ['quote', 'quote']
+        assert worker.progress['novig_catalog_deferred']['reason'] == SGO_MONITOR_ADMISSION_PENDING
+
+    asyncio.run(run())
+
+
+def test_optional_catalog_timeout_does_not_interrupt_exact_quote_publication(monkeypatch):
+    from psycopg.errors import QueryCanceled
+
+    async def run():
+        worker = _worker(lambda: CUTOFF)
+        worker.monitor_admission_idle().set()
+        deadline = (CUTOFF + timedelta(seconds=5)).isoformat()
+
+        async def batches(*args):
+            yield False, {'catalog': {'venue': 'novig'}}, None
+            yield True, {'quote': {'venue': 'novig', 'valid_until': deadline}}, dict(book_valid_until=deadline)
+
+        def write(rows, *, timing=None, exact_quote=False):
+            if 'catalog' in rows:
+                assert not exact_quote
+                raise QueryCanceled('optional catalog projection timed out')
+            assert exact_quote and list(rows) == ['quote']
+            timing.update(commit_observed_by=CUTOFF.isoformat(), published_rows=1)
+            return dict(state='ready', published=1)
+
+        monkeypatch.setattr(worker, '_novig_batches', batches)
+        monkeypatch.setattr(worker, 'write', write)
+        for _ in range(2):
+            assert await worker.read_novig(None, {'quote': {}}, CUTOFF)
+        assert [sample['disposition'] for sample in worker.progress['novig_detail_publications']] == [
+            'committed', 'committed']
+        assert worker.progress['novig_catalog_deferred']['reason'] == 'native_publication_timeout'
+        assert worker.progress['feed_activity']['novig'].get('state') != 'deferred'
+
+    asyncio.run(run())
+
+
+def test_worker_failure_has_a_terminal_phase_without_leaking_the_exception():
+    async def run():
+        worker = _worker(lambda: CUTOFF)
+
+        async def fail(mid, cutoff, *, on_dispatch):
+            on_dispatch(CUTOFF + timedelta(milliseconds=350))
+            raise ExceptionGroup('private', [RuntimeError('secret exception payload')])
+
+        plan, _ = worker._book_plan('novig')
+        with pytest.raises(ExceptionGroup):
+            await worker.read_novig(SimpleNamespace(read_book=fail), plan, CUTOFF + timedelta(seconds=6))
+        attempts = worker.progress['novig_recent_book_attempts']
+        failed, = [attempt for attempt in attempts if attempt['started_at']]
+        assert failed['reason'] == 'worker_exception'
+        assert failed['failure_phase'] == 'http'
+        assert failed['failure']['exception'] == 'RuntimeError'
+        assert failed['admission_wait_before_http_ms'] == failed['selection_to_http_ms'] == 350
+        assert failed['response_at'] is None
+        assert 'secret' not in json.dumps(attempts)
+        assert worker.progress['novig_book_turn']['ended_before_dispatch'] == {'turn_interrupted': 2}
+
+    asyncio.run(run())
+
+
+def test_commit_observed_after_original_deadline_is_counted_separately(monkeypatch):
+    async def run():
+        worker = _worker(lambda: CUTOFF)
+
+        async def save(chunk, *, timing):
+            timing.update(commit_observed_by=(CUTOFF + timedelta(seconds=5)).isoformat(), published_rows=1)
+            return True
+
+        monkeypatch.setattr(worker, 'save', save)
+        timing = dict(receipt_at=CUTOFF.isoformat(), book_valid_until=(CUTOFF + timedelta(seconds=5)).isoformat())
+        await worker._publish_novig_detail({}, timing, 0)
+        assert timing['disposition'] == 'commit_observed_after_deadline'
+        assert timing['receipt_to_commit_ms'] == 5000
+        assert timing['book_remaining_ms_at_commit'] == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('expired', [False, True])
+def test_independent_sql_timeout_closes_one_market_and_keeps_its_peer(monkeypatch, expired):
+    from psycopg.errors import QueryCanceled
+
+    async def run():
+        worker = _worker(lambda: CUTOFF)
+        rejected = []
+        deadline = (CUTOFF + timedelta(seconds=5)).isoformat()
+
+        async def batches(*args):
+            for market_id in ('blocked', 'healthy'):
+                expires = CUTOFF.isoformat() if expired and market_id == 'blocked' else deadline
+                yield True, {market_id: dict(venue='novig', valid_until=expires)}, dict(
+                    market_id=market_id, book_valid_until=expires)
+
+        def write(rows, *, timing, exact_quote):
+            assert exact_quote
+            if 'blocked' in rows:
+                timing['exact_outcomes'] = {'blocked': {'revision': 'rolled-back'}}
+                raise QueryCanceled('private details')
+            timing.update(commit_observed_by=CUTOFF.isoformat(), published_rows=1)
+            return dict(state='ready', published=1)
+
+        monkeypatch.setattr(worker, '_novig_batches', batches)
+        monkeypatch.setattr(worker, 'write', write)
+        monkeypatch.setattr(worker, '_record_quote_rejection', lambda rows, reason: rejected.append((list(rows), reason)))
+        assert await worker.read_novig(None, {'plan': {}}, CUTOFF)
+        first, second = worker.progress['novig_detail_publications']
+        reason = 'native_book_confirmation_expired' if expired else 'native_publication_timeout'
+        assert first['disposition'] == reason and rejected == [(['blocked'], reason)]
+        assert 'exact_outcomes' not in first
+        assert first['failure']['sqlstate'] == '57014'
+        assert second['disposition'] == 'committed'
+
+    asyncio.run(run())
+
+
+def test_fresh_reschedule_cannot_fall_back_to_the_selected_kickoff():
+    async def run():
+        from app.collection.novig_experiment_depth import PublicEventDepth
+
+        worker = _worker(lambda: CUTOFF)
+        plan = {key: dict(row, phase_valid_until=CUTOFF.isoformat()) for key, row in worker.bindings.items()
+                if row['market_id'] == uid(10)}
+        kickoff = CUTOFF + timedelta(hours=1)
+        proof = dict(receipt(), status=200, sha256='3' * 64)
+
+        async def metadata(*args, **kwargs):
+            return dict(eventId=uid(1), status='OPEN_PREGAME', league='NCAAB',
+                        startsTs=int(kickoff.timestamp()*1000)), proof, None
+
+        async def inventory(*args, **kwargs):
+            return PublicEventDepth({}, (), 'unavailable')
+
+        client = SimpleNamespace(read_event_metadata=metadata, read_event=inventory)
+        (urgent, revoked, timing), = [batch async for batch in worker._novig_batches(
+            client, plan, CUTOFF + timedelta(seconds=6))]
+        assert urgent and timing is None and set(revoked) == set(plan)
+        assert all(book['reason'] == 'native_identity_changed' and not book['levels'] for book in revoked.values())
+        attempt, = worker.progress['novig_recent_book_attempts']
+        assert attempt['reason'] == 'native_schedule_changed'
+        assert attempt['started_at'] is None and not worker.attempted
+
+    asyncio.run(run())

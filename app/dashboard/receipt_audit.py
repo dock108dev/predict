@@ -14,7 +14,7 @@ from app.collection.original_receipts import PROTECTED_DIRECTORY, directory
 from app.collection.sportsgameodds_ledger import RECEIPT_TRACE_FIELDS
 from app.storage.acquisition_snapshot import pull_failure_reason
 from app.storage.receipt_audit import RETENTION, STREAM_RETENTION, USE_RETENTION, inputs
-from app.storage.store import connect
+from app.storage.store import connect, stamp
 from .admin_database import inspection
 from .data_flow_audit import MAX_PAGE, MAX_ROWS, MAX_WINDOW, _page
 from .paper_t10_api import TRACE_COLUMNS, TRACE_JOINS, project_trace
@@ -135,16 +135,42 @@ def _sections(rows, scope, reason=None, *, paginate=True):
     return section
 
 
+def _retained_page(row, pages):
+    """Recover only attested families for receipts predating compact page summaries."""
+    for page in pages:
+        if (page.get('attempt_id') != row['attempt_id'] or page.get('pull_id') != row['pull_id']
+                or page.get('receipt_sha256') != row['receipt_sha256'] or not page.get('received_at')
+                or stamp(page['received_at']) != row['received_at']):
+            continue
+        confirmed = set(page.get('confirmed_event_ids') or ())
+        events = {}
+        for key in row['membership'].get('event_ids', ()):
+            families = (page.get('confirmed_families') or {}).get(key) or ()
+            if key in confirmed and families:
+                events[key] = dict(families=sorted(set(families) & {'moneyline', 'spread', 'total'}),
+                                   source='manual_refresh')
+        return dict(attempt_id=row['attempt_id'], events=events)
+
+
 def _sgos(db, trace):
     if not trace:
         return [], None
-    rows, failure = _evidence(db, '''SELECT r.attempt_id,r.membership,r.received_at,
+    rows, failure = _evidence(db, '''SELECT r.attempt_id,r.membership,r.received_at,r.receipt_sha256,
+        p.details->'reference_evidence' AS evidence,
+        p.details#>'{event_retrieval,omitted_requested_event_ids}' AS omitted,
         p.pull_id,p.state,p.details->>'reason' reason,p.details->>'working_disposition' working
         FROM public.market_pull_receipt r JOIN public.market_pull p USING(pull_id)
         WHERE r.attempt_id=ANY(%s) ORDER BY r.attempt_id,p.pull_id LIMIT 4096''',
         ([row['attempt_id'] for row in trace],))
+    pages = []
+    if any(not row['evidence'] and row['membership'].get('event_ids') for row in rows):
+        latest, _ = _evidence(db, """SELECT status#>'{worker_health,diagnostics,manual_reference_refresh,pages}'
+            AS pages FROM public.data_runtime WHERE singleton""", ())
+        pages = (latest[0]['pages'] or []) if latest else []
     by_attempt = {}
     for row in rows:
+        if not row['evidence'] and pages:
+            row['evidence'] = _retained_page(row, pages)
         by_attempt.setdefault(row['attempt_id'], []).append(row)
     pull_ids = sorted({pull for row in trace for pull in _pull_ids(row)})
     pulls, pull_failure = _evidence(db, '''SELECT pull_id,requested_at,state,details->>'reason' reason,
@@ -163,6 +189,16 @@ def _sgo_row(row, receipts, pull_map):
     # A paid physical response can appear in more than one logical pull.
     games = sorted({event for accepted in receipts for key in ('event_ids', 'physical_event_ids')
                     for event in accepted['membership'].get(key, ()) if IDENTITY.fullmatch(event)})
+    summaries, omitted = {}, set()
+    for accepted in receipts:
+        if not row['digest'] or accepted.get('receipt_sha256') != row['digest']:
+            continue
+        omitted.update(key for key in accepted.get('omitted') or () if IDENTITY.fullmatch(key))
+        evidence = accepted.get('evidence') or {}
+        if evidence.get('attempt_id') == row['attempt_id']:
+            members = set(accepted['membership'].get('event_ids', ()))
+            summaries.update({key: value for key, value in evidence['events'].items()
+                              if key in members and IDENTITY.fullmatch(key)})
     count = row['item_count']
     if count is None and receipts:
         count = len(games)
@@ -194,7 +230,8 @@ def _sgo_row(row, receipts, pull_map):
                                 reservation_at=_at(row['reservation_at']), resolved_at=_at(row['resolved_at'])),
                 research=research if (row['lane'] or '').startswith('checkpoint') else [],
                 working_pulls=research if not (row['lane'] or '').startswith('checkpoint') else [],
-                _games=games)
+                omitted_event_ids=sorted(omitted.difference(games))[:MAX_ROWS],
+                _summaries=summaries, _games=games)
 
 
 def _safe_code(value):
@@ -231,6 +268,7 @@ def _count_items(db, rows):
     if not ids:
         return None
     counts, error = _evidence(db, '''SELECT receipt_id,count(*) n,
+        array_agg(locator) FILTER (WHERE receipt_id LIKE 'sgo:%%') AS locators,
         count(*) FILTER (WHERE disposition='pending') pending FROM public.receipt_audit_item
         WHERE receipt_id=ANY(%s) GROUP BY receipt_id''', (ids,))
     mapped = {row['receipt_id']: row for row in counts}
@@ -238,6 +276,8 @@ def _count_items(db, rows):
         known_items = row['source'] == 'sportsgameodds' or row.get('item_count') is not None
         tally = mapped.get(row['receipt_id'], {}) if known_items else {}
         known = tally.get('n', 0) if not error else None
+        if known is not None and row.get('_summaries'):
+            known += len(row['_summaries'].keys() - set(tally.get('locators') or ()))
         row['pending_count'] = tally.get('pending', 0) if not error else None
         if row['pending_count'] == 0:
             row.pop('pending_owner', None)
@@ -267,6 +307,7 @@ def _incoming(db, scope, root):
         page.update(state='partial', reason=error)
     for row in page['rows']:
         row.pop('_games', None)
+        row.pop('_summaries', None)
     return page
 
 
@@ -287,6 +328,25 @@ def _original(root, row):
     return dict(retention, body_state='available' if body else 'file_missing', manifest_at=match['received_at'])
 
 
+def _summary_items(summaries, items, generations):
+    """Merge by event before paging. A drained generation is not proof of a visible quote."""
+    indexed = {item['locator']: item for item in items}
+    for key, summary in summaries.items():
+        counts = summary.get('counts', {})
+        if summary.get('source') == 'manual_refresh':
+            disposition, reason = 'admitted', 'manual_refresh_commit_confirmed'
+        else:
+            disposition = next((kind for kind in ('admitted', 'withdrawn', 'unchanged') if counts.get(kind)), 'excluded')
+            reason = None if counts else 'event_metadata_only'
+        item = indexed.setdefault(key, dict(locator=key, game_id=key, disposition=disposition,
+            reason=reason, last_stage='admission', destinations=dict(reference_counts=counts, links=[]) if counts else [],
+            compact_evidence=True))
+        item['confirmed_main_families'] = sorted(summary['families'])
+        item['unconfirmed_main_families'] = sorted({'moneyline', 'spread', 'total'} - set(summary['families']))
+        item['reference_delivery'] = generations.get(key, 'unobserved')
+    return [indexed[key] for key in sorted(indexed)]
+
+
 def _receipt(db, scope, root):
     if ':' not in scope.receipt or scope.receipt.startswith('sgo:'):
         trace, trace_error = _ledger(scope, root, attempt=scope.receipt.removeprefix('sgo:'))
@@ -300,10 +360,24 @@ def _receipt(db, scope, root):
     error = error or _count_items(db, rows)
     row['retention'] = _original(root, row)
     historical_games = row.pop('_games', [])
+    summaries = row.pop('_summaries', {})
     if historical_games:
         row['admitted_event_ids'] = historical_games[:MAX_ROWS]
     items, item_error = [], None
-    if row['source'] == 'sportsgameodds' or row.get('item_count') is not None:
+    if summaries:
+        items, item_error = _evidence(db, '''SELECT locator,game_id,disposition,reason,last_stage,destinations
+            FROM public.receipt_audit_item WHERE receipt_id=%s ORDER BY locator LIMIT 256''', (row['receipt_id'],))
+        pending, pending_error = _evidence(db, '''SELECT event_id,completed
+            FROM public.native_trading_reference_pending p WHERE event_id=ANY(%s)
+            AND receipt_id=%s AND receipt_sha256=%s AND EXISTS (
+                SELECT 1 FROM public.market_pull_receipt r WHERE r.attempt_id=%s
+                  AND r.receipt_sha256=p.receipt_sha256 AND r.received_at=p.received_at
+                  AND (r.membership->'event_ids') ? p.event_id)''',
+            (list(summaries), row['receipt_id'], row['digest'], row['attempt_id']))
+        generations = {entry['event_id']: 'drained' if entry['completed'] else 'pending' for entry in pending}
+        items = _summary_items(summaries, items, generations)[scope.params()['offset']:]
+        item_error = item_error or pending_error
+    elif row['source'] == 'sportsgameodds' or row.get('item_count') is not None:
         items, item_error = _evidence(db, '''SELECT locator,game_id,disposition,reason,last_stage,destinations
             FROM public.receipt_audit_item WHERE receipt_id=%(id)s ORDER BY locator LIMIT %(count)s OFFSET %(offset)s''',
             dict(scope.params(), id=row['receipt_id']))

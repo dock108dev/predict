@@ -366,7 +366,8 @@ def test_novig_reads_next_event_while_previous_event_write_waits(monkeypatch):
         trader.enabled = lambda _venue=None: True
         trader.protected = lambda: False
 
-        async def save(batch):
+        async def save(batch, *, wait_for_sgo_turn):
+            assert not wait_for_sgo_turn
             writes.append(list(batch))
             if "first" in batch:
                 writer_started.set()

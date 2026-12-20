@@ -728,6 +728,7 @@ class NovigMarketsVerifyBrowser(WaveFixture):
         provider.database_mode = True
         provider.status = lambda: {}
         endpoint = '/api/markets/novig-verify'
+        recorded_endpoint = '/api/markets/novig-recorded'
         with (
             patch('app.dashboard.research_api.connect', self.connect),
             patch('app.dashboard.workspace_collection.connect', self.connect),
@@ -772,8 +773,12 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                         dialog = tab.get_by_role('dialog')
                         await expect(dialog.get_by_role('button', name='Verify quote', exact=True)).to_be_visible()
                         assert (len(public_reads), len(paper_reads)) == before_reads
+                        await dialog.get_by_role('button', name='Verify quote', exact=True).click()
+                        current = dialog.get_by_role('button', name='Check current Novig Production')
+                        await expect(current).to_be_visible()
+                        assert (len(public_reads), len(paper_reads)) == before_reads
                         async with tab.expect_response(lambda response: urlparse(response.url).path == endpoint) as verified:
-                            await dialog.get_by_role('button', name='Verify quote', exact=True).click()
+                            await current.click()
                         result = await verified.value
                         assert result.ok, await result.text()
                         request = parse_qs(urlparse(result.url).query)
@@ -891,11 +896,14 @@ class NovigMarketsVerifyBrowser(WaveFixture):
 
                     provider_book = responses[f"{MARKETS_PATH}/{case['market']}/book"]
                     provider_book["seq"] = 11
+                    await verify.click()
+                    current = dialog.get_by_role("button", name="Check current Novig Production")
+                    await expect(current).to_be_visible()
                     if pressure:
                         async with tab.expect_response(
                             lambda response: urlparse(response.url).path == endpoint
                         ) as regressed:
-                            await verify.click()
+                            await current.click()
                         rejected = await (await regressed.value).json()
                         assert rejected["revision"] == quote_a and rejected["current_revision"] == quote_b
                         assert rejected["production"]["reason"] == "production_sequence_regressed"
@@ -905,7 +913,7 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                     async with tab.expect_response(
                         lambda response: urlparse(response.url).path == endpoint
                     ) as opened:
-                        await verify.click()
+                        await current.click()
                     original = await opened.value
                     assert original.ok, await original.text()
                     assert (await original.json())["revision"] == quote_a
@@ -950,7 +958,7 @@ class NovigMarketsVerifyBrowser(WaveFixture):
 
                     reads = len(public_reads), len(paper_reads)
                     async with tab.expect_response(
-                        lambda response: urlparse(response.url).path == endpoint
+                        lambda response: urlparse(response.url).path == recorded_endpoint
                     ) as expired:
                         await verify.click()
                     missing = await expired.value
@@ -965,13 +973,14 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                     )
                     async with tab.expect_response(
                         lambda response: (
-                            urlparse(response.url).path == endpoint + "-latest"
+                            urlparse(response.url).path == recorded_endpoint + "-latest"
                         )
                     ) as latest:
                         await cards.get_by_role(
                             "button", name="Verify latest quote", exact=True
                         ).click()
                     recovered = await latest.value
+                    assert (len(public_reads), len(paper_reads)) == reads
                     assert recovered.ok, await recovered.text()
                     assert "revision" not in parse_qs(urlparse(recovered.url).query)
                     packet = await recovered.json()
