@@ -93,7 +93,10 @@ class PregameOwner:
         # for the post-commit wake. Do not start another calculation while
         # a funded page is preparing to acquire the same Current lock.
         idle = getattr(getattr(self.service, 'sink', None), 'sgo_monitor_admission_idle', None)
-        return self.protected_checkpoint_due() or (idle is not None and not idle.is_set())
+        from .background_work import refresh_priority
+
+        return (self.protected_checkpoint_due() or refresh_priority(self.service)
+                or (idle is not None and not idle.is_set()))
 
     def turn(self):
         from app.storage.current_pregame import process, operational

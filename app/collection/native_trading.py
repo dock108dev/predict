@@ -113,6 +113,7 @@ class NativeTrading:
         self.reference_main_lines = {}
         self.priced_expiries = {}
         self.novig_priority_turn = False
+        self.novig_catalog_after = {}
         self.last_pruned = None
         self.last_identity_policy_check = None
         self.reference_rotation = {}
@@ -1601,12 +1602,31 @@ class NativeTrading:
                 priority, order, pending, remaining, timing, enqueued = await queue.get()
                 if pending is None:
                     return
+                # Metadata renewal can return hundreds of unrelated sides.
+                # Do not drain them across several subsequent REST turns.
+                # Priority 1 withdrawals and timed quotes always run.
+                if priority == 2:
+                    at = self.now()
+                    busy = self.publication_active or self.due_publications or self.ordinary_publications
+                    if at > cutoff or busy:
+                        self.progress['novig_catalog_deferred'] = dict(
+                            at=at.isoformat(), sides=remaining,
+                            reason='turn_cutoff' if at > cutoff else 'publication_slot_busy')
+                        continue
                 chunk = dict(islice(pending, WRITE_BATCH))
                 if timing is None:
                     # Discovery revisits optional catalog bindings. Allow the
                     # next REST turn during paid admission. Always wait for
                     # authoritative withdrawals.
                     accepted = await self.save(chunk, wait_for_sgo_turn=priority == 1)
+                    if accepted and priority == 2:
+                        event = next(iter(chunk.values())).get('event_id')
+                        cursors = self.novig_catalog_after
+                        cursors.pop(event, None)
+                        if remaining > len(chunk):
+                            cursors[event] = next(reversed(chunk))
+                            if len(cursors) > 128:
+                                del cursors[next(iter(cursors))]
                     if not accepted and priority == 2:
                         self.progress['novig_catalog_deferred'] = dict(
                             at=self.now().isoformat(), sides=remaining, reason=self.progress.get('reason'))
@@ -1634,6 +1654,14 @@ class NativeTrading:
                     else:
                         queue = catalog_batches
                         priority = 1 if urgent else 2
+                    if priority == 2:
+                        # Rotate only the current inventory. Never replay stale
+                        # metadata from an earlier turn or defer a withdrawal.
+                        cursor = self.novig_catalog_after.get(next(iter(batch.values())).get('event_id'))
+                        if cursor in batch:
+                            rows = deque(batch.items())
+                            rows.rotate(-list(batch).index(cursor) - 1)
+                            batch = dict(rows)
                     await queue.put((priority, next(orders), iter(batch.items()),
                                        len(batch), timing, monotonic()))
                     queued = True

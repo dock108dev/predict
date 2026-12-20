@@ -243,6 +243,11 @@ async def ingress_thread(fn, *args, **kwargs):
         _INGRESS_EXECUTOR,copy_context().run,partial(fn,*args,**kwargs))
 
 
+def refresh_priority(service):
+    """A manual slate may postpone new optional work between paid pages."""
+    return time.monotonic() < getattr(service, 'sgo_refresh_priority_until', 0)
+
+
 class AcquisitionDeferred(Exception):
     """Optional work yields without becoming failed or permanently stopped."""
 

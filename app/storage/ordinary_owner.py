@@ -1,6 +1,6 @@
 """Ordinary mode of the existing board owner, replacing legacy calculation loops."""
 import asyncio
-from app.collection.background_work import AcquisitionDeferred
+from app.collection.background_work import AcquisitionDeferred, refresh_priority
 from app.collection.coverage_worker import CalculationWorkerError, run
 from app.diagnostics import failure
 from .store import ROOT
@@ -49,6 +49,9 @@ class OrdinaryOwner:
         while not self.closed:
             completed=False
             try:
+                # Never interrupt a running component or the T−10 owner.
+                if refresh_priority(self.service):
+                    raise AcquisitionDeferred
                 self.last = await run(lambda: self.closed, root=ROOT,
                     module='app.collection.ordinary_worker')
                 self.observation_error = self.estimate_error = self.error = None

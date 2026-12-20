@@ -203,6 +203,12 @@ class SportsGameOddsWorker:
         request = dict(id=str(uuid4()), state='queued', requested_at=self.now().isoformat())
         self.manual_reference_slate = None
         self.manual_reference_batch = None
+        # Protect the queue-to-SQL budget, including the gaps between pages.
+        # A stalled or repeated request must leave time for recovery work.
+        now = monotonic()
+        if now >= getattr(self.service, 'sgo_refresh_priority_next', 0):
+            self.service.sgo_refresh_priority_until = now + 25
+            self.service.sgo_refresh_priority_next = now + 60
         self.metrics['manual_reference_refresh'] = request
         return dict(request)
 
@@ -223,6 +229,7 @@ class SportsGameOddsWorker:
             reason = 'sgo_reference_commit_unconfirmed'
         state = ('complete' if not reason else 'partial' if result.get('returned_events') else 'failed')
         result.update(state=state, reason=reason, completed_at=self.now().isoformat())
+        self.service.sgo_refresh_priority_until = 0
         self.manual_reference_slate = None
         self.manual_reference_batch = None
 

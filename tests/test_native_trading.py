@@ -2012,3 +2012,59 @@ def test_kalshi_official_discovery_distinguishes_empty_catalog_from_fetch_failur
     assert not asyncio.run(catalog.read(SimpleNamespace(now=lambda: AT), 'NBA', {},
         cutoff=AT + timedelta(seconds=2), products={}, discover_window=(kickoff, kickoff), discovery_gaps=gaps))
     assert gaps == {'kalshi': reason}
+
+
+def test_novig_catalog_cutoff_rotates_new_inventory_and_keeps_withdrawals(monkeypatch):
+    from app.collection.native_trading import NativeTrading, WRITE_BATCH
+
+    async def exercise():
+        now = CUTOFF
+        worker = NativeTrading(SimpleNamespace(), now=lambda: now)
+        written = []
+        rows = {i: dict(event_id="game", version=1) for i in range(WRITE_BATCH * 3)}
+
+        async def prepared(*_):
+            yield False, rows, None
+            await asyncio.sleep(0)
+            yield True, {"withdrawal": {}}, None
+            yield True, {"book": {}}, {"pregame_main": False}
+
+        async def save(chunk, **kwargs):
+            nonlocal now
+            written.append(dict(chunk))
+            now = CUTOFF + timedelta(seconds=1)
+            return True
+
+        monkeypatch.setattr(worker, "save", save)
+        monkeypatch.setattr(worker, "_novig_batches", prepared)
+        for version in (1, 2):
+            now = CUTOFF - timedelta(seconds=1)
+            rows = {k: dict(v, version=version) for k, v in rows.items()}
+            written.clear()
+            assert await worker.read_novig(None, rows, CUTOFF)
+            start = (version - 1) * WRITE_BATCH
+            assert written[0] == {k: rows[k] for k in range(start, start + WRITE_BATCH)}
+            assert sorted(list(chunk) for chunk in written[1:]) == [["book"], ["withdrawal"]]
+            deferred = worker.progress['novig_catalog_deferred']
+            assert (deferred['reason'], deferred['sides']) == ('turn_cutoff', WRITE_BATCH * 2)
+
+    asyncio.run(exercise())
+
+
+def test_renewal_does_not_join_busy_catalog_queue(monkeypatch):
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        worker = NativeTrading(SimpleNamespace(), now=lambda: CUTOFF)
+
+        async def prepared(*_):
+            yield False, {"optional": {"event_id": "game"}}, None
+
+        monkeypatch.setattr(worker, "_novig_batches", prepared)
+        async with worker._publication_slot(due=False):
+            assert await asyncio.wait_for(worker.read_novig(
+                None, {"game": {}}, CUTOFF + timedelta(seconds=5)), 1)
+            assert worker.progress['novig_catalog_deferred']['reason'] == 'publication_slot_busy'
+            assert not worker.pending_publications
+
+    asyncio.run(exercise())

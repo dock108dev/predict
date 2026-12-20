@@ -1802,3 +1802,32 @@ def test_legacy_monitor_phase_uses_the_same_default_as_validated_settings(monkey
     )
     assert direct == validated
     assert direct["phase_seconds"] == 300
+
+
+def test_refresh_priority_covers_between_pages_but_cannot_starve_background(monkeypatch):
+    from app.collection import background_work, sportsgameodds_worker
+    from app.collection.pregame_owner import PregameOwner
+
+    at = 100
+    monkeypatch.setattr(sportsgameodds_worker, 'monotonic', lambda: at)
+    monkeypatch.setattr(background_work, 'time', SimpleNamespace(monotonic=lambda: at))
+    worker = manual_reference_worker(53)
+    owner = PregameOwner(worker.service)
+    assert not owner.acquisition_due()
+    request = worker.queue_manual_reference_refresh()
+    assert owner.acquisition_due()
+    worker.start_manual_reference_refresh(list(worker.events), AT)
+    at += 24
+    assert worker.queue_manual_reference_refresh()['id'] == request['id']
+    assert owner.acquisition_due()
+    at += 1
+    assert not owner.acquisition_due()
+    worker.finish_manual_reference_refresh('interrupted')
+    worker.queue_manual_reference_refresh()
+    assert not owner.acquisition_due()
+    worker.finish_manual_reference_refresh('interrupted')
+    at += 35
+    worker.queue_manual_reference_refresh()
+    assert owner.acquisition_due()
+    worker.finish_manual_reference_refresh('interrupted')
+    assert not owner.acquisition_due()
