@@ -66,8 +66,10 @@ if (tracing) {
   output.hidden = true;
   download.addEventListener('click', () => {
     const json = JSON.stringify({exported_at: new Date().toISOString(), dropped: serial - history.length, events: history});
-    output.textContent = json;
-    output.hidden = false;
+    // Rendering a multi-megabyte single line can stall the next live
+    // response. Only mirror small exports. The file always has every event.
+    output.hidden = json.length > 65536;
+    output.value = output.hidden ? '' : json;
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
     link.download = 'predict-quote-trace-' + Date.now() + '.json';

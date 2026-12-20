@@ -4656,4 +4656,17 @@ def test_delivery_export_keeps_first_paint_across_mark_rotation_and_reports_gaps
         rolled = json.loads(downloaded.value.path().read_text())
         assert rolled["dropped"] == 22 and len(rolled["events"]) == 512
         assert all(row["outcome"] == "unchanged" for row in rolled["events"])
+        tab.evaluate("""async () => {
+            const d = await import('/dashboard-delivery.js');
+            const turn = {version:'v', included:Array(225).fill('b'.repeat(64))};
+            for (let i=0; i<300; i++) d.noteDeliveryResponse(
+                {operation_id:String(i), delivery_turns:[turn]}, performance.now(), {status:200}, 'dashboard');
+        }""")
+        with tab.expect_download() as downloaded:
+            tab.get_by_role("button", name="Download quote trace").click()
+        large = json.loads(downloaded.value.path().read_text())
+        assert large["dropped"] == 322 and len(large["events"]) == 512
+        assert len(large["events"][-1]["turns"][0]["included"]) == 225
+        preview = tab.get_by_label("Quote trace JSON")
+        assert preview.is_hidden() and not preview.input_value()
         browser.close()
