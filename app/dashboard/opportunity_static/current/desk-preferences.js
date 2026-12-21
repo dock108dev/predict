@@ -25,4 +25,4 @@ export function applyTheme() {
   else delete document.documentElement.dataset.theme;
 }
 
-applyTheme();
+if (typeof document !== 'undefined') applyTheme();

@@ -1,0 +1,78 @@
+// Build a page from one committed packet, filter selection and clock sample.
+// The controller owns DOM focus, subscriptions, timers and request generations.
+import {withLiveRanking} from './dashboard-committed.js';
+import {gameStart, hasLiveEV, isRankedView, marketDeadline, productionAuthority,
+  quoteAgeClock, visibleQuote} from './dashboard-eligibility.js';
+import {number} from './workspace-format.js';
+
+function verificationRank(row, now, lanes) {
+  return hasLiveEV(row, now, lanes) ? 0 : row.last_seen ? 2 : 1;
+}
+
+function evRank(row) {
+  return -(number(row.calculation.net_ev_ratio) ?? (number(row.calculation.net_ev_percent)
+    ?? number(row.display.net_ev?.replace('%', '')) ?? -Infinity) / 100);
+}
+
+export function compareOffers(a, b, now, lanes) {
+  return verificationRank(a, now, lanes) - verificationRank(b, now, lanes) ||
+    Number(Boolean(a.last_seen)) - Number(Boolean(b.last_seen)) ||
+    (a.last_seen ? Date.parse(b.last_seen.stopped_at) - Date.parse(a.last_seen.stopped_at) : evRank(a) - evRank(b));
+}
+
+export function selectPage(packet, {view, sort, offset, limit, now, lanes}) {
+  const liveEV = row => hasLiveEV(row, now, lanes);
+  const compareRankedOffers = (a, b) => compareOffers(a, b, now, lanes);
+  const rankLocally = !packet.worktable && isRankedView(view) && !sort;
+  const currentRanking = rankLocally && !offset ? (packet.ranked_offers || [])
+    .filter(liveEV)
+    .map(row => !view ? {...row, upcoming: true} : row) : [];
+  const publishedRows = packet.worktable ? packet.rows : withLiveRanking(packet.rows, currentRanking);
+  const page = publishedRows.flatMap(group => {
+    const quotes = [group, ...(group.other_quotes || [])].map(row => visibleQuote(row, now, view)).filter(Boolean);
+    if (!quotes.length) return [];
+    if (rankLocally || !view && !liveEV(quotes[0]) && quotes.slice(1).some(liveEV)) {
+      quotes.sort(compareRankedOffers);
+    }
+    const [first, ...other_quotes] = quotes;
+    return [{...first, other_quotes}];
+  });
+  if (rankLocally) page.sort(compareRankedOffers);
+  else if (packet.worktable && !view) page.sort((a, b) => Number(liveEV(b)) - Number(liveEV(a)));
+  if (currentRanking.length) page.splice(limit);
+  return page;
+}
+
+const freshnessNoticeMs = 5 * 60_000;
+
+export function pastFreshnessNotice(at, now) {
+  return now - Date.parse(at) > freshnessNoticeMs;
+}
+
+export function boardPublishedAt(packet) {
+  return packet?.snapshot_built_at || packet?.read_at;
+}
+
+export function eligibilityDeadline(packet, view) {
+  if (view === 'all' || !packet.worktable) return Infinity;
+  if (packet.next_eligibility_at !== undefined) return Date.parse(packet.next_eligibility_at) || Infinity;
+  // Older prepared pages only describe their own rows.
+  return Math.min(...packet.rows.map(gameStart).filter(Number.isFinite));
+}
+
+export function nextDisplayChange(packet, selected, eligibility, now) {
+  const quotes = [...packet.rows.flatMap(row => [row, ...(row.other_quotes || [])]),
+    ...(packet.tracked_offers || []), ...(packet.positive_offers || []), ...(packet.ranked_offers || [])];
+  if (selected) quotes.push(selected);
+  // Quote content changes on publication. A visible freshness or market
+  // lifecycle boundary can also require a redraw without a new receipt.
+  const notices = [boardPublishedAt(packet), ...quotes.map(quoteAgeClock)]
+    .map(at => Date.parse(at) + freshnessNoticeMs + 1);
+  const quoteDeadlines = quotes.map(productionAuthority).filter(Boolean)
+    .flatMap(authority => [Date.parse(authority.book_valid_until), Date.parse(authority.reference_valid_until)]);
+  const lifecycle = [eligibility, ...quotes.map(marketDeadline), ...notices, ...quoteDeadlines,
+    ...(packet.scheduled_games || []).map(game => Date.parse(game.kickoff)),
+    Date.parse(packet.snapshot_expires_at)];
+  const deadline = Math.min(...lifecycle.filter(at => at > now));
+  return {deadline, quoteExpires: quoteDeadlines.includes(deadline)};
+}

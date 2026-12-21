@@ -92,6 +92,13 @@ def required_browser_targets(targets):
 
 
 NOVIG_STREAM_SOURCE = "app/collection/novig_v3_stream.py"
+DASHBOARD_READ_SOURCES = {
+    "app/storage/native_trading_dashboard.py",
+    "app/storage/native_trading_eligibility.py",
+    "app/storage/native_trading_projection.py",
+    "app/storage/native_trading_values.py",
+    "app/dashboard/dashboard_snapshot.py",
+}
 ORDINARY_PUBLICATION_SOURCE = "app/storage/ordinary_publication.py"
 NOVIG_STREAM_TESTS = {"tests/test_novig_v3_stream.py", "tests/test_novig_live_fee.py"}
 NOVIG_SIGNED_INGRESS_SQL = "tests/test_novig_current_admission.py"
@@ -144,7 +151,7 @@ FOCUSED_BACKEND_TESTS = {
             "app/collection/native_trading.py",
             "app/collection/current_database.py",
             "app/storage/native_trading.py",
-            "app/storage/native_trading_dashboard.py",
+            *DASHBOARD_READ_SOURCES,
             "app/storage/native_trading_sgo_publication.py",
         },
         (
@@ -188,6 +195,11 @@ FOCUSED_BACKEND_TESTS = {
 
 
 CURRENT = "app/dashboard/opportunity_static/current/"
+DASHBOARD_PAGE_SOURCES = {
+    CURRENT + "dashboard.js",
+    CURRENT + "dashboard-eligibility.js",
+    CURRENT + "dashboard-page.js",
+}
 BROWSER_SETUP = {
     "requirements-browser.in",
     "requirements-browser.txt",
@@ -198,13 +210,13 @@ BROWSER_SETUP = {
     ".nvmrc",
 }
 WIN_TARGET_SOURCES = {
-    CURRENT + "dashboard.js",
+    *DASHBOARD_PAGE_SOURCES,
     CURRENT + "dashboard-win-target.js",
     CURRENT + "research-tools.js",
     "app/dashboard/research_api.py",
     "app/comparison/experiment_depth_execution.py",
     "app/comparison/fixed_profit.py",
-    "app/storage/native_trading_dashboard.py",
+    *DASHBOARD_READ_SOURCES,
 }
 CURRENT_MARKET_SOURCES = {
     "app/dashboard/dashboard_worktable.py",
@@ -216,12 +228,11 @@ CURRENT_MARKET_SOURCES = {
     "app/dashboard/research_api.py",
     "app/research/paper_board.py",
     "app/storage/native_trading.py",
-    "app/storage/native_trading_dashboard.py",
+    *DASHBOARD_READ_SOURCES,
     "app/storage/native_trading_sgo_publication.py",
     "app/storage/native_trading_paper.py",
     "app/storage/native_trading_quote.py",
     "app/storage/native_trading_schedule.py",
-    "app/storage/native_trading_values.py",
 }
 
 SYSTEM_REPLAY_SOURCES = {
@@ -359,7 +370,7 @@ def workspace_browser(path):
     if path in CURRENT_MARKET_SOURCES:
         targets.update(CURRENT_MARKET_BROWSER)
     if path in {
-        CURRENT + "dashboard.js",
+        *DASHBOARD_PAGE_SOURCES,
         CURRENT + "dashboard-delivery.js",
         CURRENT + "data-upcoming.js",
     }:
@@ -385,7 +396,7 @@ def workspace_browser(path):
     }:
         targets.add(SETTINGS_BROWSER)
     if path.startswith(CURRENT + "dashboard-") or path in {
-        CURRENT + "dashboard.js",
+        *DASHBOARD_PAGE_SOURCES,
         CURRENT + "research-tools.js",
         DASHBOARD_WORKSPACE_SUPPORT,
     }:
