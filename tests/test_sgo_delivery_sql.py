@@ -478,7 +478,7 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(stamp(final["oldest_due_at"]), stamp(newest["received_at"]))
         self.assertCountEqual(second["heads"] + final["heads"], expected)
 
-    def test_persisted_venue_pause_releases_pending_work_on_resume_without_new_receipt(self):
+    def test_resume_drains_pending_reference_but_requires_new_venue_evidence(self):
         changed = deepcopy(self.events[TARGET])
         changed["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
         latest = self.ingest_page([changed], revalue=False)
@@ -499,10 +499,33 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(resumed["heads"], [self.target])
         self.assertTrue(resumed["completed"])
         self.assertFalse(resumed["paused_venues"])
-        self.assertEqual(self.snapshot()["snapshot"]["sgo_delivery"]["receipt_sha256"], latest["receipt_sha256"])
+        # The queued sportsbook update completes without a second SGO read.
+        # Resuming the worker cannot confirm a price from before the pause.
+        pending = self.snapshot()["snapshot"]
+        self.assertEqual(pending["sgo_delivery"]["receipt_sha256"], latest["receipt_sha256"])
+        self.assertIn("+120", {q["price_american"] for q in pending["reference"]["prices"]})
+        self.assertEqual(pending["book"], before["snapshot"]["book"])
+        resumed_at = clock()
+        self.assertGreater(stamp(pending["book"]["valid_until"]), resumed_at)
+        quote, preview = self.read(resumed_at)
+        self.assertEqual(preview["liquidity"]["reason"], "native_book_gap")
+        self.assertEqual(quote["revision"], preview["preview_offer"]["revision"])
+        for row in (quote, preview["preview_offer"]):
+            self.assertEqual(row["book_status"], "needs_recheck")
+            self.assertIsNone(row["calculation"]["net_ev_ratio"])
+
+        # Reconfirm only the venue and use the exact pair already committed.
+        now = clock()
+        refreshed = dict(self.books[TARGET][self.target], sequence=11, source_at=now.isoformat(),
+                         received_at=now.isoformat(), valid_until=(now + timedelta(seconds=5)).isoformat())
+        self.assertEqual(worker.write({self.target: refreshed}, exact_quote=True)["published"], 1)
+        restored = self.snapshot()["snapshot"]
+        self.assertEqual(restored["reference"]["prices"], pending["reference"]["prices"])
         quote, preview = self.read()
+        self.assertEqual(quote["revision"], restored["row"]["revision"])
         self.assertIsNotNone(quote["calculation"]["net_ev_ratio"])
         self.assertEqual(quote["revision"], preview["preview_offer"]["revision"])
+        self.assertEqual(quote["calculation"]["net_ev_ratio"], preview["preview_offer"]["calculation"]["net_ev_ratio"])
 
     def test_direct_novig_generation_does_not_get_a_second_revision_during_drain(self):
         edited = deepcopy(self.events[TARGET])
