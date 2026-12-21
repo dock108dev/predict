@@ -1077,3 +1077,87 @@ def test_markets_http_validator_expires_at_each_membership_boundary(tmp_path, of
             await read(at + tick, current, 304)
 
     asyncio.run(exercise())
+
+
+def test_saved_markets_replay_original_pages_after_current_kickoff_and_reschedule(tmp_path):
+    table = DashboardWorktable(PreparedViews(tmp_path), None)
+    selection = dict(sport=None, family=None, venue=None)
+
+    def quote(i, seconds, revision):
+        return dict(id=f'offer-{i:02}', revision=revision, venue='novig', book_status='fresh',
+                    kickoff=(NOW + timedelta(seconds=seconds)).isoformat(),
+                    posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'),
+                    saved_quote=dict(display=dict(posted_odds='+100' if revision == 'original' else '+120')))
+
+    def read(at, view, offset=0):
+        with patch('app.dashboard.dashboard_worktable.utc', return_value=at):
+            return json.loads(table.response(None, None, None, selection, dict(DEFAULT_VIEW, view=view, offset=offset)).body)
+
+    def saved(at):
+        first, final = read(at, 'all'), read(at, 'all', 50)
+        assert first['total'] == final['total'] == first['stored_offers'] == final['stored_offers'] == 51
+        assert first['live_total'] == final['live_total'] == 0
+        assert not first['positive_offers'] and not final['positive_offers']
+        assert first['read_at'] == final['read_at'] == NOW.isoformat()
+        return first['rows'] + final['rows']
+
+    original = DashboardSnapshot(dict(rows=[quote(i, 2 if i < 50 else 12, 'original') for i in range(51)],
+                                      read_at=NOW.isoformat(), snapshot_built_at=NOW.isoformat(), snapshot_version='one'))
+    table.default.snapshot = original
+    captured = saved(NOW)
+    assert [row['id'] for row in captured] == [f'offer-{i:02}' for i in range(51)]
+    assert all(row['saved_quote']['display']['posted_odds'] == '+100' for row in captured)
+    kickoff = NOW + timedelta(seconds=2)
+    assert [row['id'] for row in read(kickoff, 'upcoming')['rows']] == ['offer-50']
+    assert saved(kickoff) == captured
+
+    revised = kickoff + timedelta(seconds=1)
+    table.default.snapshot = DashboardSnapshot(dict(rows=[quote(0, 9, 'rescheduled'), quote(50, 12, 'original')],
+                                                    read_at=revised.isoformat(), snapshot_built_at=revised.isoformat(),
+                                                    snapshot_version='two'))
+    current = read(revised, 'upcoming')
+    assert [(row['id'], row['revision']) for row in current['rows']] == [
+        ('offer-00', 'rescheduled'), ('offer-50', 'original')]
+    # Replay the retained publication while the current reader knows a newer
+    # head and a venue interruption. Neither changes its original evidence.
+    table.default.snapshot = original
+    table.default.pending_heads = {'offer-00': 'rescheduled'}
+    table.novig = {'unknown': True}
+    assert saved(revised) == captured
+
+
+@pytest.mark.parametrize('count', [2, 51])
+def test_cold_markets_landing_never_claims_a_cropped_page_is_empty_at_kickoff(tmp_path, count):
+    prepared = PreparedViews(tmp_path)
+    kickoff = NOW + timedelta(seconds=2)
+    later = NOW + timedelta(seconds=10)
+    rows = [dict(id=str(i), venue='kalshi', book_status='fresh',
+                 kickoff=(later if i == count - 1 else kickoff).isoformat(),
+                 posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'))
+            for i in range(count)]
+    games = [dict(event_id='schedule-only', league='NBA', kickoff=kickoff.isoformat())]
+    published = DashboardSnapshot(dict(rows=rows, read_at=NOW.isoformat(), scheduled_games=games))
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
+        DashboardWorktable(prepared, None)._finish_wide(published, 0, True)
+    saved = prepared.frame('dashboard', at=NOW)
+    assert saved['total'] == count and len(saved['rows']) == min(count, 50)
+    cold = DashboardWorktable(PreparedViews(tmp_path), None)
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
+        landing = json.loads(cold.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW).body)
+    assert landing['snapshot_state'] == 'refreshing'
+    assert landing['total'] == len(landing['rows']) == min(count, 50)
+    assert {row['id'] for row in landing['rows']} == {row['id'] for row in landing['positive_offers']}
+    assert landing['next_eligibility_at'] == kickoff.isoformat()
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=kickoff):
+        response = cold.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
+    packet = json.loads(response.body)
+    if count == 51:
+        assert packet['snapshot_state'] == 'preparing'
+        assert 'rows' not in packet and 'total' not in packet
+    else:
+        assert packet['snapshot_state'] == 'refreshing'
+        assert packet['total'] == packet['stored_offers'] == packet['live_total'] == 1
+        assert [row['id'] for row in packet['rows']] == [row['id'] for row in packet['positive_offers']] == ['1']
+        assert not packet['scheduled_games'] and not packet['schedule_only']
+        assert packet['next_eligibility_at'] == later.isoformat()
+    assert prepared.frame('dashboard', at=NOW) == saved

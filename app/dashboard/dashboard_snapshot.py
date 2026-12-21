@@ -479,7 +479,7 @@ def _novig_access(access, novig):
     return dict(access, activity={**access.get('activity', {}), **health})
 
 
-def apply_saved_availability(packet):
+def apply_saved_availability(packet, at):
     """Disk contains a wide page without subsequent narrow withdrawals.
 
     Preserve historical evidence and other venues. Only a new database
@@ -493,14 +493,20 @@ def apply_saved_availability(packet):
         quotes = [item for item in (row, *row.get('other_quotes', ())) if retained(item)]
         if quotes:
             rows.append(dict(quotes[0], other_quotes=quotes[1:]))
+    retained_quotes = [quote for row in rows for quote in (row, *row['other_quotes'])]
+    identities = {quote['id'] for quote in retained_quotes}
+    starts = (stamp(item[key]) for item in chain(retained_quotes, packet.get('scheduled_games', ()))
+              for key in ('kickoff', 'member_start', 'source_start') if item.get(key))
+    next_start = min((start for start in starts if start > at), default=None)
     # The saved page has no membership beyond the landing page. Do not
     # report its full-slate counts while the first current read is pending.
     return dict(packet, rows=rows, total=len(rows),
-                stored_offers=sum(1 + len(row['other_quotes']) for row in rows),
+                stored_offers=len(retained_quotes), next_eligibility_at=next_start.isoformat() if next_start else None,
                 live_total=sum(not row.get('upcoming_unranked') for row in rows),
                 valuation_coverage=None, confirmed_venue_books={},
                 venue_books=[row for row in packet.get('venue_books', ()) if row['venue'] != 'novig'],
-                positive_offers=[row for row in packet.get('positive_offers', ()) if row.get('venue') != 'novig'])
+                positive_offers=[row for row in packet.get('positive_offers', ())
+                                 if row['id'] in identities and row.get('venue') != 'novig'])
 
 
 def _apply_deadlines(row, at):

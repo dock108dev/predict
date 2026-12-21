@@ -316,7 +316,7 @@ class DashboardWorktable:
                               venue_books=[{name: value for name, value in entry.items() if name != 'known_markets'}
                                            for entry in packet['venue_books'] if entry['venue'] == 'novig'])
         else:
-            landing = apply_saved_availability(apply_saved_deadlines(packet, at))
+            landing = apply_saved_availability(apply_saved_deadlines(packet, at), at)
             # Only the first page survives a restart. If it now needs a
             # replacement from page two, don't claim an incomplete total.
             if packet.get('total', 0) > len(packet['rows']) > len(landing['rows']):
