@@ -3,6 +3,7 @@ import {dateTime,number} from './workspace-format.js';
 
 const states={
   pending:'Waiting for Paper checks',
+  not_reached:'Not reached',
   skipped:'Skipped',
   submitted:'Submitted',
   filled:'Filled',
@@ -15,6 +16,8 @@ const reasons={
   stopped:'Paper execution was stopped.',
   expired:'The order deadline elapsed.',
   paper_campaign_expired:'The saved campaign expired.',
+  paper_campaign_retired:'The campaign ended before this order was submitted.',
+  paper_exposure_limit:'The order would exceed the open exposure or daily loss limit.',
   paper_cutoff_elapsed:'The pregame cutoff elapsed.',
   paper_occurrence_rescheduled:'The saved schedule changed.',
   paper_collection_stopped:'Collection or the Novig source was stopped.',

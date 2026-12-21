@@ -8,7 +8,7 @@ from app.comparison.cashflows import exact_wire
 from app.storage.pregame_known_withdrawals import phase_closed
 from app.storage.store import hashed, stamp
 
-from . import experiment_analytics, paper_campaigns, paper_ledger, paper_price_audit, workspace
+from . import experiment_analytics, paper_campaigns, paper_ledger, paper_price_audit, result_scope, workspace
 
 VERSION = 'novig-week-report-2'
 # Reuse the experiment analytics read limits. Refuse an oversized population
@@ -81,9 +81,7 @@ def _decisions(db, values):
                d.payload->>'league' AS league,grade.outcome_id,grade.payload AS result,
                outcome.recorded_at AS settled_at
         FROM public.paper_first_decision d JOIN public.ev_experiment_game g ON g.id=d.game_id
-        LEFT JOIN public.paper_first_decision_grade grade
-          ON (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,COALESCE(grade.payload->>'result_head_id',grade.outcome_id))
-           = (d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
+        ''' + result_scope.CURRENT_GRADE_JOIN + '''
         LEFT JOIN public.ev_experiment_record outcome ON outcome.id=grade.outcome_id
         WHERE d.campaign_id=ANY(%(ids)s) AND d.target_at>=%(first_target_at)s
           AND d.target_at<%(through)s AND d.decided_at>=%(opened)s AND d.decided_at<%(through)s
@@ -179,8 +177,8 @@ def _audits(db, values):
     return [hydrate(db, row) for row in rows]
 
 
-def _signed_paper(db, campaign_id):
-    return db.execute('''SELECT count(*) handoffs,
+def _signed_paper(db, campaign_id, *, ended):
+    counts = db.execute('''SELECT count(*) handoffs,
         count(*) FILTER (WHERE w.skip_reason IS NULL AND i.dispatched_at IS NULL
             AND (i.state IS NULL OR i.state='queued')) waiting,
         count(*) FILTER (WHERE w.skip_reason IS NOT NULL OR (i.state='rejected' AND i.dispatched_at IS NULL)
@@ -195,6 +193,12 @@ def _signed_paper(db, campaign_id):
         LEFT JOIN public.execution_order_event response
             ON response.intent_id=i.id AND response.event_key='venue_submission_response'
         WHERE w.campaign_id=%s''', (campaign_id,)).fetchone()
+    # Only undispatched work can leave the waiting population this way.
+    # A missing venue response alone says nothing about submission.
+    if ended:
+        counts['skipped'] += counts['waiting']
+        counts['waiting'] = 0
+    return counts
 
 
 def _occurrence(row):
@@ -365,6 +369,7 @@ def read(db, *, export=False, at=None, campaign_id=None):
     at = at or db.execute('SELECT transaction_timestamp() AS at').fetchone()['at']
     opened, expires = stamp(config['activation_at']), stamp(config['expires_at'])
     cutoff = min(expires, baseline['cutoff_at'] or expires)
+    end_reason = paper_campaigns.novig_end_reason(expires, baseline['cutoff_at'], at)
     through = max(opened, min(at, cutoff))
     lead = timedelta(seconds=config['pregame_window_seconds'])
     variants = {row['id']: key for key, row in configs.items()}
@@ -483,7 +488,7 @@ def read(db, *, export=False, at=None, campaign_id=None):
         summary[key] = report
 
     result = dict(version=VERSION, campaign_id=baseline['id'], as_of=at,
-        state=('stopped' if cutoff < expires else 'final') if through == cutoff else 'week_to_date',
+        state='stopped' if end_reason == 'paper_campaign_retired' else 'final' if end_reason else 'week_to_date',
         window=dict(activation_at=opened, expires_at=expires, decision_cutoff_at=cutoff, observed_through=through,
             elapsed_24_hour_periods=elapsed, scheduled_hours=(expires-opened)/timedelta(hours=1),
             scheduled_games=len({game for game, _ in eligible} | {row['source_event_id'] for row in upcoming}),
@@ -501,7 +506,8 @@ def read(db, *, export=False, at=None, campaign_id=None):
                                        if audit['payload']['reference'].get('selection_policy')})),
         comparable_occurrences=len(common_screen), exact_taker_occurrences=len(common_takers),
         exact_taker_graded_occurrences=len(graded_takers),
-        variants=summary, signed_paper=_signed_paper(db, baseline['id']), drift=_drift(items, captures))
+        variants=summary, signed_paper=_signed_paper(db, baseline['id'], ended=bool(end_reason)),
+        drift=_drift(items, captures))
     if export:
         result['evidence'] = dict(schedule=schedules, upcoming_slate=upcoming, decisions=decisions, trails=trails,
                                   selected=items, direct_captures=captures)

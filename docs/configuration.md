@@ -206,6 +206,19 @@ apply. For a configured daily loss cap, this play-money path conservatively
 counts cash spent that Eastern day as at risk. Experiments shows the decision
 and the linked Paper disposition with its own evidence export.
 
+Open exposure includes the maximum debit for unresolved submissions and the
+actual cost plus fees for ungraded fills. A current grade releases the open
+amount only for the exact frozen ticket and occurrence. A rescheduled game
+can retain an earlier result. Grading the original ticket does not settle a
+different selection. A disputed result reserves the fill again. Grading does
+not restore daily capacity before Eastern midnight.
+
+When a run expires or its retirement cutoff takes effect, including on reset,
+the historical report counts waiting work that never reached dispatch as
+skipped. A dispatch claim without an acknowledgement stays on the original
+run for reconciliation. Confirmed submissions can still await reconciliation,
+so those counts can overlap. Reset preserves outstanding exposure and Stop.
+
 Save a disarmed configuration in **Experiments → Convert to live**. From the
 server environment with database access, use a currently open pregame market,
 an exact outcome ID from the Paper catalog and a suitable limit on the Novig

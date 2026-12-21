@@ -33,9 +33,17 @@ class NovigWeekReportBrowser(WaveFixture):
     async def test_week_report_reuses_one_capture_at_two_sizes_and_preserves_pending_grades(
         self,
     ):
+        from tempfile import TemporaryDirectory
+        from app.research import novig_paper_automation
+        from tests.novig_paper_fixture import PaperVenue, setup_campaign
+
+        venue = PaperVenue(self.enterContext(TemporaryDirectory()))
         with self.connect() as db:
             database_roles.enable(db)
-            week = paper_campaigns.activate_novig_week(db)
+            setup_campaign(db, experiment.utc())
+            week = paper_campaigns.novig_week_status(db)
+            with patch.dict(os.environ, venue.env):
+                novig_paper_automation.change_control(db, "activate")
             at = experiment.utc()
             seed_dashboard_wave(
                 self,
@@ -135,6 +143,7 @@ class NovigWeekReportBrowser(WaveFixture):
                     self.assertTrue(response.ok)
                     self.assertIn("attachment", response.headers["content-disposition"])
                     report = await response.json()
+                    self.assertEqual(report["signed_paper"]["waiting"], 1)
                     self.assertEqual(
                         report["drift"]["reference"]["unique_direct_captures"], 1
                     )
@@ -197,12 +206,42 @@ class NovigWeekReportBrowser(WaveFixture):
                     await page.request.get(str(server.make_url(old_export)))
                 ).json()
                 self.assertEqual(retained["campaign_id"], week["id"])
+                self.assertEqual(retained["signed_paper"]["waiting"], 0)
+                self.assertEqual(retained["signed_paper"]["skipped"], 1)
                 self.assertEqual(
                     retained["variants"]["win_25"]["financial"]["pending_trades"], 1
                 )
                 self.assertEqual(
                     retained["drift"]["reference"]["unique_direct_captures"], 1
                 )
+                for width in (390, 1360):
+                    await page.set_viewport_size({"width": width, "height": 844})
+                    await page.goto(
+                        str(
+                            server.make_url(
+                                f"/experiments?campaign={week['id']}&view=games"
+                            )
+                        )
+                    )
+                    skipped = page.locator('[data-novig-paper-status="skipped"]')
+                    await expect(skipped).to_contain_text(
+                        "The campaign ended before this order was submitted."
+                    )
+                    link = await skipped.get_by_role(
+                        "link", name="Export Paper evidence"
+                    ).get_attribute("href")
+                    detail = await (
+                        await page.request.get(str(server.make_url(link)))
+                    ).json()
+                    self.assertEqual(detail["reason"], "paper_campaign_retired")
+                    self.assertIsNone(detail["dispatched_at"])
+                    self.assertEqual(detail["events"], [])
+                    self.assertTrue(
+                        await page.evaluate(
+                            "document.documentElement.scrollWidth <= innerWidth"
+                        )
+                    )
+                self.assertEqual(venue.posts, [])
             await browser.close()
 
 

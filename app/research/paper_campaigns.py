@@ -344,6 +344,15 @@ def restart_novig_week(db, expected_id):
         return novig_week_status(db)
 
 
+def novig_end_reason(expires, cutoff, at):
+    """A reset retires the old run at its cutoff, even before its next poll."""
+    if cutoff is not None and cutoff <= expires and at >= cutoff:
+        return 'paper_campaign_retired'
+    if at >= expires:
+        return 'paper_campaign_expired'
+    return None
+
+
 def novig_week_status(db, campaign_id=None):
     configs = _novig_week_configs(db, campaign_id)
     if not configs:
@@ -354,8 +363,8 @@ def novig_week_status(db, campaign_id=None):
     opened, expires = stamp(config['activation_at']), stamp(config['expires_at'])
     now = experiment.utc()
     cutoff = baseline['cutoff_at']
-    stopped = cutoff is not None and cutoff <= min(now, expires)
-    state = 'stopped' if stopped else 'expired' if expires <= now else 'active'
+    reason = novig_end_reason(expires, cutoff, now)
+    state = 'stopped' if reason == 'paper_campaign_retired' else 'expired' if reason else 'active'
     collector = db.execute('''SELECT checked_at,due_games,next_window_at
         FROM public.paper_novig_week_collector WHERE campaign_id=%s''', (baseline['id'],)).fetchone()
     if collector:

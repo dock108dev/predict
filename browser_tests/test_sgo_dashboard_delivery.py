@@ -685,9 +685,19 @@ class SGODashboardDelivery(PregameFixture):
             try:
                 self.assertTrue(await asyncio.to_thread(focused_admitted.wait, 5))
                 before_busy = len(full_reads)
-                async with tab.expect_response(scoped_busy):
+                # The inspector also runs a Markets reader. Make both readers
+                # observe both refusals and start recovery together. Otherwise
+                # one can occupy the slot with a split read while the other's
+                # retry is backing off. Leave liquidity requests independent.
+                async with (
+                    tab.expect_response(scoped_busy),
+                    details.expect_response(scoped_busy),
+                ):
                     unchanged, reconfirmed = await commit_reference(deepcopy(schedule))
-                async with tab.expect_response(scoped_busy):
+                async with (
+                    tab.expect_response(scoped_busy),
+                    details.expect_response(scoped_busy),
+                ):
                     await details.wait_for_function(
                         "at => window.replayInspector?.preview_offer?.reference_checked_at === at",
                         arg=reconfirmed["checked_at"],
@@ -699,6 +709,17 @@ class SGODashboardDelivery(PregameFixture):
                     re.compile(r"Live updates delayed for .*\bNBA\b")
                 )
                 self.assertEqual(len(full_reads), before_busy)
+                recovery = asyncio.Barrier(2)
+
+                async def recover_together(route):
+                    await asyncio.wait_for(recovery.wait(), timeout=3)
+                    await route.continue_()
+
+                await context.route(
+                    "**/api/research/dashboard-live?*update_sport=NBA*",
+                    recover_together,
+                    times=2,
+                )
             finally:
                 release_focused.set()
                 held_response = await held
@@ -856,6 +877,8 @@ class SGODashboardDelivery(PregameFixture):
             for name in ("fanduel", "draftkings"):
                 books[name]["available"] = False
             scroll_before_withdrawal = await tab.evaluate("scrollY")
+            withdrawal_reads = asyncio.Queue()
+            tab.on("response", withdrawal_reads.put_nowait)
             withdrawn, withdrawn_commit = await commit_reference(withdrawn_page)
             self.assertIsNone(withdrawn["display"]["net_ev"])
             await expect(evidence).to_have_attribute(
@@ -889,22 +912,38 @@ class SGODashboardDelivery(PregameFixture):
                 arg=withdrawn["revision"],
             )
 
+            # Any split can refresh a pinned row. Only the split covering this
+            # offer removes it from the positive list before we restore it.
+            async with asyncio.timeout(10):
+                while True:
+                    response = await withdrawal_reads.get()
+                    if (
+                        not response.ok
+                        or urlparse(response.url).path != "/api/research/dashboard-live"
+                    ):
+                        continue
+                    packet = await response.json()
+                    scope = packet.get("update_scope", {})
+                    if (
+                        scope.get("sport") == "NBA"
+                        and scope.get("family", "spread") == "spread"
+                        and scope.get("venue", "novig") == "novig"
+                        and withdrawn["id"].startswith(scope.get("prefix", ""))
+                        and any(
+                            exact(offer) == exact(withdrawn)
+                            for offer in packet["tracked_offers"]
+                        )
+                    ):
+                        self.assertNotIn(
+                            withdrawn["id"],
+                            {offer["id"] for offer in packet["positive_offers"]},
+                        )
+                        break
+            tab.remove_listener("response", withdrawal_reads.put_nowait)
             packets = [await response.json() for response in responses]
             self.assertFalse(external)
             self.assertTrue(packets)
             self.assertTrue(any(packet.get("total", 0) > 512 for packet in packets))
-            # A sport that exceeds the live-read cap is served through narrower
-            # requests. The successful NBA packet must carry this exact update.
-            self.assertTrue(
-                any(
-                    packet.get("update_scope", {}).get("sport") == "NBA"
-                    and any(
-                        exact(offer) == exact(withdrawn)
-                        for offer in packet.get("tracked_offers", ())
-                    )
-                    for packet in packets
-                )
-            )
             self.assertGreaterEqual(live_statuses.count(503), 2)
             self.assertTrue(
                 all(
