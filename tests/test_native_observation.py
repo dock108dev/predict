@@ -459,7 +459,7 @@ def test_due_book_turn_prioritizes_usable_references_and_keeps_cold_cohorts():
 
 
 @pytest.mark.parametrize("venue,life", [("kalshi", 30), ("polymarket_us", 30), ("novig", 5)])
-def test_book_turn_renews_a_priced_book_before_expiry_without_a_reference(venue, life):
+def test_book_turn_respects_venue_renewal_policy_without_a_reference(venue, life):
     from app.collection.native_trading import BOOKS_PER_TURN
 
     received = stamp("2026-11-27T23:50:00Z")
@@ -485,19 +485,23 @@ def test_book_turn_renews_a_priced_book_before_expiry_without_a_reference(venue,
         requested = {(venue, row['event_id'], row['market_id']): now for row in first_turn.values()}
         assert requested.keys().isdisjoint(trader.attempted)
         trader.attempted.update(requested)
-    # One second before the actual provider deadline, the priced market takes
-    # a renewal slot. Unobserved markets still share the rest of the turn.
+    # The Novig receipt deadline belongs to execution. Without a reference
+    # its ordinary refresh follows the existing cold book interval.
     now = expiry - timedelta(seconds=1)
     plan, _ = trader._book_plan(venue)
-    assert priced in plan
     assert len(plan) < capacity  # The first turn already covered cold markets.
     if venue == 'novig':
+        assert priced not in plan
+        from app.collection.native_trading import COLD_BOOK_INTERVAL
+        now = received + COLD_BOOK_INTERVAL
         assert priced in trader._book_plan(venue)[0]
         trader.attempted[venue, priced, priced] = now
+    else:
+        assert priced in plan
     assert priced not in trader._book_plan(venue)[0]
 
 
-def test_novig_renewal_counts_toward_its_existing_near_share():
+def test_novig_recent_price_does_not_displace_a_due_near_market():
     at = stamp("2026-11-27T23:50:00Z")
     trader = NativeTrading(None, now=lambda: at)
     for market, hours in (("renewal", 1), ("near", 1), ("hot", 1), ("distant", 3)):
@@ -508,7 +512,7 @@ def test_novig_renewal_counts_toward_its_existing_near_share():
     trader.attempted["novig", "renewal", "renewal"] = at - timedelta(seconds=4)
     trader.priced_expiries["renewal"] = at + timedelta(seconds=1)
     trader.references["hot"] = at + timedelta(seconds=60)
-    assert set(trader._book_plan("novig")[0]) == {"renewal", "hot", "distant"}
+    assert set(trader._book_plan("novig")[0]) == {"near", "hot", "distant"}
 
 
 @pytest.mark.parametrize("minutes", [3, 30])
@@ -537,7 +541,7 @@ def test_novig_main_slot_requires_source_confirmation_at_any_pregame_time(minute
 
 
 @pytest.mark.parametrize('seconds', [598, 1800])
-def test_novig_renewal_precedes_due_main_and_first_observation_across_checkpoint(seconds):
+def test_novig_due_main_and_first_observation_share_turn_across_checkpoint(seconds):
     at = stamp('2026-12-19T21:20:02Z')
     trader = NativeTrading(None, now=lambda: at)
     for market in ('renewal-a', 'renewal-b', 'renewal-c', 'unattempted'):

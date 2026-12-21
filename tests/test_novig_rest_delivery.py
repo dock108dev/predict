@@ -1,7 +1,7 @@
 """Exercise the paced REST owner without a network listener or a paid request."""
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 from email.utils import format_datetime
 import json
 from threading import Event
@@ -230,7 +230,7 @@ def test_independent_sql_timeout_closes_one_market_and_keeps_its_peer(monkeypatc
         monkeypatch.setattr(worker, '_record_quote_rejection', lambda rows, reason: rejected.append((list(rows), reason)))
         assert await worker.read_novig(None, {'plan': {}}, CUTOFF)
         first, second = worker.progress['novig_detail_publications']
-        reason = 'native_book_confirmation_expired' if expired else 'native_publication_timeout'
+        reason = 'native_publication_timeout'
         assert first['disposition'] == reason and rejected == [(['blocked'], reason)]
         assert 'exact_outcomes' not in first
         assert first['failure']['sqlstate'] == '57014'
@@ -268,7 +268,7 @@ def test_fresh_reschedule_cannot_fall_back_to_the_selected_kickoff():
     asyncio.run(run())
 
 
-def test_queued_exact_pairs_observe_original_deadlines_then_fifo():
+def test_queued_exact_pairs_observe_fifo_across_different_execution_deadlines():
     async def run():
         worker = _worker(lambda: CUTOFF)
         order = []
@@ -285,12 +285,12 @@ def test_queued_exact_pairs_observe_original_deadlines_then_fifo():
         worker._novig_batches = batches
         worker.save = save
         assert await worker.read_novig(None, worker.bindings, CUTOFF)
-        assert order == [('first', 1), ('second', 2), ('later', 0)]
+        assert order == [('later', 0), ('first', 1), ('second', 2)]
 
     asyncio.run(asyncio.wait_for(run(), 2))
 
 
-def test_later_arrival_with_earlier_deadline_goes_next_at_writer_boundary():
+def test_later_arrival_with_earlier_deadline_cannot_jump_the_queue():
     async def run():
         worker = _worker(lambda: CUTOFF)
         release = Event()
@@ -317,7 +317,37 @@ def test_later_arrival_with_earlier_deadline_goes_next_at_writer_boundary():
         worker._novig_batches = batches
         worker.write = write
         assert await worker.read_novig(None, worker.bindings, CUTOFF)
-        assert order == ['active', 'due', 'later']
+        assert order == ['active', 'later', 'due']
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('spent_turn', [False, True])
+def test_serialization_retry_uses_writer_budget_and_preserves_original_evidence(monkeypatch, spent_turn):
+    from psycopg.errors import SerializationFailure
+    from app.collection import native_trading
+
+    async def run():
+        worker = _worker(lambda: CUTOFF)
+        original = dict(venue='novig', valid_until=CUTOFF.isoformat(), sequence=51)
+        timing = dict(independent_quote=True, book_valid_until=original['valid_until'])
+        clock, attempts, rejected = [0], [], []
+
+        def write(rows, *, timing, exact_quote):
+            assert exact_quote and rows == {'a': original}
+            attempts.append(rows['a'])
+            if len(attempts) == 1:
+                if spent_turn:
+                    clock[0] += native_trading.READ_SECONDS
+                raise SerializationFailure()
+            return dict(state='ready', published=1)
+
+        monkeypatch.setattr(native_trading, 'monotonic', lambda: clock[0])
+        monkeypatch.setattr(worker, 'write', write)
+        monkeypatch.setattr(worker, '_record_quote_rejection', lambda rows, reason: rejected.append(reason))
+        assert await worker.save({'a': original}, timing=timing) == (not spent_turn)
+        assert len(attempts) == (1 if spent_turn else 2)
+        assert rejected == (['native_publication_serialization_conflict'] if spent_turn else [])
 
     asyncio.run(run())
 
@@ -336,13 +366,17 @@ def test_busy_market_wait_is_bounded_and_respects_authority_and_original_ticket(
         def write(rows, *, timing, exact_quote):
             assert exact_quote and rows == {'a': original}
             attempts.append(rows['a'])
+            if action == 'expire' and len(attempts) == 2:
+                assert now > deadline == datetime.fromisoformat(rows['a']['valid_until'])
+                timing.update(commit_observed_by=now.isoformat(), published_rows=1)
+                return dict(state='ready', published=1)
             timing.update(lock_stage='exact_market', disposition='native_publication_lock_timeout')
             return dict(state='deferred', reason='native_publication_lock_timeout', retry_market=True)
 
         async def wait(delay):
             nonlocal now
             assert not worker.exact_publication_turn.locked()
-            assert 0 < delay <= (deadline - now).total_seconds()
+            assert delay > 0
             waits.append(delay)
             now += timedelta(seconds=delay)
             if action == 'stop':
@@ -362,16 +396,16 @@ def test_busy_market_wait_is_bounded_and_respects_authority_and_original_ticket(
                 await worker.save({'a': original}, timing=timing)
         else:
             accepted = await worker.save({'a': original}, timing=timing)
-            assert accepted == (action == 'supersede')
-            assert timing['disposition'] == {
+            assert accepted == (action in ('supersede', 'expire'))
+            assert timing.get('disposition') == {
                 'stop': 'stopped', 'pause': 'native_source_paused',
-                'expire': 'native_book_confirmation_expired', 'supersede': 'superseded_before_calculation',
+                'expire': None, 'supersede': 'superseded_before_calculation',
                 'blocked': 'native_publication_lock_timeout',
             }[action]
         assert 0 < len(waits) == timing['market_retries'] <= 5
         assert sum(waits) <= .5
-        assert len(attempts) == (len(waits) + 1 if action == 'blocked' else 1)
-        assert rejected == ([timing['disposition']] if action in ('blocked', 'expire') else [])
+        assert len(attempts) == (len(waits) + 1 if action in ('blocked', 'expire') else 1)
+        assert rejected == ([timing['disposition']] if action == 'blocked' else [])
         assert worker.pending_publications == ({'a': replacement} if action == 'supersede' else {})
 
     asyncio.run(run())

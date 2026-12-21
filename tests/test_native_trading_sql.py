@@ -139,6 +139,46 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(withdrawn, read(False))
             self.assertTrue(all(not value["reference_current"] for value in withdrawn.values()))
 
+    async def test_novig_ask_keeps_its_fee_and_rank_without_restoring_execution(self):
+        from app.collection.novig_experiment_depth import _fee
+        from app.dashboard.dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
+        from tests.novig_paper_fixture import production_receipt
+        from tests.test_execution_framework import PHASE_TERMS
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, book = native_book(db, at)
+            book.update(levels=[dict(price="0.5", quantity="200000")],
+                        fee=_fee(PHASE_TERMS, at, dashboard=True),
+                        valid_until=(at + timedelta(seconds=5)).isoformat())
+            native_trading.publish(db, {"original": production_receipt(book)}, at=at)
+
+            def read(now):
+                packet = native_trading.dashboard(db, at=now, until=now + native_trading.HORIZON,
+                                                  view="upcoming", worktable=True, include_schedule=False)
+                return DashboardSnapshot(dict(packet, read_at=now.isoformat()))
+
+            board = read(at)
+            live, = board.select(None, None, None, **DEFAULT_VIEW)["rows"]
+            self.assertEqual(live["liquidity"]["modeled_fee_usd"], "0.36945")
+            expired = at + timedelta(seconds=5)
+            for snapshot in (board, read(expired)):
+                packet = snapshot.select(None, None, None, at=expired, **DEFAULT_VIEW)
+                self.assertEqual(packet["live_total"], 1)
+                self.assertEqual(packet["positive_offers"], [])  # Negative EV remains ranked.
+                saved, = packet["rows"]
+                self.assertFalse(saved["quote_authority"]["eligible"])
+                self.assertEqual(saved["calculation"], live["calculation"])
+                self.assertEqual(saved["dashboard_depth"], live["liquidity"])
+                self.assertEqual(saved["saved_price"]["revision"], live["revision"])
+                basis = saved["saved_price"]["fee_basis"]
+                self.assertEqual(basis["intended_stake_usd"], "25")
+                self.assertEqual(basis["modeled_fee_usd"], "0.36945")
+                self.assertEqual(basis["modeled_stake_usd"], "24.99945")
+                self.assertEqual(basis["modeled_win_profit_usd"], "24.26055")
+                self.assertNotIn("eligible", basis)
+
     async def test_novig_overlay_only_skips_expired_unchanged_book_and_reference(self):
         from app.dashboard.dashboard_snapshot import DashboardSnapshot
         from tests.novig_paper_fixture import production_receipt
@@ -1045,6 +1085,8 @@ class NativeTradingSQL(PregameFixture):
                 self.assertEqual(value["revision"], live["revision"])
                 self.assertFalse(value["evidence_available"])
             self.assertEqual(saved["saved_price"]["as_of"], live["saved_price"]["as_of"])
+            self.assertEqual(saved["saved_price"]["fee_basis"], live["saved_price"]["fee_basis"])
+            self.assertEqual(saved["saved_price"]["fee_basis"]["modeled_fee_usd"], "0")
             self.assertEqual(saved["saved_price"]["observed_quantity"], "200000")
             self.assertEqual(saved["saved_reference"]["as_of"], live["saved_reference"]["as_of"])
             self.assertIsNone(saved["saved_reference"]["valid_until"])
@@ -1658,7 +1700,11 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(thin["eligibility_reason"], "below_minimum_size")
             self.assertEqual(thin["display"]["posted_odds"], "+300")
             self.assertTrue(thin["display"]["fair_odds"])
-            self.assertIsNotNone(thin["calculation"]["net_ev_percent"])
+            # The discovery ladder priced more than the top level. That
+            # number cannot be displayed as a $25 comparison at this ask.
+            self.assertIsNone(thin["calculation"]["net_ev_percent"])
+            self.assertFalse(thin["liquidity"]["full_size_supported"])
+            self.assertIsNone(thin["liquidity"].get("modeled_fee_usd"))
 
     async def test_ranked_uses_latest_venue_slots_through_replacement_and_withdrawal(
         self,

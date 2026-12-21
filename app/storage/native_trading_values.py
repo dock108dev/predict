@@ -48,7 +48,8 @@ def _reference_checked_at(reference):
     return min(map(stamp, clocks)).isoformat() if clocks and all(clocks) else None
 
 
-def _saved_dashboard_values(row, reference_as_of=None, *, book_reason=None, observed_quantity=None):
+def _saved_dashboard_values(row, reference_as_of=None, *, book_reason=None, observed_quantity=None,
+                            dashboard_depth=None):
     """Display values from one exact admitted image, never live authority."""
     if not row:
         return {}
@@ -60,8 +61,19 @@ def _saved_dashboard_values(row, reference_as_of=None, *, book_reason=None, obse
     book_until = row.get("eligible_until")
     if (not book_reason and display.get("posted_odds") and price_at and known_at
             and stamp(price_at) <= stamp(known_at)):
-        values["saved_price"] = dict(key, posted=row["posted"], odds=display["posted_odds"],
+        values["saved_price"] = dict(key, posted=dict(row["posted"]), odds=display["posted_odds"],
                                      as_of=price_at, valid_until=book_until)
+        # Keep the posted-price calculation on its own ask, even when a
+        # withdrawal later replaces the live book or the reference changes.
+        # Never carry execution authority or the separate multi-level fill.
+        if row["venue"] == "novig" and dashboard_depth and dashboard_depth.get("full_size_supported"):
+            fields = ("intended_stake_usd", "modeled_stake_usd", "modeled_win_profit_usd", "modeled_fee_usd")
+            enabled = (dashboard_depth.get("fee_mode") or {}).get("enabled")
+            if isinstance(enabled, bool) and all(dashboard_depth.get(name) is not None for name in fields):
+                values["saved_price"]["fee_basis"] = dict(
+                    {name: dashboard_depth[name] for name in fields},
+                    fee_mode=dict(enabled=enabled), full_size_supported=True,
+                )
         if observed_quantity is not None:
             values["saved_price"]["observed_quantity"] = observed_quantity
         if purchase := row.get("liquidity", {}).get("best_level_purchase_usd"):
@@ -292,10 +304,12 @@ def _dashboard_depth(row, evidence, *, at, stake, mode):
         expected=expected(record),
         fees_enabled=mode["enabled"],
     )
+    # The sizing path produces cost and payout before requiring a
+    # settlement probability. A missing pair cannot turn that fee into EV.
+    venue_only = book["venue"] == "novig" and not ref and result.get("modeled_fee_usd") is not None
     if (
         not result.get("full_size_supported")
-        or result.get("status") == "unknown"
-        or result.get("modeled_net_ev") is None
+        or (not venue_only and (result.get("status") == "unknown" or result.get("modeled_net_ev") is None))
         or F(result.get("available_purchase_usd") or 0) < stake
     ):
         return None
@@ -304,14 +318,14 @@ def _dashboard_depth(row, evidence, *, at, stake, mode):
         full_size_supported=True,
         fee_mode=mode,
         valid_until=effective_until,
-        reference_valid_until=(row.get("ranked_until") or row["reference_valid_until"]).isoformat(),
+        reference_valid_until=None if venue_only else (row.get("ranked_until") or row["reference_valid_until"]).isoformat(),
         best_level_purchase_usd=result["best_level_purchase_usd"],
         modeled_entry_fee_usd=result.get("modeled_entry_fee_usd"),
     )
 
 
 def dashboard_calculation(depth):
-    if not depth:
+    if not depth or depth.get("modeled_net_ev") is None:
         return None
     ev = F(depth["modeled_net_ev"])
     return dict(
@@ -326,10 +340,13 @@ def _default_dashboard_inputs(row, *, check_odds=True):
     book_until, reference_until = row.get("eligible_until"), row["liquidity"].get("reference_valid_until")
     price = row["posted"].get("native_price_probability")
     size = row["liquidity"].get("best_level_purchase_usd")
-    if not (captured and book_until and reference_until and price and size):
+    if not (captured and book_until and price and size):
         return None
-    at, book_until, reference_until = stamp(captured), stamp(book_until), stamp(reference_until)
-    if (at >= min(book_until, reference_until) or not supports_stake(size, F(DASHBOARD_MIN_DEPTH_USD))
+    if not reference_until and (check_odds or row['venue'] != 'novig'):
+        return None
+    at, book_until = stamp(captured), stamp(book_until)
+    reference_until = stamp(reference_until) if reference_until else None
+    if (at >= min(book_until, reference_until or book_until) or not supports_stake(size, F(DASHBOARD_MIN_DEPTH_USD))
             or check_odds and not in_odds_range(
                 F(price), dashboard_price(DASHBOARD_ODDS_MAX), dashboard_price(DASHBOARD_ODDS_MIN))):
         return None

@@ -737,7 +737,8 @@ def test_novig_catalog_first_write_covers_games_before_remaining_alternates():
     market("earlier-game", "earlier-main", alternate=False)
     market("later-game", "later-expired-main", alternate=False, fresh=False)
     market("later-game", "later-main", alternate=False)
-    market("later-game", "later-exact")
+    # The exact reference still takes precedence after confirmation expiry.
+    market("later-game", "later-exact", fresh=False)
     trader.references["later-exact:away"] = AT + timedelta(minutes=1)
 
     original_first_write = list(books)[:WRITE_BATCH]
@@ -746,6 +747,11 @@ def test_novig_catalog_first_write_covers_games_before_remaining_alternates():
     assert list(ordered)[:4] == ["earlier-main:home", "earlier-main:away",
                                  "later-exact:home", "later-exact:away"]
     assert ordered == books
+    for side in ("home", "away"):
+        books[f"later-exact:{side}"]["lifecycle_valid_until"] = AT.isoformat()
+    assert list(trader._novig_discovery_order(books))[2:4] == [
+        "later-expired-main:home", "later-expired-main:away"
+    ]
 
 
 def test_sportsbook_invalidation_reaches_filtered_native_venues():
@@ -1589,7 +1595,8 @@ def test_novig_rotates_by_due_time_across_study_windows(minutes):
     assert list(plan) == ["A", "B", "C"]
 
 
-def test_novig_renewal_leaves_room_for_oldest_due_across_full_cohorts():
+@pytest.mark.parametrize("seconds", [-10, 0, 1, 3, 30])
+def test_novig_confirmation_deadline_never_displaces_due_cohorts(seconds):
     from app.collection.native_trading import NativeTrading
 
     worker = NativeTrading(None, now=lambda: AT)
@@ -1599,9 +1606,9 @@ def test_novig_renewal_leaves_room_for_oldest_due_across_full_cohorts():
             _record=dict(event=dict(scheduled_start=start.isoformat())))
         worker.attempted["novig", cid, cid] = AT - timedelta(seconds=age)
     worker.references = {cid: AT + timedelta(minutes=3) for cid in ("renew", "referenced")}
-    worker.priced_expiries["renew"] = AT + timedelta(seconds=3)
+    worker.priced_expiries["renew"] = AT + timedelta(seconds=seconds)
     plan, _ = worker._book_plan("novig")
-    assert list(plan) == ["renew", "referenced", "distant"]
+    assert list(plan) == ["referenced", "near", "distant"]
 
 
 def test_cached_novig_dispatch_order_ignores_study_timing_and_full_observer():
@@ -1688,7 +1695,7 @@ def test_novig_renews_main_books_during_the_full_pregame_window(monkeypatch, ela
             worker.references[cid] = CUTOFF + timedelta(minutes=10)
             worker.reference_main_lines[cid] = elapsed_seconds > 10
             worker.priced_expiries[cid] = expiry
-        worker.attempted['novig', eid, mid] = now - timedelta(seconds=2)
+        worker.attempted['novig', eid, mid] = now - timedelta(seconds=3)
         plan, _ = worker._book_plan('novig')
         assert plan == worker.bindings
 

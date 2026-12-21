@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from app.collection.native_trading import NativeTrading
 from app.collection.novig_experiment_depth import MARKETS_PATH
-from app.storage import native_trading
+from app.storage import native_trading, native_trading_dashboard
 from app.storage.native_trading_sgo_publication import drain_references, queue_page
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
@@ -331,26 +331,39 @@ class NovigIndependentPublicationSQL(PregameFixture):
             self.assertEqual(len({row['canonical_game_id'] for row in heads}), 1)
             self.assertTrue(all(row['book']['valid_until'] == self.book['valid_until'] for row in heads))
 
-    async def test_expired_exact_quote_retains_reason_and_original_clocks_without_freeze_or_send(self):
-        expired = deepcopy(self.book)
-        expired['valid_until'] = self.at.isoformat()
-        timing = dict(self.timing(), book_valid_until=expired['valid_until'])
+    async def test_delayed_exact_quote_commits_original_clocks_without_freeze_or_send(self):
+        # The worker is backlogged until after the real confirmation window.
+        timing = self.timing()
+        self.at = stamp(self.book['valid_until']) + timedelta(seconds=1)
         with self.connect() as db:
             before = [db.execute('SELECT count(*) n FROM ' + table).fetchone()['n']
                       for table in ('paper_first_decision', 'execution_order_intent')]
-        self.assertFalse(await self.worker.save({'expired': expired}, timing=timing))
-        self.assertEqual(timing['disposition'], 'native_book_confirmation_expired')
+        self.assertTrue(await self.worker.save({'delayed': self.book}, timing=timing))
+        self.assertEqual(timing['published_rows'], 1)
         with self.connect() as db:
-            self.assertEqual(db.execute('SELECT count(*) n FROM native_trading_snapshot').fetchone()['n'], 0)
-            self.assertEqual(db.execute('SELECT count(*) n FROM native_trading_offer').fetchone()['n'], 0)
             after = [db.execute('SELECT count(*) n FROM ' + table).fetchone()['n']
                      for table in ('paper_first_decision', 'execution_order_intent')]
             self.assertEqual(after, before)
-            rejected = db.execute('SELECT reason,destinations FROM receipt_audit_item WHERE receipt_id=%s',
-                                  (self.receipt_id,)).fetchone()
-            self.assertEqual(rejected['reason'], 'native_book_confirmation_expired')
-            self.assertEqual(rejected['destinations'][0]['valid_until'], expired['valid_until'])
-            self.assertEqual(rejected['destinations'][0]['sequence'], 1652)
+            audit = db.execute('SELECT disposition,destinations FROM receipt_audit_item WHERE receipt_id=%s',
+                               (self.receipt_id,)).fetchone()
+            self.assertEqual(audit['disposition'], 'accepted')
+            head, = db.execute('SELECT book,snapshot_id FROM native_trading_offer').fetchall()
+            self.assertEqual(audit['destinations'][0]['revision'], head['snapshot_id'])
+            self.assertEqual(head['book']['sequence'], 1652)
+            for key in ('valid_until', 'received_at', 'levels'):
+                self.assertEqual(head['book'][key], self.book[key])
+        # Recreate the worker with no local queue, then replay the very same receipt.
+        restarted = NativeTrading(self.worker.owner, connector=self.connect, now=lambda: self.at)
+        retry = self.timing()
+        self.assertTrue(await restarted.save({'duplicate': self.book}, timing=retry))
+        self.assertEqual(retry['published_rows'], 0)
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) n FROM native_trading_snapshot').fetchone()['n'], 1)
+            offer, = native_trading_dashboard.current_offers(db, at=self.at, observed=True)
+            self.assertEqual(offer['snapshot_id'], head['snapshot_id'])
+            self.assertFalse(offer['executable'])
+            self.assertEqual(offer['quote_authority']['reason'], 'native_book_confirmation_expired')
+            self.assertEqual(offer['quote_authority']['book_valid_until'], stamp(self.book['valid_until']))
 
     async def test_completed_reference_delivery_keeps_paused_old_heads_invalidated(self):
         self.assertTrue(await self.worker.save({'exact': self.book}, timing=self.timing()))

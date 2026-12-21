@@ -12,7 +12,9 @@ from aiohttp import web
 
 from app.diagnostics import failure
 from app.owned_work import joined_thread
-from app.storage.native_trading_dashboard import DASHBOARD_LIVE_MAX_HEADS, NOVIG_HEAD_BATCH
+from app.storage.native_trading_dashboard import (
+    DASHBOARD_LIVE_MAX_HEADS, DASHBOARD_REFRESH_SECONDS as REFRESH_SECONDS, NOVIG_HEAD_BATCH,
+)
 from app.storage.store import hashed, stamp
 from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_saved_availability, apply_saved_deadlines, page_etag
 from .local_security import HEADERS
@@ -21,7 +23,6 @@ from .prepared_views import MAX_FRAME_BYTES, VIEW_TTL, _encoded, utc
 
 # A visible Dashboard polls the published page every five seconds. Leave
 # room between builds. Keep one optional basis beside the default worktable.
-REFRESH_SECONDS = 5
 # Do not phase-lock to a 250 ms sequence of REST responses. Re-read on
 # demand only, with one in-flight build and at most one following wake.
 NOVIG_READ_INTERVAL = 0.05

@@ -318,17 +318,21 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
         book_expired = response(alternate_expired.headers['ETag'])
         body = json.loads(book_expired.body)
         assert authority(body, 'rows', 'eligible')['reason'] == 'native_book_confirmation_expired'
-        assert body['valuation_coverage']['priced'] == 1
+        assert body['valuation_coverage']['priced'] == 3
+        assert body['valuation_coverage']['execution_recheck'] == 2
 
         at = NOW + timedelta(seconds=8)
         book_first = response(book_expired.headers['ETag'])
         assert authority(json.loads(book_first.body), 'rows', 'book-first')['reason'] == 'native_book_confirmation_expired'
+        assert json.loads(book_first.body)['live_total'] == 1
+        assert not authority(json.loads(book_first.body), 'positive_offers', 'book-first')['eligible']
         at = NOW + timedelta(seconds=10)
         after_fair = response(book_first.headers['ETag'])
         assert after_fair.status == 200
         rows = {row['id']: row for row in json.loads(after_fair.body)['rows']}
         saved = rows['book-first']
-        assert saved['fair_is_saved'] and saved['book_status'] == 'expired'
+        assert saved['fair_is_saved'] and saved['book_status'] == 'fresh'
+        assert saved['eligibility_reason'] == 'reference_stale' and saved['display']['net_ev'] is None
         assert rows['interrupted']['saved_reference']['valid_until']
         assert response(after_fair.headers['ETag']).status == 304
         at = NOW + timedelta(seconds=11)
@@ -421,7 +425,8 @@ def test_novig_fallback_prioritizes_a_current_ask_without_ev_before_paging():
         assert packet['live_total'] == 0 and packet['positive_offers'] == []
         return packet['rows'][0]
 
-    assert first()['id'] == 'ask'
+    assert first()['id'] == 'expired'
+    assert first()['quote_authority']['eligible'] is False
     assert first()['liquidity']['best_level_quantity'] == '31000'
     assert first(at=NOW + timedelta(seconds=3))['id'] == 'expired'
     assert first(novig=dict(unknown=True))['id'] == 'expired'
@@ -486,7 +491,8 @@ def test_novig_overlay_reuses_only_unchanged_groups_inside_both_deadlines():
         return next(row for row in select(moved, seconds)['rows'] if row['id'] == '128')
 
     assert side(4)['fair_is_saved'] and side(4)['liquidity']['best_level_quantity'] == '15'
-    assert side(5)['book_status'] == 'expired'
+    assert side(5)['book_status'] == 'fresh'
+    assert side(5)['quote_authority']['eligible'] is False and side(5)['fair_is_saved']
     # The adjacent block still holds the second side of that market.
     assert select(moved, 5)['venue_books'] == third['venue_books']
     assert select(moved, 5, novig=dict(interrupted_through=clock(3)))['live_total'] == 0
@@ -494,7 +500,9 @@ def test_novig_overlay_reuses_only_unchanged_groups_inside_both_deadlines():
     assert select(moved, 5, horizon=timedelta(minutes=10))['total'] == 0
     assert select(moved, 5, search='Other')['total'] == 0
     assert select(moved, 5, odds_min=110, filter_odds=True)['total'] == 0
-    assert select(moved, 8, view='fresh')['rows'] == []
+    assert select(moved, 8, view='fresh')['total'] == 298
+    assert select(moved, 8)['live_total'] == 297
+    assert select(moved, 9)['live_total'] == 0
 
 
 def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
@@ -576,8 +584,10 @@ def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
 
             now = NOW + timedelta(seconds=5)
             expired = json.loads(response(changed.headers['ETag']).body)
-            assert expired['rows'][0]['other_quotes'][0]['book_status'] == 'expired'
-            assert expired['valuation_coverage']['priced'] == 1
+            observed = expired['rows'][0]['other_quotes'][0]
+            assert observed['book_status'] == 'fresh' and not observed['quote_authority']['eligible']
+            assert observed['calculation']['net_ev_ratio'] == '-1/10'
+            assert expired['valuation_coverage']['priced'] == 3
 
             retained = board.default.novig_snapshot
             overlay = frame(quote('new', 'novig', None, book_seconds=10), read_at=now, refresh_ids=['new'])
@@ -594,7 +604,8 @@ def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
             assert partial['novig_only'] and partial['valuation_coverage'] is None
             assert partial['confirmed_venue_books']['venues'] == []
             assert [entry['venue'] for entry in partial['venue_books']] == ['novig']
-            assert [row['id'] for row in partial['rows']] == ['new', 'novig', 'priced-without-ev']
+            assert [row['id'] for row in partial['rows']] == ['novig', 'new', 'priced-without-ev']
+            assert not partial['rows'][0]['quote_authority']['eligible']
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -629,8 +640,9 @@ def test_old_prepared_dashboard_drops_unverifiable_coverage_while_rebuilding(tmp
     assert body['snapshot_state'] == 'refreshing'
     assert body['valuation_coverage'] is None and body['confirmed_venue_books'] == {} and not body['venue_books']
     assert body['live_total'] == 0
-    assert body['rows'][0]['book_status'] == 'expired'
-    assert body['rows'][0]['last_calculation']['net_ev_percent'] == '0'
+    # A disk image cannot prove that the head survived shutdown.
+    assert not body['rows']
+    assert prepared.frame('dashboard', at=NOW)['rows'][0]['calculation']['net_ev_ratio'] == '0'
 
 
 def test_prepared_reader_keeps_last_good_through_failure_and_restart(tmp_path):
@@ -976,9 +988,10 @@ def test_markets_reschedule_replaces_both_sides_but_quote_expiry_only_removes_au
                                                DEFAULT_VIEW).body)
         rows = {row['id']: row for row in packet['rows']}
         assert packet['total'] == packet['stored_offers'] == len(rows) == (2 if kickoff else 0)
-        assert packet['live_total'] == packet['valuation_coverage']['priced'] == len(eligible)
+        comparable = {name for name, row in rows.items() if row['book_status'] == 'fresh'}
+        assert packet['live_total'] == packet['valuation_coverage']['priced'] == len(comparable)
         assert {name for name, row in rows.items() if row['quote_authority']['eligible']} == eligible
-        assert {row['id'] for row in packet['positive_offers']} == eligible
+        assert {row['id'] for row in packet['positive_offers']} == comparable
         assert not packet['schedule_only']
         assert [game['kickoff'] for game in packet['scheduled_games']] == ([clock(kickoff)] if kickoff else [])
         assert all(row['kickoff'] == clock(kickoff) for row in rows.values())
@@ -986,7 +999,7 @@ def test_markets_reschedule_replaces_both_sides_but_quote_expiry_only_removes_au
 
     table.default.snapshot = frame(0, [side('home', 6, 2), side('away', 6, 6)], 6)
     check(1, 6, {'home', 'away'})
-    assert check(2, 6, {'away'})['home']['book_status'] == 'expired'
+    assert check(2, 6, {'away'})['home']['book_status'] == 'fresh'
     table.default.novig_snapshot = frame(3, [side('home', 6, 6, withdrawn=True)], refresh_ids=['home'])
     assert check(3, 6, {'away'})['home']['book_status'] == 'withdrawn'
 
@@ -1161,3 +1174,69 @@ def test_cold_markets_landing_never_claims_a_cropped_page_is_empty_at_kickoff(tm
         assert not packet['scheduled_games'] and not packet['schedule_only']
         assert packet['next_eligibility_at'] == later.isoformat()
     assert prepared.frame('dashboard', at=NOW) == saved
+
+
+def test_global_order_survives_execution_expiry_and_an_off_page_reference_change():
+    from copy import deepcopy
+    from fractions import Fraction
+
+    def clock(seconds):
+        return (NOW + timedelta(seconds=seconds)).isoformat()
+
+    def offer(i, venue='novig'):
+        slot = i % 13
+        # Repeated age/EV keys, a non-observation publication clock, and
+        # alternatives that can beat the Novig member of their own group.
+        return dict(id=f'{venue}-{i:03}', ranked_bet_id=str(i), league='NBA', family='spread',
+                    venue=venue, game='Away at Home', kickoff=clock(1800), book_status='fresh',
+                    times=dict(state_changed_at=clock(-slot), calculated_at=clock(-i)),
+                    display=dict(posted_odds='+100', fair_odds='+110'),
+                    posted=dict(native_price_probability='1/2'), liquidity=dict(best_level_purchase_usd='50'),
+                    calculation=dict(net_ev_ratio=None if i == 119 else
+                                     '1/5' if venue == 'kalshi' else '-2/5' if i == 118 else f'{slot - 5}/100'),
+                    quote_authority=dict(environment='production', eligible=True, book_valid_until=clock(2),
+                                         reference_valid_until=clock(600)) if venue == 'novig' else None)
+
+    def board(groups):
+        return DashboardSnapshot(dict(rows=deepcopy(groups), snapshot_version='wide', read_at=clock(0)))
+
+    def scan(frame, venue, sort, seconds):
+        actual = []
+        for offset in (0, 50, 100):
+            page = frame.select('NBA', 'spread', venue, at=NOW + timedelta(seconds=seconds),
+                                **dict(DEFAULT_VIEW, search='Away', offset=offset, sort=sort, filter_odds=True))
+            assert (page['total'], page['live_total']) == (120, 119)
+            assert page['valuation_coverage']['execution_recheck'] == (120 if seconds >= 2 else 0)
+            assert len(page['rows']) == min(50, 120 - offset)
+            actual.extend((row['id'], [alt['id'] for alt in row['other_quotes']]) for row in page['rows'])
+        return actual
+
+    groups = [dict(offer(i), other_quotes=[offer(i, 'kalshi')] if i % 7 == 0 else [])
+              for i in reversed(range(120))]
+    groups.append(dict(offer(120), league='NFL'))
+    wide = board(groups)
+    for venue in ('novig', None):
+        for sort in (None, 'newest', 'oldest'):
+            def priority(row):
+                ratio = row['calculation']['net_ev_ratio']
+                value = -Fraction(ratio or '0') if not sort else (
+                    datetime.fromisoformat(row['times']['state_changed_at']).timestamp() *
+                    (-1 if sort == 'newest' else 1))
+                return ratio is None, value, row['id']
+
+            expected = [sorted([row] if venue else [row, *row['other_quotes']], key=priority)
+                        for row in groups if row['league'] == 'NBA']
+            expected.sort(key=lambda group: priority(group[0]))
+            ordered = [(head['id'], [alt['id'] for alt in others]) for head, *others in expected]
+            assert scan(wide, venue, sort, 1) == scan(wide, venue, sort, 3) == ordered
+            changed = dict(offer(118), calculation=dict(net_ev_ratio='1/4'), reference_as_of=clock(3))
+            overlay = DashboardSnapshot(dict(rows=[deepcopy(changed)], snapshot_version='narrow',
+                                             read_at=clock(3), novig_refresh_ids=[changed['id']]))
+            updated = scan(wide.with_novig(overlay), venue, sort, 3)
+            rebuilt = board([changed if row['id'] == changed['id'] else row for row in groups])
+            assert updated == scan(rebuilt, venue, sort, 3)
+            if sort:
+                assert updated == ordered
+            else:
+                assert ordered[-2][0] == changed['id']
+                assert updated == [ordered[-2], *ordered[:-2], ordered[-1]]

@@ -27,9 +27,9 @@ def eligibility_window(at, *, known_at=None, deadlines=()):
 
 
 def native_dashboard_refresh_lead(venue):
-    # Leave time for a collection turn and publication before expiry. Novig
-    # evidence only lasts five to ten seconds, including cache age.
-    return timedelta(seconds=4 if venue == 'novig' else 8)
+    # Novig's HTTP confirmation clock governs actions only. Its ordinary
+    # poll rotation follows scheduled due times without a renewal slot.
+    return None if venue == 'novig' else timedelta(seconds=8)
 
 
 def evidence(quote):

@@ -39,8 +39,8 @@ def _has_room(db, estimated):
     return physical + estimated < CAP and sql_usage(db) + estimated + CAP < SQL_BYTE_CAP
 
 
-def optional_write(boundary, *, concurrent_errors=()):
-    deferred = (errors.DiskFull, errors.QueryCanceled, errors.LockNotAvailable, *concurrent_errors)
+def optional_write(boundary, *, concurrent_errors=(), unavailable_errors=()):
+    deferred = (errors.DiskFull, errors.QueryCanceled, errors.LockNotAvailable, *concurrent_errors, *unavailable_errors)
 
     def decorate(write):
         @wraps(write)

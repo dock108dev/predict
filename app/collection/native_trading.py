@@ -57,10 +57,6 @@ def _merge_changed_events(waiting, incoming):
     return tuple(islice(dict.fromkeys((*waiting, *incoming)), MAX_REFERENCE_HINTS))
 
 
-class QuotePublicationExpired(Exception):
-    """Roll back a quote whose original deadline passed during projection."""
-
-
 def _worker_failure(error):
     # TaskGroup's outer traceback ends in __aexit__. Retain a bounded leaf
     # location without exception messages, HTTP bodies or frame locals.
@@ -314,11 +310,9 @@ class NativeTrading:
                     identities = {(b['event_id'], b['market_id']) for b in observations.values()}
                     if len(identities) != 1 or len(observations) > 2:
                         raise ValueError('novig_exact_publication_scope')
-                    deadline = min(stamp(b['valid_until']) for b in observations.values())
-                    remaining = int((deadline - self.now()).total_seconds() * 1000)
-                    if remaining <= 0:
-                        return deferred('native_book_confirmation_expired')
-                    db.execute("SELECT set_config('lock_timeout',%s,false)", (str(min(remaining, 500)),))
+                    # Bound database work independently of the receipt clock.
+                    # publish() still validates ordering, source and lifecycle.
+                    db.execute("SET lock_timeout = '500ms'")
                     if timing is not None:
                         timing['lock_stage'] = 'exact_quote'
                     db.execute('SELECT pg_advisory_lock(%s)', (EXACT_QUOTE_LOCK,))
@@ -349,10 +343,7 @@ class NativeTrading:
             with db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 if exact_quote:
-                    remaining = int((deadline - self.now()).total_seconds() * 1000)
-                    if remaining <= 0:
-                        return deferred('native_book_confirmation_expired')
-                    db.execute("SELECT set_config('statement_timeout',%s,true)", (str(remaining),))
+                    db.execute("SELECT set_config('statement_timeout',%s,true)", (f"{READ_SECONDS}s",))
                 paused = self._publication_pauses(db)
                 if paused is None:
                     return deferred("native_runtime_authority_changed")
@@ -385,10 +376,6 @@ class NativeTrading:
                 result = publish(db, accepted, at=at,
                                  **({'timing': timing} if timing is not None else {}),
                                  **({'exact_quote': True} if exact_quote else {}))
-                if exact_quote and self.now() >= deadline:
-                    # Never advance the working head with evidence that
-                    # expired during projection. The caller records rejection.
-                    raise QuotePublicationExpired('native_book_confirmation_expired')
                 commit_started = monotonic()
                 if timing is not None:
                     timing["commit_started_at"] = self.now().isoformat()
@@ -839,8 +826,7 @@ class NativeTrading:
                 waiting_for_turn = monotonic()
                 # A due exact book can pass queued catalog writes at a
                 # transaction boundary. A settled SGO page keeps its turn.
-                due = bool(timing and timing.get('pregame_main') and
-                           timing.get('book_valid_until') and stamp(timing['book_valid_until']) > self.now())
+                due = bool(timing and timing.get('pregame_main'))
                 async with self._publication_slot(due=due, independent=independent):
                     publication_turn_wait += monotonic() - waiting_for_turn
                     # Once selected, the batch stays fixed through commit.
@@ -858,13 +844,8 @@ class NativeTrading:
                             result = await owned_thread(self.write, batch,
                                 **({"timing": sample} if sample is not None else {}),
                                 **({'exact_quote': True} if independent else {}))
-                        except QuotePublicationExpired:
-                            result = dict(state='deferred', reason='native_book_confirmation_expired')
                         except SerializationFailure:
-                            expired = independent and any(stamp(book['valid_until']) <= self.now()
-                                                          for book in batch.values())
-                            result = dict(state='deferred', reason='native_book_confirmation_expired' if expired
-                                          else 'native_publication_serialization_conflict')
+                            result = dict(state='deferred', reason='native_publication_serialization_conflict')
                         except (LockNotAvailable, QueryCanceled) as error:
                             # Exact Novig and optional catalog timeouts must
                             # leave the other publisher in the turn running.
@@ -873,26 +854,20 @@ class NativeTrading:
                                 raise
                             if sample is not None and (independent or not wait_for_sgo_turn):
                                 sample['failure'] = _worker_failure(error)
-                            expired = independent and any(stamp(b['valid_until']) <= self.now() for b in batch.values())
-                            result = dict(state="deferred", reason='native_book_confirmation_expired' if expired
-                                          else "native_publication_timeout")
+                            result = dict(state="deferred", reason="native_publication_timeout")
                 if independent and 'commit_observed_by' not in sample:
                     # A rolled-back or retried projection is not a delivered revision.
                     sample.pop('notice_witnesses', None)
                     sample.pop('exact_outcomes', None)
                 reason = result.get('reason')
+                # Never spend another read turn retrying a busy publication.
+                retry_budget = not independent or monotonic() - batch_started < READ_SECONDS
                 if independent and result.pop('retry_market', False):
-                    # Only this market was busy. Retain the original ticket
-                    # while peers take their turn. Every retry must recheck
-                    # ownership, runtime authority and the receipt deadline.
-                    deadline = min(stamp(b['valid_until']) for b in batch.values())
-                    remaining = (deadline - self.now()).total_seconds()
-                    if remaining <= 0:
-                        result['reason'] = sample['disposition'] = 'native_book_confirmation_expired'
+                    # Only this market was busy. Recheck ticket ownership and
+                    # runtime authority after peers take their turns.
+                    if not retry_budget or market_retries == len(NOVIG_MARKET_BACKOFF):
                         break
-                    if market_retries == len(NOVIG_MARKET_BACKOFF):
-                        break
-                    delay = min(remaining, NOVIG_MARKET_BACKOFF[market_retries])
+                    delay = NOVIG_MARKET_BACKOFF[market_retries]
                     market_retries += 1
                     timing['market_retries'] = market_retries
                     waiting = monotonic()
@@ -902,21 +877,18 @@ class NativeTrading:
                     if not self.enabled('novig'):
                         timing['disposition'] = 'native_source_paused' if self.enabled() else 'stopped'
                         return False
-                    if deadline <= self.now():
-                        result['reason'] = sample['disposition'] = 'native_book_confirmation_expired'
-                        break
                     sample.clear()
                     continue
                 if not wait_for_sgo_turn and reason == SGO_MONITOR_ADMISSION_PENDING:
                     break
-                if not retried and reason == 'native_publication_serialization_conflict':
+                if retry_budget and not retried and reason == 'native_publication_serialization_conflict':
                     # Concurrent markets can first register the same occurrence.
                     # Reopen the snapshot and keep the original receipt deadline.
                     retried = True
                     if timing is not None:
                         timing['serialization_retries'] = 1
                     continue
-                if (not retried and reason in ("native_publication_lock_timeout", "native_publication_timeout")
+                if (not independent and not retried and reason in ("native_publication_lock_timeout", "native_publication_timeout")
                         and self._retry_quote_publication(batch, reason)):
                     retried = True
                     # The pending ticket still holds the exact receipt. Drop
@@ -1266,8 +1238,10 @@ class NativeTrading:
         at = self.now()
         first_by_event = {}
         for cid, book in books.items():
-            expiry = book.get("valid_until")
-            if book.get("reason") or not book.get("levels") or not expiry or stamp(expiry) <= at:
+            if book.get("reason") or not book.get("levels"):
+                continue
+            ends = book.get("lifecycle_valid_until"), book["_record"].get("event", {}).get("scheduled_start")
+            if any(stamp(end) <= at for end in ends if end):
                 continue
             reference = self.references.get(cid)
             role = (book["_record"].get("comparison_source_metadata") or {}).get("alternate")
@@ -1351,17 +1325,17 @@ class NativeTrading:
                                     else "no_eligible_rest_markets")
             limit = BOOKS_PER_TURN[venue]
             oldest = at - COLD_BOOK_INTERVAL
-            deadline = at + native_dashboard_refresh_lead(venue)
+            lead = native_dashboard_refresh_lead(venue)
             last_attempt = at - timedelta(seconds=TURN_PAUSE_SECONDS)
             renewal = []
-            for row in ranked:
+            for row in ranked if lead else ():
                 _, starts, key, _, near, sides = row
                 expiries = (self.priced_expiries.get(cid) for cid in sides)
                 expiry = max((value for value in expiries if value), default=None)
                 can_renew = (
                     at < starts
                     and expiry
-                    and oldest < expiry <= deadline
+                    and oldest < expiry <= at + lead
                     and self.attempted.get(key, oldest) <= last_attempt
                 )
                 if can_renew:
@@ -1608,7 +1582,7 @@ class NativeTrading:
         if not plan:
             return False
         # A turn has at most one validated quote pair per market. Keep
-        # catalog and lifecycle work outside the deadline-bearing quote lane.
+        # catalog and lifecycle work outside the exact quote lane.
         catalog_batches = asyncio.PriorityQueue(maxsize=2 * BOOKS_PER_TURN["novig"] + 1)
         quote_batches = asyncio.PriorityQueue(maxsize=BOOKS_PER_TURN['novig'] + 1)
         quote_pick = asyncio.Lock()
@@ -1618,7 +1592,7 @@ class NativeTrading:
         async def next_batch(queue):
             if queue is catalog_batches:
                 return await queue.get()
-            # Keep one picker. Leave arrivals in deadline order until the
+            # Keep one picker. Leave arrivals in their queue until the
             # current SQL attempt finishes, including a busy-market refusal.
             async with quote_pick:
                 async with self.exact_publication_turn:
@@ -1695,12 +1669,10 @@ class NativeTrading:
                             rows = deque(batch.items())
                             rows.rotate(-list(batch).index(cursor) - 1)
                             batch = dict(rows)
-                    # One quote per market in this turn. For equal service
-                    # classes spend the shortest remaining evidence first.
+                    # Preserve FIFO within each service class, independent of
+                    # the age of a cached public response.
                     order = next(orders)
                     if timing is not None:
-                        deadline = timing.get('book_valid_until')
-                        order = (stamp(deadline).timestamp() if deadline else float('inf'), order)
                         timing['ordered_queue_depth'] = queue.qsize()
                     await queue.put((priority, order, iter(batch.items()),
                                        len(batch), timing, monotonic()))

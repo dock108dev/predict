@@ -1,6 +1,5 @@
 """Queue sportsbook changes and publish exact native reference dependencies."""
 
-from datetime import timedelta
 from time import monotonic
 
 from psycopg.errors import DiskFull, LockNotAvailable, QueryCanceled, SerializationFailure
@@ -110,7 +109,6 @@ def _finish_turn(db, trace, at, paused_venues, result):
 
 def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False):
     """Publish a bounded turn. SQL owns progress, rotation is only a retry hint."""
-    from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
     from .native_trading import EXACT_MARKET_LOCK, publish
     from .store import stamp
 
@@ -227,14 +225,11 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
     # The head carries the generation committed with its immutable snapshot.
     # A refresh above the cursor may already be current, and a blocked head
     # below it can still need work. Missing (pre-upgrade) stamps are due.
-    # The indexed head's book_valid_until covers the lifecycle. The shorter
-    # Production clock lives on the book. Only recently published Novig
-    # mains could still have that deadline, so leave other books compressed.
-    recent = stamp(at) - timedelta(seconds=BOOK_FRESH_SECONDS)
-    # Preserve first-due order through supersession. Read only the newest
-    # generation and use the deadline ordering within each arriving cohort.
+    # Preserve first-due order through supersession. Within a cohort only
+    # the indexed market lifecycle can affect urgency. Never inspect a
+    # receipt's shorter execution deadline to schedule comparison work.
     heads = db.execute(f'''WITH eligible AS (
-            SELECT o.id,o.book,o.record,o.venue,o.line_role,o.published_at,o.book_valid_until,o.reference_valid_until,
+            SELECT o.id,o.book,o.record,o.venue,o.line_role,o.book_valid_until,o.reference_valid_until,
                    p.carried_receipts->o.id AS carried,
                    COALESCE((p.due_since->>o.id)::timestamptz,p.received_at) due_at
             FROM public.native_trading_offer o
@@ -250,16 +245,12 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
         ORDER BY o.id=%s, CASE WHEN NOT %s THEN due_at END,
           CASE WHEN %s<>'' THEN (o.id<=%s)::integer ELSE 0 END,
           CASE WHEN %s<>'' THEN o.id END,
-          CASE WHEN o.venue='novig' AND o.line_role='main' AND o.published_at>=%s AND o.book_valid_until>%s
-              THEN CASE WHEN (o.book->>'valid_until')::timestamptz>%s AND o.book->>'reason' IS NULL
-                  AND o.book#>'{{levels,0}}' IS NOT NULL THEN (o.book->>'valid_until')::timestamptz END
-              END NULLS LAST,
           CASE WHEN o.line_role='main' AND o.book_valid_until>%s
               THEN o.book_valid_until END NULLS LAST,
           (o.book_valid_until>%s) DESC NULLS LAST,
           (o.reference_valid_until IS NOT NULL) DESC, (o.venue='novig') DESC,
           (o.line_role='main') DESC, o.id LIMIT %s''',
-        (event, at, paused_venues, *view_args, isolated, scan, isolated, isolated, isolated, recent, at, at, at, at,
+        (event, at, paused_venues, *view_args, isolated, scan, isolated, isolated, isolated, at, at,
          1 if isolated else REFERENCE_BATCH)).fetchall()
     received = stamp(pending['received_at'])
     oldest = stamp(heads[0].get('oldest_due_at', received)) if heads else None
@@ -378,9 +369,8 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
                  after_offer_id=None, max_offers=None):
     """Calculate only affected exact heads and commit their witness with the page.
 
-    An unchanged check advances the source witness. Close to the campaign
-    window, a still-executable Novig main may also commit that witness with
-    its existing book and deadline.
+    An unchanged check advances the sportsbook witness for an exact Novig
+    comparison, preserving the existing book and its original action deadline.
     """
     from .native_trading import publish
     from .store import stamp
@@ -406,9 +396,8 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
             event_id text,family text,line text,input_id text,revision text,kind text,material boolean)
     ), candidates AS MATERIALIZED (
         SELECT o.id,o.game_link->>'sgo_event_id' event_id,o.family,{OFFER_LINE} line,
-            (o.venue='novig' AND o.line_role='main' AND o.reference_valid_until>%s
-             AND o.book->>'reason' IS NULL AND o.book#>'{{levels,0}}' IS NOT NULL
-             AND (o.book->>'valid_until')::timestamptz>%s) confirmation_ready
+            (o.venue='novig' AND o.reference_valid_until IS NOT NULL
+             AND o.book->>'reason' IS NULL AND o.book#>'{{levels,0}}' IS NOT NULL) confirmation_ready
         FROM public.native_trading_offer o
         WHERE o.active AND o.game_link->>'status'='matched'
           AND o.game_link->>'sgo_event_id'=ANY(%s)
@@ -433,7 +422,7 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     SELECT o.id,a.inputs,a.material,o.book->>'lifecycle_valid_until' AS lifecycle_valid_until
     FROM affected a
     JOIN public.native_trading_offer o ON o.id=a.id ORDER BY o.id""",
-        (Jsonb(changes), at, at, events, at, paused_venues, *timing_allowance,
+        (Jsonb(changes), events, at, paused_venues, *timing_allowance,
          material_events, at, paused_venues)).fetchall()
     if not rows:
         return dict(affected=0, published=0, expired=0)

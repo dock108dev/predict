@@ -917,7 +917,7 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(self.snapshot(blocked_id)["snapshot"]["sgo_delivery"]["receipt_sha256"],
                          receipt["receipt_sha256"])
 
-    def test_live_production_deadline_jumps_expired_mains_then_yields_if_locked(self):
+    def test_reference_order_ignores_execution_deadlines_and_yields_if_locked(self):
         from app.storage.native_trading_sgo_publication import REFERENCE_BATCH, drain_references
 
         at = clock()
@@ -930,7 +930,9 @@ class SgoDeliverySQL(PregameFixture):
                 book["_record"]["comparison_source_metadata"]["alternate"] = False
                 book["valid_until"] = (at + timedelta(seconds=1)).isoformat()
                 books[contract_id(book["_record"])] = book
-            live = max(books)
+            # All have the same lifecycle. Only the last ID is executable.
+            # It must not displace an older observation from the first batch.
+            first, live = min(books), max(books)
             books[live]["valid_until"] = (at + timedelta(seconds=5)).isoformat()
             self.assertEqual(native_trading.publish(db, books, at=at)["published"], len(books))
         self.ingest_page([self.events[TARGET]], received=at, revalue=False)
@@ -943,14 +945,14 @@ class SgoDeliverySQL(PregameFixture):
 
         with self.connect() as holder, holder.transaction():
             holder.execute("SELECT pg_advisory_xact_lock(%s,hashtext(%s))",
-                (native_trading.EXACT_MARKET_LOCK, books[live]["event_id"] + "|" + books[live]["market_id"]))
+                (native_trading.EXACT_MARKET_LOCK, books[first]["event_id"] + "|" + books[first]["market_id"]))
             blocked = turn()
-            self.assertEqual(blocked["heads"][0], live)
+            self.assertEqual(blocked["heads"], sorted(books)[:REFERENCE_BATCH])
             self.assertEqual(blocked["disposition"], "native_market_busy")
             sibling = turn()
             self.assertEqual(sibling["disposition"], "published")
-            self.assertNotIn(live, sibling["heads"])
-        self.assertEqual(turn()["heads"][0], live)
+            self.assertNotIn(first, sibling["heads"])
+        self.assertEqual(turn()["heads"][0], first)
         self.drain_references(at=at+timedelta(seconds=2))
 
     def test_partial_native_write_rolls_back_to_savepoint_and_keeps_sgo_receipt(self):

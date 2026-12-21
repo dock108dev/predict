@@ -3,7 +3,7 @@
 from datetime import timedelta
 from functools import wraps
 
-from psycopg.errors import SerializationFailure
+from psycopg.errors import InsufficientPrivilege, SerializationFailure, UndefinedTable
 from psycopg.types.json import Jsonb
 
 from .native_trading_values import dashboard_execution_until
@@ -71,7 +71,10 @@ def _scope(events, at):
 def _optional_trail(boundary):
     """Study diagnostics must not queue a market writer behind a study lock."""
     def decorate(write):
-        @optional_write(boundary, concurrent_errors=(SerializationFailure,))
+        # Acquisition can run without the optional research tables or
+        # permission to observe them. Only this diagnostic is disposable.
+        @optional_write(boundary, concurrent_errors=(SerializationFailure,),
+                        unavailable_errors=(UndefinedTable, InsufficientPrivilege))
         @wraps(write)
         def bounded(db, *args, **kwargs):
             previous = db.execute("SELECT current_setting('lock_timeout') AS value").fetchone()['value']
