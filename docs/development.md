@@ -4,6 +4,43 @@ Run commands from the repository root. Python 3.14 and Node 24 match primary
 CI. The package supports Python 3.11 and later. Some native sources use macOS
 Keychain. On a machine with nvm, run `nvm use` to select the version in `.nvmrc`.
 
+## Engineering handoff
+
+Start with the active issue, its PR and the [release readback](CI.md#release-readback).
+The engineer leading the change refreshes the private, ignored `NEXT_STEPS.md`
+at handoff and after a merge, deployment attempt, rollback or study change.
+The incoming engineer rechecks time-sensitive facts before relying on them.
+If the plan is absent, reconstruct a dated local entry from those sources.
+Keep the previous entry as history, including failed attempts and unresolved
+obligations. Label the current entry with observation time and time zone.
+
+For each open outcome record the responsible discipline, dependency, next
+action, completion check and evidence pointer. Check current issue and PR
+states independently of deployment. A closed issue may still have an
+unmeasured operating target. Identify who can resolve each gap. Cite the
+owner decision or repository rule behind an actual approval requirement.
+Routine investigation and verification stay with engineering.
+
+For a running study, compare the selected run in Experiments with the
+current campaign, retirement and activation records. For Novig use the
+authenticated read of `/api/research/workspace/novig-week` without a
+historical selection and compare its baseline `id` with
+`paper_automation.campaign_id` from `/api/research/workspace/execution`.
+If either source is missing or the IDs disagree, record the gap and
+verify the current run before attributing any activity. Report study
+state, Paper control and Live authorization separately. Record the start
+and effective cutoff in UTC and the study's named local zone. The earlier
+of expiry and retirement governs. Recheck on or after the cutoff, on a
+Stop or if identifiers differ. Never extend a prior run's active state
+or pool its results with a replacement. Preserve unresolved exposure.
+Study timing does not govern Dashboard publication.
+
+Keep the procedure and synthetic examples in Git. Keep live identifiers,
+private observations, exports and raw logs local. In public review notes
+link the issue, PR and CI run and summarize verified behavior and limits.
+Check `git check-ignore -v NEXT_STEPS.md` and review `git diff --cached`
+before publishing. Leave unrelated engineering queue edits with their owner.
+
 ## Install tools
 
 ```sh
