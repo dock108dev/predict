@@ -102,10 +102,9 @@ def distant_identity_scope(bindings, *, at, subscribed, attempted, lead):
 
 
 class DashboardMarketStream:
-    def __init__(self, *, now, allowed, may_subscribe=lambda: True, credentials=None, transport=None,
+    def __init__(self, *, now, allowed, credentials=None, transport=None,
                  receipt_observer=None, progress=None, initial_image_seconds=INITIAL_SUBSCRIPTION_IMAGE_SECONDS):
         self.now, self.allowed = now, allowed
-        self.may_subscribe = may_subscribe
         self.credentials = credentials or (lambda: load_credentials(['polymarket_us'])['polymarket_us'])
         self.transport = transport or (lambda credential: AuthenticatedTransport(
             credential.signer, allow_connection=True)())
@@ -182,10 +181,6 @@ class DashboardMarketStream:
     async def read(self, bindings, cutoff, *, new_only=False, acknowledge=True):
         if not self.allowed():
             await self.close()
-            return {}
-        if not self.may_subscribe():
-            if self.task is None or self.task.done():
-                self.progress.update(state="waiting", reason="protected_capture")
             return {}
         bindings = {cid: binding for cid, binding in bindings.items()
                     if binding['venue'] == 'polymarket_us' and not binding['reason']}
@@ -275,10 +270,10 @@ class DashboardMarketStream:
                 self.progress.update(state="backoff", reason="stream_credentials_unavailable",
                                      retry_at=(self.now() + timedelta(seconds=900)).isoformat())
                 return
-            while self.wanted and self.allowed() and self.may_subscribe():
+            while self.wanted and self.allowed():
                 if self.backoff_until > now():
                     await asyncio.sleep(self.backoff_until - now())
-                if not self.wanted or not self.allowed() or not self.may_subscribe():
+                if not self.wanted or not self.allowed():
                     break
                 socket = None
                 try:
@@ -314,7 +309,7 @@ class DashboardMarketStream:
         subscribed, request = {}, None
         connection_id = uuid4().hex
         while self.wanted and self.allowed():
-            if self.wanted_markets != subscribed and self.may_subscribe():
+            if self.wanted_markets != subscribed:
                 self._lose_images()
                 if request:
                     async with asyncio.timeout(2):
@@ -324,7 +319,7 @@ class DashboardMarketStream:
                             if data.get('requestId') == request and data.get('unsubscribed') is True:
                                 break
                 subscribed = self.wanted_markets
-                if not subscribed or not self.allowed() or not self.may_subscribe():
+                if not subscribed or not self.allowed():
                     break
                 request = str(uuid4())
                 requested_at = self.now().isoformat()
@@ -341,7 +336,7 @@ class DashboardMarketStream:
             # Reconnect only when the entire still-current subscription misses
             # its initial image. Partially imaged markets retain REST fallback.
             if (not self.images and subscribed == self.wanted_markets
-                    and self.now() >= initial_due and self.may_subscribe()):
+                    and self.now() >= initial_due):
                 raise TimeoutError("stream_initial_image_overdue")
             try:
                 async with asyncio.timeout(.25):

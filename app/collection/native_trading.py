@@ -16,8 +16,6 @@ from app.comparison.native_observation import (
 )
 from app.comparison.source_clock import native_dashboard_refresh_lead
 from app.diagnostics import failure, failure_details
-from app.research.experiment import LATE_SECONDS, utc
-from app.research.paper_board import READ_WINDOW, in_final_pregame_window
 from app.storage.native_trading_views import VIEW_CHANNEL, merge_view_deadlines, valid_view_ids
 from app.storage.store import connect, stamp
 
@@ -28,7 +26,8 @@ from .native_experiment_depth import ordinary_book_turn
 from .native_receipt_audit import observation_receipts, physical
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
-from .novig_experiment_depth import BOOK_FRESH_SECONDS, REQUEST_SPACING_SECONDS, book_depth
+from .novig_experiment_depth import REQUEST_SPACING_SECONDS, book_depth
+from .runtime_status import clock
 
 DISCOVERY_SECONDS = 45
 READ_SECONDS = 6
@@ -67,15 +66,6 @@ def _worker_failure(error):
     return failure_details(error)
 
 
-def _novig_audit_window(starts, at):
-    target = starts - timedelta(seconds=LATE_SECONDS)
-    return target - timedelta(seconds=BOOK_FRESH_SECONDS) <= at < target + READ_WINDOW
-
-
-def _novig_confirmation_window(starts, at):
-    return _novig_audit_window(starts, at) or in_final_pregame_window(starts, at)
-
-
 def _choose_books(due, limit):
     # Use at most half this cohort's existing slots for verified main lines.
     # Remaining slots preserve the oldest-due rotation and its broad discovery.
@@ -102,7 +92,7 @@ def _choose_books(due, limit):
 
 
 class NativeTrading:
-    def __init__(self, owner, *, connector=connect, now=utc):
+    def __init__(self, owner, *, connector=connect, now=clock):
         self.owner, self.connector, self.now = owner, connector, now
         self.catalog = Catalog()
         self.bindings = {}
@@ -112,7 +102,8 @@ class NativeTrading:
         self.references = {}
         self.reference_main_lines = {}
         self.priced_expiries = {}
-        self.novig_priority_turn = False
+        self.task = None
+        self.novig_attempts = None
         self.novig_catalog_after = {}
         self.last_pruned = None
         self.last_identity_policy_check = None
@@ -189,9 +180,6 @@ class NativeTrading:
         if "native_dashboard_source_budget" in reason_codes:
             lane.update(state="deferred", reason="native_dashboard_source_budget")
             return
-        if "protected_capture" in reason_codes:
-            lane.update(state="waiting", reason="protected_capture")
-            return
         if not fresh:
             return
         if responses:
@@ -207,9 +195,6 @@ class NativeTrading:
             lane["interrupted_through"] = at
         if not self.enabled(venue):
             lane.update(state="waiting", reason="native_source_paused")
-            return
-        if self.protected():
-            lane.update(state="waiting", reason="protected_capture")
             return
         if lane.get("retry_at", "") > at:
             state = "failed" if lane.get("recovery_escalated") else "backoff"
@@ -235,10 +220,6 @@ class NativeTrading:
                     retry_at=(now + timedelta(seconds=delay)).isoformat())
 
     async def _read_ordinary_rest(self, native, pending, cutoff):
-        if getattr(native, "protected", lambda: False)():
-            for venue in {book["venue"] for book in pending.values()}:
-                self.progress["quote_lanes"][REST_LANES[venue]].update(state="waiting", reason="protected_capture")
-            return {}
         attempts = {}
         with ordinary_book_turn(attempts):
             # Use the same venue pacing as exact checkpoints so a full
@@ -266,8 +247,18 @@ class NativeTrading:
             and (venue is None or not source_paused(venue, service.paused_sources))
         )
 
-    def protected(self):
-        return self.owner._near_checkpoint()
+    async def start(self, novig, native):
+        # Keep one HTTP allowance across supervised Dashboard worker restarts.
+        async def collect():
+            await native.dashboard_call(
+                self.supervise("native_dashboard", self.run, novig, native), self.owner.service.config)
+
+        self.task = asyncio.create_task(collect(), name="predict-dashboard-public-depth")
+
+    async def close(self):
+        if self.task:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
 
     def products(self):
         from app.fees.product_schedules import read_all
@@ -453,8 +444,6 @@ class NativeTrading:
         monitor_idle = self.monitor_admission_idle()
         if not self.enabled():
             self.maintenance_refusal = 'stopped'
-        elif self.protected():
-            self.maintenance_refusal = 'protected_checkpoint'
         elif monitor_idle is not None and not monitor_idle.is_set():
             self.maintenance_refusal = SGO_MONITOR_ADMISSION_PENDING
         else:
@@ -566,7 +555,7 @@ class NativeTrading:
                     pass
                 # The REST polling interval is independent of committed SGO
                 # work. Yield the writer between transactions and back off
-                # when protected, paused, or the snapshot pool is full.
+                # when paused or the snapshot pool is full.
                 delay = min(TURN_PAUSE_SECONDS, .2)
                 self.reference_arrived.clear()
                 queued = self.maintenance_queued_at or self.now().isoformat()
@@ -649,8 +638,8 @@ class NativeTrading:
                 if self.maintenance_work.is_set() and not self.maintenance_queued_at:
                     self.maintenance_queued_at = self.now().isoformat()
                 history = worker.get('maintenance_turns', [])
-                # Repeated admission polls during one protected interval are
-                # one refusal period. Keep the surrounding committed turns.
+                # Coalesce repeated admission refusals so they do not push
+                # neighboring committed turns out of the history.
                 if (history and 'refused_at' in sample and 'slot_acquired_at' not in sample
                         and history[-1].get('reason') == sample['reason'] and 'slot_acquired_at' not in history[-1]):
                     sample.update(first_refused_at=history[-1].get('first_refused_at', history[-1]['refused_at']),
@@ -659,7 +648,7 @@ class NativeTrading:
                 worker['maintenance_turns'] = (history + [sample])[-24:]
                 # A completed page can arrive just after an admission check
                 # or during identity pacing. Interrupt only that idle wait.
-                # Never shorten a storage, lock or protected-checkpoint backoff.
+                # Never shorten a storage or lock backoff.
                 if delay and (self.maintenance_refusal == SGO_MONITOR_ADMISSION_PENDING
                               or self.maintenance_operation in ('prune', 'identity') and not sample.get('reason')):
                     try:
@@ -900,7 +889,7 @@ class NativeTrading:
                     # The pending ticket still holds the exact receipt. Drop
                     # the local lock and re-enter the ordinary writer guards.
                     await asyncio.sleep(0)
-                    if not self.protected() and all(self.enabled(book["venue"]) for book in batch.values()):
+                    if all(self.enabled(book["venue"]) for book in batch.values()):
                         continue
                 if reason != SGO_MONITOR_ADMISSION_PENDING:
                     break
@@ -977,7 +966,7 @@ class NativeTrading:
                 evidence = native_book(book, at=now, known_at=now)
                 if evidence["eligible"]:
                     confirmations[lane].append(stamp(evidence["confirmed_at"]))
-        if not confirmations or self.protected():
+        if not confirmations:
             return False
         cooldown = timedelta(seconds=READ_SECONDS + TURN_PAUSE_SECONDS)
         if any(self.last_writer_retry.get(lane, now - cooldown) + cooldown > now for lane in confirmations):
@@ -1098,7 +1087,7 @@ class NativeTrading:
         index = 0
         while True:
             at = self.now()
-            if not self.enabled() or self.protected():
+            if not self.enabled():
                 await asyncio.sleep(1)
                 continue
             windows = [(league, block) for block in range(13) for league in leagues]
@@ -1269,11 +1258,9 @@ class NativeTrading:
                 return True
         return False
 
-    def _book_plan(self, venue_filter, stream=None, *, hold_rest=False):
+    def _book_plan(self, venue_filter, stream=None):
         at = self.now()
         self.planned_books[venue_filter] = planned = {}
-        if venue_filter == 'novig':
-            self.novig_priority_turn = False
         by_venue = defaultdict(dict)
         for cid, binding in self.bindings.items():
             if binding["venue"] != venue_filter:
@@ -1333,10 +1320,9 @@ class NativeTrading:
             oldest = at - COLD_BOOK_INTERVAL
             deadline = at + native_dashboard_refresh_lead(venue)
             last_attempt = at - timedelta(seconds=TURN_PAUSE_SECONDS)
-            pregame = []
             renewal = []
             for row in ranked:
-                due_at, starts, key, hot, near, sides = row
+                _, starts, key, _, near, sides = row
                 expiries = (self.priced_expiries.get(cid) for cid in sides)
                 expiry = max((value for value in expiries if value), default=None)
                 can_renew = (
@@ -1345,24 +1331,13 @@ class NativeTrading:
                     and oldest < expiry <= deadline
                     and self.attempted.get(key, oldest) <= last_attempt
                 )
-                audit_window = venue == 'novig' and _novig_audit_window(starts, at)
-                main_pregame = (venue == 'novig' and _novig_confirmation_window(starts, at)
-                                and self._novig_main_line(sides))
-                if main_pregame or (hot and audit_window):
-                    self.novig_priority_turn |= hot or audit_window
-                    if can_renew or (due_at <= at and (expiry is None or expiry <= deadline)):
-                        # A market with no recent turn must get a slot even
-                        # when all three current books are near expiry.
-                        pregame.append((not main_pregame, not audit_window, due_at, not hot, row))
-                elif can_renew:
+                if can_renew:
                     renewal.append((expiry <= at, not near, expiry, row))
-            urgent = [row for *_, row in sorted(pregame)[:limit]]
-            limit -= len(urgent)
             share = min(limit, max(1, BOOKS_PER_TURN[venue] // 4))
             # Keep a share of the existing turn for previously priced books
             # nearing expiry, even if the sportsbook reference is missing.
             renewals = [row for _, _, _, row in sorted(renewal)[:share]]
-            renewing = {row[2] for row in urgent + renewals}
+            renewing = {row[2] for row in renewals}
             due = sorted(row for row in ranked if row[0] <= at < row[1] and row[2] not in renewing)
             hot = [row for row in due if row[3]]
             near = [row for row in due if row[4] and not row[3]]
@@ -1370,14 +1345,14 @@ class NativeTrading:
             limit -= len(renewals)
             distant_reserve = min(len(distant), share - sum(not row[4] for row in renewals))
             near_reserve = min(len(near), share - sum(row[4] and not row[3] for row in renewals))
-            # Pregame priority can leave fewer slots than the two ordinary
-            # cohorts want to reserve. Give those slots to the oldest due.
-            reserved = sorted(near[:near_reserve] + distant[:distant_reserve])[:limit]
+            # A renewal can leave only two slots for three cohorts. Include
+            # the oldest referenced book so repeated renewals cannot starve it.
+            reserved = sorted(hot[:1] + near[:near_reserve] + distant[:distant_reserve])[:limit]
             distant_reserve = sum(not row[4] for row in reserved)
-            hot_count = min(len(hot), limit - len(reserved))
+            hot_count = min(len(hot), limit - sum(not row[3] for row in reserved))
             near_count = min(len(near), limit - hot_count - distant_reserve)
             selected = (
-                urgent + renewals + _choose_books(hot, hot_count) + _choose_books(near, near_count)
+                renewals + _choose_books(hot, hot_count) + _choose_books(near, near_count)
                 + _choose_books(distant, limit - hot_count - near_count)
             )
             for due_at, _, key, _, _, bindings in selected:
@@ -1385,7 +1360,7 @@ class NativeTrading:
                 # elapsed interval from an ordinary scheduled due time.
                 ordinary_due = due_at if key in self.attempted and key not in renewing else None
                 planned[key[1:]] = (at, ordinary_due)
-                if venue != "novig" and not hold_rest:
+                if venue != "novig":
                     self.attempted[key] = at
                 result.update(bindings)
         return result, stream_pmus
@@ -1457,7 +1432,7 @@ class NativeTrading:
         """Renew identity for known priority occurrences independently of depth."""
         attempted = {}
         while True:
-            if not self.enabled(venue) or self.protected():
+            if not self.enabled(venue):
                 await asyncio.sleep(1)
                 continue
             scope = self._identity_scope(venue, attempted)
@@ -1470,7 +1445,7 @@ class NativeTrading:
             league, start = scope
             window = start, start + timedelta(milliseconds=1)
             products = await asyncio.to_thread(self.products)
-            if not self.enabled(venue) or self.protected():
+            if not self.enabled(venue):
                 continue
             cutoff = self.now() + timedelta(seconds=READ_SECONDS)
             if venue == "kalshi":
@@ -1492,7 +1467,7 @@ class NativeTrading:
                     products=products,
                     discover_window=window,
                 )
-            if self.enabled(venue) and not self.protected():
+            if self.enabled(venue):
                 for cid, binding in found.items():
                     if cid in self.bindings and binding.get("terms_valid_until"):
                         current = self.bindings[cid].get("terms_valid_until")
@@ -1702,14 +1677,14 @@ class NativeTrading:
                                    commit_observed_by=timing.get('commit_observed_by'))
 
     def _record_novig_attempts(self, attempts):
-        from app.storage.paper_t10_trail import record_attempts
-
-        with self.connector() as db:
-            record_attempts(db, attempts)
+        # Observers can fall behind without delaying a dispatch or publication.
+        if self.novig_attempts is not None and attempts:
+            try:
+                self.novig_attempts.put_nowait(attempts)
+            except asyncio.QueueFull:
+                self.progress['novig_attempt_batches_dropped'] = self.progress.get('novig_attempt_batches_dropped', 0) + 1
 
     async def _novig_batches(self, novig, plan, cutoff):
-        from .bulk_checkpoint import owned_thread
-
         def revoke(proof, reason, bindings):
             received = proof["received_at"]
             return {
@@ -1743,21 +1718,7 @@ class NativeTrading:
         operations = {key: dict(operation_id=uuid4().hex,
                                 scheduled_due_at=self.planned_books.get('novig', {}).get(key, (None, None))[1])
                       for key in outcomes}
-        trail_writes = []
         turn_ended = False
-
-        def in_trail(outcome):
-            return outcome['starts_at'] is not None and _novig_confirmation_window(outcome['starts_at'], selected_at)
-
-        async def record_attempts(rows):
-            if rows:
-                try:
-                    await owned_thread(self._record_novig_attempts, rows)
-                except Exception as exc:
-                    failure(__name__, 'novig_t10_trail', exc)
-                    self.progress['novig_t10_trail_error'] = type(exc).__name__
-                else:
-                    self.progress.pop('novig_t10_trail_error', None)
 
         async def read_detail(eid, mid, sides, *, due_main=False):
             operation = operations[eid, mid]
@@ -1785,10 +1746,7 @@ class NativeTrading:
                     selection_to_http_ms=round((at - selected_at).total_seconds() * 1000, 3),
                     admission_wait_before_http_ms=round(
                         (at - stamp(operation['detail_entered_at'])).total_seconds() * 1000, 3))
-                if in_trail(outcome):
-                    # Submit the start while the HTTP request is in flight.
-                    # The single bounded final write joins these first.
-                    trail_writes.append(asyncio.create_task(record_attempts([dict(outcome)])))
+                self._record_novig_attempts([dict(outcome)])
 
             detail = await novig.read_book(mid, cutoff, on_dispatch=dispatched)
             validation_started = monotonic()
@@ -1857,10 +1815,7 @@ class NativeTrading:
             return None
 
         pending_events = defaultdict(list)
-        cached = []
-        tracked = [outcome for outcome in outcomes.values() if in_trail(outcome)]
-        if tracked:
-            trail_writes.append(asyncio.create_task(record_attempts([dict(outcome) for outcome in tracked])))
+        self._record_novig_attempts([dict(row) for row in outcomes.values()])
         completed = False
         try:
             for (eid, mid), sides in selected.items():
@@ -1869,9 +1824,7 @@ class NativeTrading:
                     break
                 outcome = outcomes[eid, mid]
                 starts = outcome['starts_at']
-                pregame_main = starts and _novig_confirmation_window(starts, at) and self._novig_main_line(sides)
-                audit_book = starts and _novig_audit_window(starts, selected_at) and any(
-                    (until := self.references.get(cid)) and until > at for cid in sides)
+                pregame_main = starts and at < starts and self._novig_main_line(sides)
                 # These clocks belong to the previously accepted market and
                 # phase metadata. Refresh them normally as they approach expiry.
                 usable_through = at + timedelta(seconds=REQUEST_SPACING_SECONDS)
@@ -1879,24 +1832,7 @@ class NativeTrading:
                                for field in ('identity_valid_until', 'phase_valid_until')) for b in sides.values()):
                     pending_events[eid].append(mid)
                     continue
-                if not (pregame_main or audit_book):
-                    cached.append((eid, mid, sides))
-                    continue
                 result = await read_detail(eid, mid, sides, due_main=pregame_main)
-                if result is not None:
-                    yield result
-
-            # Only use the existing identity/phase evidence. The same turn
-            # and HTTP pacing apply, after the final-pregame priority reads.
-            for eid, mid, sides in cached:
-                at = self.now()
-                if not self.enabled('novig') or at >= cutoff:
-                    break
-                if not all(all(stamp(b[field]) > at for field in ('identity_valid_until', 'phase_valid_until'))
-                           for b in sides.values()):
-                    pending_events[eid].append(mid)
-                    continue
-                result = await read_detail(eid, mid, sides)
                 if result is not None:
                     yield result
 
@@ -1939,7 +1875,7 @@ class NativeTrading:
                     starts = outcomes[eid, mid]['starts_at']
                     # A reschedule can keep the same event, market and both
                     # outcomes. Never send a book against the old occurrence
-                    # or attach a new kickoff to the old T−10 selection.
+                    # or attach a new kickoff to the original selection.
                     if (not reason and proof and starts and type(event.get('startsTs')) is int
                             and event['startsTs'] != round(starts.timestamp() * 1000)):
                         outcomes[eid, mid]['reason'] = 'native_schedule_changed'
@@ -1957,7 +1893,7 @@ class NativeTrading:
                                 yield True, revoke(witness, unavailable, sides), None
                                 continue
                     at = self.now()
-                    due_main = starts and _novig_confirmation_window(starts, at) and self._novig_main_line(sides)
+                    due_main = starts and at < starts and self._novig_main_line(sides)
                     result = await read_detail(eid, mid, sides, due_main=bool(due_main))
                     if result is not None:
                         for cid in result[1]:
@@ -1987,8 +1923,7 @@ class NativeTrading:
                     *({name: value.isoformat() if hasattr(value, 'isoformat') else value
                        for name, value in (outcome | operations[key]).items()} for key, outcome in outcomes.items()),
                 ][-32:]
-            await asyncio.gather(*trail_writes)
-            await record_attempts(tracked)
+            self._record_novig_attempts([dict(row) for row in outcomes.values()])
 
     async def books(self, novig, native, venue, stream=None):
         activity = self.progress["feed_activity"].setdefault(venue, {})
@@ -2002,7 +1937,7 @@ class NativeTrading:
                     await stream.close()
                 await asyncio.sleep(1)
                 continue
-            plan, stream_pmus = self._book_plan(venue, stream, hold_rest=venue in REST_LANES and self.protected())
+            plan, stream_pmus = self._book_plan(venue, stream)
             checked = self.now()
             # A stream can receive a new depth image even between planned HTTP turns.
             has_inventory = activity.get("bindings")
@@ -2026,8 +1961,8 @@ class NativeTrading:
             await self.flush_receipts(venue)
             worker["last_completed_at"] = self.now().isoformat()
             pause = TURN_PAUSE_SECONDS
-            if venue == 'novig' and self.novig_priority_turn:
-                # Renew priority books against the turn's start clock.
+            if venue == 'novig' and plan:
+                # Pace active turns from dispatch, independent of game time.
                 pause = max(0, pause - (self.now() - checked).total_seconds())
             await asyncio.sleep(pause)
 
@@ -2087,7 +2022,6 @@ class NativeTrading:
         self.stream = stream = DashboardMarketStream(
             now=self.now,
             allowed=lambda: self.enabled("polymarket_us"),
-            may_subscribe=lambda: not self.protected(),
             receipt_observer=self.note_receipt,
             progress=self.progress["quote_lanes"][PMUS_STREAM_LANE],
             initial_image_seconds=REST_STALL_TURNS * (READ_SECONDS + TURN_PAUSE_SECONDS),

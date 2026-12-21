@@ -12,7 +12,6 @@ from app.comparison.sgo_reference import BEST_BOOKS
 from app.comparison.snapshot_fee_outcome import VENUES
 from .native_trading_views import VIEW_CAPACITY
 from .pregame_clock import KICKOFF_TOLERANCE
-from .paper_t10_trail import LEAD
 
 REFERENCE_EVENT_LOCK = 901131
 REFERENCE_BATCH = 18
@@ -306,15 +305,12 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
                     (o.native_event_id,o.record#>>'{event,occurrence_id}'))
     )""" if has_identity else ""
     timing_allowance = (KICKOFF_TOLERANCE.total_seconds(),) if has_identity else ()
-    from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
-
-    confirmation_through = at + LEAD + timedelta(seconds=BOOK_FRESH_SECONDS)
     rows = db.execute(f"""WITH source AS MATERIALIZED (
         SELECT * FROM jsonb_to_recordset(%s) AS i(
             event_id text,family text,line text,input_id text,revision text,kind text,material boolean)
     ), candidates AS MATERIALIZED (
         SELECT o.id,o.game_link->>'sgo_event_id' event_id,o.family,{OFFER_LINE} line,
-            (o.venue='novig' AND o.line_role='main' AND o.starts_at<=%s AND o.reference_valid_until>%s
+            (o.venue='novig' AND o.line_role='main' AND o.reference_valid_until>%s
              AND o.book->>'reason' IS NULL AND o.book#>'{{levels,0}}' IS NOT NULL
              AND (o.book->>'valid_until')::timestamptz>%s) confirmation_ready
         FROM public.native_trading_offer o
@@ -341,7 +337,7 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     SELECT o.id,a.inputs,a.material,o.book->>'lifecycle_valid_until' AS lifecycle_valid_until
     FROM affected a
     JOIN public.native_trading_offer o ON o.id=a.id ORDER BY o.id""",
-        (Jsonb(changes), confirmation_through, at, at, events, at, paused_venues, *timing_allowance,
+        (Jsonb(changes), at, at, events, at, paused_venues, *timing_allowance,
          material_events, at, paused_venues)).fetchall()
     if not rows:
         return dict(affected=0, published=0, expired=0)

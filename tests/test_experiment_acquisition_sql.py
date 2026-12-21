@@ -555,7 +555,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
                     with db.transaction():
                         evidence_publication.admit(db, 1024)
                 self.assertTrue(acquisition_snapshot.renew_ordinary_page(db, ordinary_pull))
-            with self.assertRaisesRegex(ActivityBudgetDelayed, 'protected_tminus10_capture_due'):
+            with self.assertRaisesRegex(ActivityBudgetDelayed, 'sgo_request_in_flight'):
                 await SportsGameOddsWorker._fetch(worker, {'leagueID': 'NCAAB'})
             self.assertEqual(await venue, ({}, {'novig': 'unavailable'}))
             self.assertTrue(await running)

@@ -373,8 +373,7 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
 
 
 class NativeExperimentDepth:
-    def __init__(self, *, client=None, client_factory=None, now=None, concurrency=3, timeout=2.0, allowed=None,
-                 protected=lambda: False):
+    def __init__(self, *, client=None, client_factory=None, now=None, concurrency=3, timeout=2.0, allowed=None):
         self.client = client
         self.client_factory = client_factory or (
             lambda _venue: httpx.AsyncClient(follow_redirects=False, trust_env=False))
@@ -388,7 +387,6 @@ class NativeExperimentDepth:
         self.blocked_until = {}
         self.requests = Counter()
         self.allowed = allowed or (lambda _venue: True)
-        self.protected = protected
         self.inflight = {}
         self.attempts = {}
         self.last_pmus_dispatch = float('-inf')
@@ -434,7 +432,7 @@ class NativeExperimentDepth:
     def replace_transport(self, venue):
         """Switch new reads to this venue's new pool. Keep exact owned reads joinable."""
         now = self.now()
-        if (self.closed or not self.allowed(venue) or self.protected() or venue not in self.clients
+        if (self.closed or not self.allowed(venue) or venue not in self.clients
                 or self.blocked_until.get(venue, now) > now):
             return False
         if (retired := self.retired.get(venue)) is not None:
@@ -472,12 +470,6 @@ class NativeExperimentDepth:
                         reason = 'cutoff_passed'
                     elif self.blocked_until.get(venue, sent) > sent:
                         reason = 'throttled'
-                    elif self.protected():
-                        # A live checkpoint reader can authorize the exact
-                        # shared request on its own cutoff, pacing and allowance.
-                        live = [waiter for waiter in live if not waiter.ordinary]
-                        if not live:
-                            reason = 'protected_capture'
                     if not reason and venue == 'polymarket_us' and live[0].paced and delay > 0:
                         remaining = (max(waiter.cutoff for waiter in live) - sent).total_seconds()
                         if delay < remaining:

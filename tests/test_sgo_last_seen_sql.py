@@ -135,16 +135,26 @@ class SgoLastSeenSQL(PregameFixture):
             self.assertEqual(read_saved(), [second])
 
             current = at + timedelta(minutes=5)
-            with patch('app.collection.mens_d1_jobs._late_capture_due', return_value=True):
-                await worker._publish(payload(5, '+150'))
-            self.assertEqual(service.sink.metrics['sgo_last_seen']['state'], 'protected_checkpoint')
-            self.assertEqual(read_saved(), [second])
+            with self.connect() as blocker, blocker.transaction(force_rollback=True):
+                blocker.execute('LOCK TABLE public.paper_t10_trail IN ACCESS EXCLUSIVE MODE')
+                with patch('app.collection.mens_d1_jobs._late_capture_due', side_effect=AssertionError):
+                    await worker._publish(payload(5, '+150'))
+                self.assertEqual(service.sink.metrics['sgo_last_seen']['state'], 'saved')
+                latest, = read_saved()
+                member = hard_rock_home(latest)
+                self.assertEqual(member['price_american'], '+150')
+                with self.connect() as db:
+                    quote = db.execute("""SELECT facts->>'price_american' price FROM public.sgo_quote_revision
+                        WHERE id=%s AND is_current""", (member['quote_id'],)).fetchone()
+                    self.assertEqual(quote['price'], '+150')
+                    self.assertTrue(db.execute("""SELECT 1 FROM public.receipt_audit_gap
+                        WHERE boundary='paper_t10_sportsbook' AND reason='write_unavailable'""").fetchone())
 
             current = at + timedelta(minutes=6)
             with patch.object(sgo_last_seen, 'MAX_TOTAL_BYTES', 0):
                 await worker._publish(payload(6, '+152'))
             self.assertEqual(service.sink.metrics['sgo_last_seen']['state'], 'capacity')
-            self.assertEqual(read_saved(), [second])
+            self.assertEqual(read_saved(), [latest])
 
             # Optional storage pressure cannot undo the live quote or advance the saved clock.
             current = at + timedelta(minutes=7)
@@ -164,7 +174,7 @@ class SgoLastSeenSQL(PregameFixture):
                     WHERE id=%s AND is_current""", (member['quote_id'],)).fetchone()
                 self.assertIs(working['available'], False)
                 db.execute('DELETE FROM public.sgo_event_evidence WHERE kind=%s', ('frame',))
-            self.assertEqual(read_saved(), [second])
+            self.assertEqual(read_saved(), [latest])
             requester.assert_not_awaited()
             for name, sample in (('first', first_timing), ('unchanged', unchanged_timing), ('changed', changed_timing)):
                 stage = 1000 * sample['timings'].get('sgo_last_seen_projection', 0)

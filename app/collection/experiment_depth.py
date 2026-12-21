@@ -969,45 +969,75 @@ class ExperimentDepth:
                 self.running[key] = asyncio.create_task(self._capture(client, task))
         self.progress = dict(self.progress, active=len(self.running), pending=len(staged))
 
-    async def run(self):
-        from .current_policy import source_paused
-        from .native_trading import NativeTrading
-        from .native_experiment_depth import NativeExperimentDepth
-        from .novig_experiment_depth import NovigExperimentDepth
+    def _record_novig_attempts(self, attempts):
+        from app.storage.paper_t10_trail import record_attempts
 
-        try:
+        with self.connector() as db, db.transaction():
+            db.execute("SET LOCAL lock_timeout='150ms'")
+            db.execute("SET LOCAL statement_timeout='1s'")
+            record_attempts(db, attempts)
+
+    async def _observe_attempts(self, attempts):
+        from .novig_experiment_depth import BOOK_FRESH_SECONDS
+
+        lead = experiment.LATE_LEAD + timedelta(seconds=BOOK_FRESH_SECONDS)
+        while True:
+            batch = await attempts.get()
+            rows = [row for row in batch if (starts := row['starts_at']) is not None
+                    and starts - lead <= row['selected_at'] < starts]
+            if not rows:
+                continue
+            try:
+                await owned_thread(self._record_novig_attempts, rows)
+            except Exception as exc:
+                failure(__name__, 'novig_t10_trail', exc)
+                self.progress['novig_t10_trail_error'] = type(exc).__name__
+            else:
+                self.progress.pop('novig_t10_trail_error', None)
+
+    async def run(self, clients=None):
+        if clients is None:
+            # Standalone study recovery needs no ordinary acquisition worker.
+            from .native_experiment_depth import NativeExperimentDepth
+            from .novig_experiment_depth import NovigExperimentDepth
+
             async with ((self.client_factory or NovigExperimentDepth)() as novig,
-                        NativeExperimentDepth(now=self.now, protected=self._near_checkpoint, allowed=lambda venue:
-                            self.service.dispatch and not self.service.globally_stopped
-                            and not source_paused(venue, self.service.paused_sources)) as native):
-                dashboard = NativeTrading(self, connector=self.connector, now=self.now)
-                self.dashboard = dashboard
-                self.dashboard_progress = dashboard.progress
-                # Keep the same optional HTTP budget across worker restarts.
-                task = asyncio.create_task(native.dashboard_call(
-                    dashboard.supervise('native_dashboard', dashboard.run, novig, native), self.service.config),
-                                           name='predict-dashboard-public-depth')
+                        NativeExperimentDepth(now=self.now, allowed=self.venue_enabled) as native):
+                await self._poll((novig, native))
+        else:
+            await self._poll(clients)
+
+    async def _poll(self, clients):
+        observer = None
+        if self.dashboard is not None:
+            # Two full turns of selection, dispatch and completion messages.
+            from .native_trading import BOOKS_PER_TURN
+
+            self.dashboard.novig_attempts = asyncio.Queue(maxsize=2 * (BOOKS_PER_TURN['novig'] + 2))
+            observer = asyncio.create_task(self._observe_attempts(self.dashboard.novig_attempts),
+                                           name='predict-novig-attempt-observer')
+        try:
+            while True:
                 try:
-                    while True:
-                        try:
-                            await self.tick((novig, native))
-                        except Exception as exc:
-                            failure(__name__, 'experiment_depth_poll', exc)
-                            self.progress = dict(self.progress, state='degraded', reason=type(exc).__name__)
-                        await asyncio.sleep(2)
-                finally:
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
+                    await self.tick(clients)
+                except Exception as exc:
+                    failure(__name__, 'experiment_depth_poll', exc)
+                    self.progress = dict(self.progress, state='degraded', reason=type(exc).__name__)
+                await asyncio.sleep(2)
         finally:
             jobs = [*self.running.values(), *self.shadow_jobs]
+            if observer is not None:
+                self.dashboard.novig_attempts = None
+                jobs.append(observer)
             if self.shadow_publisher is not None:
                 jobs.append(self.shadow_publisher)
             for job in jobs:
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
 
-    async def start(self):
-        self.task = asyncio.create_task(self.run(), name='predict-experiment-public-depth')
+    async def start(self, *, dashboard=None, clients=None):
+        self.dashboard = dashboard
+        self.task = asyncio.create_task(self.run(clients), name='predict-experiment-public-depth')
 
     async def close(self):
         if self.task:

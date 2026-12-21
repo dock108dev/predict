@@ -203,7 +203,7 @@ def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypat
     asyncio.run(asyncio.wait_for(exercise(), 2))
 
 
-def test_failed_references_yield_to_identity_but_never_preempt_protected_work(monkeypatch):
+def test_failed_references_yield_to_identity_across_checkpoint_and_honor_stop(monkeypatch):
     from types import SimpleNamespace
 
     from app.collection.native_trading import NativeTrading
@@ -224,8 +224,7 @@ def test_failed_references_yield_to_identity_but_never_preempt_protected_work(mo
     for _ in range(8):
         assert worker._write_maintenance()['state'] == 'deferred'
     owner._near_checkpoint = lambda: True
-    assert worker._write_maintenance() is False
-    owner._near_checkpoint = lambda: False
+    assert worker._maintenance_window_open()
     service.paused_sources.add('sportsgameodds')
     assert worker._write_maintenance() is None
     service.paused_sources.clear()

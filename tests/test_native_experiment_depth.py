@@ -331,10 +331,10 @@ def test_replacing_polymarket_pool_keeps_the_later_cutoff_on_the_exact_owned_rea
 
 
 @pytest.mark.parametrize('checkpoint_reader', ['live', 'expired', 'cancelled', 'absent'])
-def test_queued_ordinary_read_respects_capture_protection_and_exact_checkpoint_sharing(checkpoint_reader):
+@pytest.mark.parametrize('funded', [True, False])
+def test_queued_ordinary_read_uses_its_own_budget_and_shares_exact_receipts(checkpoint_reader, funded):
     async def run():
         now = AT
-        protected = False
         busy, release = asyncio.Event(), asyncio.Event()
         requests = []
 
@@ -346,7 +346,7 @@ def test_queued_ordinary_read_respects_capture_protection_and_exact_checkpoint_s
             return httpx.Response(200, json={})
 
         async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
-                                         now=lambda: now, protected=lambda: protected, concurrency=1) as native:
+                                         now=lambda: now, concurrency=1) as native:
             occupied = asyncio.create_task(native._read('kalshi', 'https://fixture/busy', now + timedelta(seconds=5)))
             await busy.wait()
             url = 'https://fixture/shared'
@@ -355,12 +355,11 @@ def test_queued_ordinary_read_respects_capture_protection_and_exact_checkpoint_s
             async def ordinary_read():
                 with ordinary_book_turn(attempts):
                     return await native.dashboard_call(native._read('kalshi', url, now + timedelta(seconds=5)),
-                        {'requests_per_source': 0, 'source_bytes': 0})
+                        {'requests_per_source': int(funded), 'source_bytes': 1024 * 1024})
 
             ordinary = asyncio.create_task(ordinary_read())
             await asyncio.sleep(0)
             assert attempts
-            protected = True
             checkpoint = None
             if checkpoint_reader != 'absent':
                 deadline = now + timedelta(seconds=1 if checkpoint_reader == 'expired' else 6)
@@ -376,17 +375,21 @@ def test_queued_ordinary_read_respects_capture_protection_and_exact_checkpoint_s
             assert (await occupied)[1]['status'] == 200
             ordinary_result = await ordinary
             attempt, = attempts.values()
-            if checkpoint_reader == 'live':
-                assert ordinary_result == await checkpoint
+            if funded:
                 assert ordinary_result[1]['status'] == 200
-                assert attempt['ordinary_dispatch'] is False
-                assert requests == ['/busy', '/shared']
+                assert attempt['ordinary_dispatch'] is True
             else:
-                assert ordinary_result == (None, None, 'protected_capture')
+                assert ordinary_result == (None, None, 'native_dashboard_source_budget')
                 assert 'sequence' not in attempt
-                assert requests == ['/busy']
-                if checkpoint is not None:
-                    await asyncio.gather(checkpoint, return_exceptions=True)
+            if checkpoint_reader == 'live':
+                result = await checkpoint
+                assert result[1]['status'] == 200
+                if funded:
+                    assert ordinary_result == result
+            elif checkpoint is not None:
+                await asyncio.gather(checkpoint, return_exceptions=True)
+            sent = funded or checkpoint_reader == 'live'
+            assert requests == (['/busy', '/shared'] if sent else ['/busy'])
 
     asyncio.run(run())
 
@@ -444,17 +447,17 @@ def test_polymarket_checkpoint_rest_limit_counts_markets_and_honors_dispatch_cut
     assert books['deferred']['reason'] == 'native_book_capacity'
 
 
-@pytest.mark.parametrize('boundary', ['ordinary', 'retry_after', 'protected_capture'])
+@pytest.mark.parametrize('boundary', ['ordinary', 'retry_after', 'source_paused'])
 def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
     async def run():
         calls = []
         active = peak_active = 0
-        capture_due = False
+        paused = False
         venue = 'polymarket_us'
         loop = asyncio.get_running_loop()
 
         async def serve(request):
-            nonlocal active, peak_active, capture_due
+            nonlocal active, peak_active, paused
             slug = request.url.path.split('/')[-2]
             dispatched = loop.time()
             too_soon = bool(calls) and dispatched - calls[-1][1] < PMUS_CHECKPOINT_REQUEST_INTERVAL * .9
@@ -468,17 +471,17 @@ def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
                 peak_active = max(peak_active, active)
                 await asyncio.sleep(PMUS_CHECKPOINT_REQUEST_INTERVAL * 1.25)
                 active -= 1
-            elif not capture_due:
-                # The checkpoint becomes due during the first physical request.
+            elif not paused:
+                # The owner pauses the source during the first physical request.
                 await asyncio.sleep(PMUS_CHECKPOINT_REQUEST_INTERVAL / 5)
-                capture_due = True
+                paused = True
             return httpx.Response(200, headers=headers, json={'marketData': dict(
                 marketSlug=slug, state='MARKET_STATE_OPEN', transactTime=now.isoformat(),
                 bids=[dict(px=dict(value='0.50', currency='USD'), qty='100')],
                 offers=[dict(px=dict(value='0.51', currency='USD'), qty='100')])})
 
         async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
-                                         protected=lambda: capture_due) as native:
+                                         allowed=lambda _venue: not paused) as native:
             trader = NativeTrading(None, now=native.now)
             markets = {f'slug-{i}': binding(venue, f'slug-{i}', 'Long', 'Short')
                        for i in range(BOOKS_PER_TURN[venue])}
@@ -502,8 +505,9 @@ def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
             else:
                 assert len(calls) == 1
                 assert sorted(book['reason'] or 'published' for book in books.values()) == (
-                    ['protected_capture'] * 5 + ['published'])
-                # A protected caller can still use the same paced transport.
+                    ['published'] + ['source_paused'] * 5)
+                # After resume, both readers use the same paced transport.
+                paused = False
                 checkpoint = binding(venue, 'checkpoint', 'Long', 'Short')
                 exact = await native.read_native({'checkpoint': checkpoint}, cutoff, pace_polymarket=True)
                 assert len(calls) == 2 and calls[-1][0] == 'checkpoint'

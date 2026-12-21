@@ -176,8 +176,8 @@ class SportsGameOddsWorker:
         self.activity_status = None
         self.activity_reader = activity_reader
         # Ordinary collection and the scheduled experiment share one paid
-        # request slot. Upcoming checkpoint credit reservations are admission
-        # headroom only; financial ledger exposure remains the actual request.
+        # request slot. The study reserves projected capacity among its own
+        # jobs. Ordinary work checks actual ledger exposure.
         self.request_lock = asyncio.Lock()
         self.experiment_late_waiting = False
         self.experiment_late_windows = ()
@@ -358,12 +358,11 @@ class SportsGameOddsWorker:
 
         from .activity_collector import ActivityBudgetDelayed, OrdinaryStorageBusy, budget_admit
         from .bulk_checkpoint import owned_thread
-        from .experiment_acquisition import late_protection_until
 
         if not await self.request_in_scope_async(params):
             return False
         # The current request's hold is already part of rolling exposure.
-        budget_admit(self.ledger, self.window_id, self.experiment_reserved_objects, self.now())
+        budget_admit(self.ledger, self.window_id, 0, self.now())
         try:
             renewed = await owned_thread(self._renew_pull, self.collector.pull_id)
         except (LockNotAvailable, QueryCanceled) as exc:
@@ -372,14 +371,7 @@ class SportsGameOddsWorker:
             raise ValueError('ordinary_page_storage_reservation_expired')
         if self.ordinary_dispatch_deadline is not None and self.now() >= self.ordinary_dispatch_deadline:
             raise ActivityBudgetDelayed('sgo_ordinary_turn_expired', self.now())
-        until = late_protection_until(self)
-        if (until or self.experiment_late_waiting) and getattr(self.service, 'activity_mode_enabled', False):
-            from .native_reference_refresh import SgoTurnDeferred
-
-            # The collector resolves this provisional reservation as unsent
-            # before propagating the deferral to the waiting lane.
-            raise SgoTurnDeferred('protected_tminus10_capture_due', until or self.now())
-        return not (until or self.experiment_late_waiting)
+        return True
 
     def _renew_pull(self, pull_id):
         from app.storage.acquisition_snapshot import renew_ordinary_page
@@ -431,7 +423,6 @@ class SportsGameOddsWorker:
                                               eligible=self.request_in_scope_async,
                                               eligible_after_reservation=self.dispatch_in_scope,
                                               receipt_retainer=self.retain_original,
-                                              protect_capacity=self.checkpoint_capacity,
                                               plan_ordinary=getattr(self.service, 'activity_mode_enabled', False),
                                               expected_reset_day=self.expected_reset_day,
                                               request_deadline=lambda: self.ordinary_dispatch_deadline,
@@ -543,10 +534,8 @@ class SportsGameOddsWorker:
         cycle = self.ledger.rolling_objects(self.window_id, since=at-timedelta(minutes=15))
         spend = self.ledger.rolling_objects(self.window_id, since=scheduling.operating_day_start(at), include_since=True)
         plan = scheduling.ordinary_object_plan(account, day_objects=spend, at=at,
-                                              protected=self.experiment_reserved_objects,
                                               expected_reset_day=self.expected_reset_day)
-        operational = max(0, min(OBJECTS_PER_DAY - day, OBJECTS_PER_15_MINUTES - cycle)
-                          - self.experiment_reserved_objects)
+        operational = max(0, min(OBJECTS_PER_DAY - day, OBJECTS_PER_15_MINUTES - cycle))
         if plan['available'] and not operational:
             plan['reason'] = 'operational_object_budget'
         plan['available'] = min(plan['available'], operational)
@@ -805,16 +794,12 @@ class SportsGameOddsWorker:
         return dict(state='sampled')
 
     async def _fetch(self, params, *, parent_attempt_id=None, manual_request_id=None):
-        from .experiment_acquisition import late_protection_until
         from .activity_collector import ActivityBudgetDelayed
         lineage = dict(parent_attempt_id=parent_attempt_id) if parent_attempt_id else {}
 
         if getattr(self.service, 'activity_mode_enabled', False):
             from .native_reference_refresh import SgoTurnDeferred
 
-            until = late_protection_until(self)
-            if until or self.experiment_late_waiting:
-                raise SgoTurnDeferred('protected_tminus10_capture_due', until or self.now())
             if self.request_lock.locked():
                 raise SgoTurnDeferred('sgo_request_in_flight', self.now()+timedelta(seconds=1))
             async with self.request_lock:
@@ -828,20 +813,10 @@ class SportsGameOddsWorker:
                 finally:
                     self.manual_reference_dispatch = None
                     self.ordinary_dispatch_deadline = None
-        while True:
-            until = late_protection_until(self)
-            if until or self.experiment_late_waiting:
-                controls = self.controls()
-                if controls['stopped'] or controls['source_paused']:
-                    raise PregameWindowClosed()
-                await asyncio.sleep(0.2)
-                continue
-            if self.request_lock.locked():
-                raise ActivityBudgetDelayed('sgo_request_in_flight', self.now()+timedelta(seconds=1))
-            async with self.request_lock:
-                if self.experiment_late_waiting or late_protection_until(self):
-                    continue
-                return await self._fetch_owned(params, **lineage)
+        if self.request_lock.locked():
+            raise ActivityBudgetDelayed('sgo_request_in_flight', self.now()+timedelta(seconds=1))
+        async with self.request_lock:
+            return await self._fetch_owned(params, **lineage)
 
     def _begin_pull(self, params):
         from app.storage.acquisition_snapshot import begin
@@ -975,21 +950,11 @@ class SportsGameOddsWorker:
         return retry_at
 
     def _defer_publication_recovery(self):
-        from .experiment_acquisition import REQUEST_RESERVATION_SECONDS
-
-        at = self.now()
         if self.storage_interval_requested:
             self.quote_lane.update(state='deferred', phase='publication', reason='storage_maintenance_pending')
             return True
         control = self.controls()
         if control['stopped'] or control['source_paused']:
-            return True
-        until = max((deadline for target, deadline in self.experiment_late_windows
-                     if target - timedelta(seconds=REQUEST_RESERVATION_SECONDS) <= at + PUBLICATION_WAIT
-                     and at <= deadline), default=None)
-        if until or self.experiment_late_waiting:
-            self.quote_lane.update(state='deferred', phase='publication', reason='protected_tminus10_capture_due',
-                                   retry_at=until.isoformat() if until else None)
             return True
         return False
 
@@ -998,8 +963,7 @@ class SportsGameOddsWorker:
 
         if self._defer_publication_recovery():
             raise ActivityBudgetDelayed('sgo_publication_retry_deferred', self.now())
-        # Check at ingress lock ownership. Preparation and the queue may
-        # have crossed into a protection window since the tick began.
+        # Recheck controls at ingress lock ownership after preparation and queuing.
         updated = dict(entry, attempts=entry['attempts']+1, inspection_failures=0)
         if not self.ledger.stage_working_publication(updated):
             raise ValueError('sgo_retained_receipt_identity_mismatch')
@@ -1174,7 +1138,7 @@ class SportsGameOddsWorker:
         trace = None
         self.ordinary_page_lease = str(uuid4())
         try:
-            budget_admit(self.ledger, self.window_id, params['limit'] + self.experiment_reserved_objects, self.now())
+            budget_admit(self.ledger, self.window_id, params['limit'], self.now())
             begin_started = monotonic()
             try:
                 pull_id = await owned_thread(self._begin_pull, params)

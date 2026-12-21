@@ -160,7 +160,7 @@ class MarketSocket:
         self.closed = True
 
 
-async def market_stream(now, *, allowed=lambda: True, may_subscribe=lambda: True):
+async def market_stream(now, *, allowed=lambda: True):
     socket = MarketSocket()
 
     async def transport(_):
@@ -169,7 +169,6 @@ async def market_stream(now, *, allowed=lambda: True, may_subscribe=lambda: True
     stream = DashboardMarketStream(
         now=now,
         allowed=allowed,
-        may_subscribe=may_subscribe,
         transport=transport,
         credentials=lambda: SimpleNamespace(check=lambda _: None),
     )
@@ -210,9 +209,9 @@ def test_stream_preserves_venue_clock_on_a_quiet_synchronized_book():
     asyncio.run(run())
 
 
-def test_missing_initial_stream_images_reconnect_through_the_subscription_owner_after_protection():
+def test_missing_initial_stream_images_reconnect_through_the_subscription_owner():
     async def run():
-        now, protected = AT, False
+        now = AT
 
         class SilentSocket(MarketSocket):
             async def send(self, data):
@@ -228,16 +227,12 @@ def test_missing_initial_stream_images_reconnect_through_the_subscription_owner_
             return socket
 
         stream = DashboardMarketStream(now=lambda: now, allowed=lambda: True,
-            may_subscribe=lambda: not protected, transport=connect,
+            transport=connect,
             credentials=lambda: SimpleNamespace(check=lambda _: None))
         selected = {"exact": binding("exact", terms=AT + timedelta(minutes=2))}
         try:
             assert not await stream.read(selected, AT + timedelta(seconds=6))
-            protected = True
             now += timedelta(seconds=18)
-            await asyncio.sleep(.3)
-            assert connections == [silent] and not silent.closed
-            protected = False
             async with asyncio.timeout(3):
                 while not replacement.command:
                     await asyncio.sleep(.01)
@@ -257,9 +252,8 @@ def test_missing_initial_stream_images_reconnect_through_the_subscription_owner_
 
 def test_checkpoint_reads_exact_existing_stream_without_retargeting_or_renewing_clocks():
     async def run():
-        now, protected, enabled = AT, False, True
-        stream, socket = await market_stream(lambda: now, allowed=lambda: enabled,
-                                             may_subscribe=lambda: not protected)
+        now, enabled = AT, True
+        stream, socket = await market_stream(lambda: now, allowed=lambda: enabled)
         route = 'exact-game-winner'
         terms = AT + timedelta(minutes=1)
         original = binding(route, terms=terms)
@@ -267,10 +261,8 @@ def test_checkpoint_reads_exact_existing_stream_without_retargeting_or_renewing_
             watched = await stream.read({'dashboard': original}, AT+timedelta(seconds=6), new_only=True)
             cursor = dict(stream.offered)
             command = socket.command
-            protected = True
             now += timedelta(seconds=2)
             cutoff = now+timedelta(seconds=4)
-            assert await stream.read({'new-scope': binding('other')}, cutoff) == {}
             checkpoint = stream.checkpoint_books({
                 'official:long': original,
                 'official:short': binding(route, terms=terms, side='Short'),

@@ -1,6 +1,7 @@
 """Recovery and schedule changes for the ingestion-owned current calculations."""
 
 import asyncio
+from contextlib import AsyncExitStack
 
 from app.diagnostics import failure
 from app.storage.current_games import utc
@@ -16,8 +17,9 @@ class PregameOwner:
         self.progress = {}
         self.wake = asyncio.Event()
         self.last_status = 0
-        self.last_research_capture = 0
         self.cohort_progress = {}
+        self.dashboard = None
+        self.depth_clients = AsyncExitStack()
         self.experiment = None
         self.experiment_depth = None
         self.fee_account_identity = object()
@@ -36,13 +38,27 @@ class PregameOwner:
     async def start(self):
         await asyncio.to_thread(self.seed)
         await self.research.start()
-        from .experiment_acquisition import ExperimentAcquisition
-        from .experiment_depth import ExperimentDepth
+        from .native_experiment_depth import NativeExperimentDepth
+        from .native_trading import NativeTrading
+        from .novig_experiment_depth import NovigExperimentDepth
 
-        self.experiment = ExperimentAcquisition(self.service)
-        self.experiment_depth = ExperimentDepth(self.service)
-        await self.experiment.start()
-        await self.experiment_depth.start()
+        # The ordinary collector owns its own worker. Both consumers share
+        # one set of venue limits, in-flight receipts and Retry-After state.
+        self.dashboard = NativeTrading(self)
+        novig = await self.depth_clients.enter_async_context(NovigExperimentDepth())
+        native = await self.depth_clients.enter_async_context(NativeExperimentDepth(allowed=self.dashboard.enabled))
+        await self.dashboard.start(novig, native)
+        if self.service.config.get('experiment_capture_enabled', True):
+            from app.research.experiment import VERSION
+            from .experiment_acquisition import ExperimentAcquisition
+            from .experiment_depth import ExperimentDepth
+
+            self.cohort_progress = dict(state='superseded', replacement=VERSION,
+                                        historical_records='preserved', new_daily_declarations=False)
+            self.experiment = ExperimentAcquisition(self.service)
+            self.experiment_depth = ExperimentDepth(self.service)
+            await self.experiment.start()
+            await self.experiment_depth.start(dashboard=self.dashboard, clients=(novig, native))
         self.task = asyncio.create_task(
             self.run(), name="predict-current-pregame-recovery"
         )
@@ -82,12 +98,6 @@ class PregameOwner:
                 ),
             )
 
-    def protected_checkpoint_due(self):
-        from .experiment_acquisition import late_protection_active
-
-        worker = getattr(self.service, 'workers', {}).get('sportsgameodds')
-        return bool(worker and late_protection_active(worker))
-
     def acquisition_due(self):
         # Finish the current game atomically, then leave the durable queue
         # for the post-commit wake. Do not start another calculation while
@@ -95,8 +105,7 @@ class PregameOwner:
         idle = getattr(getattr(self.service, 'sink', None), 'sgo_monitor_admission_idle', None)
         from .background_work import refresh_priority
 
-        return (self.protected_checkpoint_due() or refresh_priority(self.service)
-                or (idle is not None and not idle.is_set()))
+        return refresh_priority(self.service) or (idle is not None and not idle.is_set())
 
     def turn(self):
         from app.storage.current_pregame import process, operational
@@ -137,15 +146,6 @@ class PregameOwner:
                 recover(db, at=utc(), limit=1)
             from time import monotonic
 
-            # The versioned first-observation/T-10 scheduler replaces daily
-            # one-hour polling. Historical cohorts and exports stay unchanged.
-            if monotonic() - self.last_research_capture >= 30 and not BACKGROUND.critical_acquisition_pressure():
-                self.last_research_capture = monotonic()
-                from app.research.experiment import VERSION
-
-                self.cohort_progress = dict(state='superseded', replacement=VERSION,
-                    historical_records='preserved', new_daily_declarations=False)
-
             if result or monotonic() - self.last_status >= 5:
                 state = operational(db)
                 state = {
@@ -158,7 +158,7 @@ class PregameOwner:
                     cohorts=self.cohort_progress,
                     experiment=self.experiment.progress if self.experiment else {},
                     experiment_depth=self.experiment_depth.progress if self.experiment_depth else {},
-                    dashboard_depth=getattr(self.experiment_depth, 'dashboard_progress', {}),
+                    dashboard_depth=self.dashboard.progress if self.dashboard else {},
                 )
                 self.last_status = monotonic()
 
@@ -179,11 +179,14 @@ class PregameOwner:
     async def close(self):
         self.closed = True
         sink = self.service.sink if self.service is not None else None
-        if sink is not None and sink.sgo_calculation_wake == self.wake.set:
+        if getattr(sink, 'sgo_calculation_wake', None) == self.wake.set:
             sink.sgo_calculation_wake = None
         self.wake.set()
         if self.experiment_depth:
             await self.experiment_depth.close()
+        if self.dashboard:
+            await self.dashboard.close()
+        await self.depth_clients.aclose()
         if self.experiment:
             await self.experiment.close()
         await self.research.close()

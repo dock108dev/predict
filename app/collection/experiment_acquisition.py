@@ -35,7 +35,7 @@ OUTCOME_RECOVERY_INTERVAL = timedelta(seconds=10)
 
 
 def late_protection_until(worker, *, at=None):
-    """When the serial provider lane can next admit an ordinary page."""
+    """When the study can next admit an early or outcome request."""
     at = at or worker.now()
     return max((deadline for target, deadline in getattr(worker, 'experiment_late_windows', ())
                 if target - timedelta(seconds=REQUEST_RESERVATION_SECONDS) <= at <= deadline), default=None)
