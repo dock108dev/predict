@@ -373,6 +373,35 @@ def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_pa
         asyncio.run(exercise())
 
 
+@pytest.mark.parametrize('early, later, sport', [(50, 1, None), (129, 152, None), (129, 152, 'NBA')])
+def test_kickoff_precedes_counts_and_pagination_without_rebuilding(early, later, sport):
+    first = NOW + timedelta(seconds=10)
+    last = NOW + timedelta(seconds=20)
+    # Equal prices and EVs leave kickoff and then ID as the tie-breakers.
+    # Reverse insertion order so a stable sort without the ID cannot pass.
+    fixtures = [(f'offer-{i:03}', first if i < early else last, 'NBA' if i % 2 == 0 else 'NHL')
+                for i in range(early + later)]
+    rows = [dict(id=identity, league=league, kickoff=start.isoformat(), venue='kalshi',
+                 family='spread', book_status='fresh', posted=dict(native_price_probability='1/2'),
+                 calculation=dict(net_ev_ratio='1/10'), liquidity=dict(best_level_purchase_usd='50'))
+            for identity, start, league in reversed(fixtures)]
+    board = DashboardSnapshot(dict(rows=rows, read_at=NOW.isoformat()))
+    tick = timedelta(microseconds=1)
+    for at in (first - tick, first, first + tick, last):
+        expected = [identity for identity, start, league in fixtures
+                    if start > at and (sport is None or league == sport)]
+        actual = []
+        for offset in range(0, max(len(expected), 1), 50):
+            page = board.select(sport, 'spread', 'kalshi', at=at, **dict(DEFAULT_VIEW, offset=offset, limit=50))
+            assert page['total'] == page['live_total'] == page['stored_offers'] == len(expected)
+            assert page['valuation_coverage']['priced'] == len(expected)
+            assert sorted(row['id'] for row in page['positive_offers']) == expected
+            ids = [row['id'] for row in page['rows']]
+            assert ids == expected[offset:offset + 50]
+            actual.extend(ids)
+        assert actual == expected
+
+
 def test_novig_fallback_prioritizes_a_current_ask_without_ev_before_paging():
     def quote(identity, minutes, seconds, price):
         return dict(id=identity, venue='novig', book_status='fresh',
@@ -918,3 +947,217 @@ def test_513th_pending_commit_cannot_revive_an_evicted_quote_before_the_next_sql
 
     with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
         asyncio.run(check())
+
+
+def test_markets_reschedule_replaces_both_sides_but_quote_expiry_only_removes_authority(tmp_path):
+    table = DashboardWorktable(PreparedViews(tmp_path), None)
+
+    def clock(seconds):
+        return (NOW + timedelta(seconds=seconds)).isoformat()
+
+    def side(name, kickoff, deadline, *, withdrawn=False):
+        return dict(id=name, revision=f'{name}-{kickoff}-{deadline}', venue='novig', source_event_id='game',
+                    kickoff=clock(kickoff), book_status='withdrawn' if withdrawn else 'fresh',
+                    eligibility_reason='native_market_withdrawn' if withdrawn else None,
+                    posted=dict(native_price_probability=None if withdrawn else '1/2'),
+                    calculation=dict(net_ev_ratio=None if withdrawn else '1/10'),
+                    quote_authority=dict(environment='production', eligible=not withdrawn,
+                                         book_valid_until=clock(deadline)))
+
+    def frame(read, rows, kickoff=None, *, refresh_ids=None):
+        games = [] if kickoff is None else [dict(event_id='game', kickoff=clock(kickoff), league='NBA')]
+        return DashboardSnapshot(dict(rows=rows, scheduled_games=games, read_at=clock(read),
+                                      snapshot_built_at=clock(read), snapshot_version=str(read),
+                                      novig_refresh_ids=refresh_ids))
+
+    def check(seconds, kickoff, eligible):
+        with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW + timedelta(seconds=seconds)):
+            packet = json.loads(table.response(None, None, None, dict(sport=None, family=None, venue=None),
+                                               DEFAULT_VIEW).body)
+        rows = {row['id']: row for row in packet['rows']}
+        assert packet['total'] == packet['stored_offers'] == len(rows) == (2 if kickoff else 0)
+        assert packet['live_total'] == packet['valuation_coverage']['priced'] == len(eligible)
+        assert {name for name, row in rows.items() if row['quote_authority']['eligible']} == eligible
+        assert {row['id'] for row in packet['positive_offers']} == eligible
+        assert not packet['schedule_only']
+        assert [game['kickoff'] for game in packet['scheduled_games']] == ([clock(kickoff)] if kickoff else [])
+        assert all(row['kickoff'] == clock(kickoff) for row in rows.values())
+        return rows
+
+    table.default.snapshot = frame(0, [side('home', 6, 2), side('away', 6, 6)], 6)
+    check(1, 6, {'home', 'away'})
+    assert check(2, 6, {'away'})['home']['book_status'] == 'expired'
+    table.default.novig_snapshot = frame(3, [side('home', 6, 6, withdrawn=True)], refresh_ids=['home'])
+    assert check(3, 6, {'away'})['home']['book_status'] == 'withdrawn'
+
+    # A postponed game leaves the SQL publication. Its older narrow update
+    # must neither survive that read nor overwrite the rescheduled quote.
+    table.default.snapshot = frame(4, [])
+    check(4, None, set())
+    table.default.snapshot = frame(5, [side('home', 10, 10), side('away', 10, 10)], 10)
+    assert check(6, 10, {'home', 'away'})['home']['revision'] == 'home-10-10'
+    check(10, None, set())
+
+
+@pytest.mark.parametrize('first', ['member_start', 'source_start'])
+def test_markets_closes_at_first_linked_start_even_with_a_later_display_kickoff(first):
+    early = NOW + timedelta(seconds=2)
+    later = (NOW + timedelta(minutes=2)).isoformat()
+    row = dict(id='quote', venue='kalshi', kickoff=later, member_start=later, source_start=later,
+               book_status='fresh', posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'))
+    row[first] = early.isoformat()
+    board = DashboardSnapshot(dict(rows=[row], read_at=NOW.isoformat()))
+    before = board.select(None, None, None, at=NOW, **DEFAULT_VIEW)
+    assert before['total'] == 1 and before['next_eligibility_at'] == early.isoformat()
+    after = board.select(None, None, None, at=early, **DEFAULT_VIEW)
+    assert after['total'] == 0 and not after['positive_offers']
+
+
+@pytest.mark.parametrize('offers, schedule', [
+    pytest.param([(f'early-{i:02}', 2) for i in range(50)] + [('remaining', 60)], [], id='offer-kickoff'),
+    pytest.param([('remaining', 60), ('entering', 3602)], [], id='offer-enters-horizon'),
+    pytest.param([('remaining', 60)], [('departing', 2)], id='schedule-only-kickoff'),
+    pytest.param([('remaining', 60)], [('arriving', 3602)], id='schedule-only-enters-horizon'),
+])
+def test_markets_http_validator_expires_at_each_membership_boundary(tmp_path, offers, schedule):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from app.dashboard import research_api
+
+    def clock(seconds):
+        return NOW + timedelta(seconds=seconds)
+
+    rows = [dict(id=name, venue='kalshi', kickoff=clock(start).isoformat(), book_status='fresh',
+                 posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'))
+            for name, start in offers]
+    games = [dict(event_id=name, league='NBA', kickoff=clock(start).isoformat())
+             for name, start in schedule]
+    table = DashboardWorktable(PreparedViews(tmp_path), None)
+    table.default.snapshot = DashboardSnapshot(dict(rows=rows, scheduled_games=games, read_at=NOW.isoformat(),
+                                                    snapshot_built_at=NOW.isoformat(), snapshot_version='same'))
+
+    async def exercise():
+        app = web.Application()
+        with patch.object(research_api, 'DashboardWorktable', return_value=table):
+            research_api.mount(app, prepared=table.prepared)
+        # The real HTTP handler reads a single fixed publication. Do not
+        # start SQL listeners or publishers that can replace it mid-request.
+        app.cleanup_ctx.clear()
+        path = '/api/research/dashboard?view=upcoming&live=1&limit=50&offset=0&horizon_hours=1'
+        async with TestClient(TestServer(app)) as client:
+            async def read(at, validator=None, status=200):
+                headers = {'If-None-Match': validator} if validator else {}
+                with patch('app.dashboard.dashboard_worktable.utc', return_value=at):
+                    async with client.get(path, headers=headers) as response:
+                        assert response.status == status
+                        etag = response.headers['ETag']
+                        if status == 304:
+                            assert etag == validator and await response.read() == b''
+                            return etag
+                        packet = await response.json()
+                assert packet['snapshot_version'] == 'same' and packet['publication_revision'] == NOW.isoformat()
+                if at < clock(2):
+                    assert packet['next_eligibility_at'] == clock(2).isoformat()
+                until = at + timedelta(hours=1)
+                expected = [name for name, start in offers if at < clock(start) <= until]
+                assert packet['total'] == packet['live_total'] == len(expected)
+                assert [row['id'] for row in packet['rows']] == expected[:50]
+                assert packet['scheduled_games'] == packet['schedule_only']
+                assert [game['event_id'] for game in packet['schedule_only']] == [
+                    name for name, start in schedule if at < clock(start) <= until]
+                return etag
+
+            tick = timedelta(microseconds=1)
+            at = clock(2)
+            old = await read(at - 2 * tick)
+            await read(at - tick, old, 304)
+            current = await read(at, old)
+            assert current != old
+            assert await read(at + tick, old) == current
+            await read(at + tick, current, 304)
+
+    asyncio.run(exercise())
+
+
+def test_saved_markets_replay_original_pages_after_current_kickoff_and_reschedule(tmp_path):
+    table = DashboardWorktable(PreparedViews(tmp_path), None)
+    selection = dict(sport=None, family=None, venue=None)
+
+    def quote(i, seconds, revision):
+        return dict(id=f'offer-{i:02}', revision=revision, venue='novig', book_status='fresh',
+                    kickoff=(NOW + timedelta(seconds=seconds)).isoformat(),
+                    posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'),
+                    saved_quote=dict(display=dict(posted_odds='+100' if revision == 'original' else '+120')))
+
+    def read(at, view, offset=0):
+        with patch('app.dashboard.dashboard_worktable.utc', return_value=at):
+            return json.loads(table.response(None, None, None, selection, dict(DEFAULT_VIEW, view=view, offset=offset)).body)
+
+    def saved(at):
+        first, final = read(at, 'all'), read(at, 'all', 50)
+        assert first['total'] == final['total'] == first['stored_offers'] == final['stored_offers'] == 51
+        assert first['live_total'] == final['live_total'] == 0
+        assert not first['positive_offers'] and not final['positive_offers']
+        assert first['read_at'] == final['read_at'] == NOW.isoformat()
+        return first['rows'] + final['rows']
+
+    original = DashboardSnapshot(dict(rows=[quote(i, 2 if i < 50 else 12, 'original') for i in range(51)],
+                                      read_at=NOW.isoformat(), snapshot_built_at=NOW.isoformat(), snapshot_version='one'))
+    table.default.snapshot = original
+    captured = saved(NOW)
+    assert [row['id'] for row in captured] == [f'offer-{i:02}' for i in range(51)]
+    assert all(row['saved_quote']['display']['posted_odds'] == '+100' for row in captured)
+    kickoff = NOW + timedelta(seconds=2)
+    assert [row['id'] for row in read(kickoff, 'upcoming')['rows']] == ['offer-50']
+    assert saved(kickoff) == captured
+
+    revised = kickoff + timedelta(seconds=1)
+    table.default.snapshot = DashboardSnapshot(dict(rows=[quote(0, 9, 'rescheduled'), quote(50, 12, 'original')],
+                                                    read_at=revised.isoformat(), snapshot_built_at=revised.isoformat(),
+                                                    snapshot_version='two'))
+    current = read(revised, 'upcoming')
+    assert [(row['id'], row['revision']) for row in current['rows']] == [
+        ('offer-00', 'rescheduled'), ('offer-50', 'original')]
+    # Replay the retained publication while the current reader knows a newer
+    # head and a venue interruption. Neither changes its original evidence.
+    table.default.snapshot = original
+    table.default.pending_heads = {'offer-00': 'rescheduled'}
+    table.novig = {'unknown': True}
+    assert saved(revised) == captured
+
+
+@pytest.mark.parametrize('count', [2, 51])
+def test_cold_markets_landing_never_claims_a_cropped_page_is_empty_at_kickoff(tmp_path, count):
+    prepared = PreparedViews(tmp_path)
+    kickoff = NOW + timedelta(seconds=2)
+    later = NOW + timedelta(seconds=10)
+    rows = [dict(id=str(i), venue='kalshi', book_status='fresh',
+                 kickoff=(later if i == count - 1 else kickoff).isoformat(),
+                 posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'))
+            for i in range(count)]
+    games = [dict(event_id='schedule-only', league='NBA', kickoff=kickoff.isoformat())]
+    published = DashboardSnapshot(dict(rows=rows, read_at=NOW.isoformat(), scheduled_games=games))
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
+        DashboardWorktable(prepared, None)._finish_wide(published, 0, True)
+    saved = prepared.frame('dashboard', at=NOW)
+    assert saved['total'] == count and len(saved['rows']) == min(count, 50)
+    cold = DashboardWorktable(PreparedViews(tmp_path), None)
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
+        landing = json.loads(cold.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW).body)
+    assert landing['snapshot_state'] == 'refreshing'
+    assert landing['total'] == len(landing['rows']) == min(count, 50)
+    assert {row['id'] for row in landing['rows']} == {row['id'] for row in landing['positive_offers']}
+    assert landing['next_eligibility_at'] == kickoff.isoformat()
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=kickoff):
+        response = cold.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
+    packet = json.loads(response.body)
+    if count == 51:
+        assert packet['snapshot_state'] == 'preparing'
+        assert 'rows' not in packet and 'total' not in packet
+    else:
+        assert packet['snapshot_state'] == 'refreshing'
+        assert packet['total'] == packet['stored_offers'] == packet['live_total'] == 1
+        assert [row['id'] for row in packet['rows']] == [row['id'] for row in packet['positive_offers']] == ['1']
+        assert not packet['scheduled_games'] and not packet['schedule_only']
+        assert packet['next_eligibility_at'] == later.isoformat()
+    assert prepared.frame('dashboard', at=NOW) == saved

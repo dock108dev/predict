@@ -119,6 +119,7 @@ let boardReadFailed = false;
 const publicationRevisions = new Map();
 let activation;
 let activationRelease;
+let refreshAfterActivation = false;
 let positiveOffers;
 let arrivals = new Map();
 let arrivalsPacket;
@@ -400,8 +401,10 @@ const quoteKey = row => `${row.pull_id}:${row.id}`;
 const focusKey = row => row.native_source ? JSON.stringify([betKey(row), row.venue, row.id]) : quoteKey(row);
 const exactKey = row => JSON.stringify([row.market_id, row.pull_id, row.id, row.revision]);
 const instrumentKey = row => JSON.stringify([row.market_id, row.venue, row.id]);
+const gameStart = row => Math.min(Date.parse(row.kickoff),
+  Date.parse(row.member_start) || Infinity, Date.parse(row.source_start) || Infinity);
 const marketDeadline = row => row.eligible_until_reason === 'market_lifecycle'
-  ? Date.parse(row.eligible_until) : Date.parse(row.kickoff);
+  ? Math.min(gameStart(row), Date.parse(row.eligible_until)) : gameStart(row);
 const productionAuthority = row => row.quote_authority?.environment === 'production' ? row.quote_authority : undefined;
 const current = row => marketDeadline(row) > dashboardClock.now() &&
   !['withdrawn', 'unobserved'].includes(row.book_status);
@@ -487,7 +490,7 @@ function visibleQuote(row, now) {
   }
   row = expireQuote(retainedCalculation(row), now);
   if (upcomingView() && row.upcoming) {
-    if (!(Date.parse(row.kickoff) > now)) return null;
+    if (!(gameStart(row) > now)) return null;
     const quote = !row.upcoming_unranked && marketDeadline(row) > now ? row : readableUpcoming(row, now, row);
     return {...quote, observed_board: true};
   }
@@ -595,6 +598,9 @@ function showOpeningQuote(row, replaced = false) {
 function updateInspectorStatus() {
   if (!selectedQuote) return;
   const {row} = selectedQuote;
+  if (!currentChecksAllowed()) {
+    for (const action of verificationResults.querySelectorAll('button')) action.disabled = true;
+  }
   const displayed = visibleQuotes.get(venueOfferKey(row));
   const currentRevision = displayed && exactKey(displayed) === exactKey(row) ? displayed : row;
   if (selectedQuote.quoteUpdates) {
@@ -934,6 +940,10 @@ function finishActivation(event) {
     renderedQuotes.delete(previous.element.closest('tr[data-bet]'));
     arrivalsPacket = undefined;
     if (snapshot) render(snapshot);
+    if (refreshAfterActivation) {
+      refreshAfterActivation = false;
+      requestRefresh();
+    }
   }, 0);
 }
 
@@ -1480,6 +1490,11 @@ function resetVerification() {
   verificationResults.replaceChildren();
 }
 
+function currentChecksAllowed() {
+  const row = selectedQuote?.row;
+  return row && !row.savedSnapshot && marketDeadline(row) > dashboardClock.now();
+}
+
 function optionalPaperCheck(packet, stake) {
   const panel = node('section', undefined, 'dashboard-verification-card');
   const action = node('button', 'Check Signed Paper', 'research-button');
@@ -1488,6 +1503,7 @@ function optionalPaperCheck(packet, stake) {
   message.setAttribute('aria-live', 'polite');
   panel.append(action, message);
   action.onclick = async () => {
+    if (!currentChecksAllowed()) return;
     verificationPaperRead?.abort();
     const controller = new AbortController();
     verificationPaperRead = controller;
@@ -1510,7 +1526,7 @@ function optionalPaperCheck(packet, stake) {
     } finally {
       if (verificationPaperRead === controller) {
         verificationPaperRead = undefined;
-        action.disabled = false;
+        action.disabled = !currentChecksAllowed();
       }
     }
   };
@@ -1519,6 +1535,7 @@ function optionalPaperCheck(packet, stake) {
 
 async function verifySelectedQuote(selected = selectedQuote?.verification, latest = false, live = false) {
   if (!selected || verificationRead || !inspector.open) return;
+  if ((latest || live) && !currentChecksAllowed()) return;
   const {offer, revision, stake} = selected;
   const controller = new AbortController();
   verificationRead = controller;
@@ -1545,7 +1562,7 @@ async function verifySelectedQuote(selected = selectedQuote?.verification, lates
     if (verificationRead !== controller) return;
     if (!response.ok) {
       verificationStatus.textContent = verificationReason(packet.reason) || 'Could not verify this quote. Try again.';
-      if (packet.reason === 'novig_snapshot_unavailable' || resolveLatest && packet.reason === 'novig_verification_busy') {
+      if (currentChecksAllowed() && (packet.reason === 'novig_snapshot_unavailable' || resolveLatest && packet.reason === 'novig_verification_busy')) {
         const action = node('button', 'Verify latest quote', 'research-button');
         action.type = 'button';
         action.onclick = () => verifySelectedQuote(selected, true);
@@ -1565,10 +1582,10 @@ async function verifySelectedQuote(selected = selectedQuote?.verification, lates
     check.type = 'button';
     // Pin a resolved latest revision too. A subsequent commit cannot move this comparison.
     check.onclick = () => verifySelectedQuote({...selected, revision:packet.revision}, latest, true);
-    saved.append(check);
+    if (currentChecksAllowed()) saved.append(check);
     const production = live && verificationProductionCard(packet, now);
     verificationResults.replaceChildren(saved, ...(live ? [production] : []),
-      ...(!packet.reason ? [optionalPaperCheck(packet, stake)] : []));
+      ...(!packet.reason && currentChecksAllowed() ? [optionalPaperCheck(packet, stake)] : []));
     if (!live) {
       verificationStatus.textContent = latest ? 'Latest committed quote opened.' : 'Displayed revision opened.';
       return;
@@ -1812,7 +1829,7 @@ function compareRankedOffers(a, b) {
 function resolvePinned(prior, matching, now, checked = snapshot.tracked_offers && snapshotPins.has(prior.id)) {
   if (matching?.outside_odds_filter) return null;
   if (upcomingView() && prior.upcoming) {
-    if (!(Date.parse((matching || prior).kickoff) > now)) return null;
+    if (!(gameStart(matching || prior) > now)) return null;
     const updated = matching && {...matching, upcoming: true};
     if (updated && !updated.eligibility_reason) return retainedCalculation(visibleQuote(updated, now), prior);
     // An exact pin that was requested and is missing cannot establish a live book.
@@ -1903,7 +1920,7 @@ function stablePage(page, packet, now) {
   const used = new Set([betKey(activationRow), ...incoming.map(betKey)]);
   // Fill any vacated slots before the active control while the action is in flight.
   const fillers = displayedRows.filter(row => !used.has(betKey(row)) &&
-    !(upcomingView() && row.upcoming && Date.parse(row.kickoff) <= now));
+    !(upcomingView() && row.upcoming && gameStart(row) <= now));
   while (incoming.length < activationSlot && fillers.length) {
     const prior = fillers.shift();
     const retained = ranked ? retainedPosition(prior, null, tracked, now) : prior;
@@ -2159,6 +2176,7 @@ function showPublishedBoardStatus(message, feed = '', packet = snapshot) {
 function render(packet) {
   const scrollY = window.scrollY;
   const now = dashboardClock.now();
+  const updating = eligibilityDeadline(packet) <= now;
   const expired = expiredWorktable(packet, now);
   if (expired) packet = {...packet, rows: [], scheduled_games: [], schedule_only: [], positive_offers: [],
     venue_books: [], valuation_coverage: undefined, total: 0, live_total: 0};
@@ -2208,7 +2226,7 @@ function render(packet) {
   else updateInspectorStatus();
   reconcileRows(currentRows, protectedBets);
   compareSelectedVenues();
-  openSnapshot.hidden = !ranked || Boolean(currentRows.length) || needSlate;
+  openSnapshot.hidden = updating || !ranked || Boolean(currentRows.length) || needSlate;
   table.hidden = !currentRows.length;
   feeNote.hidden = savedView() || !rankedHere.some(row => row.liquidity?.fee_mode?.enabled === false);
   if (focusedBet && document.activeElement !== focused) {
@@ -2231,6 +2249,8 @@ function render(packet) {
     ? `Predict collection delayed for ${delayedVenues.map(entry => bookName(entry.venue)).join(', ')}.` : '';
   if (expired) {
     showBoardStatus(expiredBoardMessage, 'unavailable');
+  } else if (updating && !boardReadFailed) {
+    showBoardStatus('Updating markets…', 'loading');
   } else if (packet.novig_only) {
     showBoardStatus(venue ? 'Showing recently read Novig quotes.'
       : 'Showing recently read Novig quotes while the full market list updates.', 'checked');
@@ -2245,7 +2265,7 @@ function render(packet) {
     } else if (failedSports.size) showBoardStatus(`Live updates delayed for ${[...failedSports.keys()].join(', ')}.`, 'saved');
     else showBoardStatus([feedMessage, message].filter(Boolean).join(' '), feedMessage ? 'saved' : 'checked');
   }
-  pages.hidden = expired || (!currentRows.length && !offset);
+  pages.hidden = expired || updating || (!currentRows.length && !offset);
   previous.hidden = next.hidden = !offset && !packet.landing_sampled && packet.total <= pageSize();
   const pageStatus = byId('dashboard-page');
   const range = page.length ? `${packet.offset + 1}–${packet.offset + page.length}` +
@@ -2273,20 +2293,44 @@ function schedule(delay = 30000) {
   refreshTimer = setTimeout(refreshCommitted, delay);
 }
 
+function eligibilityDeadline(packet) {
+  if (savedView() || !packet.worktable) return Infinity;
+  if (packet.next_eligibility_at !== undefined) return Date.parse(packet.next_eligibility_at) || Infinity;
+  // Older prepared pages only describe their own rows.
+  return Math.min(...packet.rows.map(gameStart).filter(Number.isFinite));
+}
+
+function nextWorktableRead() {
+  if (!snapshot || boardReadFailed || expiredWorktable()) return worktableReadDelay;
+  // The display uses an upper bound on server time. A conditional read
+  // fired at that bound may legitimately return the pre-kickoff page.
+  // Retry after 250 ms, doubling the interval up to the ordinary poll.
+  const overdue = dashboardClock.now() - eligibilityDeadline(snapshot);
+  return overdue >= 0 ? Math.min(worktableReadDelay, 250 + overdue) : worktableReadDelay;
+}
+
+let lastEligibilityRefresh = -Infinity;
 function scheduleDisplay() {
   clearTimeout(displayTimer);
   if (closed || document.hidden || !snapshot) return;
   const now = dashboardClock.now();
+  const eligibility = eligibilityDeadline(snapshot);
+  // A clock observation or a response arriving after kickoff can skip
+  // the timer. Coalesce tied kickoffs and never spin on a stale reply.
+  if (eligibility <= now && eligibility > lastEligibilityRefresh) {
+    lastEligibilityRefresh = eligibility;
+    requestRefresh();
+  }
   const quotes = [...snapshot.rows.flatMap(row => [row, ...(row.other_quotes || [])]),
     ...(snapshot.tracked_offers || []), ...(snapshot.positive_offers || []), ...(snapshot.ranked_offers || [])];
-  if (selectedQuote?.opening) quotes.push(selectedQuote.row);
+  if (selectedQuote) quotes.push(selectedQuote.row);
   // Quote content changes on publication. A visible freshness or market
   // lifecycle boundary can also require a redraw without a new receipt.
   const notices = [boardPublishedAt(snapshot), ...quotes.map(quoteAgeClock)]
     .map(at => Date.parse(at) + freshnessNoticeMs + 1);
   const quoteDeadlines = quotes.map(productionAuthority).filter(Boolean)
     .flatMap(authority => [Date.parse(authority.book_valid_until), Date.parse(authority.reference_valid_until)]);
-  const lifecycle = [...quotes.map(marketDeadline), ...notices, ...quoteDeadlines,
+  const lifecycle = [eligibility, ...quotes.map(marketDeadline), ...notices, ...quoteDeadlines,
     ...(snapshot.scheduled_games || []).map(game => Date.parse(game.kickoff)),
     Date.parse(snapshot.snapshot_expires_at)];
   const deadline = Math.min(...lifecycle.filter(at => at > now));
@@ -2294,7 +2338,7 @@ function scheduleDisplay() {
   displayTimer = setTimeout(() => {
     if (deadline <= dashboardClock.now()) {
       render(snapshot);
-      if (!snapshot.snapshot_built_at || quoteDeadlines.includes(deadline)) requestRefresh();
+      if (deadline !== eligibility && (!snapshot.snapshot_built_at || quoteDeadlines.includes(deadline))) requestRefresh();
     }
     scheduleDisplay();
   }, Math.ceil(deadline - now));
@@ -2788,6 +2832,7 @@ function removeSupersededQuotes(packet, heads, overflow) {
 }
 
 async function refresh(resetOrder = false, manual = false) {
+  if (usingWorktable) clearTimeout(refreshTimer);
   clearTimeout(pendingHeadRefresh);
   pendingHeadRefresh = undefined;
   read?.abort();
@@ -2806,7 +2851,7 @@ async function refresh(resetOrder = false, manual = false) {
   const basis = params.min_depth_usd ?? 'default';
   const olderWorktable = packet => packet?.worktable && Array.isArray(packet.rows) &&
     compareReadTimes(packet.publication_revision || packet.read_at, publicationRevisions.get(basis)) < 0;
-  const matchingSnapshot = snapshot && snapshotKey === JSON.stringify(params);
+  const matchingSnapshot = snapshot && snapshotKey === selectionKey;
   const hasPrebuiltPage = matchingSnapshot && Boolean(snapshot.snapshot_built_at);
   const pins = new Set();
   if (!usingWorktable && !hasPrebuiltPage && !resetOrder && rankedView()) {
@@ -2824,7 +2869,7 @@ async function refresh(resetOrder = false, manual = false) {
     showBoardStatus(broad ? 'Loading saved markets…' : 'Loading markets…', 'loading');
   }
   try {
-    let requestStarted = performance.now();
+    const requestStarted = performance.now();
     const live = rankedView() ? {live: '1', ...(pins.size && {pins: [...pins].join(',')})} : {};
     const knownVersion = !manual && !boardReadFailed && hasPrebuiltPage && !snapshot.reconciling && !savedBoard()
       ? snapshot.snapshot_etag || snapshot.snapshot_version : undefined;
@@ -2868,7 +2913,10 @@ async function refresh(resetOrder = false, manual = false) {
     snapshotWaiting = false;
     if (!Array.isArray(packet.rows) || packet.partial) throw Error('Stored prices unavailable');
     if (matchingSnapshot && compareReadTimes(packet.read_at, snapshot.read_at) < 0) return;
-    if (packet.worktable && activation) return;
+    if (packet.worktable && activation) {
+      refreshAfterActivation = true;
+      return;
+    }
     if (!packet.worktable) packet = withPreparedCompatibility(packet);
     const prebuiltRefresh = hasPrebuiltPage && packet.snapshot_built_at;
     if (prebuiltRefresh) {
@@ -2878,8 +2926,10 @@ async function refresh(resetOrder = false, manual = false) {
         : compareReadTimes(packet.read_at, snapshot.read_at) === 0;
       if (sameBoard || packet.snapshot_state === 'delayed') {
         boardReadFailed = false;
-        snapshot = {...snapshot, snapshot_state: packet.snapshot_state,
-          delivery_due_at: packet.delivery_due_at, snapshot_valid_until: packet.snapshot_valid_until};
+        // The last paint still owns foreground notifications after a
+        // metadata-only response. A new object would orphan its heartbeat.
+        Object.assign(snapshot, {snapshot_state: packet.snapshot_state,
+          delivery_due_at: packet.delivery_due_at, snapshot_valid_until: packet.snapshot_valid_until});
         if (!observeClock()) render(snapshot);
         scheduleDisplay();
       }
@@ -2894,20 +2944,12 @@ async function refresh(resetOrder = false, manual = false) {
       return;
     }
     if (offset && offset >= packet.total && (packet.worktable || !(rankedView() && matchingSnapshot))) {
-      offset = 0;
-      params.offset = offset;
-      resetOrder = true;
+      // Use the regular read path for the last remaining page. It may
+      // itself have disappeared, failed or been superseded in transit.
+      offset = Math.max(0, Math.floor((packet.total - 1) / pageSize()) * pageSize());
       writeLocation(true);
-      requestStarted = performance.now();
-      pins.clear();
-      packet = await get('/api/research/dashboard', {...params, ...(rankedView() && {live: '1'})}, signal);
-      if (packet?.worktable && !Array.isArray(packet.rows)) {
-        refreshAfterRead = true;
-        return;
-      }
-      if (!packet?.worktable) packet = withPreparedCompatibility(packet);
-      if (!Array.isArray(packet.rows) || packet.partial) throw Error('Stored prices unavailable');
-      if (matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
+      refreshAfterRead = false;
+      return refresh(true);
     }
     if (!currentRequest() || olderWorktable(packet)) return;
     if (!savedView() && removeSupersededQuotes(packet, commitsDuringRead, overflowDuringRead)) refreshAfterRead = true;
@@ -2926,7 +2968,7 @@ async function refresh(resetOrder = false, manual = false) {
     }
     snapshot = packet;
     snapshotPins = pins;
-    snapshotKey = JSON.stringify(params);
+    snapshotKey = selectionKey;
     focusedReadAt = undefined;
     focusedReadSport = undefined;
     fullReconciliation = undefined;
@@ -2972,7 +3014,7 @@ async function refresh(resetOrder = false, manual = false) {
       if (refreshAfterRead && !document.hidden) {
         refreshAfterRead = false;
         refresh();
-      } else schedule(retryDelay ?? (usingWorktable ? worktableReadDelay : undefined));
+      } else schedule(retryDelay ?? (usingWorktable ? nextWorktableRead() : undefined));
     }
   }
 }
@@ -2992,10 +3034,12 @@ narrow.onclick = () => {
 previous.onclick = () => { offset = Math.max(0, offset - pageSize()); writeLocation(); refreshSelection(false); };
 next.onclick = () => { offset += pageSize(); writeLocation(); refreshSelection(false); };
 function refreshSelection(resubscribe = true) {
+  activation = undefined;
+  refreshAfterActivation = false;
   boardReadFailed = false;
   failedSports.clear();
   recovery.hidden = true;
-  if (snapshot?.worktable) {
+  if (snapshot?.worktable && (JSON.parse(snapshotKey).view === 'all') === savedView()) {
     showPublishedBoardStatus('Updating board. Showing last published offers.');
     updateHeading();
     refresh(true);

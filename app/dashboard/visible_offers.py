@@ -3,9 +3,13 @@ from time import monotonic
 
 from aiohttp import web
 
+from app.diagnostics import failure
 from app.owned_work import joined_thread
-from app.storage.native_trading_views import VIEW_CHANNEL, VIEW_LIMIT, VIEW_TTL, merge_view_deadlines, valid_view_ids
+from app.storage.native_trading_views import VIEW_CAPACITY, VIEW_CHANNEL, VIEW_LIMIT, merge_view_deadlines, valid_view_ids
 from .local_security import HEADERS, PublicRequestError, read_json
+
+DEDUP_SECONDS = 5
+RETRY_SECONDS = 1
 
 
 class VisibleOffers:
@@ -14,6 +18,8 @@ class VisibleOffers:
         self.deadlines = {}
         self.sending = False
         self.pending = {}
+        self.notified_until = {}
+        self.retry_at = 0
 
     def visible_ids(self):
         now = monotonic()
@@ -27,26 +33,57 @@ class VisibleOffers:
         ids = await read_json(request)
         if not valid_view_ids(ids):
             raise PublicRequestError('Expected a bounded list of visible offer IDs.')
-        if self.connector is not None:
-            await self.note(ids)
+        if self.connector is not None and not await self.note(ids):
+            return web.Response(status=503, headers={**HEADERS, 'Retry-After': str(RETRY_SECONDS)})
         return web.Response(status=204, headers=HEADERS)
+
+    async def _send(self, batch):
+        # A cancelled handler still joins its worker. Preserve the actual
+        # outcome even when joined_thread must propagate cancellation.
+        committed = False
+
+        def notify():
+            nonlocal committed
+            self._notify(batch)
+            committed = True
+
+        try:
+            await joined_thread(__name__, 'visible_offer_notice', notify)
+        except Exception as error:
+            failure(__name__, 'visible_offer_notice', error)
+        finally:
+            now = monotonic()
+            if committed:
+                # Successful context exit proves SQL completion only. A
+                # collector may be disconnected, so keep periodic heartbeats.
+                for cid in batch:
+                    self.pending.pop(cid, None)
+                    if self.deadlines.get(cid, 0) > now:
+                        self.notified_until[cid] = now + DEDUP_SECONDS
+            else:
+                self.retry_at = now + RETRY_SECONDS
+        return committed
 
     async def note(self, ids):
         now = monotonic()
-        # Heartbeats refresh priority even when an open view only receives 304s.
-        if all(self.deadlines.get(cid, 0) > now + VIEW_TTL - 5 for cid in ids):
-            return
+        # Local demand remains useful during a notification outage. Only a
+        # successful send can suppress an ID in a later report.
         self.deadlines = merge_view_deadlines(self.deadlines, ids, now)
-        # Only one notification in flight per web process. Coalesce overlapping reports.
-        self.pending = dict.fromkeys(cid for cid in self.deadlines if cid in ids or cid in self.pending)
-        if self.sending:
-            return
-        self.sending = True
-        try:
-            while self.pending:
-                batch = tuple(self.pending)[:VIEW_LIMIT]
-                for cid in batch:
-                    del self.pending[cid]
-                await joined_thread(__name__, 'visible_offer_notice', self._notify, batch)
-        finally:
-            self.sending = False
+        self.notified_until = {cid: end for cid, end in self.notified_until.items()
+                               if end > now and cid in self.deadlines}
+        self.pending = dict.fromkeys(cid for cid in (*self.pending, *ids)
+                                     if cid in self.deadlines and cid not in self.notified_until)
+        if self.pending and not self.sending and now >= self.retry_at:
+            self.sending = True
+            try:
+                # Keep a single owner, oldest pending IDs first. At most one
+                # pass over capacity even if tabs keep submitting new work.
+                for _ in range(VIEW_CAPACITY // VIEW_LIMIT):
+                    now = monotonic()
+                    batch = tuple(cid for cid in self.pending if self.deadlines[cid] > now)[:VIEW_LIMIT]
+                    if not batch or not await self._send(batch):
+                        break
+            finally:
+                self.sending = False
+        now = monotonic()
+        return all(self.notified_until.get(cid, 0) > now for cid in ids)

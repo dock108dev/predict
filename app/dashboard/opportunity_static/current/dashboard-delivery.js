@@ -121,18 +121,28 @@ export function inViewport(element) {
 // stable offer IDs. The writer still resolves the generation from committed SQL.
 let foreground;
 let wake;
+let wakeAt = Infinity;
 let sending = false;
 let changedWhileSending = false;
 let lastReport;
 let nextReport = 0;
+let retryAt = 0;
 
 function scheduleView(delay) {
+  const active = foreground && !document.hidden;
+  const now = performance.now();
+  const due = Math.max(now + delay, retryAt);
+  // Repaints and scrolling must neither bypass backoff nor postpone a retry.
+  if (active && wakeAt <= due) return;
   clearTimeout(wake);
-  if (!document.hidden && foreground) wake = setTimeout(reportView, delay);
+  wakeAt = active ? due : Infinity;
+  if (active) wake = setTimeout(reportView, Math.ceil(due - now));
 }
 
 async function reportView() {
+  wakeAt = Infinity;
   if (!foreground || document.hidden) return;
+  if (performance.now() < retryAt) return scheduleView(0);
   if (sending) {
     changedWhileSending = true;
     return;
@@ -142,8 +152,7 @@ async function reportView() {
     return;
   }
   const ids = new Set();
-  const visible = foreground.visible || foreground.revisions();
-  foreground.visible = null;
+  const visible = foreground.revisions();
   for (const revision of visible) {
     const row = foreground.received.get(revision);
     const id = row?.offer_id || row?.id;
@@ -154,12 +163,14 @@ async function reportView() {
   if (ids.size && (body !== lastReport || performance.now() >= nextReport)) {
     sending = true;
     changedWhileSending = false;
+    let acknowledged = false;
     try {
       const result = await fetch('/api/research/dashboard-visible', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body,
         signal: AbortSignal.timeout(3000),
       });
-      if (result.ok) {
+      acknowledged = result.status === 204;
+      if (acknowledged) {
         lastReport = body;
         nextReport = performance.now() + 10000;
       }
@@ -168,8 +179,11 @@ async function reportView() {
     } finally {
       sending = false;
     }
+    if (!acknowledged) {
+      retryAt = performance.now() + 3000;
+      return scheduleView(0);
+    }
     if (changedWhileSending) return scheduleView(0);
-    if (body !== lastReport) return scheduleView(3000);
   }
   scheduleView(Math.max(1000, nextReport - performance.now()));
 }
@@ -191,6 +205,11 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
     trace.outcome = outcome === 'visible' ? 'awaiting_paint' : outcome;
     if (outcome === 'visible') trace.merged_at = new Date().toISOString();
   }
+  // A tab may hide between merge and paint and resume on a 304. Keep
+  // the viewport reader across that gap without recording a hidden paint.
+  const reportable = outcome === 'visible' && (surface === 'dashboard' || surface === 'games');
+  const received = new Map(deliveredQuotes(surface, packet).filter(row => row.revision).map(row => [row.revision, row]));
+  if (reportable) foreground = {current, revisions, received};
   const mark = () => {
     // Keep a bounded browser-local register, available to a foreground audit.
     const earlier = performance.getEntriesByName(name, 'mark');
@@ -198,11 +217,7 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
     const visible = new Set(outcome === 'visible' ? revisions().filter(Boolean) : []);
     const previous = lastPaint.get(surface);
     if (outcome === 'visible') lastPaint.set(surface, visible);
-    const received = new Map(deliveredQuotes(surface, packet).filter(row => row.revision).map(row => [row.revision, row]));
-    if (outcome === 'visible' && (surface === 'dashboard' || surface === 'games')) {
-      foreground = {current, revisions, received, visible};
-      scheduleView(0);
-    }
+    if (reportable) scheduleView(0);
     const exact = [...visible].slice(0, 64).map(revision => received.get(revision)).filter(Boolean);
     const shownDepth = new Set(outcome === 'visible' && surface !== 'inspector' ?
       [...document.querySelectorAll('[data-depth-revision]')].filter(inViewport).map(node => node.dataset.depthRevision) : []);
