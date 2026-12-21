@@ -456,8 +456,13 @@ def test_novig_commit_refreshes_the_open_all_venue_worktable(width):
 
 
 @pytest.mark.parametrize("width", [390, 1360])
-@pytest.mark.parametrize("reference_seconds", [5, 30])
-def test_worktable_expires_novig_during_304_and_delayed_reads(width, reference_seconds):
+@pytest.mark.parametrize(
+    ("reference_seconds", "pending"),
+    [(5, None), (30, None), (5, "market-export"), (30, "dashboard-liquidity")],
+)
+def test_worktable_expires_novig_during_304_and_delayed_reads(
+    width, reference_seconds, pending
+):
     from playwright.sync_api import expect, sync_playwright
 
     at = datetime.now(timezone.utc).replace(microsecond=0)
@@ -500,8 +505,10 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width, reference_s
             ),
         )
 
-    main = quote("a", "Expiring book", 12, reference_seconds)
-    valid_until = clock(min(12, reference_seconds))
+    book_seconds = 8 if pending else 12
+    main = quote("a", "Expiring book", book_seconds, reference_seconds)
+    main["liquidity"] = dict(fee_mode=dict(enabled=True))
+    valid_until = clock(min(book_seconds, reference_seconds))
     alternate = quote("b", "Alternate comparison", 30, 17, alternate=True)
     interrupted = quote("c", "Interrupted book", 30, 15)
     interrupted.update(
@@ -600,10 +607,21 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width, reference_s
         ).to_be_visible()
 
         # The venue book expires long before observation retention ends.
+        held = []
+        if pending:
+            tab.route(f"**/api/research/{pending}*", lambda route: held.append(route))
         main_row.locator(".dashboard-bet").click()
         inspector = tab.locator("#dashboard-inspector-content")
         odds = tab.locator("#dashboard-odds-comparison")
-        expect(inspector).to_contain_text("$310.00 total displayed")
+        if pending:
+            expect(inspector).to_contain_text(
+                "Loading quote details"
+                if pending == "market-export"
+                else "Checking liquidity"
+            )
+            expect(odds).to_contain_text("Net EV")
+        else:
+            expect(inspector).to_contain_text("$310.00 total displayed")
         expect(odds).to_contain_text("Venue ask")
         state = "304"
         with tab.expect_response(
@@ -615,7 +633,18 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width, reference_s
             expect(odds).to_contain_text("Venue ask")
             if reference_seconds == 5:
                 expect(odds).to_contain_text("Saved fair odds")
-            tab.clock.run_for(6_100)
+            if pending:
+                tab.clock.run_for(2_500)
+                expect(odds.locator("dt")).to_have_text(
+                    ["Saved ask", "Saved after fees", "Saved fair odds", "Recorded EV"]
+                )
+                expect(odds).to_contain_text("+125")
+                assert held
+                tab.unroute(f"**/api/research/{pending}*")
+                held[0].fallback()
+                tab.clock.run_for(3_600)
+            else:
+                tab.clock.run_for(6_100)
         assert any(mode == "304" and etag for mode, etag in seen)
         expect(odds).to_contain_text("Saved ask")
         expect(odds).to_contain_text("+125")

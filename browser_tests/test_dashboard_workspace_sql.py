@@ -453,13 +453,35 @@ class DashboardUpcoming(PregameFixture):
                 narrowed["confirmed_venue_books"]["scope"]["horizon_seconds"], 3600
             )
             self.assertFalse(narrowed["schedule_only"])
+            pending_labels = []
+
+            async def observe_pending(route):
+                pending_labels.append(
+                    await tab.locator(
+                        "#dashboard-odds-comparison dt"
+                    ).first.inner_text()
+                )
+                await route.continue_()
+
+            await tab.route(
+                "**/api/research/dashboard-liquidity", observe_pending, times=1
+            )
             await quiet.get_by_role("button", name=re.compile("View details")).click()
             dialog = tab.get_by_role("dialog")
             await dialog.locator(INSPECTOR_DETAILS).click()
             await expect(dialog.get_by_role("link", name="T−10 trail")).to_have_count(0)
-            await expect(
-                dialog.locator("#dashboard-odds-comparison").get_by_text("Saved ask")
-            ).to_have_count(0)
+            # Wait for the inspector's sizing response. The initial frame is
+            # drawn directly from the board before the independent read lands.
+            target = dialog.locator("#dashboard-inspector-content")
+            await expect(target).to_contain_text(
+                "Novig Production confirmation unavailable"
+            )
+            self.assertEqual(pending_labels, ["Venue ask"])
+            await expect(target).not_to_contain_text("total displayed")
+            odds = dialog.locator("#dashboard-odds-comparison")
+            await expect(odds).to_contain_text("Venue ask")
+            await expect(odds).to_contain_text("+300")
+            await expect(odds.get_by_text("Saved ask")).to_have_count(0)
             await dialog.get_by_role("button", name="Close").click()
             games = tab.get_by_role(
                 "region", name="Scheduled games without venue offers"

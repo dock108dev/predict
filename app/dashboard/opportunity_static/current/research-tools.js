@@ -67,7 +67,12 @@ function dashboardResult(result, now) {
   const closed = deadline <= now;
   // A reference can expire before the book. Keep the observed quote, but
   // independently retire the ask at its venue confirmation deadline.
-  const bookDeadline = Date.parse(depth?.book_valid_until || result.preview_offer?.quote_authority?.book_valid_until);
+  // As in Markets, an unverified observation has no Production confirmation
+  // to expire. Its sizing deadline still applies independently above.
+  const authority = result.preview_offer?.quote_authority;
+  const bookValidUntil = authority && authority.environment !== 'production' ? undefined :
+    depth?.book_valid_until || authority?.book_valid_until;
+  const bookDeadline = Date.parse(bookValidUntil);
   const confirmationExpired = bookDeadline <= now || Date.parse(result.preview_offer?.execution_valid_until) <= now;
   const observationDeadline = Date.parse(result.preview_offer?.observed_until);
   const observed = observationDeadline > now && !(bookDeadline <= now);
@@ -90,7 +95,7 @@ function dashboardResult(result, now) {
         as_of: depth?.as_of,
         published_at: depth?.published_at,
         valid_until: validUntil,
-        book_valid_until: depth?.book_valid_until || result.preview_offer?.quote_authority?.book_valid_until,
+        book_valid_until: bookValidUntil,
       },
     }};
   }

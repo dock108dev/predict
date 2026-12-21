@@ -580,12 +580,24 @@ function eligibilityLabel(reason) {
     valuation_unavailable: 'EV unavailable', current_offer_unavailable: 'Current offer unavailable'})[reason] || calculationReason(reason);
 }
 
+function showOpeningQuote(row) {
+  const now = dashboardClock.now();
+  const expiry = quoteDeadlineReason(productionAuthority(row), now);
+  const saved = Boolean(savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen ||
+    expiry === 'native_book_confirmation_expired' || marketDeadline(row) <= now || interruptedPrice(row));
+  const fairSaved = saved || Boolean(row.fair_is_saved || expiry || interruptedReference(row));
+  showOddsComparison(row, {saved, fairSaved, recorded: fairSaved});
+}
+
 function updateInspectorStatus() {
   if (!selectedQuote) return;
   const {row} = selectedQuote;
   const displayed = visibleQuotes.get(venueOfferKey(row));
   const currentRevision = displayed && exactKey(displayed) === exactKey(row) ? displayed : row;
   if (selectedQuote.quoteUpdates) {
+    // Both the original export and the first sizing read can outlast the
+    // displayed book. Its own clocks govern until a preview takes over.
+    if (selectedQuote.opening) showOpeningQuote(row);
     const lastStatus = selectedQuote.lastStatus || quoteStatus(currentRevision);
     inspectorStatus.hidden = !lastStatus;
     const text = lastStatus ? `Originally opened quote · ${lastStatus}.` : '';
@@ -1308,9 +1320,13 @@ function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAn
     if (archived || !quoteUpdates) nativeDecision(summary, native, row, book, archived, quoteUpdates);
     let currentTarget, displayed;
     const refreshTarget = (output, modeled) => {
+      if (signal.aborted || selectedQuote?.row !== row) return;
       currentTarget = [output, modeled];
       const scroll = inspector.scrollTop;
-      displayed = nativeDecision(summary, native, row, modeled, false, quoteUpdates, displayed);
+      if (!modeled.target_pending || displayed) {
+        selectedQuote.opening = false;
+        displayed = nativeDecision(summary, native, row, modeled, false, quoteUpdates, displayed);
+      }
       const preview = modeled.preview_offer;
       const issue = interruptedEstimate(preview || row);
       output.replaceChildren(...(issue ? [issue] : targetProfitSummary(modeled)));
@@ -1318,7 +1334,7 @@ function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAn
         content.dataset.currentExact = exactKey(preview);
         // Replace the next Verify target only when this exact quote is displayed.
         // A completed or pending check retains the selection captured at click.
-        if (selectedQuote?.row === row && selectedQuote.verification && displayed?.quote === preview) {
+        if (selectedQuote.verification && displayed?.quote === preview) {
           selectedQuote.verification = verificationSelection(preview) || selectedQuote.verification;
         }
         appendQuoteSources(output, preview);
@@ -1574,7 +1590,7 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
     bet: betKey(row), saved: row.savedSnapshot, table,
   });
   if (origin?.dataset.verifyKey) position.verify = origin.dataset.verifyKey;
-  const selected = {row, lastStatus, quoteUpdates, position,
+  const selected = {row, lastStatus, quoteUpdates, position, opening: Boolean(quoteUpdates),
     alternates: sameGroup ? prior.alternates : row.other_quotes ? [row, ...row.other_quotes] : [row],
     archived: !quoteUpdates && Boolean(lastStatus), verification: verificationSelection(row)};
   selectedQuote = selected;
@@ -1587,8 +1603,8 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
   updateInspectorStatus();
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
   inspectorMeta.textContent = `${row.game} · ${dateTime(row.kickoff)}`;
-  showOddsComparison(row, {saved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen),
-    fairSaved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.fair_is_saved || row.last_seen)});
+  if (selected.opening) scheduleDisplay();
+  else showOpeningQuote(row);
   const progress = node('p', 'Loading quote details…');
   progress.setAttribute('role', 'status');
   delete content.dataset.currentExact;
@@ -1635,11 +1651,12 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
   } catch {
     if (evidenceRead !== controller || !inspector.open) return;
     selected.evidence = undefined;
+    selected.opening = false;
     progress.textContent = 'Quote details could not be loaded.';
     const retry = node('button', 'Retry');
     retry.type = 'button';
     retry.onclick = () => inspect(row, selected.archived ? selected.lastStatus || 'Saved quote' : lastStatus);
-    showOddsComparison(row, {saved: true});
+    showOddsComparison(row, {saved: true, recorded: true});
     content.replaceChildren(progress, ...[lastCalculatedEV(row)].filter(Boolean), retry);
     inspectorEvidence.replaceChildren(row.native_source
       ? quoteHistoryLink('View market history', nativeHistoryUrl(row))
@@ -2235,6 +2252,7 @@ function scheduleDisplay() {
   const now = dashboardClock.now();
   const quotes = [...snapshot.rows.flatMap(row => [row, ...(row.other_quotes || [])]),
     ...(snapshot.tracked_offers || []), ...(snapshot.positive_offers || []), ...(snapshot.ranked_offers || [])];
+  if (selectedQuote?.opening) quotes.push(selectedQuote.row);
   // Quote content changes on publication. A visible freshness or market
   // lifecycle boundary can also require a redraw without a new receipt.
   const notices = [boardPublishedAt(snapshot), ...quotes.map(quoteAgeClock)]

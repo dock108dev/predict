@@ -101,7 +101,23 @@ async def open_details(details, base, row):
         f'#dashboard-rows td[data-label="Bet"] .dashboard-bet[data-exact-quote*="{row["id"]}"]'
     ).click()
     await expect(details.locator("#dashboard-inspector")).to_be_visible()
-    await details.locator(".dashboard-amount-summary").first.scroll_into_view_if_needed()
+    # The first liquidity response replaces the pending summary. Resolve and
+    # scroll the exact quote in one browser turn, without retaining its node.
+    await details.wait_for_function(
+        """exact => {
+            const content = document.querySelector('#dashboard-inspector-content');
+            if (content?.dataset.currentExact !== exact) return false;
+            const summary = content.querySelector('.dashboard-amount-summary');
+            if (!summary) return false;
+            summary.scrollIntoView({block: 'nearest'});
+            return true;
+        }""",
+        arg=exact(row),
+        timeout=20000,
+    )
+    await expect(
+        details.locator("#dashboard-inspector-content .dashboard-amount-summary")
+    ).to_be_in_viewport()
 
 
 def replay_ms(value):

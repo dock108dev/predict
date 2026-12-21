@@ -129,6 +129,14 @@ def _capture_row(stored):
     }
 
 
+def _points(row):
+    return (row.get('checkpoints') or {}).values()
+
+
+def _point_key(row, point):
+    return point['pull_id'], row['event_id'], row['family'], row['period']
+
+
 def _last_seen_row(row):
     game_id = 'source:sportsgameodds:' + row['event_id']
     last = row['last_seen']
@@ -141,16 +149,24 @@ def _last_seen_row(row):
 
 
 def _capture_fields(row):
-    return {key: value for key, value in row.items() if key not in ('checkpoints', 'checkpoint_game_id', 'last_seen')}
+    return {key: value for key, value in row.items() if key not in ('checkpoints', 'checkpoint_game_id', 'trail_unavailable', 'last_seen')}
 
 
-def build_market_history(connector, previous=None):
+def build_market_history(connector, previous=None, *, capture_trails=None):
     with connector() as db, db.transaction():
         db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         db.execute("SET LOCAL statement_timeout='2s'")
         db.execute("SET LOCAL jit='off'")
         window = db.execute(_RECENT_WINDOW, (PULL_LIMIT, ROW_LIMIT, ROW_LIMIT)).fetchall()
+        if capture_trails and window:
+            trails = capture_trails(db, sorted({row['event_id'] for row in window}), PULL_LIMIT)
+            for row in window:
+                if trails is None:
+                    row['trail_unavailable'] = True
+                elif row['event_id'] in trails:
+                    row.update(trails[row['event_id']])
         watermark = hashed([(*_identity(row), row['state'], row['latest_at'].isoformat(),
+                             row.get('checkpoint_game_id'), row.get('checkpoints'), row.get('trail_unavailable'),
                              (row['last_seen'] or {}).get('receipt_sha256'),
                              (row['last_seen'] or {}).get('received_at')) for row in window])
         previous_rows = (previous or {}).get('rows', [])
@@ -158,8 +174,14 @@ def build_market_history(connector, previous=None):
         if unchanged_window and not any(map(_missing_title, previous_rows)):
             return None
         saved = {_identity(row): row for row in previous_rows}
+        for row in previous_rows:
+            for point in _points(row):
+                if point.get('capture'):
+                    saved.setdefault(_point_key(row, point), point['capture'])
         changed = {_identity(row) for row in window if row['pull_id'] and
                    (_identity(row) not in saved or saved[_identity(row)]['state'] != row['state'])}
+        changed.update(_point_key(row, point) for row in window for point in _points(row)
+                       if point['pull_id'] and _point_key(row, point) not in saved)
         if changed:
             keys = zip(*sorted(changed))
             params = (*map(list, keys), list(market_board.VENUES))
@@ -167,6 +189,16 @@ def build_market_history(connector, previous=None):
 
         def materialize(row):
             capture = _capture_fields(saved[_identity(row)]) if row['pull_id'] else _last_seen_row(row)
+            if row.get('checkpoints'):
+                points = {}
+                for label, point in row['checkpoints'].items():
+                    point_capture = saved.get(_point_key(row, point)) if point['pull_id'] else None
+                    if point_capture:
+                        point_capture = _capture_fields(point_capture)
+                    points[label] = dict(point, capture=point_capture)
+                capture.update(checkpoints=points, checkpoint_game_id=row['checkpoint_game_id'])
+            if row.get('trail_unavailable'):
+                capture['trail_unavailable'] = True
             if row['last_seen']:
                 capture['last_seen'] = row['last_seen']
             return capture

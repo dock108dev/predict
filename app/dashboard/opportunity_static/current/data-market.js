@@ -204,7 +204,8 @@ export function recentCaptureRow(row,query,onNavigate,token){
   offer?.reference?.book&&venue(offer.reference.book));
  const capture=row.pull_id?cell(tr,'Capture',dateTime(row.received_at||row.requested_at),
   row.state==='complete'?'Saved':stateLabel(row),row.received_at?null:'Attempt time'):
-  cell(tr,'Capture','No checkpoint capture saved');
+  cell(tr,'Capture',row.trail_unavailable?'Capture trail unavailable':'No checkpoint capture saved');
+ if(row.pull_id&&row.trail_unavailable)capture.append(node('small','Capture trail unavailable'));
  if(row.pull_id){
   const open=action('Offers & history',capturedMarket(row,query),onNavigate);
   capture.append(open);

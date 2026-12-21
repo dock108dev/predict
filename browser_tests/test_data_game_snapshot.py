@@ -17,7 +17,7 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 from psycopg.types.json import Jsonb
 
-from app.dashboard import data_browser, market_history, research_api
+from app.dashboard import data_browser, market_history, prepared_worker, research_api
 from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.request_guard import dashboard_guard
 from app.dashboard.workspace_app import WORKSPACE_ASSETS
@@ -861,7 +861,9 @@ class DataGameSnapshot(PregameFixture):
                 "-112",
                 "b",
             )
-        old = market_history.build_market_history(self.connect)
+        prepare = prepared_worker._builders()[market_history.NAME]
+        source = prepared_worker._builder_connector(market_history.NAME, self.connect)
+        old = prepare(source, None, {})
         spread = next(
             row
             for row in old["rows"]
@@ -884,8 +886,16 @@ class DataGameSnapshot(PregameFixture):
                 "-105",
                 "d",
             )
-        fresh = market_history.build_market_history(self.connect, old)
-        assert market_history.build_market_history(self.connect, fresh) is None
+        with self.connect() as lock, lock.transaction():
+            lock.execute("LOCK TABLE ev_experiment_task IN ACCESS EXCLUSIVE MODE")
+            busy = prepare(source, old, {})
+            updated = next(row for row in busy["rows"] if row["id"] == spread["id"])
+            assert updated["pull_id"] == late and updated["saved_price"]
+            assert updated["trail_unavailable"] and "checkpoints" not in updated
+
+        # The exact links must recover without waiting for another price change.
+        fresh = prepare(source, busy, {})
+        assert prepare(source, fresh, {}) is None
         latest = next(
             row
             for row in fresh["rows"]
@@ -941,6 +951,15 @@ class DataGameSnapshot(PregameFixture):
                         failed_spread.get_by_role("link", name="Offers & history")
                     ).to_have_attribute("href", re.compile(re.escape(f"pull={failed}")))
                     version = await page.evaluate("window.predictDataPage.token")
+                    prepared.publish(market_history.NAME, busy)
+                    busy_tab = await browser.new_page()
+                    await busy_tab.goto(url)
+                    await expect(
+                        busy_tab.locator("#catalog-rows tr").filter(
+                            has_text="Last-seen-only game"
+                        )
+                    ).to_contain_text("Capture trail unavailable")
+                    await busy_tab.close()
                     prepared.publish(market_history.NAME, fresh)
                     await working.get_by_text("Last seen", exact=True).click()
                     await expect(working).to_contain_text("-112")

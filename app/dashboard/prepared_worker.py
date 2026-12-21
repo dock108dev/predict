@@ -30,10 +30,11 @@ def _builder_connector(name, connector):
 
 
 def _builders():
+    from .capture_history import capture_trails
     from .market_history import build_market_history
 
     def market_history(connector, previous, _timings):
-        return build_market_history(connector, previous)
+        return build_market_history(connector, previous, capture_trails=capture_trails)
 
     return {'market-history': market_history}
 
