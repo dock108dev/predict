@@ -1189,7 +1189,8 @@ def test_global_order_survives_execution_expiry_and_an_off_page_reference_change
         # alternatives that can beat the Novig member of their own group.
         return dict(id=f'{venue}-{i:03}', ranked_bet_id=str(i), league='NBA', family='spread',
                     venue=venue, game='Away at Home', kickoff=clock(1800), book_status='fresh',
-                    times=dict(state_changed_at=clock(-slot), calculated_at=clock(-i)),
+                    times=dict(state_changed_at=clock(-i - 30), calculated_at=clock(-i),
+                               received_at=clock(-slot), confirmed_at=clock(-i % 7 - 15)),
                     display=dict(posted_odds='+100', fair_odds='+110'),
                     posted=dict(native_price_probability='1/2'), liquidity=dict(best_level_purchase_usd='50'),
                     calculation=dict(net_ev_ratio=None if i == 119 else
@@ -1220,7 +1221,8 @@ def test_global_order_survives_execution_expiry_and_an_off_page_reference_change
             def priority(row):
                 ratio = row['calculation']['net_ev_ratio']
                 value = -Fraction(ratio or '0') if not sort else (
-                    datetime.fromisoformat(row['times']['state_changed_at']).timestamp() *
+                    datetime.fromisoformat(row['times']['received_at' if row['venue'] == 'novig'
+                                                         else 'confirmed_at']).timestamp() *
                     (-1 if sort == 'newest' else 1))
                 return ratio is None, value, row['id']
 

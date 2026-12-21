@@ -653,6 +653,23 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
             route.fulfill(json=dict(native_offer=dict(row=main)))
         elif url.path == "/api/research/dashboard-liquidity":
             authority = main["quote_authority"]
+            if "amount" in route.request.post_data_json:
+                route.fulfill(
+                    json=dict(
+                        read_at=clock(0),
+                        result=dict(
+                            preview_offer=main,
+                            liquidity=dict(
+                                main["liquidity"],
+                                size_status="full_size",
+                                modeled_net_ev=main["calculation"]["net_ev_ratio"],
+                                modeled_expected_profit_usd="0.64162",
+                                valid_until=clock(3600),
+                            ),
+                        ),
+                    )
+                )
+                return
             route.fulfill(
                 json=dict(
                     read_at=clock(0),
@@ -725,6 +742,9 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
             expect(odds).to_contain_text("Net EV")
         else:
             expect(inspector).to_contain_text("$310.00 total displayed")
+            open_advanced_sizing(tab.get_by_role("dialog"))
+            sizing = tab.locator(".dashboard-advanced-sizing .amount-result")
+            expect(sizing).to_contain_text("+2.57%")
         expect(odds).to_contain_text("Venue ask")
         state = "304"
         with tab.expect_response(
@@ -761,6 +781,13 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
         else:
             expect(odds).to_contain_text("Saved fair odds")
             expect(odds).to_contain_text("Recorded EV")
+        if not pending:
+            expect(sizing).to_contain_text("$0.38 in fees")
+            if reference_seconds == 5:
+                expect(sizing).to_contain_text("EV unavailable")
+                expect(sizing).not_to_contain_text("+2.57%")
+            else:
+                expect(sizing).to_contain_text("+2.57%")
         expect(inspector).not_to_contain_text("total displayed")
         assert inspector.get_attribute("data-current-exact") is None
         tab.locator("#dashboard-back").click()

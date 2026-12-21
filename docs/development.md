@@ -259,8 +259,10 @@ PREDICT_SGO_BUSY_SWEEP=1 .venv/bin/python scripts/ci/postgres.py --report-dir "$
 - Compare each accepted market, side, sequence and immutable revision with
   the first visible price **and** quantity. Count missing, superseded, clipped,
   expired and withdrawn rows separately. A ready notification proves no paint.
-  Check Novig under three seconds and before its original deadline. Check
-  changed references under five seconds using the actual input revisions.
+  Measure Novig delivery under three seconds and before the original action
+  deadline separately. A missed delivery target still requires publication of
+  a valid observation. Check changed references under five seconds using the
+  actual input revisions.
 - `sgo-full-slate.json` separates 63-game admission through final SQL from
   subsequent valuation work. The ordinary fixture advances its retry clock.
   Only a comparable funded sweep can qualify the 25-second operating target.
@@ -271,6 +273,21 @@ PREDICT_SGO_BUSY_SWEEP=1 .venv/bin/python scripts/ci/postgres.py --report-dir "$
   Discard cached authority after lost notifications or overflow until SQL
   confirms each affected offer. Saved pages cannot restore executable Novig
   prices. Keep prior checked and acted-on revisions available as history.
+
+For [Novig comparison and execution](architecture.md#novig-comparison-and-execution),
+run the independent pricing oracle and worktable order checks. In disposable
+PostgreSQL, cross the real cache-adjusted deadline with no experiments,
+change only the sportsbook pair, then change the venue. Check history and
+Paper rejection. The browser cases hold an open tab across a 304 and test
+separate purchase and net-win amounts at desktop and phone widths.
+
+```sh
+.venv/bin/python -m pytest tests/test_f13_pricing.py tests/test_prepared_views.py
+node tests/test_dashboard_eligibility.mjs
+.venv/bin/python scripts/ci/postgres.py --report-dir "$(mktemp -d)" \
+  --tests integration_tests/test_f13_*.py browser_tests/test_dashboard_win_target.py \
+  browser_tests/test_sgo_dashboard_delivery.py
+```
 
 For the built-role rehearsal, build the Dockerfile's `web`, `collector`
 and `archive` targets and set `PREDICT_WEB_IMAGE`, `PREDICT_COLLECTOR_IMAGE`
