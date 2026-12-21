@@ -231,6 +231,56 @@ guard-only installation, recheck main and hand off the same candidate once.
 Other unsupported handlers require the manual
 [host guard bootstrap](hetzner.md#bootstrap-the-v2-release-guard).
 
+### Release readback
+
+Use this read-only sequence for the [engineering handoff](development.md#engineering-handoff).
+Record the environment, UTC observation time and source of each fact.
+
+1. Record the checkout branch, `git rev-parse HEAD`, `git status --short`
+   and `git ls-remote origin refs/heads/main`. Match PR head, tested tree,
+   merge and the relevant Actions run IDs and attempts. Record the latest
+   successful validation separately from later failures or pending work.
+2. Follow the [main workflow](../.github/workflows/ci.yml) to the
+   [handoff runner](../deploy/fast-release.py). In the matching
+   `personal-beta-<run>-<attempt>` artifact check `release/metrics.json`
+   for the expected SHA, `status=PASS`, `publish_only=false` and
+   `deployed=true`. Match the
+   `PREDICT_RELEASE_DEPLOYED` line in `release/server-release.log` to
+   that SHA and the ordered web, collector and archive digests. A passing
+   preparation, publish-only run, guard receipt or superseded handoff
+   cannot establish deployment. Keep this receipt as a point in time.
+3. On the authorized host compare the [release log](hetzner.md#releases)
+   and `current-images.env` with each configured container. Inspect only
+   the role, image reference, build revision, input fingerprint, state and
+   health. Compare the running digest with the manifest and receipt, and
+   the role and input labels with the [release inputs](../deploy/image-inputs.py).
+   Resolve each pinned registry reference with `docker image inspect`
+   and compare its local `.Id` to the container's `.Image`. Registry
+   digests and local image IDs identify different objects. A reused
+   image may carry an earlier build SHA. Record both identities.
+   Separate intentionally disabled roles from missing or unhealthy ones.
+4. Check the running database image against the installed Compose pin.
+   Read the active database's ordered `public.schema_migration` versions
+   and checksums in a read-only transaction. Compare with the migrations
+   for the release. A checkout filename cannot establish the applied schema.
+   For a database transition verify the backup and cluster continuity.
+   Check collector heartbeat, Stop and pauses, then the signed-in product
+   separately. Recheck the release identity at the end to catch a rollout
+   during sampling.
+
+If evidence conflicts, list the observed state per role and schema as of
+the read. Mark a mixed transition as partial. If a source is unavailable,
+record what could not be checked, the last dated observation and the next
+read needed. Never fill a gap from a green job. After rollback append the
+failed candidate, observed recovery revision per role, database state and
+remaining checks. Preserve both attempts even when the previous app opens.
+
+| Example observation | Handoff result |
+| --- | --- |
+| B passes CI while A still runs and main advances to C | A observed, B validated, C pending verification |
+| B has a release receipt but the enabled collector still runs A with different inputs | Partial rollout. Verify the collector and recheck all roles |
+| All roles return to A after B, database unavailable | Application rollback observed. Schema and recovery remain unverified |
+
 ## Image qualification
 
 The **Exact release image advisories** job runs alongside deployment. It scans
