@@ -189,3 +189,19 @@ def test_empty_client_or_nonzero_exit_cannot_claim_success(tmp_path, monkeypatch
         )
         with pytest.raises(ValueError):
             clients.validate_results(report)
+
+
+def test_a_resolved_consumer_cannot_hide_an_unowned_cycle(tmp_path):
+    (tmp_path / "tests").mkdir()
+    for module, source in {
+        "first": "from tests import second",
+        "second": "from tests import first",
+        "prices": "ASK = 1",
+        "test_price": "from tests.prices import ASK",
+    }.items():
+        (tmp_path / "tests" / (module + ".py")).write_text(source)
+    consumers, errors = load("selection").helper_consumers(
+        tmp_path, ["tests/first.py", "tests/prices.py"]
+    )
+    assert consumers == {"tests/test_price.py"}
+    assert any("tests/first.py" in error for error in errors)

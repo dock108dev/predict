@@ -128,25 +128,34 @@ def helper_consumers(root, paths):
                     edges[name.replace(".", "/") + ".py"].add(path)
                 elif "." not in name and folder != "app":
                     edges[f"{path.rpartition('/')[0]}/{name}.py"].add(path)
-    for path in changed:
+    # Resolve each changed root independently. A disconnected helper cycle
+    # must still broaden even when another input has well-known consumers.
+    consumers = set()
+    for origin in sorted(changed):
+        found = set()
+        pending = [origin]
+        while pending:
+            source = pending.pop()
+            for path in edges[source] - found:
+                found.add(path)
+                pending.append(path)
+                if system_replay_support_path(path):
+                    found.add(SYSTEM_REPLAY_BROWSER)
+                elif not path.startswith(TEST_ROOTS):
+                    errors.append(f"Application imports shared helpers via {path}")
+                elif (
+                    not edges[path]
+                    and not is_test_module(path)
+                    and not client_input(path)
+                ):
+                    errors.append(f"Unresolved shared helpers in {path}")
+        targets = {p for p in found if is_test_module(p) or client_input(p)}
         if (
-            not edges[path]
-            and not is_test_module(path)
-            and not client_input(path)
-            and not system_replay_support_path(path)
+            not targets
+            and not is_test_module(origin)
+            and not client_input(origin)
+            and not system_replay_support_path(origin)
         ):
-            errors.append(f"No known consumers of shared helpers in {path}")
-    found = set()
-    pending = list(changed)
-    while pending:
-        source = pending.pop()
-        for path in edges[source] - found:
-            found.add(path)
-            pending.append(path)
-            if system_replay_support_path(path):
-                found.add(SYSTEM_REPLAY_BROWSER)
-            elif not path.startswith(TEST_ROOTS):
-                errors.append(f"Application imports shared helpers via {path}")
-            elif not edges[path] and not is_test_module(path):
-                errors.append(f"Unresolved shared helpers in {path}")
-    return {p for p in found if is_test_module(p)}, errors
+            errors.append(f"No known consumers of shared helpers in {origin}")
+        consumers.update(targets)
+    return consumers, sorted(set(errors))
