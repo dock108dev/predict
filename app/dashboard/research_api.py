@@ -94,13 +94,6 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
         db.execute("SET LOCAL jit='off'")
         at = db.execute("SELECT transaction_timestamp() at").fetchone()["at"]
         timings['transaction_setup'] = (monotonic() - transaction_started) * 1000
-        if publication:
-            from app.collection.mens_d1_jobs import _late_capture_due
-
-            started = monotonic()
-            if _late_capture_due(db, at):
-                return None
-            timings['capture_check'] = (monotonic() - started) * 1000
         if coverage_path:
             started = monotonic()
             packet = coverage(db, at=at, **selection)
@@ -350,8 +343,6 @@ def mount(app, *, prepared=None):
                                             include_schedule=not novig_board, recent_novig=novig_board,
                                             previous_novig=previous_novig, view_ids=view_ids),
                                        timings=timings, publication=True, novig_board=novig_board)
-            if packet is None:
-                return None
             started = monotonic()
             snapshot = DashboardSnapshot(packet)
             timings['snapshot'] = (monotonic() - started) * 1000

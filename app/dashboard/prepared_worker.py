@@ -7,10 +7,9 @@ import signal
 from threading import Event
 from time import monotonic
 
-from app.collection.mens_d1_jobs import _late_capture_due
 from app.diagnostics import failure
 from app.storage.store import connect
-from .prepared_views import PreparedViews, utc
+from .prepared_views import PreparedViews
 
 
 LOG = logging.getLogger(__name__)
@@ -43,7 +42,6 @@ def run(stop, views, *, connector=connect, builders=None):
     builders = _builders() if builders is None else builders
     due = dict.fromkeys(builders, 0.0)
     connections = {name: _builder_connector(name, connector) for name in builders}
-    protected = set()
     failing = set()
     while not stop.is_set():
         name = min(due, key=due.__getitem__)
@@ -53,16 +51,6 @@ def run(stop, views, *, connector=connect, builders=None):
         timings = {}
         source = connections[name]
         try:
-            if name == 'market-history':
-                with source() as db:
-                    busy = _late_capture_due(db, utc())
-                if busy:
-                    if name not in protected:
-                        LOG.info('Prepared view %s deferred during protected capture', name)
-                    protected.add(name)
-                    due[name] = monotonic() + 15
-                    continue
-                protected.discard(name)
             previous = views.frame(name)
             packet = builders[name](source, previous, timings)
             size = views.publish(name, packet)
