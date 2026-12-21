@@ -195,6 +195,12 @@ PostgreSQL role cutover below controls SQL privileges.
 Perform this transition as part of an authorized production release. The old
 forced-command script reads the next request before it can retrieve managed
 files from the candidate web image. Its v1 parser rejects the new v2 request.
+For an existing v2 handler, check for `DATABASE_TRANSITION_VERSION=1` before
+the first PostgreSQL pin change. The installed script drives that change.
+An older v2 invocation of the incoming validator refuses a changed database
+pin before stopping services. Use the same checked bootstrap below to install
+the transition guard before that handoff.
+
 Prepare the checked candidate first and verify the SHA-256 of its
 `deploy/release.sh` against the same checked revision on the trusted checkout.
 Transport that script and `deploy/bootstrap-release.sh` through the authorized
@@ -207,7 +213,8 @@ root-owned.
 2. Run `bash /path/to/bootstrap-release.sh /srv/predict /path/to/checked/release.sh CHECKED_SHA256`
    as root. It holds `deploy.lock`, verifies the staged script checksum and
    syntax, and atomically replaces only the forced-command script. Verify
-   `RELEASE_PROTOCOL_VERSION=2` in `/srv/predict/release.sh`.
+   both `RELEASE_PROTOCOL_VERSION=2` and `DATABASE_TRANSITION_VERSION=1` in
+   `/srv/predict/release.sh`.
 3. Restore the restricted key and dispatch current `main` through **CI**.
    Use `schema_maintenance=true` when the candidate requires a migration.
    Check the host receipt against the manifest. An earlier failed v2 request
@@ -264,6 +271,23 @@ match. Dashboard assets and dedicated web entry points roll only web. Collector
 worker changes roll only collector. Shared code, dependency locks and migrations
 can roll multiple services. PostgreSQL has its own image and volume. Changes to
 the host Compose file may require quiescing the collector and archive.
+
+Before replacing the database image, verify free space for a recovery dump,
+check [disposable image qualification](CI.md#image-qualification), and schedule
+writer downtime outside protected captures. The handler checks the previous
+image and cluster, pulls the pinned PostgreSQL 16 replacement, stops web and
+the writers, and validates and publishes a custom-format dump before switching.
+This applies even when the migration count is zero. Compare the final
+`PREDICT_DATABASE_VERIFIED` entry in the host log with the expected Compose
+pin and running Docker ID, alongside the successful application receipt.
+
+On failure the handler attempts to reopen the previous database image on
+the same volume. It checks the cluster identity, previous schema compatibility
+and applicable role access before resuming previously running services. If
+recovery is unverified, keep writers stopped and inspect the log and volume.
+Preserve later receipts, decisions, grades, quota, holds, Stop and pause state.
+Restore a verified backup on separate storage when needed and reconcile later
+writes before cutover. Never overwrite the active volume with a stale dump.
 
 The release script records the active references in `current-images.env` and the
 prior references in `previous-images.env`. The first release reads the old

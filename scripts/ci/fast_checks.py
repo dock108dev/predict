@@ -293,7 +293,14 @@ def plan(root, paths, *, broad=False):
             scopes.add("deploy")
         if path.startswith("deploy/offsite/") or path == "deploy/release.sh":
             pure.update(OFFSITE_TESTS)
-        if path in ("deploy/release.sh", "deploy/offsite/database.py"):
+        if path in (
+            "deploy/release.sh",
+            "deploy/compose.yml",
+            "deploy/bootstrap-release.sh",
+            "deploy/managed-config.py",
+            "deploy/rehearse-db-image.sh",
+            "deploy/offsite/database.py",
+        ):
             pure.add("tests/test_ci_deploy.py")
         if path.startswith("app/collection/"):
             scopes.add("collection")
