@@ -121,18 +121,28 @@ export function inViewport(element) {
 // stable offer IDs. The writer still resolves the generation from committed SQL.
 let foreground;
 let wake;
+let wakeAt = Infinity;
 let sending = false;
 let changedWhileSending = false;
 let lastReport;
 let nextReport = 0;
+let retryAt = 0;
 
 function scheduleView(delay) {
+  const active = foreground && !document.hidden;
+  const now = performance.now();
+  const due = Math.max(now + delay, retryAt);
+  // Repaints and scrolling must neither bypass backoff nor postpone a retry.
+  if (active && wakeAt <= due) return;
   clearTimeout(wake);
-  if (!document.hidden && foreground) wake = setTimeout(reportView, delay);
+  wakeAt = active ? due : Infinity;
+  if (active) wake = setTimeout(reportView, Math.ceil(due - now));
 }
 
 async function reportView() {
+  wakeAt = Infinity;
   if (!foreground || document.hidden) return;
+  if (performance.now() < retryAt) return scheduleView(0);
   if (sending) {
     changedWhileSending = true;
     return;
@@ -154,12 +164,14 @@ async function reportView() {
   if (ids.size && (body !== lastReport || performance.now() >= nextReport)) {
     sending = true;
     changedWhileSending = false;
+    let acknowledged = false;
     try {
       const result = await fetch('/api/research/dashboard-visible', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body,
         signal: AbortSignal.timeout(3000),
       });
-      if (result.ok) {
+      acknowledged = result.status === 204;
+      if (acknowledged) {
         lastReport = body;
         nextReport = performance.now() + 10000;
       }
@@ -168,8 +180,13 @@ async function reportView() {
     } finally {
       sending = false;
     }
+    if (!acknowledged) {
+      retryAt = performance.now() + 3000;
+      // Re-read the viewport on recovery, even after a failed heartbeat.
+      if (foreground) foreground.visible = null;
+      return scheduleView(0);
+    }
     if (changedWhileSending) return scheduleView(0);
-    if (body !== lastReport) return scheduleView(3000);
   }
   scheduleView(Math.max(1000, nextReport - performance.now()));
 }

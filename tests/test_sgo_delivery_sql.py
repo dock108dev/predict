@@ -606,7 +606,8 @@ class SgoDeliverySQL(PregameFixture):
             Path(report, "sgo-material-rotation.json").write_text(json.dumps(turns, indent=2) + "\n")
 
     async def test_foreground_exact_heads_jump_queued_games_then_yield_to_ordinary_and_material_work(self):
-        from app.storage.native_trading_views import VIEW_CHANNEL
+        from contextlib import contextmanager
+        from app.dashboard.visible_offers import VisibleOffers
 
         early, late = CHURN
         changed = [deepcopy(self.events[event]) for event in (TARGET, late)]
@@ -627,9 +628,29 @@ class SgoDeliverySQL(PregameFixture):
         tasks = [asyncio.create_task(trader.listen_views())]
         try:
             await asyncio.wait_for(trader.view_ready.wait(), 3)
-            with self.connect() as db:
-                db.execute("SELECT pg_notify(%s,%s)", (VIEW_CHANNEL, ",".join((current, visible, "0" * 64))))
+            attempts = []
+
+            @contextmanager
+            def connector():
+                with self.connect() as db, db.transaction():
+                    attempts.append(len(attempts))
+                    yield db
+                    if len(attempts) == 1:
+                        # The real pg_notify has executed, but PostgreSQL
+                        # must discard it on rollback before the retry.
+                        raise TimeoutError("injected transaction failure")
+
+            demand = VisibleOffers(connector)
+            ids = [current, visible, "0" * 64]
+            with patch("app.dashboard.visible_offers.monotonic", return_value=0) as tick:
+                self.assertFalse(await demand.note(ids))
+                self.assertFalse(trader.maintenance_work.is_set())
+                tick.return_value = 3
+                self.assertTrue(await demand.note(ids))
+                self.assertTrue(await demand.note(ids))
+                self.assertEqual(len(attempts), 2)
             await asyncio.wait_for(trader.maintenance_work.wait(), 3)
+            self.assertEqual(trader.visible_offers(), tuple(ids))
             with self.connect() as holder, holder.transaction():
                 # A lock on an unrelated market in the same game must not
                 # hold up the foreground selection beyond the first batch.
