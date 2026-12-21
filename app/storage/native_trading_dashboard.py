@@ -54,6 +54,7 @@ def _reference_publication_reason(game_link='o.game_link', reference_delivery_re
     return f"""CASE WHEN EXISTS (
         SELECT 1 FROM public.native_trading_reference_pending pending
         WHERE pending.event_id={game_link}->>'sgo_event_id'
+          AND NOT (o.id=ANY(pending.unaffected_ids))
           AND pending.revision IS DISTINCT FROM {reference_delivery_revision})
         THEN 'native_reference_publication_pending'
         ELSE {game_link}->>'reference_publication_reason' END"""
@@ -1139,7 +1140,7 @@ def _current_market_heads(
     worktable_fields = ""
     if worktable:
         pending_join = """LEFT JOIN public.native_trading_reference_pending pending
-            ON pending.event_id=o.game_link->>'sgo_event_id'"""
+            ON pending.event_id=o.game_link->>'sgo_event_id' AND NOT (o.id=ANY(pending.unaffected_ids))"""
         publication_reason = """CASE WHEN pending.event_id IS NOT NULL
             AND pending.revision IS DISTINCT FROM snap.reference_delivery_revision
             THEN 'native_reference_publication_pending' ELSE o.game_link->>'reference_publication_reason' END"""

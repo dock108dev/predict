@@ -26,26 +26,85 @@ def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, 
     """
     from .store import hashed, stamp
 
-    events = sorted({item['event_id'] for item in changes
-                     if item['material'] or item['kind'] == 'confirmed'})
-    if events:
-        # One round trip, same deterministic acquisition order as individual locks.
-        db.execute('''SELECT pg_advisory_xact_lock(%s,hashtext(event_id))
-            FROM unnest(%s::text[]) WITH ORDINALITY AS e(event_id,pos) ORDER BY pos''',
-            (REFERENCE_EVENT_LOCK, events))
-        db.execute('''INSERT INTO public.native_trading_reference_pending
-            (event_id,revision,received_at,receipt_sha256,receipt_id)
-            SELECT event_id,%s,%s,%s,%s FROM unnest(%s::text[]) event_id
-            ON CONFLICT(event_id) DO UPDATE SET revision=EXCLUDED.revision,
-                received_at=EXCLUDED.received_at,receipt_sha256=EXCLUDED.receipt_sha256,
-                receipt_id=EXCLUDED.receipt_id,after_offer_id='',completed=false
-            WHERE EXCLUDED.received_at>=native_trading_reference_pending.received_at
-              AND EXCLUDED.revision<>native_trading_reference_pending.revision''',
-            (hashed([receipt_sha256, stamp(received_at).isoformat(), receipt_id]), stamp(received_at),
-             receipt_sha256, receipt_id, events))
-    affected = db.execute('''SELECT count(*) n FROM public.native_trading_offer
-        WHERE active AND game_link->>'status'='matched' AND game_link->>'sgo_event_id'=ANY(%s)''', (events,)).fetchone()['n'] if events else 0
-    return dict(affected=affected, queued=len(events), published=0, expired=0)
+    targets = {}
+    for item in changes:
+        if not (item['material'] or item['kind'] == 'confirmed'):
+            continue
+        event = item['event_id']
+        if item.get('family') is None or item.get('line') is None:
+            targets[event] = None  # Lifecycle or identity change covers every line.
+        elif targets.setdefault(event, set()) is not None:
+            targets[event].add(item['family'] + ':' + item['line'])
+    if not targets:
+        return dict(affected=0, queued=0, published=0, expired=0)
+
+    db.execute("""SELECT pg_advisory_xact_lock(%s,hashtext(event_id))
+        FROM unnest(%s::text[]) WITH ORDINALITY AS e(event_id,pos) ORDER BY pos""",
+        (REFERENCE_EVENT_LOCK, sorted(targets)))
+    # Only exempt heads known to be unrelated at admission. A racing insert
+    # must still prove its inputs. Carry outstanding work across changes
+    # of line as well as successive confirmations of the same line.
+    scope = {key: sorted(lines) if lines is not None else None for key, lines in targets.items()}
+    result = db.execute(f"""WITH scope AS MATERIALIZED (
+        SELECT t.key AS event_id,o.id,
+            p.revision IS NOT NULL AND NOT (o.id=ANY(p.unaffected_ids))
+              AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM p.revision AS outstanding,
+            COALESCE((p.due_since->>o.id)::timestamptz,p.received_at) AS first_due,
+            p.carried_receipts->o.id AS carried, p.received_at,p.receipt_id,p.receipt_sha256,
+            COALESCE(t.value='null'::jsonb OR t.value ? (o.family||':'||({OFFER_LINE})),true) AS depends
+        FROM jsonb_each(%s::jsonb) t
+        LEFT JOIN public.native_trading_reference_pending p ON p.event_id=t.key
+        LEFT JOIN public.native_trading_offer o ON o.active AND o.game_link->>'status'='matched'
+            AND o.game_link->>'sgo_event_id'=t.key
+    ), queued AS (
+        INSERT INTO public.native_trading_reference_pending AS prior
+            (event_id,revision,received_at,receipt_sha256,receipt_id,unaffected_ids,due_since,carried_receipts)
+        SELECT event_id,%s,%s,%s,%s,
+            COALESCE(array_agg(id ORDER BY id) FILTER (WHERE id IS NOT NULL AND NOT (outstanding OR depends)), '{{}}'),
+            COALESCE(jsonb_object_agg(id,first_due) FILTER (WHERE id IS NOT NULL AND outstanding), '{{}}'),
+            COALESCE(jsonb_object_agg(id,COALESCE(carried,jsonb_build_object(
+                'received_at',received_at,'receipt_id',receipt_id,'receipt_sha256',receipt_sha256)))
+                FILTER (WHERE id IS NOT NULL AND outstanding AND NOT depends), '{{}}')
+        FROM scope GROUP BY event_id ORDER BY event_id
+        ON CONFLICT(event_id) DO UPDATE SET revision=EXCLUDED.revision,
+            received_at=EXCLUDED.received_at,receipt_sha256=EXCLUDED.receipt_sha256,
+            receipt_id=EXCLUDED.receipt_id,after_offer_id='',completed=false,
+            unaffected_ids=EXCLUDED.unaffected_ids,due_since=EXCLUDED.due_since,paused_venues='{{}}',
+            carried_receipts=EXCLUDED.carried_receipts
+        WHERE EXCLUDED.received_at>=prior.received_at AND EXCLUDED.revision<>prior.revision
+        RETURNING event_id
+    ) SELECT count(*) FILTER (WHERE id IS NOT NULL AND (outstanding OR depends)) AS affected,
+        count(DISTINCT event_id) AS queued FROM scope JOIN queued USING(event_id)""",
+        (Jsonb(scope), hashed([receipt_sha256, stamp(received_at).isoformat(), receipt_id]),
+         stamp(received_at), receipt_sha256, receipt_id)).fetchone()
+    return dict(result, published=0, expired=0)
+
+
+def _finish_turn(db, trace, at, paused_venues, result):
+    # The cursor is diagnostic. A concurrent exact write can already have
+    # satisfied a head above it, while a skipped sibling below it is due.
+    # Completion covers eligible venues. Park only residual paused venues
+    # and reconsider them when persisted authority changes, even on restart.
+    updated = db.execute('''UPDATE public.native_trading_reference_pending p SET after_offer_id=%s,
+        (completed, paused_venues)=(
+            SELECT COALESCE(bool_and(venue=ANY(paused)),true),
+                   COALESCE(array_agg(venue ORDER BY venue) FILTER (WHERE venue=ANY(paused)), '{}')
+            FROM (SELECT DISTINCT o.venue FROM public.native_trading_offer o
+                WHERE o.active AND o.game_link->>'status'='matched'
+                  AND o.game_link->>'sgo_event_id'=p.event_id AND o.starts_at>%s
+                  AND NOT (o.id=ANY(p.unaffected_ids))
+                  AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM p.revision) remaining
+            CROSS JOIN (SELECT %s::text[] AS paused) controls)
+        WHERE p.event_id=%s AND p.revision=%s RETURNING completed,paused_venues''',
+        (trace['cursor_after'], at, paused_venues, trace['event_id'], trace['generation'])).fetchone()
+    trace.update(completed=updated['completed'], paused_venues=updated.get('paused_venues', []))
+    if result['published']:
+        disposition = 'published'
+    elif trace['paused_venues']:
+        disposition = 'paused'
+    else:
+        disposition = 'current' if trace['heads'] else 'complete'
+    return dict(result, completed=trace['completed'], reference_turn=dict(trace, disposition=disposition))
 
 
 def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False):
@@ -76,7 +135,7 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
     if foreground_only and (not visible or material_due):
         return None
     recent_views = rotation.get('recent_views', ())
-    fields, view_join = '', ''
+    fields, view_join, view_params = '', '', ()
     # Use the existing pending-row claim. Resolve exact foreground offer IDs
     # against SQL only when a priority turn is available. No generation, game
     # or valuation from a tab is trusted. Already-current heads cannot jump.
@@ -87,19 +146,38 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
             FROM unnest(%s::text[]) WITH ORDINALITY AS h(id,pos)
             JOIN public.native_trading_offer o ON o.id=h.id
             JOIN public.native_trading_reference_pending q ON q.event_id=o.game_link->>'sgo_event_id'
-            WHERE NOT q.completed AND o.active AND o.game_link->>'status'='matched'
+            WHERE o.active AND o.game_link->>'status'='matched'
               AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
+              AND NOT (o.id=ANY(q.unaffected_ids))
               AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM q.revision
             GROUP BY q.event_id
         ) v ON v.view_event=p.event_id"""
         # Among visible games, try unserved views first, then the least
         # recently tried game. Two locked games must not alternate forever.
         priority = '(v.view_event IS NULL),array_position(%s::text[],v.view_event) NULLS FIRST,v.position,' + priority
-        args = (list(visible), at, paused_venues, list(recent_views), *args)
-    pending = db.execute(f'''SELECT p.*{fields} FROM public.native_trading_reference_pending p
-        {view_join} WHERE NOT completed
+        view_params = (list(visible), at, paused_venues)
+        args = (list(recent_views), *args)
+    foreground = ' OR v.view_event IS NOT NULL' if view_join else ''
+    pending = db.execute(f'''SELECT p.event_id,p.revision,p.received_at,p.receipt_sha256,
+            p.receipt_id,p.after_offer_id{fields} FROM public.native_trading_reference_pending p
+        {view_join} WHERE NOT p.completed OR NOT (p.paused_venues <@ %s::text[]){foreground}
         ORDER BY {priority} (event_id<=%s),event_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED''',
-        (*args, rotation.get('last_event', ''))).fetchone()
+        (*view_params, paused_venues, *args, rotation.get('last_event', ''))).fetchone()
+    if pending is None and not foreground_only:
+        # An independent first insert can commit its earlier snapshot after
+        # the paid page AND an empty drain have both committed. Exact writes
+        # wake maintenance. Reconcile at idle and on restart without taking
+        # the exact writer's lock or charging every busy turn for this scan.
+        pending = db.execute("""SELECT p.event_id,p.revision,p.received_at,p.receipt_sha256,
+                p.receipt_id,p.after_offer_id FROM public.native_trading_reference_pending p
+            WHERE p.completed AND EXISTS (
+                SELECT FROM public.native_trading_offer o
+                WHERE o.active AND o.venue='novig' AND o.game_link->>'status'='matched'
+                  AND o.game_link->>'sgo_event_id'=p.event_id AND o.starts_at>%s
+                  AND NOT (o.venue=ANY(%s)) AND NOT (o.id=ANY(p.unaffected_ids))
+                  AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM p.revision)
+            ORDER BY (p.event_id<=%s),p.event_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED""",
+            (at, paused_venues, rotation.get('last_event', ''))).fetchone()
     if pending is None:
         if not foreground_only:
             rotation.clear()
@@ -129,9 +207,12 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
         rotation['last_event'] = event
     cursor = pending['after_offer_id']
     retry = rotation.setdefault('retry', {})
-    if event in retry and retry[event][0] != revision:
+    if event in retry and retry[event][0] not in (None, revision):
         del retry[event]
     isolated = retry.get(event, (None, ''))[1]
+    # After one refusal, try the oldest *other* head. Consecutive
+    # refusals walk the ring so two blocked old heads cannot monopolize it.
+    scan = bool(isolated and len(retry[event]) > 2 and retry[event][2])
     # Do not hold up a visible selection behind another market in the same
     # game. After a refusal retain the existing isolated sibling retry.
     view_filter, view_args = ('AND o.id=ANY(%s)', (view_ids,)) if view_ids and (foreground_only or not isolated) else ('', ())
@@ -142,11 +223,24 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
     # Production clock lives on the book. Only recently published Novig
     # mains could still have that deadline, so leave other books compressed.
     recent = stamp(at) - timedelta(seconds=BOOK_FRESH_SECONDS)
-    heads = db.execute(f'''SELECT o.id,o.book,o.record FROM public.native_trading_offer o
-        WHERE o.active AND o.game_link->>'status'='matched'
-          AND o.game_link->>'sgo_event_id'=%s AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
-          AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM %s {view_filter}
-        ORDER BY CASE WHEN %s<>'' THEN (o.id<=%s)::integer ELSE 0 END,
+    # Preserve first-due order through supersession. Read only the newest
+    # generation and use the deadline ordering within each arriving cohort.
+    heads = db.execute(f'''WITH eligible AS (
+            SELECT o.id,o.book,o.record,o.venue,o.line_role,o.published_at,o.book_valid_until,o.reference_valid_until,
+                   p.carried_receipts->o.id AS carried,
+                   COALESCE((p.due_since->>o.id)::timestamptz,p.received_at) due_at
+            FROM public.native_trading_offer o
+            JOIN public.native_trading_reference_pending p ON p.event_id=o.game_link->>'sgo_event_id'
+            WHERE o.active AND o.game_link->>'status'='matched'
+              AND p.event_id=%s AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
+              AND NOT (o.id=ANY(p.unaffected_ids))
+              AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM p.revision
+        )
+        SELECT o.id,o.book,o.record,o.oldest_due_at,o.carried FROM
+            (SELECT eligible.*, min(due_at) OVER () oldest_due_at FROM eligible) o
+        WHERE true {view_filter}
+        ORDER BY o.id=%s, CASE WHEN NOT %s THEN due_at END,
+          CASE WHEN %s<>'' THEN (o.id<=%s)::integer ELSE 0 END,
           CASE WHEN %s<>'' THEN o.id END,
           CASE WHEN o.venue='novig' AND o.line_role='main' AND o.published_at>=%s AND o.book_valid_until>%s
               THEN CASE WHEN (o.book->>'valid_until')::timestamptz>%s AND o.book->>'reason' IS NULL
@@ -157,24 +251,26 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
           (o.book_valid_until>%s) DESC NULLS LAST,
           (o.reference_valid_until IS NOT NULL) DESC, (o.venue='novig') DESC,
           (o.line_role='main') DESC, o.id LIMIT %s''',
-        (event, at, paused_venues, revision, *view_args, isolated, isolated, isolated, recent, at, at, at, at,
+        (event, at, paused_venues, *view_args, isolated, scan, isolated, isolated, isolated, recent, at, at, at, at,
          1 if isolated else REFERENCE_BATCH)).fetchall()
+    received = stamp(pending['received_at'])
+    oldest = stamp(heads[0].get('oldest_due_at', received)) if heads else None
     trace = dict(event_id=event, generation=revision, receipt_id=pending['receipt_id'],
                  received_at=stamp(pending['received_at']).isoformat(), started_at=stamp(at).isoformat(),
                  material_priority=bool(event in preferred and not view_ids), visible_priority=bool(view_ids),
                  foreground_advance=foreground_only,
                  visible_count=sum(row['id'] in (visible or ()) for row in heads),
-                 queue_age_ms=round((stamp(at)-stamp(pending['received_at'])).total_seconds()*1000, 3),
+                 oldest_due_at=oldest.isoformat() if oldest else None,
+                 queue_age_ms=round((stamp(at)-oldest).total_seconds()*1000, 3) if oldest else None,
+                 generation_age_ms=round((stamp(at)-received).total_seconds()*1000, 3),
                  selection_ms=round((monotonic()-selecting)*1000, 3),
                  cursor_before=cursor, cursor_after=cursor, heads=[row['id'] for row in heads])
     if not heads:
-        # Retain the fence for paused sources and old snapshots.
-        db.execute('UPDATE public.native_trading_reference_pending SET completed=true WHERE event_id=%s AND revision=%s',
-                   (event, revision))
         retry.pop(event, None)
-        return dict(published=0, completed=True, reference_turn=dict(trace, completed=True, disposition='complete'))
-    delivery = {row['id']: dict(received_at=trace['received_at'], receipt_sha256=pending['receipt_sha256'],
-                                receipt_id=pending['receipt_id']) for row in heads}
+        return _finish_turn(db, trace, at, paused_venues, dict(published=0))
+    trigger = dict(received_at=trace['received_at'], receipt_sha256=pending['receipt_sha256'],
+                   receipt_id=pending['receipt_id'])
+    delivery = {row['id']: row.get('carried') or trigger for row in heads}
     reason = None
     try:
         with db.transaction():
@@ -220,24 +316,16 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
         # candidate. The SQL cursor remains unchanged until a real commit.
         if event not in retry and len(retry) >= 4096:
             retry.pop(next(iter(retry)))
-        retry[event] = (revision, trace.get('blocked_head', heads[0]['id']))
+        # Advisory locks belong to the market. A new receipt cannot clear
+        # one, so preserve this skip hint across generations. Never retain
+        # a book, price or witness from the failed generation.
+        retry[event] = (None if reason == 'native_market_busy' else revision,
+                        trace.get('blocked_head', heads[0]['id']), bool(isolated))
         return dict(state='deferred', reason=reason, published=0,
                     reference_turn=dict(trace, disposition=reason))
     retry.pop(event, None)
     trace['cursor_after'] = max(cursor, *trace['heads'])
-    # A cursor cannot prove completion. Check for remaining eligible heads
-    # (including skipped siblings below it) on the same transaction snapshot.
-    # A finished event now needs no extra trip through the writer queue.
-    updated = db.execute('''UPDATE public.native_trading_reference_pending p SET after_offer_id=%s,
-        completed=NOT EXISTS (SELECT FROM public.native_trading_offer o
-          WHERE o.active AND o.game_link->>'status'='matched'
-            AND o.game_link->>'sgo_event_id'=p.event_id AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
-            AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM p.revision)
-        WHERE p.event_id=%s AND p.revision=%s RETURNING completed''',
-        (trace['cursor_after'], at, paused_venues, event, revision)).fetchone()
-    trace['completed'] = updated['completed']
-    return dict(result, completed=trace['completed'],
-                reference_turn=dict(trace, disposition='published' if result['published'] else 'current'))
+    return _finish_turn(db, trace, at, paused_venues, result)
 
 OFFER_LINE = """CASE WHEN o.family='moneyline' THEN ''
     WHEN o.family='spread' AND o.book#>>'{contract,selected_side}'='away'

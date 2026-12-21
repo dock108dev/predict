@@ -105,6 +105,35 @@ class NovigIndependentPublicationSQL(PregameFixture):
             self.assertEqual(timing['monitor_wait_ms'], 0)
             self.assertLess(timing['local_publication_queue_ms'], 500)
 
+    async def test_first_exact_insert_committing_after_an_empty_drain_is_reconciled(self):
+        with self.connect() as exact, self.connect() as ordinary:
+            with exact.transaction():
+                exact.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                result = native_trading.publish(exact, {'new': self.book}, at=self.at, exact_quote=True)
+                self.assertEqual(result['published'], 1)
+                with ordinary.transaction():
+                    ordinary.execute('SELECT pg_advisory_xact_lock(%s)', (native_trading.PUBLICATION_LOCK,))
+                    queue_page(ordinary, [dict(event_id=self.source['id'], material=True, kind='confirmed')],
+                               received_at=self.at, receipt_sha256='b' * 64)
+                with ordinary.transaction():
+                    empty = drain_references(ordinary, at=self.at)
+                    self.assertTrue(empty['completed'])
+                    self.assertEqual(empty['published'], 0)
+            # The exact writer has now committed its older snapshot. Recovery
+            # must work after a restart, without another incoming SGO page.
+            with ordinary.transaction():
+                self.assertIsNone(drain_references(ordinary, at=self.at, paused=['novig']))
+            with ordinary.transaction():
+                recovered = drain_references(ordinary, at=self.at)
+                self.assertEqual(recovered['published'], 1)
+                self.assertTrue(recovered['completed'])
+            self.assertIsNone(drain_references(ordinary, at=self.at))
+            head = ordinary.execute("""SELECT o.book,p.revision,o.game_link->>'reference_delivery_revision' AS actual
+                FROM native_trading_offer o JOIN native_trading_reference_pending p
+                ON p.event_id=o.game_link->>'sgo_event_id'""").fetchone()
+            self.assertEqual(head['revision'], head['actual'])
+            self.assertEqual(head['book']['sequence'], 1652)
+
     async def test_ordinary_dashboard_quote_commits_against_last_paid_reference(self):
         timing = dict(pregame_main=False, book_valid_until=self.book['valid_until'])
 

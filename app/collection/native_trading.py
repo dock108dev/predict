@@ -617,7 +617,7 @@ class NativeTrading:
                                       writer_eligible_at=eligible, slot_wait_ms=wait_ms,
                                       queued_at=queued, slot_acquired_at=sample['slot_acquired_at'],
                                       published=result["published"])
-                        if turn.get('completed'):
+                        if turn.get('completed') and not turn.get('paused_venues'):
                             worker["completed_generations"] = worker.get("completed_generations", 0) + 1
                         worker["published_references"] = worker.get("published_references", 0) + result["published"]
                         worker["reference_turns"] = (worker.get("reference_turns", []) + [latest])[-12:]
