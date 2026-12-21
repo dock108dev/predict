@@ -876,3 +876,45 @@ def test_missing_committed_heads_are_removed_without_a_retry_loop(tmp_path):
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(asyncio.wait_for(check(), 3))
+
+
+def test_513th_pending_commit_cannot_revive_an_evicted_quote_before_the_next_sql_read(tmp_path):
+    from app.dashboard.dashboard_updates import DashboardUpdates
+
+    async def check():
+        board = DashboardWorktable(PreparedViews(tmp_path), None)
+        updates = DashboardUpdates(None, on_novig=board.invalidate_novig)
+        client = asyncio.Queue(maxsize=1)
+        updates.clients[client] = None, {}
+        original = '0' * 64
+        revision = 'f' * 64
+
+        def frame(at, venues, *, narrow=False):
+            rows = [dict(id=identity, revision=revision if narrow else 'a' * 64, venue=venue,
+                         kickoff=(NOW + timedelta(hours=1)).isoformat(), book_status='fresh',
+                         posted=dict(native_price_probability='1/2'), display=dict(posted_odds='+100'),
+                         calculation=dict(net_ev_ratio='1/10'), liquidity={}) for identity, venue in venues]
+            return DashboardSnapshot(dict(rows=rows, read_at=at.isoformat(),
+                                          novig_refresh_ids=[original] if narrow else None))
+
+        def current():
+            response = board.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
+            return {row['id']: row['revision'] for row in json.loads(response.body)['rows']}
+
+        board.default.snapshot = frame(NOW - timedelta(seconds=1), [(original, 'novig'), ('peer', 'kalshi')])
+        board.finish(board.default.snapshot, 0)
+        assert original in current()
+        for i in range(513):
+            updates.enqueue(asyncio.get_running_loop(), json.dumps(dict(sport='NBA', family='spread', venue='novig',
+                            revision=revision, novig_heads={f'{i:064x}': revision})))
+        await asyncio.sleep(0)
+        notice = json.loads(client.get_nowait().removeprefix(b'data: '))
+        assert notice['novig_heads_overflow'] and len(notice['novig_heads']) == 512
+        assert original not in board.default.pending_heads
+        assert current() == {'peer': 'a' * 64}
+        board.default.novig_snapshot = frame(NOW + timedelta(seconds=1), [(original, 'novig')], narrow=True)
+        board.finish(board.default.novig_snapshot, 0)
+        assert current() == {'peer': 'a' * 64, original: revision}
+
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
+        asyncio.run(check())

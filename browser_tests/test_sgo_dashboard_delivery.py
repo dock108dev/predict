@@ -155,24 +155,36 @@ class SGODashboardDelivery(PregameFixture):
                 name = f"live-{i}"
                 book["_record"]["quote"]["source"]["native_market_id"] = name
                 book["contract"].update(expected(book["_record"]))
-                book.update(market_id=name, valid_until=(at + timedelta(seconds=5)).isoformat())
-                books[native_trading.contract_id(book["_record"])] = production_receipt(book)
+                book.update(
+                    market_id=name, valid_until=(at + timedelta(seconds=5)).isoformat()
+                )
+                books[native_trading.contract_id(book["_record"])] = production_receipt(
+                    book
+                )
             keys = sorted(books)
             for start in range(0, len(keys), native_trading.PUBLICATION_BATCH):
-                batch = keys[start:start + native_trading.PUBLICATION_BATCH]
+                batch = keys[start : start + native_trading.PUBLICATION_BATCH]
                 native_trading.publish(db, {key: books[key] for key in batch}, at=at)
 
             def read(cursor=None):
                 return native_trading_dashboard._novig_board_heads(
-                    db, at=at, until=at + native_trading.HORIZON, previous={}, seen={},
-                    view_ids=[keys[0]], interrupted=None, continuation=cursor,
+                    db,
+                    at=at,
+                    until=at + native_trading.HORIZON,
+                    previous={},
+                    seen={},
+                    view_ids=[keys[0]],
+                    interrupted=None,
+                    continuation=cursor,
                 )
 
             heads, _, sampled, _, cursor = read()
             self.assertTrue(sampled and cursor)
             self.assertEqual(len(heads), 512)
             self.assertIn(keys[0], heads)
-            db.execute("UPDATE native_trading_offer SET active=false WHERE id=%s", (keys[0],))
+            db.execute(
+                "UPDATE native_trading_offer SET active=false WHERE id=%s", (keys[0],)
+            )
             tail, _, sampled, _, cursor = read(cursor)
             self.assertIn(keys[0], tail)
             self.assertFalse(sampled or cursor)
@@ -183,7 +195,10 @@ class SGODashboardDelivery(PregameFixture):
             at += timedelta(seconds=10)
             remaining = set(keys[1:])
             while remaining:
-                db.execute("UPDATE native_trading_offer SET published_at=%s WHERE id=%s", (at, keys[0]))
+                db.execute(
+                    "UPDATE native_trading_offer SET published_at=%s WHERE id=%s",
+                    (at, keys[0]),
+                )
                 selected, _, _, _, cursor = read(cursor)
                 self.assertIn(keys[0], selected)
                 self.assertTrue(remaining.intersection(selected))
@@ -1549,7 +1564,9 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertTrue(witness["ready_at"])
                 painted_at = now()
                 self.assertLess(painted_at, stamp(updated["book"]["valid_until"]))
-                self.assertLess(painted_at - stamp(timing["receipt_at"]), timedelta(seconds=3))
+                self.assertLess(
+                    painted_at - stamp(timing["receipt_at"]), timedelta(seconds=3)
+                )
                 await row.get_by_role("button", name=re.compile("View details")).click()
                 dialog = tab.get_by_role("dialog")
                 inspector = dialog.locator("#dashboard-inspector-content")
@@ -1679,8 +1696,14 @@ class SGODashboardDelivery(PregameFixture):
                     await row.scroll_into_view_if_needed()
                     # Check each intermediate frame, including decreases at
                     # the same price. Eventual convergence alone cannot pass.
-                    for cents, amount in ((36, 26000), (36, 31000), (36, 18500),
-                                          (35, 18500), (35, 30000), (36, 21000)):
+                    for cents, amount in (
+                        (36, 26000),
+                        (36, 31000),
+                        (36, 18500),
+                        (35, 18500),
+                        (35, 30000),
+                        (36, 21000),
+                    ):
                         sequence += 1
                         quantity = amount
                         opposite_bid = f"0.{100 - cents}"
@@ -1712,10 +1735,13 @@ class SGODashboardDelivery(PregameFixture):
                             )
                             self.assertFalse(quote["unchanged_repaint"])
                             self.assertEqual(quote["book_sequence"], sequence)
-                            self.assertEqual(Fraction(quote["price"]), Fraction(cents, 100))
+                            self.assertEqual(
+                                Fraction(quote["price"]), Fraction(cents, 100)
+                            )
                             self.assertEqual(Fraction(quote["depth"]), amount)
                             self.assertLess(
-                                stamp(marks[surface]["observed_at"]) - stamp(clocks["receipt_at"]),
+                                stamp(marks[surface]["observed_at"])
+                                - stamp(clocks["receipt_at"]),
                                 timedelta(seconds=3),
                             )
                             self.assertLess(
@@ -1750,7 +1776,9 @@ class SGODashboardDelivery(PregameFixture):
                         "No current ask",
                     )
                     self.assertLess(now(), stamp(empty["book"]["valid_until"]))
-                    self.assertLess(now() - stamp(empty_clocks["receipt_at"]), timedelta(seconds=3))
+                    self.assertLess(
+                        now() - stamp(empty_clocks["receipt_at"]), timedelta(seconds=3)
+                    )
                     await expect(row.locator("[data-depth-revision]")).to_have_count(0)
                     changes.append(
                         dict(

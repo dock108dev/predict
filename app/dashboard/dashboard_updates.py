@@ -34,7 +34,11 @@ def _merge_heads(*notices):
         for identity, revision in notice.get('novig_heads', {}).items():
             heads.pop(identity, None)
             heads[identity] = revision
-    return dict(list(heads.items())[-DASHBOARD_LIVE_MAX_HEADS:])
+    if not heads:
+        return {}
+    if len(heads) > DASHBOARD_LIVE_MAX_HEADS or any(n.get('novig_heads_overflow') for n in notices):
+        return dict(novig_heads=dict(list(heads.items())[-DASHBOARD_LIVE_MAX_HEADS:]), novig_heads_overflow=True)
+    return dict(novig_heads=heads)
 
 
 class DashboardUpdates:
@@ -95,7 +99,7 @@ class DashboardUpdates:
             wake = not self.pending
             previous = self.pending.pop(scope, None)
             if previous and previous.get('novig_heads'):
-                notice['novig_heads'] = _merge_heads(previous, notice)
+                notice.update(_merge_heads(previous, notice))
             self.pending[scope] = notice
         if wake:
             loop.call_soon_threadsafe(self.flush)
@@ -140,8 +144,7 @@ class DashboardUpdates:
         if self.on_novig:
             notice = next((item for item in reversed(notices) if item['venue'] in (None, 'novig')), None)
             if notice:
-                heads = _merge_heads(*notices)
-                self.on_novig(dict(notice, novig_heads=heads) if heads else notice)
+                self.on_novig({**notice, **_merge_heads(*notices)})
         pending = {}
         for notice in notices:
             for queue, (_, filters) in self.clients.items():
@@ -151,8 +154,7 @@ class DashboardUpdates:
             previous = json.loads(queue.get_nowait().removeprefix(b"data: ")) if queue.full() else {}
             sports = dict.fromkeys([*previous.get("sports", ()), *(item["sport"] for item in matches)])
             event = {**matches[-1], "sports": list(sports)}
-            if heads := _merge_heads(previous, *matches):
-                event['novig_heads'] = heads
+            event.update(_merge_heads(previous, *matches))
             if previous.get("ready"):
                 event["ready"] = True
             if previous.get("resumed"):

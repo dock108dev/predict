@@ -4772,7 +4772,12 @@ def test_delivery_export_keeps_first_paint_across_mark_rotation_and_reports_gaps
 
 
 @pytest.mark.parametrize("width", [390, 1360])
-def test_commit_crossing_a_worktable_response_only_fences_its_own_offer(width):
+@pytest.mark.parametrize(
+    "crossing", ["new", "304", "same", "preparing", "idle", "overflow"]
+)
+def test_commit_crossing_a_worktable_response_only_fences_its_own_offer(
+    width, crossing
+):
     from playwright.sync_api import expect, sync_playwright
 
     at = datetime.now(timezone.utc)
@@ -4782,24 +4787,47 @@ def test_commit_crossing_a_worktable_response_only_fences_its_own_offer(width):
     def packet(turn):
         clock = (at + timedelta(milliseconds=turn * 100)).isoformat()
         quote = dict(
-            offer(), id="1" * 64, revision=str(turn) * 64, venue="novig",
-            market_id="foreground", pull_id="native:" + str(turn) * 64,
-            native_source={"provider": "novig"}, selection_label="Foreground",
-            book_status="fresh", upcoming=True, upcoming_unranked=True,
-            calculation=dict(status="unavailable"), posted=dict(native_price_probability="1/2"),
-            display=dict(posted_odds="+100"), liquidity=dict(best_level_purchase_usd=str(20 + turn)),
+            offer(),
+            id="1" * 64,
+            revision=str(turn) * 64,
+            venue="novig",
+            market_id="foreground",
+            pull_id="native:" + str(turn) * 64,
+            native_source={"provider": "novig"},
+            selection_label="Foreground",
+            book_status="fresh",
+            upcoming=True,
+            upcoming_unranked=True,
+            calculation=dict(status="unavailable"),
+            posted=dict(native_price_probability="1/2"),
+            display=dict(posted_odds="+100"),
+            liquidity=dict(best_level_purchase_usd=str(20 + turn)),
             quote_authority=dict(
                 environment="production",
                 book_valid_until=(at + timedelta(seconds=5)).isoformat(),
                 reference_valid_until=(at + timedelta(minutes=1)).isoformat(),
             ),
         )
-        other = dict(quote, id="a" * 64, revision="f" * 64, bet_id="peer",
-                     venue="kalshi", selection_label=f"Peer {turn}", quote_authority=None)
+        other = dict(
+            quote,
+            id="a" * 64,
+            revision="f" * 64,
+            bet_id="peer",
+            venue="kalshi",
+            selection_label=f"Peer {turn}",
+            quote_authority=None,
+        )
         return dict(
-            rows=[quote, other], total=2, offset=0, worktable=True,
-            read_at=clock, served_at=clock, snapshot_built_at=clock,
-            snapshot_state="ready", snapshot_version=str(turn), snapshot_etag=str(turn),
+            rows=[quote, other],
+            total=2,
+            offset=0,
+            worktable=True,
+            read_at=clock,
+            served_at=clock,
+            snapshot_built_at=clock,
+            snapshot_state="ready",
+            snapshot_version=str(turn),
+            snapshot_etag=str(turn),
             snapshot_valid_until=(at + timedelta(seconds=30)).isoformat(),
             snapshot_expires_at=(at + timedelta(seconds=150)).isoformat(),
         )
@@ -4820,21 +4848,55 @@ def test_commit_crossing_a_worktable_response_only_fences_its_own_offer(width):
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch()
         page = browser.new_page(viewport={"width": width, "height": 844})
-        page.add_init_script("window.EventSource = class {constructor(){window.stream=this;} close(){}};")
+        page.add_init_script(
+            "window.EventSource = class {constructor(){window.stream=this;} close(){}};"
+        )
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
         rows = page.locator("#dashboard-rows")
         expect(rows).to_contain_text("$21.00")
-        with page.expect_request("**/api/research/dashboard?*"):
-            page.evaluate("stream.onmessage({data: JSON.stringify({novig_board_ready:true})})")
-        page.evaluate("heads => stream.onmessage({data: JSON.stringify({novig_heads:heads})})",
-                      {"1" * 64: "3" * 64})
+
+        def commit():
+            notice = (
+                dict(novig_heads_overflow=True)
+                if crossing == "overflow"
+                else dict(novig_heads={"1" * 64: "3" * 64})
+            )
+            page.evaluate(
+                "notice => stream.onmessage({data: JSON.stringify(notice)})", notice
+            )
+
+        if crossing != "idle":
+            with page.expect_request("**/api/research/dashboard?*") as requested:
+                page.evaluate(
+                    "stream.onmessage({data: JSON.stringify({novig_board_ready:true})})"
+                )
+            assert requested.value.headers.get("if-none-match") == '"1"'
+            commit()
+            expect(rows).not_to_contain_text("Foreground")
+        else:
+            rows.locator(".dashboard-bet").first.click()
+            expect(page.locator("#dashboard-inspector-verify")).to_be_enabled()
         with page.expect_request("**/api/research/dashboard?*", timeout=2000):
-            held[1].fulfill(json=packet(2))
-        expect(rows).to_contain_text("Peer 2")
+            if crossing == "idle":
+                commit()
+            elif crossing == "304":
+                held[1].fulfill(status=304)
+            elif crossing == "preparing":
+                held[1].fulfill(json=dict(worktable=True, snapshot_state="preparing"))
+            else:
+                held[1].fulfill(json=packet(1 if crossing == "same" else 2))
+        expect(rows).to_contain_text(
+            "Peer 2" if crossing in ("new", "overflow") else "Peer 1"
+        )
         expect(rows).not_to_contain_text("Foreground")
-        held[2].fulfill(json=packet(3))
+        expect(rows.locator(".dashboard-verify-row")).to_have_count(0)
+        if crossing == "idle":
+            expect(page.locator("#dashboard-inspector-verify")).to_be_disabled()
+            page.locator("#dashboard-back").click()
+        assert "if-none-match" not in held[-1].request.headers
+        held[-1].fulfill(json=packet(3))
         expect(rows).to_contain_text("$23.00")
         expect(rows).to_contain_text("Peer 3")
         assert not errors

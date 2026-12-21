@@ -124,6 +124,8 @@ let arrivals = new Map();
 let arrivalsPacket;
 let read;
 const commitsDuringRead = new Map();
+let pendingHeadRefresh;
+let overflowDuringRead = false;
 let focusedRead;
 let focusedReadAt;
 let focusedReadSport;
@@ -1335,6 +1337,12 @@ function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAn
     let currentTarget, displayed;
     const refreshTarget = (output, modeled) => {
       if (signal.aborted || selectedQuote?.row !== row) return;
+      if (selectedQuote.superseded?.has(modeled.preview_offer?.revision)) {
+        delete content.dataset.currentExact;
+        showOpeningQuote(row, true);
+        output.textContent = 'Quote replaced. Waiting for current size.';
+        return;
+      }
       currentTarget = [output, modeled];
       const scroll = inspector.scrollTop;
       if (!modeled.target_pending || displayed) {
@@ -1350,6 +1358,11 @@ function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAn
         // A completed or pending check retains the selection captured at click.
         if (selectedQuote.verification && displayed?.quote === preview) {
           selectedQuote.verification = verificationSelection(preview) || selectedQuote.verification;
+          inspectorVerify.disabled = Boolean(verificationRead);
+          if (selectedQuote.lastStatus === 'Checking current quote') {
+            selectedQuote.lastStatus = row.revision === preview.revision ? undefined : 'Quote replaced';
+            updateInspectorStatus();
+          }
         }
         appendQuoteSources(output, preview);
       } else delete content.dataset.currentExact;
@@ -2533,6 +2546,8 @@ function cancelUpdateBatch() {
 }
 
 function stopUpdates() {
+  clearTimeout(pendingHeadRefresh);
+  pendingHeadRefresh = undefined;
   clearTimeout(updatesRetryTimer);
   cancelUpdateBatch();
   updatesDelay = initialUpdatesDelay;
@@ -2564,10 +2579,27 @@ function connectUpdates(resume = false) {
     const resumed = notice?.resumed || (resume && notice?.ready);
     if (notice?.ready) resume = false;
     const venue = field('venue').value;
-    if (read && notice?.novig_heads) {
-      // A new commit can overtake an HTTP response already in flight.
-      // Keep one hint per offer for the lifetime of that request only.
-      for (const [id, revision] of Object.entries(notice.novig_heads)) commitsDuringRead.set(id, revision);
+    if (notice?.novig_heads || notice?.novig_heads_overflow) {
+      const overflow = Boolean(notice.novig_heads_overflow);
+      const heads = new Map(Object.entries(notice.novig_heads || {}));
+      if (read) {
+        overflowDuringRead ||= overflow;
+        for (const [id, revision] of heads) commitsDuringRead.set(id, revision);
+      }
+      // Invalidate the displayed page now, even when the outstanding read
+      // subsequently returns 304, an unchanged version or no usable rows.
+      if (snapshot?.worktable && !savedView()) {
+        invalidateInspector(heads, overflow);
+        if (removeSupersededQuotes(snapshot, heads, overflow)) {
+          render(snapshot);
+          if (read) refreshAfterRead = true;
+          else if (pendingHeadRefresh === undefined) {
+            // A ready event normally follows the commit. Avoid fetching
+            // the same incomplete page twice, but recover a lost event.
+            pendingHeadRefresh = setTimeout(requestRefresh, 100);
+          }
+        }
+      }
     }
     const novigBoardReady = notice?.novig_board_ready && (!venue || venue === 'novig');
     if (usingWorktable) {
@@ -2699,9 +2731,39 @@ async function refreshCoverage() {
   }
 }
 
-function removeSupersededQuotes(packet) {
-  if (!packet.worktable || !commitsDuringRead.size) return;
-  const current = row => !commitsDuringRead.has(row.id) || commitsDuringRead.get(row.id) === row.revision;
+function invalidateInspector(heads, overflow) {
+  if (!selectedQuote?.verification || selectedQuote.row.venue !== 'novig' || !inspector.open) return;
+  const {offer, revision} = selectedQuote.verification;
+  if (!overflow && (!heads.has(offer) || heads.get(offer) === revision)) return;
+  const replaced = heads.has(offer) && heads.get(offer) !== revision;
+  if (replaced) {
+    selectedQuote.superseded ??= new Set();
+    selectedQuote.superseded.add(revision);
+    if (selectedQuote.superseded.size > 32) selectedQuote.superseded.delete(selectedQuote.superseded.values().next().value);
+  }
+  selectedQuote.replaced = true;
+  selectedQuote.lastStatus = replaced ? 'Quote replaced' : 'Checking current quote';
+  // Keep an already completed verification pinned to the original read.
+  // Only a new, independently displayed preview can enable another check.
+  verificationRead?.abort();
+  verificationPaperRead?.abort();
+  verificationRead = verificationPaperRead = undefined;
+  inspectorVerify.disabled = true;
+  for (const button of verificationResults.querySelectorAll('button')) button.disabled = true;
+  if (!verification.hidden) verificationStatus.textContent = selectedQuote.lastStatus + '. Showing the previous check.';
+  delete content.dataset.currentExact;
+  selectedQuote.quoteUpdates?.dispatchEvent(new CustomEvent('invalidate', {
+    // Overflow alone does not prove replacement. A fresh SQL observation
+    // can still confirm the same revision after an interrupted update.
+    detail: {revision, reason: 'native_observation_superseded', readAt: dashboardClock.now()},
+  }));
+  showOpeningQuote(selectedQuote.row, true);
+  updateInspectorStatus();
+}
+
+function removeSupersededQuotes(packet, heads, overflow) {
+  if (!packet.worktable || (!overflow && !heads.size) || !Array.isArray(packet.rows)) return false;
+  const current = row => row.venue !== 'novig' || (!overflow && (!heads.has(row.id) || heads.get(row.id) === row.revision));
   let removed = false;
   packet.rows = packet.rows.flatMap(group => {
     const quotes = [group, ...(group.other_quotes || [])];
@@ -2711,18 +2773,26 @@ function removeSupersededQuotes(packet) {
     const [first, ...other_quotes] = kept;
     return first ? [{...first, other_quotes}] : [];
   });
-  if (packet.positive_offers) packet.positive_offers = packet.positive_offers.filter(current);
+  if (packet.positive_offers) {
+    const retained = packet.positive_offers.filter(current);
+    removed ||= retained.length !== packet.positive_offers.length;
+    packet.positive_offers = retained;
+  }
   if (removed) {
     // A partial projection is no longer a cacheable copy of the response.
     packet.snapshot_etag = undefined;
+    packet.reconciling = true;
     packet.valuation_coverage = null;
-    refreshAfterRead = true;
   }
+  return removed;
 }
 
 async function refresh(resetOrder = false, manual = false) {
+  clearTimeout(pendingHeadRefresh);
+  pendingHeadRefresh = undefined;
   read?.abort();
   commitsDuringRead.clear();
+  overflowDuringRead = false;
   const controller = new AbortController();
   read = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
@@ -2756,7 +2826,7 @@ async function refresh(resetOrder = false, manual = false) {
   try {
     let requestStarted = performance.now();
     const live = rankedView() ? {live: '1', ...(pins.size && {pins: [...pins].join(',')})} : {};
-    const knownVersion = !manual && !boardReadFailed && hasPrebuiltPage && !savedBoard()
+    const knownVersion = !manual && !boardReadFailed && hasPrebuiltPage && !snapshot.reconciling && !savedBoard()
       ? snapshot.snapshot_etag || snapshot.snapshot_version : undefined;
     let packet = await get('/api/research/dashboard', {...params, ...live}, signal, knownVersion);
     const observeClock = () => packet.snapshot_built_at
@@ -2803,7 +2873,7 @@ async function refresh(resetOrder = false, manual = false) {
     const prebuiltRefresh = hasPrebuiltPage && packet.snapshot_built_at;
     if (prebuiltRefresh) {
       const sameBoard = packet.worktable
-        ? packet.snapshot_version === snapshot.snapshot_version && packet.availability_revision === snapshot.availability_revision &&
+        ? !snapshot.reconciling && packet.snapshot_version === snapshot.snapshot_version && packet.availability_revision === snapshot.availability_revision &&
           packet.snapshot_etag === snapshot.snapshot_etag
         : compareReadTimes(packet.read_at, snapshot.read_at) === 0;
       if (sameBoard || packet.snapshot_state === 'delayed') {
@@ -2840,7 +2910,7 @@ async function refresh(resetOrder = false, manual = false) {
       if (matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
     }
     if (!currentRequest() || olderWorktable(packet)) return;
-    removeSupersededQuotes(packet);
+    if (!savedView() && removeSupersededQuotes(packet, commitsDuringRead, overflowDuringRead)) refreshAfterRead = true;
     if (resetOrder) {
       displayedRows = [];
     }

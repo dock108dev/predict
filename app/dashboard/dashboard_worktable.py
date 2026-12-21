@@ -3,7 +3,7 @@
 import asyncio
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from collections.abc import Awaitable, Callable
 from time import monotonic
 from uuid import uuid4
@@ -43,6 +43,7 @@ class Page:
     novig_failed: bool = False
     pending_heads: dict = field(default_factory=dict)
     continuation: tuple | None = None
+    reconcile_after: datetime | None = None
     projection: DashboardSnapshot | None = None
     trace_until: float = 0
     turns: deque = field(default_factory=lambda: deque(maxlen=16))
@@ -86,6 +87,10 @@ class DashboardWorktable:
                     for identity, revision in heads.items():
                         page.pending_heads.pop(identity, None)
                         page.pending_heads[identity] = revision
+                    if notice.get('novig_heads_overflow') or len(page.pending_heads) > DASHBOARD_LIVE_MAX_HEADS:
+                        # An evicted hint must never restore a saved price.
+                        page.reconcile_after = utc()
+                        page.continuation = None
                     while len(page.pending_heads) > DASHBOARD_LIVE_MAX_HEADS:
                         del page.pending_heads[next(iter(page.pending_heads))]
         self.novig_wake.set()
@@ -274,10 +279,26 @@ class DashboardWorktable:
             state = 'refreshing'
         else:
             state = 'ready'
+        pending_heads = page.pending_heads
+        if snapshot is not None and page.reconcile_after:
+            # Restore each Novig side as soon as it has a post-overflow SQL
+            # read. Other venues remain available during reconciliation.
+            if not novig_only and page.snapshot.at > page.reconcile_after:
+                page.reconcile_after = None
+            else:
+                pending_heads = pending_heads.copy()
+                for row, *_ in snapshot._quotes():
+                    if row['venue'] != 'novig':
+                        continue
+                    if snapshot is not page.snapshot:
+                        checked = novig.at if novig.novig_reads is None else novig.novig_reads.get(row['id'])
+                        if checked and checked > page.reconcile_after:
+                            continue
+                    pending_heads[row['id']] = ''  # No revision can match a lost hint.
         version = packet['snapshot_version']
         availability_revision = hashed(self.novig)
         etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()},
-                                   'availability': availability_revision, 'pending': page.pending_heads,
+                                   'availability': availability_revision, 'pending': pending_heads,
                                    'quote_expiry': snapshot.quote_expiry_revision(at) if snapshot is not None else 0})
         headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': f'worktable;dur={(monotonic() - started) * 1000:.3f}'}
         if state == 'ready' and known_version == headers['ETag']:
@@ -285,7 +306,7 @@ class DashboardWorktable:
         selecting = monotonic()
         if snapshot is not None:
             packet = snapshot.select(**selection, **options, novig=self.novig, at=at,
-                                     current_book_first=snapshot is novig, pending_heads=page.pending_heads)
+                                     current_book_first=snapshot is novig, pending_heads=pending_heads)
             if novig_only:
                 packet.update(valuation_coverage=None,
                               confirmed_venue_books=dict(packet['confirmed_venue_books'], venues=[]),
