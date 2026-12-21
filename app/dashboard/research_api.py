@@ -323,8 +323,8 @@ def mount(app, *, prepared=None):
         from app.owned_work import joined_thread
         return await joined_thread(__name__, 'catalog_read_after_cancellation', fn, *args)
 
-    async def publish_dashboard(stake, *, novig_board=False, previous_novig=None):
-        view_ids = visible_ids() if novig_board else ()
+    async def publish_dashboard(stake, *, novig_board=False, previous_novig=None, changed_ids=(), continuation=None):
+        view_ids = (*changed_ids, *visible_ids()) if novig_board else ()
         requested = monotonic()
 
         def build():
@@ -332,7 +332,7 @@ def mount(app, *, prepared=None):
             packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue='novig' if novig_board else None),
                                        dict(view='upcoming', worktable=True, min_depth_usd=stake,
                                             include_schedule=not novig_board, recent_novig=novig_board,
-                                            previous_novig=previous_novig, view_ids=view_ids),
+                                            previous_novig=previous_novig, view_ids=view_ids, novig_continuation=continuation),
                                        timings=timings, publication=True, novig_board=novig_board)
             started = monotonic()
             snapshot = DashboardSnapshot(packet)
@@ -347,11 +347,12 @@ def mount(app, *, prepared=None):
 
         return await publish_dashboard(DASHBOARD_MIN_DEPTH_USD)
 
-    async def publish_novig_dashboard(stake, *, previous_novig=None):
+    async def publish_novig_dashboard(stake, *, previous_novig=None, changed_ids=(), continuation=None):
         from app.storage.native_trading import DASHBOARD_MIN_DEPTH_USD
 
         return await publish_dashboard(stake if stake is not None else DASHBOARD_MIN_DEPTH_USD,
-                                       novig_board=True, previous_novig=previous_novig)
+                                       novig_board=True, previous_novig=previous_novig,
+                                       changed_ids=changed_ids, continuation=continuation)
 
     async def availability():
         from app.storage.native_trading_dashboard import novig_availability

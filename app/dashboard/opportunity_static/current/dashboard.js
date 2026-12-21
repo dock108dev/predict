@@ -123,6 +123,7 @@ let positiveOffers;
 let arrivals = new Map();
 let arrivalsPacket;
 let read;
+const commitsDuringRead = new Map();
 let focusedRead;
 let focusedReadAt;
 let focusedReadSport;
@@ -2563,6 +2564,11 @@ function connectUpdates(resume = false) {
     const resumed = notice?.resumed || (resume && notice?.ready);
     if (notice?.ready) resume = false;
     const venue = field('venue').value;
+    if (read && notice?.novig_heads) {
+      // A new commit can overtake an HTTP response already in flight.
+      // Keep one hint per offer for the lifetime of that request only.
+      for (const [id, revision] of Object.entries(notice.novig_heads)) commitsDuringRead.set(id, revision);
+    }
     const novigBoardReady = notice?.novig_board_ready && (!venue || venue === 'novig');
     if (usingWorktable) {
       if (resumed || novigBoardReady) requestRefresh();
@@ -2693,8 +2699,30 @@ async function refreshCoverage() {
   }
 }
 
+function removeSupersededQuotes(packet) {
+  if (!packet.worktable || !commitsDuringRead.size) return;
+  const current = row => !commitsDuringRead.has(row.id) || commitsDuringRead.get(row.id) === row.revision;
+  let removed = false;
+  packet.rows = packet.rows.flatMap(group => {
+    const quotes = [group, ...(group.other_quotes || [])];
+    const kept = quotes.filter(current);
+    if (kept.length === quotes.length) return [group];
+    removed = true;
+    const [first, ...other_quotes] = kept;
+    return first ? [{...first, other_quotes}] : [];
+  });
+  if (packet.positive_offers) packet.positive_offers = packet.positive_offers.filter(current);
+  if (removed) {
+    // A partial projection is no longer a cacheable copy of the response.
+    packet.snapshot_etag = undefined;
+    packet.valuation_coverage = null;
+    refreshAfterRead = true;
+  }
+}
+
 async function refresh(resetOrder = false, manual = false) {
   read?.abort();
+  commitsDuringRead.clear();
   const controller = new AbortController();
   read = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
@@ -2812,6 +2840,7 @@ async function refresh(resetOrder = false, manual = false) {
       if (matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
     }
     if (!currentRequest() || olderWorktable(packet)) return;
+    removeSupersededQuotes(packet);
     if (resetOrder) {
       displayedRows = [];
     }

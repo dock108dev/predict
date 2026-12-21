@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime, timezone
 import json
+import re
 from threading import Event, Lock
 
 import psycopg
@@ -13,7 +14,8 @@ from app.collection.current_policy import SPORTS
 from app.comparison.snapshot_fee_outcome import VENUES
 from app.diagnostics import failure
 from app.owned_work import joined_thread
-from app.storage.native_trading import DASHBOARD_UPDATES_CHANNEL
+from app.storage.native_trading import DASHBOARD_UPDATES_CHANNEL, PUBLICATION_BATCH
+from app.storage.native_trading_dashboard import DASHBOARD_LIVE_MAX_HEADS
 
 from .local_security import HEADERS, PublicRequestError
 
@@ -22,6 +24,17 @@ MAX_STREAMS = 4
 READY = b'data: {"ready":true}\n\n'
 RESUMED = b'data: {"ready":true,"resumed":true}\n\n'
 STREAM_HEADERS = {"Content-Type": "text/event-stream", **HEADERS}
+
+
+def _merge_heads(*notices):
+    # At most one revision per offer. Overflow is reconciled by the SQL
+    # reader, independent of the representative scope notification.
+    heads = {}
+    for notice in notices:
+        for identity, revision in notice.get('novig_heads', {}).items():
+            heads.pop(identity, None)
+            heads[identity] = revision
+    return dict(list(heads.items())[-DASHBOARD_LIVE_MAX_HEADS:])
 
 
 class DashboardUpdates:
@@ -61,12 +74,18 @@ class DashboardUpdates:
             notice = json.loads(payload)
         except ValueError:
             return
-        if (not isinstance(notice, dict) or set(notice) != {"sport", "family", "venue", "revision"}
+        if (not isinstance(notice, dict) or set(notice) - {"novig_heads"} != {"sport", "family", "venue", "revision"}
                 or notice["sport"] not in SPORTS
                 or not ((notice["family"] is None and notice["venue"] is None)
                         or (notice["family"] in MARKET_FAMILIES.values() and notice["venue"] in VENUES))
                 or not isinstance(notice["revision"], str) or len(notice["revision"]) != 64):
             return
+        if 'novig_heads' in notice:
+            heads = notice['novig_heads']
+            if (notice['venue'] != 'novig' or not isinstance(heads, dict) or len(heads) > PUBLICATION_BATCH
+                    or not all(re.fullmatch('[a-f0-9]{64}', key) and isinstance(value, str)
+                               and re.fullmatch('[a-f0-9]{64}', value) for key, value in heads.items())):
+                return
         # Record listener observation after commit. Wake on the first notice
         # and retain at most one invalidation per scope while the loop is busy.
         notice["commit_observed_at"] = datetime.now(timezone.utc).isoformat()
@@ -74,7 +93,9 @@ class DashboardUpdates:
         with self.pending_lock:
             self.commit_revision += 1
             wake = not self.pending
-            self.pending.pop(scope, None)
+            previous = self.pending.pop(scope, None)
+            if previous and previous.get('novig_heads'):
+                notice['novig_heads'] = _merge_heads(previous, notice)
             self.pending[scope] = notice
         if wake:
             loop.call_soon_threadsafe(self.flush)
@@ -119,7 +140,8 @@ class DashboardUpdates:
         if self.on_novig:
             notice = next((item for item in reversed(notices) if item['venue'] in (None, 'novig')), None)
             if notice:
-                self.on_novig(notice)
+                heads = _merge_heads(*notices)
+                self.on_novig(dict(notice, novig_heads=heads) if heads else notice)
         pending = {}
         for notice in notices:
             for queue, (_, filters) in self.clients.items():
@@ -129,6 +151,8 @@ class DashboardUpdates:
             previous = json.loads(queue.get_nowait().removeprefix(b"data: ")) if queue.full() else {}
             sports = dict.fromkeys([*previous.get("sports", ()), *(item["sport"] for item in matches)])
             event = {**matches[-1], "sports": list(sports)}
+            if heads := _merge_heads(previous, *matches):
+                event['novig_heads'] = heads
             if previous.get("ready"):
                 event["ready"] = True
             if previous.get("resumed"):

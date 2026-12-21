@@ -24,6 +24,7 @@ async def wait_for_default(worktable, at):
 def test_restart_does_not_restore_a_withdrawn_novig_quote_from_the_saved_page(tmp_path):
     prepared = PreparedViews(tmp_path)
     selection = dict(sport=None, family=None, venue=None)
+
     def quote(identity, venue):
         return dict(id=identity, revision=identity, venue=venue, book_status='fresh',
                     calculation=dict(net_ev_ratio='1/10'), liquidity={}, display={},
@@ -134,7 +135,8 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             assert [row['id'] for row in old_body['rows']] == ['nhl', 'old']
             assert response(worktable, old.headers['ETag']).status == 304
             restarted = response(DashboardWorktable(prepared, build))
-            assert json.loads(restarted.body)['rows'] == old_body['rows']
+            assert not json.loads(restarted.body)['rows']  # No current Novig read yet.
+            assert prepared.frame('dashboard', at=observed_at)['rows'] == old_body['rows']
             assert json.loads(restarted.body)['snapshot_state'] == 'refreshing'
             filtered = worktable.response(None, build, old.headers['ETag'],
                                           dict(selection, sport='NCAAB'), DEFAULT_VIEW)
@@ -775,3 +777,102 @@ def test_pending_novig_notice_uses_elapsed_build_time_for_cadence(tmp_path):
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(check())
+
+
+def test_commit_during_narrow_read_fences_only_the_replaced_offers(tmp_path):
+    from app.dashboard.dashboard_updates import DashboardUpdates
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        builds, ready, release = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
+        ids = ['1' * 64, '2' * 64, '3' * 64]
+        old, new = 'a' * 64, 'b' * 64
+
+        def frame(seconds, revision):
+            rows = [dict(id=identity, revision=revision if i < 2 else old,
+                         venue='novig', league='NBA', family='spread', game='Away at Home',
+                         kickoff=(NOW + timedelta(hours=1)).isoformat(), book_status='fresh',
+                         posted=dict(native_price_probability='1/2'), display=dict(posted_odds='+100'),
+                         calculation=dict(net_ev_ratio='1/10'), liquidity={}) for i, identity in enumerate(ids)]
+            return DashboardSnapshot(dict(rows=rows, read_at=(NOW + timedelta(seconds=seconds)).isoformat(),
+                                          novig_refresh_ids=ids))
+
+        async def build(key, *, changed_ids=()):
+            builds.put_nowait(changed_ids)
+            return await release.get()
+
+        board = DashboardWorktable(PreparedViews(tmp_path), None, build_novig=build)
+        updates = DashboardUpdates(None, on_novig=board.invalidate_novig)
+        client = asyncio.Queue(maxsize=1)
+        updates.clients[client] = None, dict(venue='novig')
+        selection = dict(sport=None, family=None, venue=None)
+
+        def response(etag=None):
+            return board.response(None, None, etag, selection, DEFAULT_VIEW)
+
+        board.default.snapshot = frame(0, old)
+        board.finish(board.default.snapshot, 0)
+        board.invalidate_novig()
+        task = asyncio.create_task(board.run_novig(ready.put_nowait))
+        try:
+            assert not await builds.get()
+            first = response()
+            assert len(json.loads(first.body)['rows']) == 3
+            for identity in ids[:2]:
+                updates.enqueue(loop, json.dumps(dict(sport='NBA', family='spread', venue='novig',
+                                                      revision=new, novig_heads={identity: new})))
+            await asyncio.sleep(0)
+            notice = json.loads(client.get_nowait().removeprefix(b'data: '))
+            assert notice['novig_heads'] == dict.fromkeys(ids[:2], new)
+            assert response(first.headers['ETag']).status == 200
+            release.put_nowait(frame(1, old))
+            await ready.get()
+            # A late old frame cannot put either changed side back, but
+            # unrelated quotes must keep their place in the ranked set.
+            for key in ('rows', 'positive_offers'):
+                assert [r['id'] for r in json.loads(response().body)[key]] == ids[2:]
+            assert set(await builds.get()) == set(ids[:2])
+            release.put_nowait(frame(2, new))
+            await ready.get()
+            board.default.snapshot = frame(1.5, old)
+            board.finish(board.default.snapshot, 0)
+            board.default.projection = None
+            assert {r['id']: r['revision'] for r in json.loads(response().body)['rows']} == {
+                ids[0]: new, ids[1]: new, ids[2]: old}
+            assert not board.default.pending_heads
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW + timedelta(seconds=3)):
+        asyncio.run(asyncio.wait_for(check(), 3))
+
+
+def test_missing_committed_heads_are_removed_without_a_retry_loop(tmp_path):
+    async def check():
+        turns = []
+        notified = asyncio.Queue()
+
+        async def read(key, *, changed_ids):
+            turns.append(changed_ids)
+            if len(turns) == 1:
+                board.invalidate_novig(dict(novig_heads={'hot': 'newer'}))
+            # The entire priority batch has disappeared before the SQL read.
+            return DashboardSnapshot(dict(rows=[], novig_refresh_ids=[],
+                                          read_at=(NOW + timedelta(seconds=len(turns))).isoformat()))
+
+        board = DashboardWorktable(PreparedViews(tmp_path), None, build_novig=read)
+        board.invalidate_novig(dict(novig_heads={'hot': 'old', **{str(i): 'old' for i in range(255)}}))
+        task = asyncio.create_task(board.run_novig(notified.put_nowait))
+        try:
+            for _ in range(3):
+                await notified.get()
+            assert [len(turn) for turn in turns] == [128, 128, 1]
+            assert turns[0][0] == turns[2][0] == 'hot'
+            assert len(board.default.novig_snapshot.novig_reads) == 256
+            assert not board.default.pending_heads and not board.novig_wake.is_set()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(asyncio.wait_for(check(), 3))

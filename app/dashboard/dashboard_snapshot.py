@@ -214,7 +214,7 @@ class DashboardSnapshot:
         return bisect_right(self.quote_expiries, at)
 
     def select(self, sport, family, venue, *, view, offset, limit, horizon, search, sort,
-               odds_min, odds_max, filter_odds, novig=None, at=None, current_book_first=False):
+               odds_min, odds_max, filter_odds, novig=None, at=None, current_book_first=False, pending_heads=None):
         view = 'ranked' if view in (None, '') else view
         upcoming = view == 'upcoming'
         ranked = view in ('upcoming', 'ranked')
@@ -239,10 +239,14 @@ class DashboardSnapshot:
         last_priced = {}
         totals = Counter()
         for block in self.blocks:
-            selection = key, bisect_right(block.expiries, at), bisect_right(block.kickoffs, until)
+            # A newer exact commit may have crossed this read. Hide only
+            # affected revisions, including alternatives, before ranking.
+            pending = (frozenset((cid, pending_heads[cid]) for cid in block.offers.intersection(pending_heads))
+                       if pending_heads else frozenset())
+            selection = key, pending, bisect_right(block.expiries, at), bisect_right(block.kickoffs, until)
             if block.cache is None or block.cache[0] != selection:
                 result = self._match(block.groups, sport, family, venue, view, term, sort, earliest, latest,
-                                     filter_odds, schedule, matching_members, novig, at, until, ranked)
+                                     filter_odds, schedule, matching_members, novig, at, until, ranked, pending_heads)
                 block.cache = selection, result
             members, matches, positive, known, books, last, counts = block.cache[1]
             totals.update(counts)
@@ -302,7 +306,7 @@ class DashboardSnapshot:
         )
 
     def _match(self, groups, sport, family, venue, view, term, sort, earliest, latest,
-               filter_odds, schedule, matching_members, novig, at, until, ranked):
+               filter_odds, schedule, matching_members, novig, at, until, ranked, pending_heads):
         represented, options, candidates = set(), [], []
         book_markets = defaultdict(dict)
         known_markets = defaultdict(set)
@@ -311,6 +315,8 @@ class DashboardSnapshot:
         for group in groups:
             kept = []
             for row, kickoff, price, ev, book, reference in group:
+                if pending_heads and row['id'] in pending_heads and pending_heads[row['id']] != row.get('revision'):
+                    continue
                 if (kickoff and kickoff > until or sport and row.get('league') != sport
                         or family and row.get('family') != family):
                     continue
@@ -440,24 +446,27 @@ def _novig_access(access, novig):
     return dict(access, activity={**access.get('activity', {}), **health})
 
 
-def apply_saved_availability(packet, novig):
-    if not novig:
-        return packet
+def apply_saved_availability(packet):
+    """Disk contains a wide page without subsequent narrow withdrawals.
+
+    Preserve historical evidence and other venues. Only a new database
+    read can restore a Novig ask, even if venue health is already known.
+    """
+    def retained(quote):
+        return quote.get('venue') != 'novig' or quote.get('book_status') in ('expired', 'withdrawn')
+
     rows = []
     for row in packet['rows']:
-        quotes = [_unconfirm_novig(item) if _unconfirmed_novig(item, novig) else item
-                  for item in (row, *row.get('other_quotes', ()))]
-        quotes.sort(key=lambda item: item.get('upcoming_unranked', False))
-        rows.append(dict(quotes[0], other_quotes=quotes[1:]))
-    rows.sort(key=lambda row: row.get('upcoming_unranked', False))
-    venues = [dict(row, access=_novig_access(row['access'], novig)) if row['venue'] == 'novig' else row
-              for row in packet.get('venue_books', ())]
-    summary = packet.get('confirmed_venue_books', {})
-    if any(_unconfirmed_novig(item, novig) for row in packet['rows']
-           for item in (row, *row.get('other_quotes', ()))):
-        summary = dict(summary, venues=[row for row in summary.get('venues', ()) if row['venue'] != 'novig'])
-    positives = [row for row in packet.get('positive_offers', ()) if not _unconfirmed_novig(row, novig)]
-    return dict(packet, rows=rows, positive_offers=positives, venue_books=venues, confirmed_venue_books=summary)
+        quotes = [item for item in (row, *row.get('other_quotes', ())) if retained(item)]
+        if quotes:
+            rows.append(dict(quotes[0], other_quotes=quotes[1:]))
+    # The saved page has no membership beyond the landing page. Do not
+    # report its full-slate counts while the first current read is pending.
+    return dict(packet, rows=rows, total=len(rows),
+                live_total=sum(not row.get('upcoming_unranked') for row in rows),
+                valuation_coverage=None, confirmed_venue_books={},
+                venue_books=[row for row in packet.get('venue_books', ()) if row['venue'] != 'novig'],
+                positive_offers=[row for row in packet.get('positive_offers', ()) if row.get('venue') != 'novig'])
 
 
 def _apply_deadlines(row, at):
