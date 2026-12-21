@@ -1,12 +1,17 @@
 """Check that shipped guides refer to publishable project files."""
 
+from html.parser import HTMLParser
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import unicodedata
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
+
+from markdown_it import MarkdownIt
 
 ROOT = Path(__file__).resolve().parents[2]
+# Required even when a deletion would remove the guide from discovery.
 DOCUMENTS = (
     "README.md",
     "DESIGN.md",
@@ -84,103 +89,196 @@ DOCUMENTS = (
 )
 
 
-def anchors(source):
-    """Collect GitHub-style heading fragments and explicit HTML anchors."""
-    found = set(re.findall(r'<a\b[^>]*\b(?:id|name)=["\']([^"\']+)["\']', source))
-    headings = set()
-    fence = None
-    for line in source.splitlines():
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-        if marker:
-            token = marker[1]
-            if not fence:
-                fence = token
-            elif token.startswith(fence) and not line[marker.end() :].strip():
-                fence = None
-            continue
-        heading = re.match(r"^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
-        if fence or not heading:
-            continue
-        title = re.sub(r"\[([^]]+)\]\([^)]*\)", r"\1", heading[1])
+# Frozen evidence and policy inputs. A new file in either directory is still checked.
+FIXTURES = {
+    "app/fixtures/native-scoring-scope/kalshi-college-basketball-winner-20261211.md",
+    "app/fixtures/native-scoring-scope/polymarket-us-sports-20261028.md",
+    "app/fixtures/novig-fees-review-20261104.md",
+    "app/fixtures/novig-fees-review-20261105.md",
+    "app/fixtures/polymarket-us-fees-20261028.md",
+    "app/fixtures/polymarket-us-fees-review-20261028.md",
+    "app/fixtures/polymarket-us-fees-review-20261103.md",
+    "app/fixtures/polymarket-us-fees-review-20261104.md",
+    "app/fixtures/polymarket-us-fees-review-20261105.md",
+    "app/fixtures/prophetx-fees-review-20261104.md",
+    "app/fixtures/prophetx-fees-review-20261105.md",
+    "tests/fixtures/comparison-oracles/estimate-policy.md",
+    "tests/fixtures/comparison-oracles/probability-policy.md",
+}
+HISTORIES = {
+    "docs/engineering/novig-paper-execution-20261218.md",
+    "docs/engineering/pregame-occurrence-matching-20261218.md",
+    "docs/engineering/source-to-dashboard-handoff-20261220.md",
+    "docs/engineering/phase2-20261122/queue.md",
+}
+EVIDENCE_NOTICE = (
+    "Paths under `.local/` and `test-results/` refer to evidence retained in the\n"
+    "original checkout."
+)
+
+
+class References(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self.anchors = set()
+        self.headings = set()
+        self.evidence_notice = False
+
+    def handle_starttag(self, tag, attrs):
+        for key, value in attrs:
+            if value and (key == "id" or (key == "name" and tag == "a")):
+                self.anchors.add(value)
+            if value and key in {"href", "src"}:
+                self.links.append(value)
+
+    def heading(self, children):
+        title = "".join(
+            t.content for t in children if t.type in {"text", "code_inline", "image"}
+        )
         slug = "".join(
             char
             for char in title.lower().replace(" ", "-")
             if char in "-_" or unicodedata.category(char)[0] in "LMN"
         )
         key, duplicate = slug, 0
-        while key in headings:
+        while key in self.headings:
             duplicate += 1
             key = f"{slug}-{duplicate}"
-        headings.add(key)
-    return found | headings
+        self.headings.add(key)
+        self.anchors.add(key)
+
+
+def parse(parser, source):
+    refs = References()
+    tokens = parser.parse(source)
+    introduction = True
+    for i, block in enumerate(tokens):
+        if block.type == "heading_open" and block.tag != "h1":
+            introduction = False
+        if block.type == "html_block":
+            refs.feed(block.content)
+        if block.type != "inline":
+            continue
+        if (
+            introduction
+            and block.level == 1
+            and tokens[i - 1].type == "paragraph_open"
+            and block.content.startswith(EVIDENCE_NOTICE)
+        ):
+            refs.evidence_notice = True
+        if i and tokens[i - 1].type == "heading_open":
+            refs.heading(block.children)
+        for token in block.children:
+            if token.type == "html_inline":
+                refs.feed(token.content)
+            elif token.type == "link_open":
+                refs.links.append(token.attrGet("href"))
+            elif token.type == "image":
+                refs.links.append(token.attrGet("src"))
+    return refs
+
+
+def historical_evidence(name, refs, filename):
+    if name not in HISTORIES or not refs.evidence_notice:
+        return False
+    prefix = "../" * len(Path(name).parent.parts)
+    path = filename.removeprefix(prefix)
+    return (
+        path != filename
+        and path.startswith((".local/", "test-results/"))
+        and path.rstrip("/") == posixpath.normpath(path)
+        and ".." not in path.split("/")
+    )
 
 
 def validate(root):
     root = root.resolve()
-    local_links = {}
-    fragments = {}
-    for name in DOCUMENTS:
+    tracked = set(
+        subprocess.check_output(
+            ["git", "ls-files", "--cached", "-z"], cwd=root, text=True
+        ).split("\0")
+    ) - {""}
+    directories = {p.as_posix() for name in tracked for p in Path(name).parents}
+    documents = {name for name in tracked if name.lower().endswith(".md")} - FIXTURES
+    missing = set(DOCUMENTS) - documents
+    if missing:
+        raise ValueError("Missing maintained document: " + ", ".join(sorted(missing)))
+    parser = MarkdownIt("commonmark").enable("table")
+    # Inspect even file: destinations that the renderer would otherwise suppress.
+    parser.validateLink = lambda url: True
+    parsed = {}
+    optional = required = 0
+    for name in sorted(documents):
         document = root / name
-        if not document.is_file():
+        if not document.is_file() or document.resolve() != document:
             raise ValueError("Missing maintained document: " + name)
         source = document.read_text()
         if re.search(r"/(?:Users|home)/[^/\s]+/", source):
             raise ValueError("Personal filesystem path in maintained document: " + name)
-        for target in re.findall(r"\]\(([^)]+)\)", source):
-            if target.startswith(("https://", "http://", "mailto:")):
+        if name not in parsed:
+            parsed[name] = parse(parser, source)
+        for target in parsed[name].links:
+            url = urlsplit(target)
+            if url.scheme in {"https", "http", "mailto"}:
                 continue
-            filename, _, fragment = target.partition("#")
-            reference = Path(filename)
-            path = (document.parent / reference).resolve() if filename else document
+            filename = unquote(url.path)
+            label = f"{name}: {target}"
+            if url.scheme or url.netloc or filename.startswith("/") or "\\" in filename:
+                raise ValueError(f"Missing/escaping maintained link: {label}")
+            if historical_evidence(name, parsed[name], filename):
+                optional += 1
+                continue
+            relative = (
+                posixpath.normpath(posixpath.join(posixpath.dirname(name), filename))
+                if filename
+                else name
+            )
+            path = root / relative
             if (
-                reference.is_absolute()
-                or not path.is_relative_to(root)
+                relative == ".."
+                or relative.startswith("../")
                 or not path.exists()
+                or path.resolve() != path
             ):
-                raise ValueError(f"Missing/escaping maintained link: {name}: {target}")
-            relative = path.relative_to(root)
+                raise ValueError(f"Missing/escaping maintained link: {label}")
             if (
-                relative.parts
-                and relative.parts[0]
+                (relative not in tracked and relative not in directories)
+                or relative.split("/")[0]
                 in {".local", ".venv", "evidence", "test-results", "node_modules"}
-                or relative.name == "PLAN.md"
+                or path.name == "PLAN.md"
                 or (
-                    relative.name.startswith(".env")
-                    and relative.name
+                    path.name.startswith(".env")
+                    and path.name
                     not in {".env.example", ".env.sample", ".env.template"}
                 )
-                or (path.suffix == ".md" and relative.as_posix() not in DOCUMENTS)
             ):
-                raise ValueError(
-                    f"Local-only reference in maintained link: {name}: {target}"
-                )
-            if fragment and path.suffix == ".md":
-                if path not in fragments:
-                    fragments[path] = anchors(path.read_text())
-                if unquote(fragment) not in fragments[path]:
-                    raise ValueError(f"Missing maintained anchor: {name}: {target}")
-            if relative.parts:
-                local_links.setdefault(relative.as_posix(), (name, target))
-
-    # In a checkout, a link to an ignored artifact can exist locally and still
-    # break when CI checks the published tree. Tracked files remain valid even
-    # when they match an ignore rule.
-    if local_links and (root / ".git").exists():
-        result = subprocess.run(
-            ["git", "check-ignore", "--stdin", "-z"],
-            cwd=root,
-            input="\0".join(local_links) + "\0",
-            text=True,
-            capture_output=True,
-        )
-        if result.returncode != 1:
-            result.check_returncode()
-        if result.stdout:
-            name, target = local_links[result.stdout.split("\0", 1)[0]]
-            raise ValueError(
-                f"Local-only reference in maintained link: {name}: {target}"
-            )
-    print(f"PASS: {len(DOCUMENTS)} maintained documents; all shipped references exist")
+                raise ValueError(f"Local-only reference in maintained link: {label}")
+            required += 1
+            if not url.fragment:
+                continue
+            fragment = unquote(url.fragment)
+            if relative.lower().endswith(".md"):
+                if relative not in parsed:
+                    parsed[relative] = parse(parser, path.read_text())
+                if fragment in parsed[relative].anchors:
+                    continue
+            elif path.is_file() and (
+                match := re.fullmatch(r"L(\d+)(?:-L(\d+))?", fragment)
+            ):
+                start = int(match[1])
+                if (
+                    1
+                    <= start
+                    <= int(match[2] or start)
+                    <= len(path.read_bytes().splitlines())
+                ):
+                    continue
+            raise ValueError(f"Missing maintained anchor: {label}")
+    print(
+        f"PASS: {len(documents)} tracked documents, {required} required references, "
+        f"{optional} private historical references, {len(tracked & FIXTURES)} frozen inputs"
+    )
 
 
 if __name__ == "__main__":

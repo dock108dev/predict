@@ -151,6 +151,7 @@ def test_prose_filenames_do_not_select_runtime_sql():
     assert [name for name, _ in plan["commands"]] == [
         "lint",
         "workflow",
+        "docs",
         "secrets",
         "portable",
     ]
@@ -878,7 +879,8 @@ def test_source_only_authority_changes_select_exact_owning_contracts(
 
     local = load("affected").plan(ROOT, [source])
     assert not local["fallback"]
-    local_unit, local_sql = local["commands"]
+    local_unit, local_sql, docs = local["commands"]
+    assert docs[1:] == ["scripts/ci/docs.py"]
     assert set(local_unit[4:]) == unit
     assert set(local_sql[3:]) == sql
 
@@ -1215,7 +1217,7 @@ def test_release_requires_system_replay_for_the_exact_revision(
         assert not observed
     else:
         assert module.main([]) == 0
-        assert observed == ["lint", "workflow", "secrets"]
+        assert observed == ["lint", "workflow", "docs", "secrets"]
 
 
 @pytest.mark.parametrize(
@@ -1489,7 +1491,7 @@ def test_hosted_release_requires_its_exact_preflight(
         assert not observed
     else:
         assert module.main([]) == 0
-        assert observed == ["lint", "workflow", "secrets"]
+        assert observed == ["lint", "workflow", "docs", "secrets"]
 
 
 def test_baseline_failure_refuses_validation_dispatch(monkeypatch):

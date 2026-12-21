@@ -1,5 +1,8 @@
 # Lead assignment: first Predict research beta and running NCAAB experiment
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
 ## Outcome
 
 Implement, integrate, deploy and verify the first usable private Predict research
@@ -11,8 +14,8 @@ remains in progress until their capture and result evidence arrives.
 
 ## Workspace and baseline
 
-Work on `main` in `/Users/michaelfuscoletti/Desktop/prediction-arb`, the existing
-single working copy. Read AGENTS.md, this assignment, the active queue,
+Work on `main` in the project checkout, the existing
+single working copy. Read this assignment, the active queue,
 `docs/engineering/nov23-data-resolution-plan-20261124.md`,
 `docs/engineering/ncaab-daily-weekly-20261124.md` and
 `docs/engineering/automatic-experiment-results-plan-20261124.md`.

@@ -1,7 +1,8 @@
 # Prediction data and calculation audit
 
 Historical starting audit. Phase 2 implementation and verification are complete;
-use the [completion record](queue.md) for installed state and CI/CD. The
+see the [completion record](queue.md) for history and the
+[release readback](../../CI.md#release-readback) for installed state. The
 [NCAAB model and game-log backlog](../ncaab-model-research-backlog.md) is deferred.
 The observations and proposals below describe the original baseline, not current
 operating failures.

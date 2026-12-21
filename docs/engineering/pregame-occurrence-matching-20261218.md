@@ -1,5 +1,11 @@
 # Repair pregame game matching across Predict
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
+Paths under `.local/` and `test-results/` refer to evidence retained in the
+original checkout. These records are optional and private.
+
 December 18, 2026. Local repair and verification. Checkout baseline `d37445a4f1dfca6a08bdcfb2ad1e99e42e178c45` on `main`. The December 17 repository audit verified the underlying code at `ff0933b6b80f9f085d60b72c7034927ceaa93c97`. Check the installed identities again before building or replaying.
 
 ## Decision
@@ -81,7 +87,7 @@ The NCAAF normalization probe found `Cincinnati` is already present in the colle
 | Normal browser flow | Run a signed-in PostgreSQL-backed replay through the ordinary collector, committed current tables, Games and Markets at phone and desktop widths. Verify search by abbreviation and full name, page boundaries, filtered totals, partial reads, Game detail, Follow, Math, and applicable saved/research links. Passive reads schedule zero acquisitions and zero calculations. |
 | Ordinary and busy readers | Compare representative same-slate API/SQL timings and receipt-to-screen behavior with the baseline where affected. Keep bounded member queries in place and explain measured changes. Run the existing affected portable, SQL and browser preflight and source-to-screen case for covered paths. |
 
-Implement and integrate in `/Users/michaelfuscoletti/Desktop/prediction-arb` on `main`. Build and restart the normal local roles as applicable, preserving the installed acquisition owner, Stop/Pause, settings, quota, reservations, holds and owner data. Use disposable PostgreSQL 16 and the existing replay provider. Use authorized ordinary acquisition only when a concrete source witness is needed under the current configured limits. A retained or controlled replay can complete local engineering after the original kickoff. Report any missing natural witness and the claim it limits. [Local workflow](../../AGENTS.md) · [Affected verification and release](../CI.md)
+Implement and integrate in the project checkout on `main`. Build and restart the normal local roles as applicable, preserving the installed acquisition owner, Stop/Pause, settings, quota, reservations, holds and owner data. Use disposable PostgreSQL 16 and the existing replay provider. Use authorized ordinary acquisition only when a concrete source witness is needed under the current configured limits. A retained or controlled replay can complete local engineering after the original kickoff. Report any missing natural witness and the claim it limits. [Development workflow](../development.md) · [Affected verification and release](../CI.md)
 
 Close the work with the exact integrated revision and runtime identity, before/after screenshot and row counts, the membership and valuation dispositions with denominators, exact evidence links and reproducible commands, test results and the next genuine operating observation if needed. Include an independent review of affected financial joins and the two original journeys. A confirmed false merge, changed frozen decision/grade, missing original price evidence, or duplicate future decision blocks completion until repaired. Pushing `main` can deploy, so keep this assignment local unless release of the integrated change is separately authorized. Keep hosted checks and owner acceptance identified by their own evidence. [Operational queue](phase2-20261122/queue.md) · [Product tracker](../design/redesign-delivery.md)
 

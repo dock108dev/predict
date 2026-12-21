@@ -39,6 +39,7 @@ class AffectedSelection(unittest.TestCase):
                 ("sportsgameodds", "source_leaf"),
             )
         ]
+        self.write("scripts/ci/docs.py", "print('fixture guide check')")
         self.write("scripts/ci/suites.json", json.dumps(groups))
         self.write(
             "scripts/ci/python-policy.json",
@@ -113,7 +114,8 @@ class AffectedSelection(unittest.TestCase):
 
         selected = self.module.plan(self.root, ["tests/test_journal_leaf.py"])
         self.assertFalse(selected["fallback"])
-        self.assertEqual(len(selected["commands"]), 1)
+        self.assertEqual(len(selected["commands"]), 2)
+        self.assertEqual(selected["commands"][1][1:], ["scripts/ci/docs.py"])
         self.assertEqual(selected["commands"][0][-1], "tests/test_journal_leaf.py")
         self.assertEqual(self.module.execute(selected["commands"], self.root), 0)
         # Representative full fixture comparison, not a whole-repository pass.
@@ -207,7 +209,8 @@ class AffectedSelection(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         selected = self.module.plan(root, ["app/dashboard/receipt_audit_api.py"])
         self.assertFalse(selected["fallback"])
-        portable, storage, browser = selected["commands"]
+        portable, storage, browser, docs = selected["commands"]
+        self.assertEqual(docs[1:], ["scripts/ci/docs.py"])
         self.assertIn("tests/test_data_flow_audit.py", portable)
         self.assertIn("tests/test_receipt_audit_api.py", portable)
         self.assertIn("scripts/ci/postgres.py", storage)
@@ -234,9 +237,9 @@ class AffectedSelection(unittest.TestCase):
                 self.assertEqual(len(owners), 1)
                 self.assertIn("scripts/ci/postgres.py", owners[0])
         self.assertIn(
-            "browser_tests/test_dashboard_workspace.py", selected["commands"][-1]
+            "browser_tests/test_dashboard_workspace.py", selected["commands"][-2]
         )
-        self.assertNotIn("scripts/ci/postgres.py", selected["commands"][-1])
+        self.assertNotIn("scripts/ci/postgres.py", selected["commands"][-2])
 
     def test_dashboard_browser_helpers_select_both_owning_lanes(self):
         root = Path(__file__).resolve().parents[1]
@@ -244,7 +247,8 @@ class AffectedSelection(unittest.TestCase):
             root, ["browser_tests/dashboard_workspace_support.py"]
         )
         self.assertFalse(selected["fallback"])
-        sql, routed = selected["commands"]
+        sql, routed, docs = selected["commands"]
+        self.assertEqual(docs[1:], ["scripts/ci/docs.py"])
         self.assertIn("scripts/ci/postgres.py", sql)
         self.assertIn("browser_tests/test_dashboard_workspace_sql.py", sql)
         self.assertIn("browser_tests/test_dashboard_workspace.py", routed)
@@ -292,6 +296,7 @@ class AffectedSelection(unittest.TestCase):
                     "browser_tests/test_system_replay.py",
                 ],
                 ["-m", "pytest", "-q", "browser_tests/test_dashboard_pair.py"],
+                ["scripts/ci/docs.py"],
             ],
         )
 
@@ -336,7 +341,7 @@ class AffectedSelection(unittest.TestCase):
         self.assertFalse(selected["fallback"])
         self.assertEqual(
             [c[1:] for c in selected["commands"]],
-            [["scripts/ci/postgres.py", "--tests", target]],
+            [["scripts/ci/postgres.py", "--tests", target], ["scripts/ci/docs.py"]],
         )
 
     def test_missing_stale_or_corrupt_diagnostic_data_cannot_change_selection(self):

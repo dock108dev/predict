@@ -99,8 +99,10 @@ are outside ordinary discovery. DA separation has additional cases beyond
 the four registered shards. Its optional Chromium walkthrough requires
 `postgres.py --da-separation --da-browser` with a fresh report directory.
 
-Local unknown or deleted inputs expand to registered behavior lanes. Local
-prose edits run docs. Focused release always retains source and data/math
+Local unknown or deleted inputs expand to registered behavior lanes. Every
+nonempty local selection and each focused release check validates guide links,
+including when only the target changes. Local prose edits under `docs/` run
+just that check. Focused release always retains source and data/math
 checks, even for an unchanged installed SHA. Unresolved paths or an ambiguous
 base expand to all focused application rules, CI regressions and client checks.
 These are curated application rules, not an exhaustive runtime dependency graph.
@@ -118,6 +120,36 @@ against the quality job's collection and exact shard targets. Node suites
 require successful exits and a completion line. Failed, cancelled or
 unexpectedly skipped dependencies cannot produce readiness. A cancelled run
 with no final result provides no evidence.
+
+## Documentation integrity
+
+After [installing CI tools](development.md#install-tools), stage new files
+and run `.venv/bin/python scripts/ci/docs.py` from the project root. Full
+validation runs the same check. It reads the working contents of files in
+the Git index. The 73 core guides are required even after deletion. All other
+tracked `.md` files enter automatically, including engineering history and
+script guides. The [validator](../scripts/ci/docs.py) names 13 frozen inputs
+individually. These application snapshots and comparison oracle policies are
+data with pinned bytes. A new guide alongside them still enters validation.
+
+Use relative Markdown links for required files, including source references.
+The destination must be tracked, or a directory with tracked content.
+The check follows inline and reference links, images and HTML href/src
+attributes, decodes URL escapes, and verifies Markdown headings, explicit
+anchors and source line bounds. Review dated line numbers against the
+original revision for meaning. Examples in code blocks and external web
+and email destinations are outside this check.
+
+Only four dated records retain private evidence links. The
+[phase 2 queue](engineering/phase2-20261122/queue.md),
+[occurrence study](engineering/pregame-occurrence-matching-20261218.md),
+[Paper execution record](engineering/novig-paper-execution-20261218.md) and
+[delivery handoff](engineering/source-to-dashboard-handoff-20261220.md)
+identify those paths in their introductions. Only direct paths under the
+repository's `.local/` and `test-results/` in these labeled histories count
+as optional. Every other reference in those files remains required. Keep
+new instructions reproducible from Git and point to a release or workflow
+for hosted proof. Keep private receipts outside Git.
 
 ## Focused qualification for direct pushes and manual recovery
 

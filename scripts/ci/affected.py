@@ -316,7 +316,8 @@ def plan(root, paths, *, full=False):
         if clients:
             commands.append([python, "scripts/ci/clients.py"])
             reasons.append("Check generated assets and all registered Node clients")
-    if docs:
+    # Any tracked input can be the destination of a required guide link.
+    if paths or full:
         commands.append([python, "scripts/ci/docs.py"])
     return dict(
         mechanism="additive subsystem rules and transitive fixture imports; no result reuse",

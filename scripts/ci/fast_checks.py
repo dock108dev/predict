@@ -762,6 +762,7 @@ def plan(root, paths, *, broad=False):
             ],
         ),
         ("workflow", [".local/ci-tools/actionlint", "-shellcheck="]),
+        ("docs", [sys.executable, "scripts/ci/docs.py"]),
         ("secrets", [sys.executable, "scripts/ci/secret_scan.py"]),
         (
             "portable",
@@ -1031,7 +1032,7 @@ def validation_jobs(commands):
 
 
 def run_checks(commands, *, root=ROOT):
-    """Pass lint and workflow checks, then join independent validation.
+    """Pass lint, workflow and documentation checks, then join independent validation.
 
     Each subprocess retains its own reports. A validation failure never abandons
     its sibling: both results and elapsed times are collected before returning.
@@ -1504,7 +1505,7 @@ def main(argv=None):
     )
     if selected["browser"] and not decision:
         text += "\n\nBrowser targets were planned but not run. Use --preflight to include them."
-    text += "\n\nAfter lint and workflow checks, secrets, portable tests and PostgreSQL fixtures run concurrently. Every selected validation process is joined."
+    text += "\n\nAfter lint, workflow and documentation checks, secrets, portable tests and PostgreSQL fixtures run concurrently. Every selected validation process is joined."
     text += f"\n\nFocused checks took {metrics['seconds']}s. Setup, build, deployment and runner queue are measured separately.\n"
     if selected["notes"]:
         text += "\n" + "\n".join(map(safe, selected["notes"])) + "\n"

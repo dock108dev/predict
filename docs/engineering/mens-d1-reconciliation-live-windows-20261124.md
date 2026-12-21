@@ -1,5 +1,8 @@
 # Reconcile both dates and verify larger live capture windows
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
 Status: reconciliation and signed-in verification complete on `main`. Both
 requested live windows and the next relevant repair window are recorded below.
 The repaired 25-member production load and both exhaustive slate denominators
@@ -17,8 +20,8 @@ and verification work, not another broad redesign.
 
 ### Baseline and preservation
 
-Work in `/Users/michaelfuscoletti/Desktop/prediction-arb`, on `main`, in the
-existing working copy. Read AGENTS.md, the active queue,
+Work in the project checkout, on `main`, in the
+existing working copy. Read the active queue,
 `docs/engineering/mens-d1-coverage-completion-20261124.md`, and this assignment.
 Preserve existing uncommitted documentation edits, credentials, Stop/pause
 choices, account/quota/reservation/hold records, original responses and runs.

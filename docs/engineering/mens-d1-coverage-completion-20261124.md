@@ -1,5 +1,8 @@
 # Men’s D1 experiment coverage: next implementation assignment
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
 Status: deployed and signed-in engineer walkthrough verified. The complete expected
 slate, venue-wide inventory, and larger deadline cluster remain unverified. The
 11:41 AM baseline below is preserved as a dated observation.
@@ -68,7 +71,7 @@ offers could be evaluated, and what do the paper totals assume?**
 
 ### Baseline and rules
 
-Work in `/Users/michaelfuscoletti/Desktop/prediction-arb`, on `main`, using the
+Work in the project checkout, on `main`, using the
 existing working copy. Start by checking this assignment, the active queue,
 `docs/engineering/mens-d1-daily-coverage-20261124.md`, current HEAD and production.
 The verified baseline above is time-stamped, not a promise that later counts
@@ -99,7 +102,8 @@ Verify the source's actual permitted use and the existing account/key/budget
 configuration without exposing secrets. The current Sports Reference policy
 restriction is an external source condition, not a new owner approval gate.
 Use Firecrawl only when that source use and account allowance are verified;
-ordinary API/acquisition authorization already exists in AGENTS.md. If the
+the original assignment recorded authorization for ordinary acquisition.
+Check the current authorization before collection. If the
 source remains unavailable, evaluate a permitted existing source or practical
 alternative and state exactly what it can establish. Do not bypass access
 controls, silently substitute sources or call provider-known counts the full

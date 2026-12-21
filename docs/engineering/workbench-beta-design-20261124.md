@@ -1,5 +1,8 @@
 # Lead assignment: implement the approved unbranded Workbench in the beta
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
 ## Owner sizing amendment
 
 The owner subsequently requested a new **Win $10** fixed-profit sizing version
@@ -16,11 +19,11 @@ private beta at https://predict.dock108.dev. The owner explicitly chose
 **Workbench, no branding, flat trade list, all existing information/calculations**.
 This replaces game-first browsing as the default results interaction.
 
-Work on `main` in `/Users/michaelfuscoletti/Desktop/prediction-arb`, the single
+Work on `main` in the project checkout, the single
 existing working copy. Preserve all edits, user data, credentials, account/hold
 records, Stop choices and original source evidence.
 
-Read AGENTS.md, the active queue, this assignment and
+Read the active queue, this assignment and
 `docs/engineering/predict-first-beta-closeout-20261124.md` before editing.
 The previous beta work has been delivered; do not repeat the November 23 audit
 or rewrite its calculations as part of a visual redesign. Read its audit and
@@ -34,8 +37,8 @@ Refresh live state before release; these are dated observations.
 
 ## Approved design reference
 
-Use the revised, unbranded, trade-first mockup:
-`/Users/michaelfuscoletti/.codex/visualizations/2026/11/24/01a20b86-adf0-70a2-9a8c-e0378bf8a4fa/research-workbench-trades.html`
+The revised trade-first mockup was a private design reference,
+`research-workbench-trades.html`. The design requirements are recorded below.
 
 The earlier three-direction carousel is historical exploration. The owner's
 explicit Workbench selection and subsequent unbranded flat-ledger correction
