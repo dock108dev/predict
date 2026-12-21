@@ -76,11 +76,15 @@ transient sizing.
 
 The writer stores an exact revision and its default calculation. A read
 selects committed heads first and hydrates selected snapshots in batches.
-For a new minimum-size rule, change `supports_stake` in
+To tighten the minimum-size rule, change `supports_stake` in
 [eligibility](../app/storage/native_trading_eligibility.py). The default
 calculation, retained and live depth, pin explanation and page coverage use
 that predicate. Stake selection and legacy revaluation remain explicit at
-the call sites. Browser code consumes the resulting evidence.
+the call sites. The focused SQL prefilter in `_current_market_heads` must
+admit every possible candidate. Check that bound as well when relaxing
+a rule. Browser code consumes the resulting evidence. Register new browser
+imports in `workspace_app.WORKSPACE_ASSETS` so the installed server can
+serve them from the wheel.
 
 A production offer can lose its valid reference before its book expires.
 Direct and focused Markets reads apply that deadline immediately. A published
