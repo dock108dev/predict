@@ -23,8 +23,9 @@ trap 'rm -f -- "$staged"' EXIT
 install -m 0755 "$checked_script" "$staged"
 if [[ $(sha256sum < "$staged") != "$expected  -" ]] ||
     ! bash -n "$staged" ||
-    ! grep -Fxq 'RELEASE_PROTOCOL_VERSION=2' "$staged"; then
-    echo 'Checked protocol v2 script and matching SHA-256 are required.' >&2
+    ! grep -Fxq 'RELEASE_PROTOCOL_VERSION=2' "$staged" ||
+    ! grep -Fxq 'DATABASE_TRANSITION_VERSION=1' "$staged"; then
+    echo 'Checked protocol v2 script with database transition support and matching SHA-256 required.' >&2
     exit 1
 fi
 if ! cmp -s "$staged" "$installed"; then

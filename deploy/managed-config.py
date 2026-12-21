@@ -128,13 +128,21 @@ def validate_paper_credentials(services, root):
             raise ValueError("Novig Paper credential files must use the private web permissions")
 
 
-def validate_compose(candidate, previous, root):
+def validate_compose(candidate, previous, root, *, database_transition=False):
     """A release may change code/configuration, never select a new owner store."""
     root = str(Path(root).resolve())
     services = candidate.get("services", {})
     old = previous.get("services", {})
     if candidate.get("name") != "predict" or set(services) != {"db", "web", "collector", "archive"}:
         raise ValueError("The host must remain the dedicated Predict Compose project")
+    db_images = (old.get("db", {}).get("image", ""), services["db"].get("image", ""))
+    if not all(re.fullmatch(r"postgres:16-bookworm@sha256:[0-9a-f]{64}", image)
+               for image in db_images):
+        raise ValueError("Expected pinned PostgreSQL 16 Bookworm images")
+    # The installed handler executes this staged validator before it stops
+    # services. Its replacement is only installed after a successful rollout.
+    if db_images[0] != db_images[1] and not database_transition:
+        raise ValueError("Install the checked database transition guard with bootstrap-release.sh first")
     database_profile(candidate, root)
     validate_paper_credentials(services, root)
     if services["db"].get("network_mode") != "none":
@@ -206,6 +214,7 @@ def validate_compose(candidate, previous, root):
     for role in ("db", "collector", "archive"):
         if any(item.get("source") == "prepared" for item in services[role].get("volumes", [])):
             raise ValueError("Prepared views are private to the web role")
+    return db_images
 
 
 def stage_caddy(main, site, destination):
@@ -272,8 +281,13 @@ def main():
 
     action, *args = sys.argv[1:]
     if action == "validate-compose":
-        candidate, previous, root = args
-        validate_compose(json.loads(Path(candidate).read_text()), json.loads(Path(previous).read_text()), root)
+        candidate, previous, root, *options = args
+        if options not in ([], ["--database-transition"]):
+            raise ValueError("Unexpected database transition options")
+        images = validate_compose(json.loads(Path(candidate).read_text()), json.loads(Path(previous).read_text()),
+                                  root, database_transition=bool(options))
+        if options:
+            print(*images)
     elif action == "database-profile":
         print(database_profile(json.loads(Path(args[0]).read_text()), args[1]))
     elif action == "stage-caddy":

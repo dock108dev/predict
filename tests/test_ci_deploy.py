@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "deploy/release.sh"
 ROLES = ("web", "collector", "archive")
 DIGEST_PREFIX = "ghcr.io/dock108dev/predict@sha256:"
+POSTGRES_PREFIX = "postgres:16-bookworm@sha256:"
 SHA = "a" * 40
 
 
@@ -284,6 +285,7 @@ def release_host(tmp_path):
             volumes=dict(postgres=dict(name="predict_postgres")),
             services=dict(
                 db=dict(
+                    image=POSTGRES_PREFIX + "1" * 64,
                     network_mode="none",
                     volumes=[
                         dict(
@@ -328,6 +330,8 @@ def release_host(tmp_path):
         bad_archive=False,
         bad_proxy=False,
         managed_changed=False,
+        database_change=False,
+        database_fault="",
         unhealthy_reused="",
         cleanup_failure=False,
         fast=False,
@@ -342,6 +346,9 @@ def release_host(tmp_path):
         release_script=RELEASE,
     ):
         config = configuration(read_only_web=web_state_fault != "writable")
+        if database_change:
+            config["services"]["db"]["image"] = POSTGRES_PREFIX + "2" * 64
+            managed_changed = True
         for role, cap in zip(("web", "collector"), database_caps, strict=True):
             config["services"][role]["environment"]["PREDICT_DATABASE_CAP_GIB"] = cap
         config["volumes"]["prepared"] = {"name": "predict_prepared"}
@@ -470,6 +477,9 @@ unhealthy_reused=$7
 cleanup_failure=$8
 interrupted_dump=$9
 migration_failure_after_commit=${10}
+database_fault=${11}
+db_id() { printf 'sha256:%064d\n' "$1"; }
+db_id 1 > running-db
 CADDY_DIRECTORY="$PWD/caddy"
 cleanup_images() { echo cleanup-images >> invocations; [[ $cleanup_failure == 0 ]]; }
 curl() {
@@ -490,11 +500,21 @@ flock() {
 docker() {
     printf '%s\n' "$*" >> invocations
     case "$1 $2" in
-        'image inspect') awk -v ref="$5" '$1==ref {print $2, $3}' labels ;;
+        'image inspect')
+            case "$5" in
+                postgres:*11111111) db_id 1 ;;
+                postgres:*22222222) db_id 2 ;;
+                *) awk -v ref="$5" '$1==ref {print $2, $3}' labels ;;
+            esac ;;
+        'pull postgres:'*) [[ $database_fault != pull ]] ;;
         'create --network') echo managed-fixture ;;
         'cp '*) cp "bundle/${2##*/}" "$3" ;;
         'rm managed-fixture') ;;
         'inspect --format')
+            if [[ $3 == '{{.Image}}' ]]; then
+                if [[ $database_fault == drift ]]; then db_id 3; else cat running-db; fi
+                return
+            fi
             if [[ $4 == "fixture-$unhealthy_reused" ]]; then echo 'running unhealthy'; else echo 'running healthy'; fi ;;
         --config*) if [[ $3 == login ]]; then [[ $(cat) == fixture-token && $6 == fixture-user ]]; fi ;;
         'compose --env-file')
@@ -507,8 +527,20 @@ docker() {
             case "$1" in
                 config)
                     if [[ $compose_path == *'.release.'* ]]; then cat candidate-compose.json; else cat previous-compose.json; fi ;;
-                ps) echo "fixture-${*: -1}" ;;
+                ps)
+                    if [[ $* == *'--status running'* ]]; then
+                        [[ ${*: -1} != collector || -f collection-enabled ]] || return 0
+                        [[ ${*: -1} != archive || -f archive.env ]] || return 0
+                    fi
+                    echo "fixture-${*: -1}" ;;
                 exec)
+                    if [[ $* == *' pg_restore '* ]]; then
+                        [[ $(cat) == dump && $database_fault != dump ]]
+                        return
+                    elif [[ $* == *' pg_control_system()'* ]]; then
+                        if [[ $database_fault == cluster && $(cat running-db) == "$(db_id 2)" ]]; then echo 987; else echo 123; fi
+                        return
+                    fi
                     echo dump
                     if [[ $interrupted_dump == 1 && $* == *' pg_dump '* ]]; then
                         kill -KILL "$$"
@@ -516,15 +548,26 @@ docker() {
                     ;;
                 run)
                     if [[ $* == *' python -c '* ]]; then
+                        if [[ $database_fault == schema && $(cat running-db) == "$(db_id 2)" ]]; then return 1; fi
                         if [[ $PREDICT_WEB_IMAGE == "$old_web" && -f migration-committed ]]; then return 1; fi
                         if [[ $PREDICT_WEB_IMAGE == "$old_web" ]]; then echo 0; else echo "$pending_fixture"; fi
                     elif [[ $* == *' app.storage migrate' && $migration_failure_after_commit == 1 ]]; then
                         touch migration-committed
                         return 1
+                    elif [[ $* == *' app.storage verify-role' && $database_fault == auth && $(cat running-db) == "$(db_id 2)" ]]; then
+                        return 1
                     fi
                     ;;
                 up)
                     printf 'active %s %s %s\n' "$PREDICT_WEB_IMAGE" "$PREDICT_COLLECTOR_IMAGE" "$PREDICT_ARCHIVE_IMAGE" >> invocations
+                    if [[ ${*: -1} == db ]]; then
+                        if [[ $compose_path == *'.release.'* ]] && grep -q 'postgres:16-bookworm@sha256:22222222' candidate-compose.json; then
+                            db_id 2 > running-db
+                            if [[ $database_fault == startup ]]; then return 1; fi
+                            if [[ $database_fault == identity ]]; then db_id 3 > running-db; fi
+                        elif [[ $database_fault != rollback ]]; then db_id 1 > running-db
+                        fi
+                    fi
                     if [[ $bad_web == 1 && $PREDICT_WEB_IMAGE == "$candidate_web" && "${*: -1}" == web ]]; then return 1; fi
                     if [[ $bad_archive == 1 && $PREDICT_ARCHIVE_IMAGE == *'ffffffff' && "${*: -1}" == archive ]]; then return 1; fi
                     ;;
@@ -551,6 +594,7 @@ fi
                 str(int(cleanup_failure)),
                 str(int(interrupted_dump)),
                 str(int(migration_failure_after_commit)),
+                database_fault,
             ],
             cwd=tmp_path,
             input=request,
@@ -610,6 +654,25 @@ def test_v2_rejects_legacy_protocol_before_role_work(release_host):
     assert commands == ["lock -x 9"]
 
 
+def bootstrap_release(live, checked, digest):
+    env = dict(
+        os.environ, PATH=str(live.parent / "bin") + os.pathsep + os.environ["PATH"]
+    )
+    return subprocess.run(
+        [
+            "bash",
+            str(ROOT / "deploy/bootstrap-release.sh"),
+            str(live.parent),
+            str(checked),
+            digest,
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
 def test_bootstrap_retries_after_old_script_is_restored(release_host):
     previous, _, installed, image_env, run = release_host
     live = installed.with_name("release.sh")
@@ -663,22 +726,7 @@ def test_bootstrap_retries_after_old_script_is_restored(release_host):
         shutil.copyfile(checked, live.parent / "bundle/release.sh")
 
     def bootstrap(digest):
-        env = dict(
-            os.environ, PATH=str(live.parent / "bin") + os.pathsep + os.environ["PATH"]
-        )
-        return subprocess.run(
-            [
-                "bash",
-                str(ROOT / "deploy/bootstrap-release.sh"),
-                str(live.parent),
-                str(checked),
-                digest,
-            ],
-            env=env,
-            text=True,
-            capture_output=True,
-            timeout=10,
-        )
+        return bootstrap_release(live, checked, digest)
 
     assert bootstrap("f" * 64).returncode != 0
     assert live.read_text() == legacy
@@ -910,9 +958,8 @@ def test_success_installs_managed_configuration_after_all_service_health(release
     _, _, installed, _, run = release_host
     result, commands = run(changed={"web"})
     assert result.returncode == 0, result.stderr
-    inspected = [
-        i for i, line in enumerate(commands) if line.startswith("inspect --format")
-    ]
+    inspected = [i for i, line in enumerate(commands) if "{{.State.Status}}" in line]
+    assert any("{{.Image}} fixture-db" in line for line in commands)
     reload = next(
         i for i, line in enumerate(commands) if line == "systemctl reload caddy"
     )
@@ -1003,6 +1050,156 @@ def test_compose_change_quiesces_writers_before_database_reconfiguration(release
     )
     assert len(stops) == 2 and max(stops) < db
     assert (installed.parent / "compose.yml").read_text() == "candidate-compose\n"
+
+
+def test_database_pin_requires_updated_host_handler_before_service_changes(
+    release_host,
+):
+    _, _, installed, _, run = release_host
+    old = installed.with_name("release.sh")
+    # Reproduce the earlier protocol v2 invocation of the incoming validator.
+    if previous_handler := os.environ.get("PREDICT_PRE_DATABASE_RELEASE"):
+        old.write_bytes(Path(previous_handler).read_bytes())
+    else:
+        old.write_text(RELEASE.read_text().replace(" --database-transition", ""))
+    result, commands = run(changed={"web"}, database_change=True, release_script=old)
+    assert result.returncode != 0
+    assert "bootstrap-release.sh" in result.stderr
+    assert not any(" up " in c or " stop " in c or " pg_dump " in c for c in commands)
+
+    # Require the database guard even if the old parser already accepts v2.
+    old.write_text("RELEASE_PROTOCOL_VERSION=2\n")
+    assert (
+        bootstrap_release(old, old, sha256(old.read_bytes()).hexdigest()).returncode
+        != 0
+    )
+    assert (
+        bootstrap_release(
+            old, RELEASE, sha256(RELEASE.read_bytes()).hexdigest()
+        ).returncode
+        == 0
+    )
+    result, _ = run(changed={"web"}, database_change=True, release_script=old)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("pending", [0, 2])
+def test_database_pin_validates_dump_before_switch_and_preserves_disabled_roles(
+    release_host, pending
+):
+    _, _, installed, _, run = release_host
+    installed.with_name("collection-enabled").unlink()
+    installed.with_name("archive.env").unlink()
+    result, commands = run(
+        changed={"web"}, database_change=True, fast=not pending, pending=pending
+    )
+    assert result.returncode == 0, result.stderr
+    stop = next(i for i, c in enumerate(commands) if " stop " in c and "web" in c)
+    (dump,) = [i for i, c in enumerate(commands) if " pg_dump " in c]
+    verify = next(i for i, c in enumerate(commands) if " pg_restore " in c)
+    db = next(i for i, c in enumerate(commands) if " up " in c and c.endswith(" db"))
+    assert stop < dump < verify < db
+    assert not any(
+        " up " in c and c.endswith((" collector", " archive")) for c in commands
+    )
+    assert "PREDICT_DATABASE_VERIFIED " + POSTGRES_PREFIX + "2" * 64 in result.stderr
+    assert installed.with_name("running-db").read_text().strip() == f"sha256:{2:064d}"
+
+
+@pytest.mark.parametrize("fault", ["drift", "pull", "dump"])
+def test_database_pin_preparation_failure_preserves_original_database(
+    release_host, fault
+):
+    previous, _, installed, image_env, run = release_host
+    result, commands = run(changed={"web"}, database_change=True, database_fault=fault)
+    assert result.returncode != 0
+    assert not any(" up " in c and c.endswith(" db") for c in commands)
+    if fault == "dump":
+        assert not list((installed.parent / "backups").glob("*.dump"))
+        assert any(" start " in c or " up " in c for c in commands)
+    else:
+        assert not any(" stop " in c for c in commands)
+    assert installed.read_text() == image_env(previous)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["startup", "identity", "cluster", "schema", "auth", "web", "archive", "proxy"],
+)
+def test_database_pin_failure_restores_database_before_previous_roles(
+    release_host, fault
+):
+    previous, _, installed, image_env, run = release_host
+    result, commands = run(
+        changed=set(ROLES),
+        database_change=True,
+        database_fault=fault,
+        split_roles=fault == "auth",
+        unhealthy_reused="web" if fault == "web" else "",
+        bad_archive=fault == "archive",
+        bad_proxy=fault == "proxy",
+    )
+    assert result.returncode != 0
+    assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
+    assert installed.read_text() == image_env(previous)
+    assert installed.with_name("running-db").read_text().strip() == f"sha256:{1:064d}"
+    switches = [i for i, c in enumerate(commands) if " up " in c and c.endswith(" db")]
+    assert len(switches) == 2
+    candidate, prior = switches
+    assert any(" stop " in c and "web" in c for c in commands[candidate:prior])
+    restore = next(i for i, c in enumerate(commands) if i > prior and " up " in c)
+    assert commands[restore].endswith(" web collector archive")
+    assert any("python -c" in c for c in commands[prior:restore])
+    assert "active " + " ".join(previous) in commands[restore:]
+    if fault == "web":
+        assert "Restored the previous images" not in result.stderr
+    else:
+        assert "Restored the previous images" in result.stderr
+
+
+def test_database_pin_blocks_roles_when_database_restore_is_unverified(release_host):
+    _, _, _, _, run = release_host
+    result, commands = run(
+        changed=set(ROLES),
+        database_change=True,
+        database_fault="rollback",
+        bad_archive=True,
+    )
+    assert result.returncode != 0
+    assert "Restored the previous images" not in result.stderr
+    assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
+    assert [c for c in commands if " up " in c][-1].endswith(" db")
+
+
+def test_database_pin_with_failed_committed_migration_keeps_writers_off(release_host):
+    previous, _, installed, image_env, run = release_host
+    result, commands = run(
+        changed=set(ROLES),
+        database_change=True,
+        pending=1,
+        migration_failure_after_commit=True,
+    )
+    assert result.returncode != 0
+    assert "Database recovery is unverified" in result.stderr
+    assert "Restored the previous images" not in result.stderr
+    assert not any(" start " in c or " up -d --no-deps " in c for c in commands)
+    assert sum(" pg_dump " in c for c in commands) == 1
+    assert installed.read_text() == image_env(previous)
+
+
+def test_database_pin_rollback_leaves_disabled_roles_off(release_host):
+    _, _, installed, _, run = release_host
+    installed.with_name("collection-enabled").unlink()
+    installed.with_name("archive.env").unlink()
+    result, commands = run(changed={"web"}, database_change=True, bad_web=True)
+    assert result.returncode != 0
+    assert "Restored the previous images" in result.stderr
+    assert [c.split()[-1] for c in commands if " up " in c] == [
+        "db",
+        "web",
+        "db",
+        "web",
+    ]
 
 
 def test_cleanup_failure_is_a_maintenance_warning_after_verified_install(release_host):

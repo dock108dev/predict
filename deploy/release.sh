@@ -5,6 +5,7 @@ umask 077
 
 roles=(web collector archive)
 RELEASE_PROTOCOL_VERSION=2
+DATABASE_TRANSITION_VERSION=1
 keys=(PREDICT_WEB_IMAGE PREDICT_COLLECTOR_IMAGE PREDICT_ARCHIVE_IMAGE)
 digest_pattern='^ghcr\.io/dock108dev/predict@sha256:[a-f0-9]{64}$'
 inputs_pattern='^[a-f0-9]{64}$'
@@ -28,10 +29,13 @@ prepare_managed() {
     python3 -I "$staging/managed-config.py" bundle "$staging" || return 1
     bash -n "$staging/release.sh" || return 1
     grep -Fxq "RELEASE_PROTOCOL_VERSION=$RELEASE_PROTOCOL_VERSION" "$staging/release.sh" || return 1
+    grep -Fxq "DATABASE_TRANSITION_VERSION=$DATABASE_TRANSITION_VERSION" "$staging/release.sh" || return 1
     compose config --format json > "$staging/previous-compose.json" || return 1
     compose_file="$staging/compose.yml" compose config --format json > "$staging/candidate-compose.json" || return 1
     python3 -I "$staging/managed-config.py" validate-compose "$staging/candidate-compose.json" \
-        "$staging/previous-compose.json" "$release_root" || return 1
+        "$staging/previous-compose.json" "$release_root" --database-transition > "$staging/db-images" || return 1
+    read -r previous_db candidate_db < "$staging/db-images" || return 1
+    [[ -n $previous_db && -n $candidate_db ]] || return 1
     python3 -I "$staging/managed-config.py" stage-caddy "$CADDY_DIRECTORY/Caddyfile" \
         "$staging/predict.Caddyfile" "$staging/Caddyfile" || return 1
     caddy validate --config "$staging/Caddyfile" --adapter caddyfile || return 1
@@ -62,7 +66,7 @@ publish_migration_backup() {
     partial=$(mktemp backups/.before-migration.partial.XXXXXXXX) || return 1
     backup="backups/before-migration.${partial##*.}.dump"
     if ! compose exec -T db pg_dump -h /run/predict-postgres -U prediction_arb -p 55432 -Fc -Z1 -d prediction_arb > "$partial" ||
-        [[ ! -s $partial ]]; then
+        [[ ! -s $partial ]] || ! compose exec -T db pg_restore --file=/dev/null < "$partial"; then
         rm -f -- "$partial"
         return 1
     fi
@@ -98,6 +102,28 @@ verify_health() {
             return 1
         fi
     done
+}
+
+verify_database() {
+    local ref=$1 container expected running cluster
+    container=$(compose ps --all --quiet db) || return 1
+    [[ -n $container && $container != *$'\n'* ]] || return 1
+    expected=$(docker image inspect --format '{{.Id}}' "$ref") || return 1
+    running=$(docker inspect --format '{{.Image}}' "$container") || return 1
+    if [[ ! $expected =~ ^sha256:[a-f0-9]{64}$ || $running != "$expected" ]]; then
+        echo 'Running PostgreSQL image differs from the pinned reference.' >&2
+        return 1
+    fi
+    if (( db_changed )); then
+        cluster=$(compose exec -T db psql -X -h /run/predict-postgres -p 55432 -U prediction_arb \
+            -d prediction_arb -Atqc 'SELECT system_identifier FROM pg_control_system()') || return 1
+        if [[ ! $cluster =~ ^[0-9]+$ || ( -n $prior_cluster && $cluster != "$prior_cluster" ) ]]; then
+            echo 'PostgreSQL cluster identity did not match the prior installation.' >&2
+            return 1
+        fi
+        prior_cluster=$cluster
+    fi
+    printf 'PREDICT_DATABASE_VERIFIED %s %s\n' "$ref" "$running"
 }
 
 image_label() {
@@ -228,8 +254,47 @@ rollback() (
     compose up -d --no-deps --wait --wait-timeout 180 "$@"
 )
 
+# Databases are replaced only within the pinned major and on the same
+# protected volume. Never replay a dump over later writes automatically.
+recover_database() (
+    local previous_pending
+    if (( db_attempted )); then
+        compose stop web collector archive || return 1
+    fi
+    images=("${previous[@]}")
+    compose_file="$release_root/compose.yml"
+    if (( db_attempted )); then
+        compose up -d --wait --wait-timeout 180 db || return 1
+    fi
+    verify_database "$previous_db" || return 1
+    previous_pending=$(migration_count) || return 1
+    if [[ $previous_pending != 0 ]]; then
+        echo 'The previous application cannot use the current schema.' >&2
+        return 1
+    fi
+    if (( split_roles )); then verify_socket_roles || return 1; fi
+    if (( ${#prior_roles[@]} )); then
+        compose up -d --no-deps --wait --wait-timeout 180 "${prior_roles[@]}" || return 1
+    fi
+    verify_health db "${prior_roles[@]}"
+)
+
+database_failure() {
+    echo "$1" >&2
+    if recover_database; then
+        echo 'Restored the previous images and verified the database and running services.' >&2
+    else
+        echo 'Database recovery is unverified. Check the image, schema, services and retained backup before restarting.' >&2
+    fi
+    return 1
+}
+
 failed_release() {
     local reason=$1 role requested
+    if (( db_changed )); then
+        database_failure "$reason"
+        return 1
+    fi
     shift
     local restore=()
     # A role can be affected by both its image and host configuration. Restart it
@@ -253,6 +318,8 @@ release() {
     local host_changed=0 archive_was_running='' collector_was_running='' registry_config staging
     local archive_settings archive_changed=0 archive_rollout=0 unhealthy_service='unknown' fast_release=0
     local split_roles=0 profile roles_settings roles_changed=0
+    local previous_db candidate_db db_changed=0 db_attempted=0 prior_cluster='' role running
+    local prior_roles=()
     local services=() previous=('' '' '') images=() inputs=('' '' '') db_flags=(--wait)
     local health_services=(db web)
     local release_root=$PWD compose_file="$PWD/compose.yml"
@@ -315,6 +382,15 @@ release() {
     fi
     profile=$(python3 -I "$staging/managed-config.py" database-profile "$staging/candidate-compose.json" "$release_root") || return 1
     [[ $profile != split ]] || split_roles=1
+    if [[ $candidate_db != "$previous_db" ]]; then
+        db_changed=1
+        if [[ -z ${previous[0]} ]] || ! cmp -s compose.yml applied-compose.yml; then
+            echo 'Reconcile installed images and applied Compose before replacing PostgreSQL.' >&2
+            return 1
+        fi
+        verify_database "$previous_db" || return 1
+        docker pull "$candidate_db" || return 1
+    fi
     if (( fast_release )); then
         if ! pending=$(migration_count) || [[ ! $pending =~ ^[0-9]+$ ]]; then
             echo 'Fast release could not verify the existing schema; current services unchanged.' >&2
@@ -330,8 +406,25 @@ release() {
     if (( freshness == 2 )); then return 0; fi
     (( freshness == 0 )) || return 1
     unset registry_token
+    if (( db_changed )); then
+        host_changed=1
+        for role in "${roles[@]}"; do
+            running=$(compose ps --status running --quiet "$role") || return 1
+            [[ -n $running ]] || continue
+            [[ $role != collector || -f collection-enabled ]] || continue
+            [[ $role != archive || -f archive.env ]] || continue
+            prior_roles+=("$role")
+        done
+        if ! compose stop web collector archive || ! publish_migration_backup; then
+            database_failure 'Could not quiesce writers and validate a PostgreSQL recovery point.'
+            return 1
+        fi
+        db_attempted=1
+    fi
     compose_file="$staging/compose.yml"
-    if [[ -n ${previous[0]} ]] && ! cmp -s "$compose_file" applied-compose.yml; then
+    if (( db_changed )); then
+        db_flags+=(--wait-timeout 180)
+    elif [[ -n ${previous[0]} ]] && ! cmp -s "$compose_file" applied-compose.yml; then
         # Host Compose changes can replace PostgreSQL. Quiesce its writers first.
         host_changed=1
         collector_was_running=$(compose ps --status running --quiet collector)
@@ -341,7 +434,12 @@ release() {
     elif [[ -n ${previous[0]} ]]; then
         db_flags+=(--no-recreate)
     fi
-    if ! compose up -d "${db_flags[@]}" db || ! pending=$(migration_count) || [[ ! $pending =~ ^[0-9]+$ ]]; then
+    if ! compose up -d "${db_flags[@]}" db || ! verify_database "$candidate_db" ||
+        ! pending=$(migration_count) || [[ ! $pending =~ ^[0-9]+$ ]]; then
+        if (( db_changed )); then
+            database_failure 'Candidate database startup, identity or schema verification failed.'
+            return 1
+        fi
         [[ -z $collector_was_running ]] || compose start collector
         [[ -z $archive_was_running ]] || compose start archive
         return 1
@@ -350,12 +448,16 @@ release() {
     if (( split_roles && (host_changed || archive_changed || roles_changed || ${#previous[0]} == 0) )); then
         if ! verify_socket_roles; then
             echo 'Database role authentication check failed. Inspect the split socket and role files before rollout.' >&2
+            if (( db_changed )); then
+                database_failure 'The new database failed role verification.'
+                return 1
+            fi
             resume_previous
             return 1
         fi
     fi
 
-    if (( pending > 0 )); then
+    if (( pending > 0 && ! db_changed )); then
         archive_was_running=${archive_was_running:-$(compose ps --status running --quiet archive)}
         compose stop web collector
         [[ -z $archive_was_running ]] || compose stop archive
@@ -364,10 +466,14 @@ release() {
             resume_previous
             return 1
         fi
-        if ! migrate_database; then
-            resume_previous
+    fi
+    if (( pending > 0 )) && ! migrate_database; then
+        if (( db_changed )); then
+            database_failure 'Migration failed during database replacement.'
             return 1
         fi
+        resume_previous
+        return 1
     fi
 
     if needs_rollout 0; then services+=(web); fi

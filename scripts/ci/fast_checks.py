@@ -153,6 +153,7 @@ DOMAINS = {
         "tests/test_owner_remember_cookie.py",
         "tests/test_ci_image_cleanup.py",
         "tests/test_ci_fast_release.py",
+        "tests/test_ci_image_advisories.py",
         "tests/test_ci_fast_checks.py",
         "tests/test_ci_deploy.py::test_failed_web_rolls_back_web_only",
         "tests/test_ci_deploy.py::test_forward_migration_backs_up_and_releases_together",
@@ -292,7 +293,14 @@ def plan(root, paths, *, broad=False):
             scopes.add("deploy")
         if path.startswith("deploy/offsite/") or path == "deploy/release.sh":
             pure.update(OFFSITE_TESTS)
-        if path in ("deploy/release.sh", "deploy/offsite/database.py"):
+        if path in (
+            "deploy/release.sh",
+            "deploy/compose.yml",
+            "deploy/bootstrap-release.sh",
+            "deploy/managed-config.py",
+            "deploy/rehearse-db-image.sh",
+            "deploy/offsite/database.py",
+        ):
             pure.add("tests/test_ci_deploy.py")
         if path.startswith("app/collection/"):
             scopes.add("collection")

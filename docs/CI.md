@@ -229,16 +229,68 @@ freshness evidence before rollout. Manual rescue runs use the same release
 checks. The first v2 handoff requires the one-time
 [host guard bootstrap](hetzner.md#bootstrap-the-v2-release-guard).
 
-The independent **Exact release image advisories** job scans the same published
-role digests, the pinned Dockerfile bases, and the Compose PostgreSQL image. It
-uses a digest-pinned Trivy container and one advisory database digest across all
-targets. The `image-advisories` artifact records the release SHA, AMD64 image
-IDs, scan results, scanner image, database OCI digest and extracted
-database checksum. Set `TRIVY_DB_DIGEST` to reproduce the scan with that
-database while its OCI blob remains available. Review findings in the
-security maintenance queue. An unavailable scan is recorded separately from a
-clean scan. This job runs beside deployment under the existing deployment checks
-and authorization.
+## Image qualification
+
+The **Exact release image advisories** job runs alongside deployment. It scans
+the three prepared role digests, both external stages and the Compose database
+on Linux AMD64. The public artifact contains only `metrics.json` with identities,
+coverage, aggregate severities and status. Keep the six full reports private.
+An unavailable target makes the overall scan unavailable. Findings are advisory.
+A clear result requires usable inventory and agreement with the exported config,
+platform and applicable role labels. The scanner also compares the Debian and
+application inventories with isolated read-only queries against the same images.
+
+For a private comparison use a clean set of build inputs from the checked commit.
+Run this Bash block from the repository root with Docker and the development
+environment available. Choose one advisory database digest for both builds.
+Retain the baseline tags separately when qualifying a replacement.
+
+```bash
+set -euo pipefail
+export DOCKER_DEFAULT_PLATFORM=linux/amd64
+export TRIVY_DB_DIGEST="${TRIVY_DB_DIGEST:-$(docker buildx imagetools inspect mirror.gcr.io/aquasec/trivy-db:2 --format '{{.Manifest.Digest}}')}"
+rev=$(git rev-parse HEAD)
+evidence=$(mktemp -d)
+.venv/bin/python deploy/image-inputs.py > "$evidence/inputs"
+while read -r role inputs; do
+    git archive "$rev" Dockerfile .dockerignore app pyproject.toml uv.lock deploy \
+        scripts/live_coverage_census.py scripts/pipeline_storage_report.py scripts/sgo_runtime_census.sql |
+        docker build --target "$role" --label "dev.dock108.predict.role=$role" \
+            --label "dev.dock108.predict.inputs=$inputs" \
+            --label "org.opencontainers.image.revision=$rev" -t "predict-check-$rev:$role" -
+done < "$evidence/inputs"
+export PREDICT_WEB_IMAGE=predict-check-$rev:web
+export PREDICT_COLLECTOR_IMAGE=predict-check-$rev:collector
+export PREDICT_ARCHIVE_IMAGE=predict-check-$rev:archive
+.venv/bin/python scripts/ci/image_advisories.py --local --output "$evidence/scan"
+PREDICT_REPLAY_PYTHON="$PWD/.venv/bin/python" PREDICT_CI_REPORT_ROOT="$evidence/replay" bash deploy/smoke.sh
+```
+
+Compare the running image IDs with the local scan's Docker IDs. The exported
+config hash binds Trivy's result to the saved platform image even when Docker
+reports an index as the image ID. A local build cannot attest a registry push.
+For exact published images use the matching prepared JSON in `RELEASE_MANIFEST`
+on the checked revision with registry read access. Omit `--local`, use a fresh
+private output directory and set `TRIVY_DB_DIGEST` from the retained metrics.
+Confirm the database timestamp, extracted checksum and scanner pin match before
+comparing results. If the database is no longer available, rescan both sets.
+
+For a PostgreSQL pin change, load both pinned AMD64 database images, set
+`PREDICT_PREVIOUS_WEB_IMAGE` to the previous web tag and run
+`bash deploy/rehearse-db-image.sh "$previous_postgres_pin"` with its full
+`postgres:16-bookworm@sha256:…` reference. This disposable same-major check
+requires compatible application schemas. It rehearses reopening the original
+volume with later writes intact and restoring the earlier dump separately.
+Also exercise the [installed guard](hetzner.md#bootstrap-the-v2-release-guard)
+against the previous handler before rollout.
+
+The release engineer refreshes pins and compares the inventories on each
+dependency or image change. The security owner reviews new advisories and
+keeps private dispositions by package, installed version, advisory and role,
+including evidence of applicability, mitigation, owner and next review trigger.
+Revisit on upstream fixes, exposure changes or coverage loss. Review builder
+findings separately. Escalate urgent applicable risk privately to Mike, who
+decides sequencing, governance, production authorization, merge and closure.
 
 ## Optional extended checks
 
