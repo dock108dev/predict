@@ -205,6 +205,36 @@ p95 receipt-to-visibility reference is advisory. Four short replays expose
 writer delay and tell you how much these runs varied. They cannot estimate a
 hosted tail percentile.
 
+### Markets delivery under concurrent writes
+
+Run the following from this checkout with the same disposable PostgreSQL
+setup. The optional large sweep waits through the actual storage retry.
+It uses synthetic transport and makes no paid requests.
+
+```sh
+.venv/bin/python scripts/ci/postgres.py --report-dir "$(mktemp -d)" \
+  --tests tests/test_novig_independent_publication_sql.py \
+  tests/test_sgo_delivery_sql.py browser_tests/test_sgo_dashboard_delivery.py
+PREDICT_SGO_BUSY_SWEEP=1 .venv/bin/python scripts/ci/postgres.py --report-dir "$(mktemp -d)" \
+  --tests tests/test_sgo_monitor_admission_sql.py::SgoMonitorAdmissionSQL::test_manual_full_slate_with_existing_quotes_and_native_heads
+```
+
+- Compare each accepted market, side, sequence and immutable revision with
+  the first visible price **and** quantity. Count missing, superseded, clipped,
+  expired and withdrawn rows separately. A ready notification proves no paint.
+  Check Novig under three seconds and before its original deadline. Check
+  changed references under five seconds using the actual input revisions.
+- `sgo-full-slate.json` separates 63-game admission through final SQL from
+  subsequent valuation work. The ordinary fixture advances its retry clock.
+  Only a comparable funded sweep can qualify the 25-second operating target.
+  Compare `queue_age_ms` (oldest eligible obligation in the selected game)
+  with `generation_age_ms` (latest receipt). Parked venues remain pending.
+- Use the worktable version, scope, current availability and ETag together
+  when continuing a page. Apply exact removals before grouping or ranking.
+  Discard cached authority after lost notifications or overflow until SQL
+  confirms each affected offer. Saved pages cannot restore executable Novig
+  prices. Keep prior checked and acted-on revisions available as history.
+
 For the built-role rehearsal, build the Dockerfile's `web`, `collector`
 and `archive` targets and set `PREDICT_WEB_IMAGE`, `PREDICT_COLLECTOR_IMAGE`
 and `PREDICT_ARCHIVE_IMAGE` to those local tags.

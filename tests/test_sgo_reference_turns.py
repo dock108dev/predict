@@ -91,7 +91,7 @@ def test_deferred_generation_rotates_and_isolates_failed_batch(monkeypatch, fail
     publish.return_value = dict(state='ready', published=1)
     scripted_turn(db, 'b', ['3'])
     second = drain_references(db, at=AT, rotation=rotation)
-    assert db.execute.call_args_list[0].args[1] == ('a',)
+    assert db.execute.call_args_list[0].args[1] == ([], 'a')
     assert second['reference_turn']['cursor_after'] == '3'
     assert db.execute.call_args.args[1] == ('3', AT, [], 'b', 'a'*64)
     assert publish.call_args.kwargs['reference_only']
@@ -150,7 +150,8 @@ def test_foreground_hints_are_bounded_and_heartbeats_expire_without_waking_sql(m
     assert not worker.visible_offers()
 
 
-def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypatch):
+@pytest.mark.parametrize('parked', [[], ['novig']])
+def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypatch, parked):
     import asyncio
     from types import SimpleNamespace
 
@@ -170,7 +171,8 @@ def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypat
             events = worker.reference_rotation.pop("changed_events", ())
             if events:
                 order.append(events)
-                return dict(published=2, reference_turn=dict(event_id=events[0], disposition="published"))
+                return dict(published=2, reference_turn=dict(event_id=events[0], disposition="published",
+                                                            completed=True, paused_venues=parked))
             loop.call_soon_threadsafe(finished.set)
             return None
 
@@ -195,6 +197,7 @@ def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypat
         assert order == ["due", ("earlier", "material", "second", "third"), "catalog"]
         status = worker.progress["workers"]["native_publication_maintenance"]
         assert status["published_references"] == 2
+        assert status.get("completed_generations", 0) == (0 if parked else 1)
         turn, = status["reference_turns"]
         assert turn["slot_wait_ms"] >= 0
         assert turn["writer_eligible_at"] == turn["commit_observed_by"] == AT.isoformat()

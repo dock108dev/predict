@@ -135,6 +135,77 @@ class SGODashboardDelivery(PregameFixture):
             late = read()
             self.assertEqual(set(late.novig_reads), {visible})
 
+    async def test_novig_overflow_progresses_past_changing_foreground(self):
+        from copy import deepcopy
+
+        from app.collection.native_trading_identity import expected
+        from app.storage import native_trading, native_trading_dashboard
+        from app.storage.store import stamp
+        from tests.novig_paper_fixture import production_receipt
+        from tests.pregame_fixture import AT, page
+        from tests.test_native_trading_sql import native_book
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, prototype = native_book(db, at)
+            books = {}
+            for i in range(513):
+                book = deepcopy(prototype)
+                name = f"live-{i}"
+                book["_record"]["quote"]["source"]["native_market_id"] = name
+                book["contract"].update(expected(book["_record"]))
+                book.update(
+                    market_id=name, valid_until=(at + timedelta(seconds=5)).isoformat()
+                )
+                books[native_trading.contract_id(book["_record"])] = production_receipt(
+                    book
+                )
+            keys = sorted(books)
+            for start in range(0, len(keys), native_trading.PUBLICATION_BATCH):
+                batch = keys[start : start + native_trading.PUBLICATION_BATCH]
+                native_trading.publish(db, {key: books[key] for key in batch}, at=at)
+
+            def read(cursor=None):
+                return native_trading_dashboard._novig_board_heads(
+                    db,
+                    at=at,
+                    until=at + native_trading.HORIZON,
+                    previous={},
+                    seen={},
+                    view_ids=[keys[0]],
+                    interrupted=None,
+                    continuation=cursor,
+                )
+
+            heads, _, sampled, _, cursor = read()
+            self.assertTrue(sampled and cursor)
+            self.assertEqual(len(heads), 512)
+            self.assertIn(keys[0], heads)
+            db.execute(
+                "UPDATE native_trading_offer SET active=false WHERE id=%s", (keys[0],)
+            )
+            tail, _, sampled, _, cursor = read(cursor)
+            self.assertIn(keys[0], tail)
+            self.assertFalse(sampled or cursor)
+            self.assertEqual(set(heads + tail), set(keys))
+
+            # The same slate after expiry needs bounded repayment. Force a
+            # new foreground generation every turn while all other IDs wait.
+            at += timedelta(seconds=10)
+            remaining = set(keys[1:])
+            while remaining:
+                db.execute(
+                    "UPDATE native_trading_offer SET published_at=%s WHERE id=%s",
+                    (at, keys[0]),
+                )
+                selected, _, _, _, cursor = read(cursor)
+                self.assertIn(keys[0], selected)
+                self.assertTrue(remaining.intersection(selected))
+                remaining.difference_update(selected)
+                self.assertEqual(bool(cursor), bool(remaining))
+                at += timedelta(milliseconds=1)
+
     async def test_accepted_sgo_price_and_withdrawal_paint_in_dashboard_and_inspector(
         self,
     ):
@@ -1034,6 +1105,8 @@ class SGODashboardDelivery(PregameFixture):
                     for surface in first_frames
                 }
                 if kind == "price_change":
+                    self.assertIn("dashboard", first_visible)
+                    self.assertLess(first_visible["dashboard"]["at"] - receipt, 5000)
                     self.assertTrue(
                         any(
                             reply["route"] == "/api/research/dashboard-live"
@@ -1491,6 +1564,9 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertTrue(witness["ready_at"])
                 painted_at = now()
                 self.assertLess(painted_at, stamp(updated["book"]["valid_until"]))
+                self.assertLess(
+                    painted_at - stamp(timing["receipt_at"]), timedelta(seconds=3)
+                )
                 await row.get_by_role("button", name=re.compile("View details")).click()
                 dialog = tab.get_by_role("dialog")
                 inspector = dialog.locator("#dashboard-inspector-content")
@@ -1618,9 +1694,19 @@ class SGODashboardDelivery(PregameFixture):
                         await screen.set_viewport_size(dict(width=width, height=850))
                     await spread.scroll_into_view_if_needed()
                     await row.scroll_into_view_if_needed()
-                    for amount in (26000, 31000):
+                    # Check each intermediate frame, including decreases at
+                    # the same price. Eventual convergence alone cannot pass.
+                    for cents, amount in (
+                        (36, 26000),
+                        (36, 31000),
+                        (36, 18500),
+                        (35, 18500),
+                        (35, 30000),
+                        (36, 21000),
+                    ):
                         sequence += 1
                         quantity = amount
+                        opposite_bid = f"0.{100 - cents}"
                         head, clocks = await collect()
                         exact = head["snapshot_id"]
                         await expect(
@@ -1628,7 +1714,7 @@ class SGODashboardDelivery(PregameFixture):
                         ).to_have_attribute(
                             "data-exact-quote", re.compile(exact), timeout=3000
                         )
-                        depth = f"{amount:,} contracts at 36¢"
+                        depth = f"{amount:,} contracts at {cents}¢"
                         await expect(row).to_contain_text(depth)
                         game_row = spread.locator(f'[data-offer-revision="{exact}"]')
                         await expect(game_row).to_contain_text(depth, timeout=3000)
@@ -1649,6 +1735,15 @@ class SGODashboardDelivery(PregameFixture):
                             )
                             self.assertFalse(quote["unchanged_repaint"])
                             self.assertEqual(quote["book_sequence"], sequence)
+                            self.assertEqual(
+                                Fraction(quote["price"]), Fraction(cents, 100)
+                            )
+                            self.assertEqual(Fraction(quote["depth"]), amount)
+                            self.assertLess(
+                                stamp(marks[surface]["observed_at"])
+                                - stamp(clocks["receipt_at"]),
+                                timedelta(seconds=3),
+                            )
                             self.assertLess(
                                 stamp(marks[surface]["observed_at"]),
                                 stamp(quote["book_valid_until"]),
@@ -1681,6 +1776,9 @@ class SGODashboardDelivery(PregameFixture):
                         "No current ask",
                     )
                     self.assertLess(now(), stamp(empty["book"]["valid_until"]))
+                    self.assertLess(
+                        now() - stamp(empty_clocks["receipt_at"]), timedelta(seconds=3)
+                    )
                     await expect(row.locator("[data-depth-revision]")).to_have_count(0)
                     changes.append(
                         dict(

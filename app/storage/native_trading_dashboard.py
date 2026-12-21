@@ -54,6 +54,7 @@ def _reference_publication_reason(game_link='o.game_link', reference_delivery_re
     return f"""CASE WHEN EXISTS (
         SELECT 1 FROM public.native_trading_reference_pending pending
         WHERE pending.event_id={game_link}->>'sgo_event_id'
+          AND NOT (o.id=ANY(pending.unaffected_ids))
           AND pending.revision IS DISTINCT FROM {reference_delivery_revision})
         THEN 'native_reference_publication_pending'
         ELSE {game_link}->>'reference_publication_reason' END"""
@@ -1139,7 +1140,7 @@ def _current_market_heads(
     worktable_fields = ""
     if worktable:
         pending_join = """LEFT JOIN public.native_trading_reference_pending pending
-            ON pending.event_id=o.game_link->>'sgo_event_id'"""
+            ON pending.event_id=o.game_link->>'sgo_event_id' AND NOT (o.id=ANY(pending.unaffected_ids))"""
         publication_reason = """CASE WHEN pending.event_id IS NOT NULL
             AND pending.revision IS DISTINCT FROM snap.reference_delivery_revision
             THEN 'native_reference_publication_pending' ELSE o.game_link->>'reference_publication_reason' END"""
@@ -1417,7 +1418,7 @@ def current_offers(
     return offers
 
 
-def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
+def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted, continuation=None):
     from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
 
     # Read scalar clocks before any snapshot JSON. Current books take priority
@@ -1429,7 +1430,7 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
     # short overlap, never use a timestamp as a commit-order cursor. A late
     # commit with an earlier publish time must still reach the overlay.
     rows = db.execute("""
-        WITH recent AS MATERIALIZED (
+        WITH candidates AS (
             SELECT head.offer_id, head.published_at, head.xmin::text AS version, head.sgo_event_id,
                    candidate.recent_book AND head.starts_at>%s AND head.starts_at<=%s AS current_book,
                    head.offer_id=ANY(%s::text[]) AS visible,
@@ -1442,7 +1443,10 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
             WHERE head.venue='novig' AND head.published_at<=%s
               AND ((head.receipt_source=%s AND clock.received>=%s) OR head.published_at>=%s
                    OR head.offer_id=ANY(%s::text[]))
-            ORDER BY visible DESC, current_book DESC, head.published_at DESC, head.offer_id
+        ), recent AS MATERIALIZED (
+            SELECT * FROM candidates
+            WHERE visible OR (NOT current_book, offer_id) > (%s::boolean, %s::text)
+            ORDER BY visible DESC, current_book DESC, offer_id
             LIMIT %s
         )
         SELECT recent.*, pending.revision, schedule.xmin::text AS schedule_version
@@ -1450,11 +1454,11 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
         LEFT JOIN public.native_trading_reference_pending pending ON pending.event_id=recent.sgo_event_id
         LEFT JOIN public.current_event schedule ON schedule.provider='sportsgameodds'
             AND schedule.native_event_id=recent.sgo_event_id
-        ORDER BY visible DESC, current_book DESC, published_at DESC, offer_id
+        ORDER BY visible DESC, current_book DESC, offer_id
     """, (at, until, list(view_ids), NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS),
           NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS), at,
           NOVIG_PRODUCTION_SOURCE, at - NOVIG_BOARD_RECENT, at - NOVIG_BOARD_RECENT,
-          list(view_ids), DASHBOARD_LIVE_MAX_HEADS + 1)).fetchall()
+          list(view_ids), *(continuation or (False, '')), DASHBOARD_LIVE_MAX_HEADS + 1)).fetchall()
     heads, generations, older = [], {}, set()
     urgent = False
     for row in rows[:DASHBOARD_LIVE_MAX_HEADS]:
@@ -1483,7 +1487,19 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
             generations.pop(identity)
         heads = [identity for identity in heads if identity in generations]
         deferred = len(tail)
-    return heads, generations, len(rows) > DASHBOARD_LIVE_MAX_HEADS, deferred
+    # Advance a stable keyset, never a publication timestamp. A changing
+    # prefix cannot exclude a quiet tail. A visible or newly committed ID
+    # always bypasses the cursor, even between continuation turns.
+    more = len(rows) > DASHBOARD_LIVE_MAX_HEADS
+    if deferred or more:
+        # Stop immediately before the first unprocessed old receipt. Even
+        # if every foreground ID changes on every turn the tail progresses.
+        stop = next(i for i, row in enumerate(rows) if row['offer_id'] == tail[0]) if deferred else DASHBOARD_LIVE_MAX_HEADS
+        last = rows[stop - 1]
+        continuation = not last['current_book'], last['offer_id']
+    else:
+        continuation = None
+    return heads, generations, more, deferred, continuation
 
 
 def dashboard(
@@ -1511,6 +1527,7 @@ def dashboard(
     include_schedule=True,
     recent_novig=False,
     previous_novig=None,
+    novig_continuation=None,
     view_ids=(),
     update_scope=None,
     timings=None,
@@ -1551,9 +1568,9 @@ def dashboard(
             previous = previous_novig[1]
             seen = previous_novig[2] if len(previous_novig) > 2 else previous
         parameters['reference_interrupted'] = _reference_interrupted(db, at)
-        recent_heads, generations, sampled, deferred = _novig_board_heads(
+        recent_heads, generations, sampled, deferred, continuation = _novig_board_heads(
             db, at=at, until=parameters['until'], previous=previous, seen=seen, view_ids=view_ids,
-            interrupted=parameters['reference_interrupted'])
+            interrupted=parameters['reference_interrupted'], continuation=novig_continuation)
         timings['novig_board_heads'] = (monotonic() - start) * 1000
         selected_at = datetime.now(timezone.utc).isoformat()
     if compact:
@@ -1804,6 +1821,8 @@ def dashboard(
                 packet['novig_deferred_heads'] = deferred
             if sampled or deferred:
                 packet['novig_sampled'] = True
+            if continuation:
+                packet['novig_continuation'] = continuation
     elif live_projection and qualified:
         packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted))
         packet["fee_mode"] = mode

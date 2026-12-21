@@ -367,7 +367,8 @@ def _receipt(db, scope, root):
     if summaries:
         items, item_error = _evidence(db, '''SELECT locator,game_id,disposition,reason,last_stage,destinations
             FROM public.receipt_audit_item WHERE receipt_id=%s ORDER BY locator LIMIT 256''', (row['receipt_id'],))
-        pending, pending_error = _evidence(db, '''SELECT event_id,completed
+        pending, pending_error = _evidence(db, '''SELECT event_id,
+            completed AND cardinality(paused_venues)=0 AS completed
             FROM public.native_trading_reference_pending p WHERE event_id=ANY(%s)
             AND receipt_id=%s AND receipt_sha256=%s AND EXISTS (
                 SELECT 1 FROM public.market_pull_receipt r WHERE r.attempt_id=%s

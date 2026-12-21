@@ -3,7 +3,7 @@
 import asyncio
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from collections.abc import Awaitable, Callable
 from time import monotonic
 from uuid import uuid4
@@ -12,6 +12,7 @@ from aiohttp import web
 
 from app.diagnostics import failure
 from app.owned_work import joined_thread
+from app.storage.native_trading_dashboard import DASHBOARD_LIVE_MAX_HEADS, NOVIG_HEAD_BATCH
 from app.storage.store import hashed, stamp
 from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_saved_availability, apply_saved_deadlines, page_etag
 from .local_security import HEADERS
@@ -21,7 +22,9 @@ from .prepared_views import MAX_FRAME_BYTES, VIEW_TTL, _encoded, utc
 # A visible Dashboard polls the published page every five seconds. Leave
 # room between builds. Keep one optional basis beside the default worktable.
 REFRESH_SECONDS = 5
-NOVIG_READ_INTERVAL = 0.25
+# Do not phase-lock to a 250 ms sequence of REST responses. Re-read on
+# demand only, with one in-flight build and at most one following wake.
+NOVIG_READ_INTERVAL = 0.05
 DELIVERY_STATUS_SECONDS = 30
 SLOW_BUILD_SECONDS = 30
 ACTIVE_SECONDS = 60
@@ -38,6 +41,9 @@ class Page:
     started: float | None = None
     novig_snapshot: DashboardSnapshot | None = None
     novig_failed: bool = False
+    pending_heads: dict = field(default_factory=dict)
+    continuation: tuple | None = None
+    reconcile_after: datetime | None = None
     projection: DashboardSnapshot | None = None
     trace_until: float = 0
     turns: deque = field(default_factory=lambda: deque(maxlen=16))
@@ -73,7 +79,20 @@ class DashboardWorktable:
         if not self.novig_wake.is_set():
             self.novig_queued_at = utc().isoformat()
         if notice:
-            self.novig_notice = notice
+            self.novig_notice = {k: v for k, v in notice.items() if k != 'novig_heads'}
+            if heads := notice.get('novig_heads'):
+                for page in (self.default, *self.scopes.values()):
+                    # A hot offer cannot keep an older quiet ID out of the
+                    # next priority batch indefinitely.
+                    for identity, revision in heads.items():
+                        page.pending_heads.pop(identity, None)
+                        page.pending_heads[identity] = revision
+                    if notice.get('novig_heads_overflow') or len(page.pending_heads) > DASHBOARD_LIVE_MAX_HEADS:
+                        # An evicted hint must never restore a saved price.
+                        page.reconcile_after = utc()
+                        page.continuation = None
+                    while len(page.pending_heads) > DASHBOARD_LIVE_MAX_HEADS:
+                        del page.pending_heads[next(iter(page.pending_heads))]
         self.novig_wake.set()
 
     async def run_novig(self, notify):
@@ -95,12 +114,16 @@ class DashboardWorktable:
                 started_at = utc().isoformat()
                 try:
                     previous = page.novig_snapshot
+                    pending = page.pending_heads.copy()
+                    options = {}
                     if previous and previous.novig_generations:
-                        snapshot = await self.build_novig(
-                            key, previous_novig=(previous.packet['fee_mode'], previous.expired_novig_generations(),
-                                                 previous.novig_generations))
-                    else:
-                        snapshot = await self.build_novig(key)
+                        options['previous_novig'] = (previous.packet['fee_mode'], previous.expired_novig_generations(),
+                                                     previous.novig_generations)
+                    if pending:
+                        options['changed_ids'] = tuple(pending)[:NOVIG_HEAD_BATCH]
+                    if page.continuation:
+                        options['continuation'] = page.continuation
+                    snapshot = await self.build_novig(key, **options)
                 except Exception as error:
                     if not page.novig_failed:
                         failure(__name__, 'publish_dashboard_novig', error)
@@ -110,10 +133,23 @@ class DashboardWorktable:
                 page.novig_failed = False
                 if page.novig_snapshot and snapshot.at <= page.novig_snapshot.at:
                     continue
+                # Only this turn's authoritative reads can acknowledge a
+                # notice. A second commit during hydration remains fenced.
+                # The SQL priority set (128 changed + 240 foreground)
+                # always fits ahead of the 512-head cut. A changed ID
+                # missing even there was deleted or left this projection.
+                if snapshot.novig_reads is not None:
+                    for identity in options.get('changed_ids', ()):
+                        snapshot.novig_reads.setdefault(identity, snapshot.at)
+                for identity in snapshot.novig_reads or ():
+                    if identity in pending and page.pending_heads.get(identity) == pending[identity]:
+                        del page.pending_heads[identity]
+                page.continuation = snapshot.packet.pop('novig_continuation', None)
                 hydrated = len(snapshot.novig_reads or {})
                 deferred = snapshot.packet.pop('novig_deferred_heads', 0)
                 if started < page.trace_until:
-                    included = {row['id']: row['revision'] for row, *_ in snapshot._quotes()}
+                    included = {row['id']: row['revision'] for row, *_ in snapshot._quotes()
+                                if page.pending_heads.get(row['id'], row['revision']) == row['revision']}
                     excluded = [cid for cid in snapshot.novig_reads or () if cid not in included]
                 if page.novig_snapshot:
                     snapshot.retain_novig(page.novig_snapshot,
@@ -138,7 +174,7 @@ class DashboardWorktable:
                 page.novig_snapshot = snapshot
                 page.projection = None
                 notify(delivery)
-                if deferred:
+                if deferred or page.continuation or page.pending_heads:
                     # Publish live and on-screen changes before decoding the
                     # inactive tail. A quiet source must still finish the read.
                     self.invalidate_novig()
@@ -243,10 +279,26 @@ class DashboardWorktable:
             state = 'refreshing'
         else:
             state = 'ready'
+        pending_heads = page.pending_heads
+        if snapshot is not None and page.reconcile_after:
+            # Restore each Novig side as soon as it has a post-overflow SQL
+            # read. Other venues remain available during reconciliation.
+            if not novig_only and page.snapshot.at > page.reconcile_after:
+                page.reconcile_after = None
+            else:
+                pending_heads = pending_heads.copy()
+                for row, *_ in snapshot._quotes():
+                    if row['venue'] != 'novig':
+                        continue
+                    if snapshot is not page.snapshot:
+                        checked = novig.at if novig.novig_reads is None else novig.novig_reads.get(row['id'])
+                        if checked and checked > page.reconcile_after:
+                            continue
+                    pending_heads[row['id']] = ''  # No revision can match a lost hint.
         version = packet['snapshot_version']
         availability_revision = hashed(self.novig)
         etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()},
-                                   'availability': availability_revision,
+                                   'availability': availability_revision, 'pending': pending_heads,
                                    'quote_expiry': snapshot.quote_expiry_revision(at) if snapshot is not None else 0})
         headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': f'worktable;dur={(monotonic() - started) * 1000:.3f}'}
         if state == 'ready' and known_version == headers['ETag']:
@@ -254,14 +306,14 @@ class DashboardWorktable:
         selecting = monotonic()
         if snapshot is not None:
             packet = snapshot.select(**selection, **options, novig=self.novig, at=at,
-                                     current_book_first=snapshot is novig)
+                                     current_book_first=snapshot is novig, pending_heads=pending_heads)
             if novig_only:
                 packet.update(valuation_coverage=None,
                               confirmed_venue_books=dict(packet['confirmed_venue_books'], venues=[]),
                               venue_books=[{name: value for name, value in entry.items() if name != 'known_markets'}
                                            for entry in packet['venue_books'] if entry['venue'] == 'novig'])
         else:
-            packet = apply_saved_deadlines(apply_saved_availability(packet, self.novig), at)
+            packet = apply_saved_availability(apply_saved_deadlines(packet, at))
         selected = monotonic()
         if trace_after is not None:
             turns = list(page.turns)

@@ -105,6 +105,35 @@ class NovigIndependentPublicationSQL(PregameFixture):
             self.assertEqual(timing['monitor_wait_ms'], 0)
             self.assertLess(timing['local_publication_queue_ms'], 500)
 
+    async def test_first_exact_insert_committing_after_an_empty_drain_is_reconciled(self):
+        with self.connect() as exact, self.connect() as ordinary:
+            with exact.transaction():
+                exact.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                result = native_trading.publish(exact, {'new': self.book}, at=self.at, exact_quote=True)
+                self.assertEqual(result['published'], 1)
+                with ordinary.transaction():
+                    ordinary.execute('SELECT pg_advisory_xact_lock(%s)', (native_trading.PUBLICATION_LOCK,))
+                    queue_page(ordinary, [dict(event_id=self.source['id'], material=True, kind='confirmed')],
+                               received_at=self.at, receipt_sha256='b' * 64)
+                with ordinary.transaction():
+                    empty = drain_references(ordinary, at=self.at)
+                    self.assertTrue(empty['completed'])
+                    self.assertEqual(empty['published'], 0)
+            # The exact writer has now committed its older snapshot. Recovery
+            # must work after a restart, without another incoming SGO page.
+            with ordinary.transaction():
+                self.assertIsNone(drain_references(ordinary, at=self.at, paused=['novig']))
+            with ordinary.transaction():
+                recovered = drain_references(ordinary, at=self.at)
+                self.assertEqual(recovered['published'], 1)
+                self.assertTrue(recovered['completed'])
+            self.assertIsNone(drain_references(ordinary, at=self.at))
+            head = ordinary.execute("""SELECT o.book,p.revision,o.game_link->>'reference_delivery_revision' AS actual
+                FROM native_trading_offer o JOIN native_trading_reference_pending p
+                ON p.event_id=o.game_link->>'sgo_event_id'""").fetchone()
+            self.assertEqual(head['revision'], head['actual'])
+            self.assertEqual(head['book']['sequence'], 1652)
+
     async def test_ordinary_dashboard_quote_commits_against_last_paid_reference(self):
         timing = dict(pregame_main=False, book_valid_until=self.book['valid_until'])
 
@@ -188,6 +217,83 @@ class NovigIndependentPublicationSQL(PregameFixture):
             self.assertEqual(head['snapshot_id'], snapshots[-1])
             self.assertEqual(head['book']['sequence'], 1654)
             self.assertFalse(db.execute('SELECT completed FROM native_trading_reference_pending').fetchone()['completed'])
+
+    async def test_blocked_pairs_yield_to_a_free_market_then_retry_their_original_receipts(self):
+        markets = ('first', 'second', 'free')
+        samples = {key: self.timing() for key in markets}
+        receipts = {key: 'novig:' + uuid4().hex for key in markets}
+        writes = []
+        write = self.worker.write
+
+        async def batches(*args):
+            for key in markets:
+                image = deepcopy(self.book)
+                image['market_id'] = key
+                image['_record']['quote']['source']['native_market_id'] = key
+                image['receipts'][0]['receipt_id'] = receipts[key]
+                yield True, {key: image}, samples[key]
+
+        with self.connect() as holder:
+            locks = [(native_trading.EXACT_MARKET_LOCK, self.book['event_id'] + '|' + key) for key in markets[:2]]
+            for lock in locks:
+                holder.execute('SELECT pg_advisory_lock(%s,hashtext(%s))', lock)
+
+            def release_after_peer_commit(batch, **kwargs):
+                key, = batch
+                result = write(batch, **kwargs)
+                writes.append((key, batch[key]['receipts'][0]['receipt_id'], result.get('published', 0)))
+                if key == 'free' and result.get('published'):
+                    self.assertEqual(holder.execute('SELECT native_market_id FROM native_trading_offer').fetchall(),
+                                     [{'native_market_id': 'free'}])
+                    for lock in locks:
+                        holder.execute('SELECT pg_advisory_unlock(%s,hashtext(%s))', lock)
+                return result
+
+            with patch.object(self.worker, '_novig_batches', batches), patch.object(
+                    self.worker, 'write', release_after_peer_commit):
+                await self.worker.read_novig(None, markets, self.at + timedelta(seconds=6))
+        self.assertEqual([key for key, _, n in writes if n][0], 'free')
+        self.assertTrue(all(receipt == receipts[key] for key, receipt, _ in writes))
+        self.assertCountEqual([key for key, _, n in writes if n], markets)
+        for key in markets:
+            self.assertEqual(samples[key]['disposition'], 'committed')
+            self.assertEqual(bool(samples[key].get('market_retries')), key != 'free')
+        self.assertFalse(self.worker.pending_publications)
+
+    async def test_busy_market_retry_observes_newer_committed_sequence_and_withdrawal(self):
+        write = self.worker.write
+        blocked = Event()
+
+        def observe_write(*args, **kwargs):
+            result = write(*args, **kwargs)
+            if result.get('reason') == 'native_publication_lock_timeout':
+                blocked.set()
+            return result
+
+        for sequence in (1653, 1654):
+            blocked.clear()
+            timing = self.timing()
+            self.at += timedelta(seconds=1)
+            newer = production_receipt(dict(self.book, source_at=self.at.isoformat(),
+                received_at=self.at.isoformat(), sequence=sequence))
+            newer['receipts'][0]['receipt_id'] = 'novig:' + uuid4().hex
+            if sequence == 1654:
+                newer.update(reason='native_market_withdrawn', levels=[])
+            with self.connect() as holder, patch.object(self.worker, 'write', observe_write):
+                with holder.transaction():
+                    result = native_trading.publish(holder, {'newer': newer}, at=self.at)
+                    self.assertEqual(result['published'], 1)
+                    pending = asyncio.create_task(self.worker.save({'older': self.book}, timing=timing))
+                    self.assertTrue(await asyncio.to_thread(blocked.wait, 2))
+                self.assertTrue(await pending)
+                outcome, = timing['exact_outcomes'].values()
+                self.assertGreater(timing['market_retries'], 0)
+                self.assertEqual(outcome['reason'], 'native_book_not_adopted')
+                self.assertEqual(timing['published_rows'], 0)
+                head = holder.execute('SELECT book FROM native_trading_offer').fetchone()['book']
+                self.assertEqual(head['sequence'], sequence)
+                self.assertEqual(head.get('reason'), newer.get('reason'))
+                self.assertEqual(head['levels'], newer['levels'])
 
     async def test_different_markets_can_share_first_occurrence_registration(self):
         self.worker.monitor_admission_idle().set()

@@ -464,6 +464,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         count = 0
         refs, reference_main_lines, priced_expiries = {}, {}, {}
         notices, confirmations, quote_lane_publications = {}, {}, {}
+        novig_heads = {}
         material_notice = False
         witnesses = {} if timing is not None else None
         matching_seconds = writes_seconds = 0.0
@@ -867,6 +868,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             remember(cid, reference_until, receipt, ref, value["line_role"])
             scope = receipt["venue"], event_league(record), value["family"]
             notices[scope] = snapshot
+            if receipt["venue"] == "novig" and not reference_only:
+                # The batch limit bounds this hint to 24 pairs of hashes. A
+                # listener must still fetch actual terms from committed SQL.
+                novig_heads.setdefault(scope, {})[cid] = snapshot
             if (changed_book or receipt.get("reason") == "native_book_gap" or reference_only
                     or prior_link != game_link or prior["fee_mode"] != mode
                     or prior["previous_row"].get("calculation", {}).get("net_ev_ratio") != current_row["calculation"]["net_ev_ratio"]):
@@ -926,8 +931,13 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             db.execute("SELECT pg_notify(%s, '')", (paper_t10_trail.UPDATES_CHANNEL,))
         if notices:
             # One committed invalidation per filter scope is enough to re-read the board.
-            payloads = [encoded(dict(venue=venue, sport=sport, family=family, revision=snapshot)).decode()
-                        for (venue, sport, family), snapshot in notices.items()]
+            payloads = []
+            for scope, snapshot in notices.items():
+                venue, sport, family = scope
+                notice = dict(venue=venue, sport=sport, family=family, revision=snapshot)
+                if scope in novig_heads:
+                    notice["novig_heads"] = novig_heads[scope]
+                payloads.append(encoded(notice).decode())
             if material_notice:
                 payloads.append('board_material')
             db.execute(

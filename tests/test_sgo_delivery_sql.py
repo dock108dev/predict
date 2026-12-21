@@ -440,6 +440,70 @@ class SgoDeliverySQL(PregameFixture):
                 WHERE source='all' AND boundary='publication' AND reason='concurrent_write'""").fetchone()
             self.assertGreaterEqual(gap["occurrences"], 1)
 
+    def test_supersession_prices_latest_inputs_without_resetting_unserved_heads(self):
+        from app.storage.native_trading_sgo_publication import REFERENCE_BATCH, drain_references
+
+        hot = CHURN[0]
+        expected = set(self.books[hot])
+        self.assertGreater(len(expected), REFERENCE_BATCH)
+        changed = deepcopy(self.events[hot])
+
+        def edit(odds):
+            changed["odds"][HOME]["byBookmaker"]["fanduel"].update(odds=odds, lastUpdatedAt=clock().isoformat())
+            return self.ingest_page([changed], revalue=False)
+
+        def turn(*, rollback=False):
+            with self.connect() as db, db.transaction(force_rollback=rollback):
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                # Simulate process restart. No in-memory hint or cursor survives.
+                return drain_references(db, at=clock())["reference_turn"]
+
+        first = edit("+120")
+        lost = turn(rollback=True)
+        committed = turn()
+        self.assertEqual(lost["heads"], committed["heads"])
+        self.assertEqual(len(committed["heads"]), REFERENCE_BATCH)
+        unserved = expected - set(committed["heads"])
+        newest = edit("+135")
+        second = turn()
+        self.assertTrue(unserved.issubset(second["heads"]))
+        self.assertEqual(stamp(second["oldest_due_at"]), stamp(first["received_at"]))
+        self.assertEqual(stamp(second["received_at"]), stamp(newest["received_at"]))
+        self.assertGreater(second["queue_age_ms"], second["generation_age_ms"])
+        witness = self.snapshot(min(unserved))["snapshot"]
+        self.assertEqual(witness["sgo_delivery"]["receipt_sha256"], newest["receipt_sha256"])
+        self.assertIn("+135", {p["price_american"] for p in witness["reference"]["prices"]})
+        final = turn()
+        self.assertTrue(final["completed"])
+        self.assertEqual(stamp(final["oldest_due_at"]), stamp(newest["received_at"]))
+        self.assertCountEqual(second["heads"] + final["heads"], expected)
+
+    def test_persisted_venue_pause_releases_pending_work_on_resume_without_new_receipt(self):
+        changed = deepcopy(self.events[TARGET])
+        changed["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        latest = self.ingest_page([changed], revalue=False)
+        before = self.snapshot()
+        self.trader.last_pruned = self.trader.last_identity_policy_check = clock()
+        self.state.write(self.service, paused_sources={"novig"})
+        paused = self.trader._write_maintenance()["reference_turn"]
+        self.assertFalse(paused["heads"])
+        self.assertEqual(paused["paused_venues"], ["novig"])
+        # Other maintenance (e.g. identity) can proceed, but the paused
+        # generation must not spin in the reference scheduler.
+        self.assertNotIn("reference_turn", self.trader._write_maintenance() or {})
+        self.assertEqual(before, self.snapshot())
+        self.state.write(self.service, paused_sources=set())
+        worker = NativeTrading(self.owner, connector=self.connect, now=clock)
+        worker.last_pruned = worker.last_identity_policy_check = clock()
+        resumed = worker._write_maintenance()["reference_turn"]
+        self.assertEqual(resumed["heads"], [self.target])
+        self.assertTrue(resumed["completed"])
+        self.assertFalse(resumed["paused_venues"])
+        self.assertEqual(self.snapshot()["snapshot"]["sgo_delivery"]["receipt_sha256"], latest["receipt_sha256"])
+        quote, preview = self.read()
+        self.assertIsNotNone(quote["calculation"]["net_ev_ratio"])
+        self.assertEqual(quote["revision"], preview["preview_offer"]["revision"])
+
     def test_direct_novig_generation_does_not_get_a_second_revision_during_drain(self):
         edited = deepcopy(self.events[TARGET])
         edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
@@ -779,6 +843,59 @@ class SgoDeliverySQL(PregameFixture):
         if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
             Path(report, "sgo-reference-contention.json").write_text(json.dumps(turns, indent=2) + "\n")
 
+    def test_completed_generation_with_a_late_insert_recovers_during_continuous_other_work(self):
+        from app.storage.native_trading_sgo_publication import RECONCILE_INTERVAL, drain_references, queue_page
+
+        # Recreate the durable state left by the independent first-insert
+        # race. A separate two-session test exercises the commit ordering.
+        rotation = {}
+        with self.connect() as db:
+            db.execute("UPDATE native_trading_offer SET game_link=game_link-'reference_delivery_revision' "
+                       "WHERE id=%s", (self.target,))
+            for index in range(RECONCILE_INTERVAL + 1):
+                with db.transaction():
+                    db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                    queue_page(db, [dict(event_id=CHURN[0], material=True)], received_at=clock(),
+                               receipt_sha256=f"{index:064x}")
+                    turn = drain_references(db, at=clock(), rotation=rotation)["reference_turn"]
+                if self.target in turn["heads"]:
+                    break
+            else:
+                self.fail("Recovery depended on an idle queue")
+            self.assertTrue(turn["completed"])
+            self.assertEqual(turn["event_id"], TARGET)
+
+    def test_market_lock_during_continuous_receipts_does_not_repeat_one_sibling(self):
+        from app.storage.native_trading_sgo_publication import drain_references
+
+        event = CHURN[0]
+        blocked_id = min(self.books[event])
+        book = self.books[event][blocked_id]
+        changed = deepcopy(self.events[event])
+        rotation, served = {}, set()
+        with self.connect() as holder, holder.transaction(), self.connect() as db:
+            holder.execute("SELECT pg_advisory_xact_lock(%s,hashtext(%s))",
+                           (native_trading.EXACT_MARKET_LOCK, book["event_id"] + "|" + book["market_id"]))
+            for i in range(6):
+                changed["odds"][HOME]["byBookmaker"]["fanduel"].update(
+                    odds=f"+{120+i}", lastUpdatedAt=clock().isoformat())
+                receipt = self.ingest_page([changed], revalue=False)
+                with db.transaction():
+                    db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                    turn = drain_references(db, at=clock(), rotation=rotation)["reference_turn"]
+                if turn["disposition"] == "native_market_busy":
+                    self.assertEqual(turn["blocked_head"], blocked_id)
+                else:
+                    self.assertEqual(turn["disposition"], "published")
+                    self.assertNotIn(blocked_id, turn["heads"])
+                    served.update(turn["heads"])
+                    snapshot = self.snapshot(turn["heads"][0])["snapshot"]
+                    self.assertEqual(snapshot["sgo_delivery"]["receipt_sha256"], receipt["receipt_sha256"])
+        self.assertGreaterEqual(len(served), 3)
+        self.drain_references()
+        self.assertEqual(self.snapshot(blocked_id)["snapshot"]["sgo_delivery"]["receipt_sha256"],
+                         receipt["receipt_sha256"])
+
     def test_live_production_deadline_jumps_expired_mains_then_yields_if_locked(self):
         from app.storage.native_trading_sgo_publication import REFERENCE_BATCH, drain_references
 
@@ -900,9 +1017,32 @@ class SgoDeliverySQL(PregameFixture):
         edited = deepcopy(self.events[TARGET])
         edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
         receipt = self.ingest_page([edited])
-        self.assertEqual(receipt["scheduled_offers"], 3)
+        self.assertEqual(receipt["scheduled_offers"], 2)
         self.assertEqual(self.snapshot(away_id)["snapshot"]["sgo_delivery"]["receipt_sha256"], receipt["receipt_sha256"])
-        self.assertEqual(self.snapshot(alt_id)["snapshot"]["book"], prior["snapshot"]["book"])
+        self.assertEqual(self.snapshot(alt_id)["snapshot"], prior["snapshot"])
+
+    async def test_new_line_cannot_erase_an_outstanding_pair_or_claim_its_receipt(self):
+        from app.storage.native_trading_sgo_publication import queue_page
+
+        edited = deepcopy(self.events[TARGET])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        first = self.ingest_page([edited], revalue=False)
+        # Independent later lines in the same event move the event fence.
+        # The outstanding -1.5 calculation still belongs to the earlier page.
+        with self.connect() as db:
+            for line in ("-5/2", "-7/2"):
+                queue_page(db, [dict(event_id=TARGET, material=True, family="spread", line=line)],
+                           received_at=clock(), receipt_sha256="a" * 64, receipt_id="sgo:unrelated")
+        turns = self.drain_references()
+        self.assertEqual(self.last_revaluation_published, 1)
+        self.assertEqual(stamp(turns[-1]["reference_turn"]["oldest_due_at"]), stamp(first["received_at"]))
+        current = self.snapshot()["snapshot"]
+        trigger = current["sgo_delivery"]
+        self.assertEqual(trigger["receipt_sha256"], first["receipt_sha256"])
+        self.assertEqual(stamp(trigger["received_at"]), stamp(first["received_at"]))
+        self.assertTrue(trigger["inputs"])
+        self.assertEqual(current["reference"]["probability"], "105/226")
+        self.assertEqual(current["dashboard_calculation"]["net_ev_ratio"], "97/113")
 
     async def test_representative_fanout_commits_in_bounded_turns_with_concurrent_prepared_read_and_native_write(self):
         from app.dashboard.research_api import CatalogReads, _dashboard_packet

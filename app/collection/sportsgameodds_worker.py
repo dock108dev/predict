@@ -289,8 +289,9 @@ class SportsGameOddsWorker:
         result = dict(requested_event_ids=batch['requested_event_ids'], returned_event_ids=sorted(returned),
                       confirmed_event_ids=sorted(proof), confirmed_families=proof,
                       received_at=received_at, reason=reason)
-        for key in ('pull_id','attempt_id','receipt_sha256','request_started_at','http_seconds',
-                    'reference_rows','sql_committed_at','sql_commit_observed_at'):
+        attempt_fields = ('pull_id', 'attempt_id', 'receipt_sha256', 'request_started_at', 'http_seconds',
+                          'reference_rows', 'sql_committed_at', 'sql_commit_observed_at')
+        for key in attempt_fields:
             if (value := timings.get(key, batch.get(key))) is not None:
                 result[key] = value
         if received_at and expected != returned and not reason:
@@ -307,8 +308,13 @@ class SportsGameOddsWorker:
         if requested:
             current['page_count'] += 1
             current['pages'] = [*current['pages'][-15:], result]
-            current.update({key:result[key] for key in ('pull_id','attempt_id','receipt_sha256','request_started_at',
-                'received_at','http_seconds','reference_rows','sql_committed_at','sql_commit_observed_at') if key in result})
+            # A failed request may have no receipt or commit. Prior successful
+            # attempts remain in pages, never in the latest attempt's clocks.
+            for key in (*attempt_fields, 'received_at'):
+                if key in result:
+                    current[key] = result[key]
+                else:
+                    current.pop(key, None)
         self.manual_reference_batch = None
         if self.manual_reference_slate is None:
             self.finish_manual_reference_refresh(reason or ('sgo_manual_worker_interrupted' if current['unrequested_events'] else None))

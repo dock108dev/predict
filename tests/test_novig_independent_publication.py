@@ -118,6 +118,11 @@ def test_expiry_during_exact_projection_rolls_back_without_diagnostic_timing(mon
         committed = False
         rolled_back = False
 
+        def fetchone(self):
+            if 'pg_try_advisory_lock' in self.calls[-1]:
+                return {'held': True}
+            return super().fetchone()
+
         def __enter__(self):
             return self
 

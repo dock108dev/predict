@@ -954,6 +954,38 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                     self.assertIsNone(db.execute('SELECT 1 FROM market_pull_receipt WHERE attempt_id=%s',
                                                  (trace['attempt_id'],)).fetchone())
 
+    async def test_failed_final_page_cannot_inherit_a_previous_receipt_or_sql_clock(self):
+        from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+        worker, transport, monitor = await self.monitor_fixture()
+        status = await monitor.status()
+        status['ordinary_poll_plan'] = dict(available=100, working_objects_per_day=2222, reason=None)
+        pages = full_slate_pages(clock())
+        for group in pages:
+            for event in group:
+                key = event['eventID']
+                worker.events[key] = dict(event_id=key, league=LEAGUE, phase='pregame',
+                                          starts_at=event['status']['startsAt'], received_at=clock().isoformat())
+        pages[-1][-1] = pages[-1][0]
+        for group in pages:
+            transport.bodies.append(json.dumps(dict(success=True, data=group)).encode())
+        lane = NativeReferenceRefresh(worker)
+        worker.queue_manual_reference_refresh()
+        for _ in pages:
+            await lane(status)
+        sweep = worker.metrics['manual_reference_refresh']
+        first, second, failed = sweep['pages']
+        self.assertEqual([len(p['requested_event_ids']) for p in sweep['pages']], [25, 25, 13])
+        self.assertEqual((sweep['state'], sweep['committed_events']), ('partial', 50))
+        balance = worker.ledger.status(worker.window_id)
+        self.assertEqual((balance['charged'], balance['interrupted'], balance['held']), (50, 13, 0))
+        self.assertTrue(first['sql_committed_at'] and second['sql_committed_at'])
+        self.assertNotIn('sql_committed_at', failed)
+        self.assertNotEqual(failed['attempt_id'], second['attempt_id'])
+        for field in ('attempt_id', 'sql_committed_at', 'sql_commit_observed_at', 'pull_id',
+                      'receipt_sha256', 'received_at', 'reference_rows', 'http_seconds'):
+            self.assertEqual(sweep.get(field), failed.get(field), field)
+
     async def test_manual_full_slate_with_existing_quotes_and_native_heads(self):
         from psycopg.errors import LockNotAvailable
 
@@ -981,7 +1013,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                     odds='+120', lastUpdatedAt=clock().isoformat())
             transport.bodies.append(json.dumps(dict(success=True, data=group), separators=(',', ':')).encode())
 
-        per_event = 96 if os.environ.get('PREDICT_SGO_BUSY_SWEEP') == '1' else 5
+        busy = os.environ.get('PREDICT_SGO_BUSY_SWEEP') == '1'
+        per_event = 96 if busy else 5
         with self.connect() as db:
             anchors = db.execute("SELECT facts FROM current_event WHERE provider='sportsgameodds'").fetchall()
             self.assertEqual(len(anchors), 63)
@@ -1018,8 +1051,13 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         balance = worker.ledger.status(worker.window_id)
         self.assertEqual((balance['charged'],balance['held']), (50,0))
         retry_at = stamp(pending['retry_at'])
-        with patch.object(worker, 'now', return_value=retry_at):
+        if busy:
+            # Include the actual retry delay in the opt-in wall-clock sweep.
+            await asyncio.sleep(max(0, (retry_at - clock()).total_seconds()))
             self.assertTrue(await lane(status))
+        else:
+            with patch.object(worker, 'now', return_value=retry_at):
+                self.assertTrue(await lane(status))
         self.assertEqual([r['params']['eventIDs'].split(',') for r in transport.receipts],
                          [[event['eventID'] for event in group] for group in pages])
         result = worker.metrics['manual_reference_refresh']
@@ -1045,7 +1083,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             Path(report, 'sgo-full-slate.json').write_text(json.dumps(dict(
                 fixture='PostgreSQL, synthetic pregame slate and simulated transport',
                 sweep=result, queue_to_last_source_commit=sql_seconds, pages=samples,
-                fixture_advanced_retry_clock=True,
+                fixture_advanced_retry_clock=not busy,
                 native_heads=sum(turns), drain_sql_seconds=seconds, turns=turns,
                 sql_heads_per_second=sum(turns)/seconds), indent=2, default=str)+'\n')
 

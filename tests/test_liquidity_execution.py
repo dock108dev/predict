@@ -200,6 +200,49 @@ def test_requested_size_uses_both_price_levels_and_ceil_fees():
     assert not result['fee_is_upper_bound']
 
 
+@pytest.mark.parametrize('version', [None, 'novig_v3_phase_vwap_2026', 'novig_retail_phase_vwap_half_up_2026'])
+def test_novig_budget_materializes_only_the_winning_prefix(monkeypatch, version):
+    from math import ceil, floor
+    from app.comparison.experiment_depth_execution import NovigFill
+
+    book = admitted(('.20', 40, 10, 30), ('.25', 60, 20, 40), coefficient='.03')
+    if version:
+        book['fee']['version'] = version
+    rendered = []
+    detail = NovigFill.detail
+
+    def record(fill, quantity):
+        rendered.append(quantity)
+        return detail(fill, quantity)
+
+    monkeypatch.setattr(NovigFill, 'detail', record)
+    # Exact raw maker prices, fee units and grid. Enumerate every legal
+    # prefix independently and check each cent of the requested budget.
+    def amounts(quantity):
+        remaining, purchase, fee = quantity, F(0), F(0)
+        for price, size in [(F('.20'), 10), (F('.20'), 30), (F('.25'), 20), (F('.25'), 40)]:
+            taken = min(size, remaining)
+            remaining -= taken
+            cost = taken * price / 100
+            purchase += cost
+            fee += ceil(3000 * cost * (1 - price)) * F('.00001')
+        if version:
+            units = 3000 * purchase * (1 - purchase * 100 / quantity)
+            fee = (floor(units + F(1, 2)) if 'retail' in version else ceil(units)) * F('.00001')
+        return purchase + fee, purchase, fee
+
+    prefixes = {q: amounts(q) for q in range(1, 101)}
+    for cents in range(1, 26):
+        rendered.clear()
+        stake = F(cents, 100)
+        result = preview(book, stake=str(stake))
+        expected = max(q for q, (total, _, _) in prefixes.items() if total <= stake)
+        assert rendered == [expected]
+        assert F(result['modeled_native_quantity']) == expected
+        assert tuple(F(result[k]) for k in ('modeled_stake_usd', 'modeled_purchase_usd',
+                                            'modeled_fee_usd')) == prefixes[expected]
+
+
 @pytest.mark.parametrize('levels,complete,status', [
     ([], True, 'confirmed_empty'), ([('.30', 100)], True, 'above_limit'),
     ([('.235', 1000)], False, 'unknown'),
