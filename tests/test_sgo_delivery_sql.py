@@ -843,6 +843,28 @@ class SgoDeliverySQL(PregameFixture):
         if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
             Path(report, "sgo-reference-contention.json").write_text(json.dumps(turns, indent=2) + "\n")
 
+    def test_completed_generation_with_a_late_insert_recovers_during_continuous_other_work(self):
+        from app.storage.native_trading_sgo_publication import RECONCILE_INTERVAL, drain_references, queue_page
+
+        # Recreate the durable state left by the independent first-insert
+        # race. A separate two-session test exercises the commit ordering.
+        rotation = {}
+        with self.connect() as db:
+            db.execute("UPDATE native_trading_offer SET game_link=game_link-'reference_delivery_revision' "
+                       "WHERE id=%s", (self.target,))
+            for index in range(RECONCILE_INTERVAL + 1):
+                with db.transaction():
+                    db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                    queue_page(db, [dict(event_id=CHURN[0], material=True)], received_at=clock(),
+                               receipt_sha256=f"{index:064x}")
+                    turn = drain_references(db, at=clock(), rotation=rotation)["reference_turn"]
+                if self.target in turn["heads"]:
+                    break
+            else:
+                self.fail("Recovery depended on an idle queue")
+            self.assertTrue(turn["completed"])
+            self.assertEqual(turn["event_id"], TARGET)
+
     def test_market_lock_during_continuous_receipts_does_not_repeat_one_sibling(self):
         from app.storage.native_trading_sgo_publication import drain_references
 

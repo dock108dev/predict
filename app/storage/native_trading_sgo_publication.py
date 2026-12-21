@@ -15,6 +15,7 @@ from .pregame_clock import KICKOFF_TOLERANCE
 
 REFERENCE_EVENT_LOCK = 901131
 REFERENCE_BATCH = 18
+RECONCILE_INTERVAL = 8
 
 
 def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, receipt_id=None):
@@ -163,12 +164,14 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
         {view_join} WHERE NOT p.completed OR NOT (p.paused_venues <@ %s::text[]){foreground}
         ORDER BY {priority} (event_id<=%s),event_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED''',
         (*view_params, paused_venues, *args, rotation.get('last_event', ''))).fetchone()
-    if pending is None and not foreground_only:
-        # An independent first insert can commit its earlier snapshot after
-        # the paid page AND an empty drain have both committed. Exact writes
-        # wake maintenance. Reconcile at idle and on restart without taking
-        # the exact writer's lock or charging every busy turn for this scan.
-        pending = db.execute("""SELECT p.event_id,p.revision,p.received_at,p.receipt_sha256,
+    # An independent first insert can commit its earlier snapshot after
+    # the paid page and an empty drain have both committed. Exact writes
+    # wake maintenance. Reconcile when idle and periodically during churn.
+    # A foreground probe must never borrow a turn for an unrelated event.
+    turns = rotation.get('since_reconcile', 0)
+    if not foreground_only and (pending is None or turns >= RECONCILE_INTERVAL):
+        rotation['since_reconcile'] = 0
+        recovered = db.execute("""SELECT p.event_id,p.revision,p.received_at,p.receipt_sha256,
                 p.receipt_id,p.after_offer_id FROM public.native_trading_reference_pending p
             WHERE p.completed AND EXISTS (
                 SELECT FROM public.native_trading_offer o
@@ -177,7 +180,12 @@ def drain_references(db, *, at, paused=(), rotation=None, foreground_only=False)
                   AND NOT (o.venue=ANY(%s)) AND NOT (o.id=ANY(p.unaffected_ids))
                   AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM p.revision)
             ORDER BY (p.event_id<=%s),p.event_id LIMIT 1 FOR UPDATE OF p SKIP LOCKED""",
-            (at, paused_venues, rotation.get('last_event', ''))).fetchone()
+            (at, paused_venues, rotation.get('last_recovered', ''))).fetchone()
+        if recovered:
+            rotation['last_recovered'] = recovered['event_id']
+            pending = recovered
+    elif not foreground_only:
+        rotation['since_reconcile'] = turns + 1
     if pending is None:
         if not foreground_only:
             rotation.clear()

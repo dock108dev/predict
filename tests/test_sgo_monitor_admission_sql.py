@@ -1013,7 +1013,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                     odds='+120', lastUpdatedAt=clock().isoformat())
             transport.bodies.append(json.dumps(dict(success=True, data=group), separators=(',', ':')).encode())
 
-        per_event = 96 if os.environ.get('PREDICT_SGO_BUSY_SWEEP') == '1' else 5
+        busy = os.environ.get('PREDICT_SGO_BUSY_SWEEP') == '1'
+        per_event = 96 if busy else 5
         with self.connect() as db:
             anchors = db.execute("SELECT facts FROM current_event WHERE provider='sportsgameodds'").fetchall()
             self.assertEqual(len(anchors), 63)
@@ -1050,8 +1051,13 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         balance = worker.ledger.status(worker.window_id)
         self.assertEqual((balance['charged'],balance['held']), (50,0))
         retry_at = stamp(pending['retry_at'])
-        with patch.object(worker, 'now', return_value=retry_at):
+        if busy:
+            # Include the actual retry delay in the opt-in wall-clock sweep.
+            await asyncio.sleep(max(0, (retry_at - clock()).total_seconds()))
             self.assertTrue(await lane(status))
+        else:
+            with patch.object(worker, 'now', return_value=retry_at):
+                self.assertTrue(await lane(status))
         self.assertEqual([r['params']['eventIDs'].split(',') for r in transport.receipts],
                          [[event['eventID'] for event in group] for group in pages])
         result = worker.metrics['manual_reference_refresh']
@@ -1077,7 +1083,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             Path(report, 'sgo-full-slate.json').write_text(json.dumps(dict(
                 fixture='PostgreSQL, synthetic pregame slate and simulated transport',
                 sweep=result, queue_to_last_source_commit=sql_seconds, pages=samples,
-                fixture_advanced_retry_clock=True,
+                fixture_advanced_retry_clock=not busy,
                 native_heads=sum(turns), drain_sql_seconds=seconds, turns=turns,
                 sql_heads_per_second=sum(turns)/seconds), indent=2, default=str)+'\n')
 
