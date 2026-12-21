@@ -373,6 +373,35 @@ def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_pa
         asyncio.run(exercise())
 
 
+@pytest.mark.parametrize('early, later, sport', [(50, 1, None), (129, 152, None), (129, 152, 'NBA')])
+def test_kickoff_precedes_counts_and_pagination_without_rebuilding(early, later, sport):
+    first = NOW + timedelta(seconds=10)
+    last = NOW + timedelta(seconds=20)
+    # Equal prices and EVs leave kickoff and then ID as the tie-breakers.
+    # Reverse insertion order so a stable sort without the ID cannot pass.
+    fixtures = [(f'offer-{i:03}', first if i < early else last, 'NBA' if i % 2 == 0 else 'NHL')
+                for i in range(early + later)]
+    rows = [dict(id=identity, league=league, kickoff=start.isoformat(), venue='kalshi',
+                 family='spread', book_status='fresh', posted=dict(native_price_probability='1/2'),
+                 calculation=dict(net_ev_ratio='1/10'), liquidity=dict(best_level_purchase_usd='50'))
+            for identity, start, league in reversed(fixtures)]
+    board = DashboardSnapshot(dict(rows=rows, read_at=NOW.isoformat()))
+    tick = timedelta(microseconds=1)
+    for at in (first - tick, first, first + tick, last):
+        expected = [identity for identity, start, league in fixtures
+                    if start > at and (sport is None or league == sport)]
+        actual = []
+        for offset in range(0, max(len(expected), 1), 50):
+            page = board.select(sport, 'spread', 'kalshi', at=at, **dict(DEFAULT_VIEW, offset=offset, limit=50))
+            assert page['total'] == page['live_total'] == page['stored_offers'] == len(expected)
+            assert page['valuation_coverage']['priced'] == len(expected)
+            assert sorted(row['id'] for row in page['positive_offers']) == expected
+            ids = [row['id'] for row in page['rows']]
+            assert ids == expected[offset:offset + 50]
+            actual.extend(ids)
+        assert actual == expected
+
+
 def test_novig_fallback_prioritizes_a_current_ask_without_ev_before_paging():
     def quote(identity, minutes, seconds, price):
         return dict(id=identity, venue='novig', book_status='fresh',
