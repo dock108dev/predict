@@ -1175,7 +1175,7 @@ function amountSummary(modeled) {
   return [summary, status];
 }
 
-function nativeDecision(section, native, row, modeled, archived, quoteUpdates) {
+function nativeDecision(section, native, row, modeled, archived, quoteUpdates, displayed) {
   const depth = modeled.liquidity || {};
   const now = dashboardClock.now();
   const until = modeled.preview_offer?.eligible_until || depth.valid_until || row.kickoff;
@@ -1188,6 +1188,13 @@ function nativeDecision(section, native, row, modeled, archived, quoteUpdates) {
     Date.parse(until) > now && offered !== 'Unavailable';
   const observed = !usable && !archived && !priceInterrupted && !modeled.amount_read_failed && offered !== 'Unavailable' &&
     Date.parse(preview?.observed_until) > now;
+  const saved = !usable && (!observed || Date.parse(depth.book_valid_until) <= now);
+  // Expiry and a failed refresh remove executable size. The displayed price,
+  // fees and reference still describe one previously rendered calculation.
+  if (displayed && !usable) {
+    showOddsComparison(displayed.quote, {...displayed.comparison, saved, fairSaved: true, recorded: true});
+    return displayed;
+  }
   const interrupted = depth.reason === 'native_book_gap';
   const reference = preview ? preview.reference : native.reference;
   const fairUsable = !archived && !referenceInterrupted && reference?.prices?.length > 1 &&
@@ -1196,15 +1203,16 @@ function nativeDecision(section, native, row, modeled, archived, quoteUpdates) {
   const comparisonQuote = preview?.posted?.native_price_probability != null ? preview : original;
   const comparisonReference = usable ? (fairUsable ? reference : null)
     : comparisonQuote === preview ? preview.reference : native.reference;
-  const priceDepth = usable ? depth : row.savedLiquidity || native.dashboard_depth || native.row?.liquidity;
+  const priceDepth = usable ? depth : comparisonQuote === preview ? preview.liquidity :
+    row.savedLiquidity || native.dashboard_depth || native.row?.liquidity;
   const net = number(priceDepth?.modeled_net_ev);
   const recorded = observed || priceInterrupted || referenceInterrupted;
-  showOddsComparison(comparisonQuote, {reference: recorded ? reference : comparisonReference, depth: priceDepth,
+  const comparison = {reference: recorded ? reference : comparisonReference, depth: priceDepth,
     value: recorded ? ev(comparisonQuote) : usable && !fairUsable || net === null ? 'Unavailable' : percent(net * 100),
     fair: usable && !fairUsable && !recorded ? null : comparisonQuote.display?.fair_odds,
-    saved: !usable && (!observed || Date.parse(depth.book_valid_until) <= now),
-    fairSaved: recorded || !usable, recorded});
-  if (quoteUpdates) return;
+    saved, fairSaved: recorded || !usable, recorded};
+  showOddsComparison(comparisonQuote, comparison);
+  if (quoteUpdates) return usable ? {quote: comparisonQuote, comparison} : null;
   const fee = depthFeeAssumption(modeled.liquidity_book_inactive ? native.row?.liquidity || {fee_mode: native.fee_mode} : depth);
   section.replaceChildren(facts([
     ...(!usable ? [['Price status', modeled.amount_read_failed ? 'Could not refresh'
@@ -1298,16 +1306,21 @@ function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAn
     const currentHistory = quoteHistoryLink('Current quote evidence', nativeHistoryUrl(row));
     currentHistory.hidden = true;
     if (archived || !quoteUpdates) nativeDecision(summary, native, row, book, archived, quoteUpdates);
-    let currentTarget;
+    let currentTarget, displayed;
     const refreshTarget = (output, modeled) => {
       currentTarget = [output, modeled];
       const scroll = inspector.scrollTop;
-      nativeDecision(summary, native, row, modeled, false, quoteUpdates);
+      displayed = nativeDecision(summary, native, row, modeled, false, quoteUpdates, displayed);
       const preview = modeled.preview_offer;
       const issue = interruptedEstimate(preview || row);
       output.replaceChildren(...(issue ? [issue] : targetProfitSummary(modeled)));
       if (preview?.revision && !issue && !modeled.liquidity_book_inactive && !modeled.amount_read_failed && !modeled.target_pending) {
         content.dataset.currentExact = exactKey(preview);
+        // Replace the next Verify target only when this exact quote is displayed.
+        // A completed or pending check retains the selection captured at click.
+        if (selectedQuote?.row === row && selectedQuote.verification && displayed?.quote === preview) {
+          selectedQuote.verification = verificationSelection(preview) || selectedQuote.verification;
+        }
         appendQuoteSources(output, preview);
       } else delete content.dataset.currentExact;
       if (quoteUpdates && preview?.revision && preview.revision !== row.revision) {

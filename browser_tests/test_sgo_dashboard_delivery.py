@@ -1454,6 +1454,10 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertLess(painted_at, stamp(updated["book"]["valid_until"]))
                 await row.get_by_role("button", name=re.compile("View details")).click()
                 dialog = tab.get_by_role("dialog")
+                inspector = dialog.locator("#dashboard-inspector-content")
+                await expect(inspector).to_have_attribute(
+                    "data-current-exact", re.compile(updated["snapshot_id"])
+                )
                 sequence, opposite_bid, quantity = 12, "0.64", 26000
                 await dialog.get_by_role(
                     "button", name="Verify quote", exact=True
@@ -1499,6 +1503,69 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertFalse(production_book["displayed_price_stake_supported"])
                 self.assertGreater(stamp(book["valid_until"]), now())
                 self.assertEqual(requests.count(f"{MARKETS_PATH}/{market_id}/book"), 3)
+
+                # A new commit updates the next Verify target. The check already
+                # opened, and the downloadable original, remain on sequence 11.
+                refreshed, _ = await collect()
+                await expect(inspector).to_have_attribute(
+                    "data-current-exact", re.compile(refreshed["snapshot_id"])
+                )
+                odds = dialog.locator("#dashboard-odds-comparison")
+                await expect(odds).to_contain_text("2.78x (+178)")
+                await expect(odds).to_contain_text("+173")
+                await expect(inspector).to_contain_text("$93.60 total displayed")
+                displayed = await odds.locator("dd").all_text_contents()
+                checked_revision = dialog.locator("#dashboard-verification code")
+                await expect(checked_revision).to_have_attribute(
+                    "title", updated["snapshot_id"]
+                )
+                async with tab.expect_response(
+                    lambda response: (
+                        urlparse(response.url).path == "/api/markets/novig-recorded"
+                    )
+                ) as recorded:
+                    await dialog.get_by_role(
+                        "button", name="Verify quote", exact=True
+                    ).click()
+                saved = await (await recorded.value).json()
+                self.assertEqual(saved["revision"], refreshed["snapshot_id"])
+                self.assertEqual(saved["dashboard"]["book"]["sequence"], 12)
+                await expect(checked_revision).to_have_attribute(
+                    "title", refreshed["snapshot_id"]
+                )
+
+                # A failed or expired refresh must not combine this ask with
+                # the fees, EV or sportsbook reference from the original quote.
+                amount_route = "**/api/research/dashboard-liquidity"
+                await tab.route(
+                    amount_route,
+                    lambda route: route.fulfill(
+                        status=503, json={"error": "preview unavailable"}
+                    ),
+                )
+                await tab.evaluate("window.dispatchEvent(new Event('online'))")
+                await expect(inspector).to_contain_text("Liquidity check failed.")
+                await expect(odds).to_contain_text("Saved ask")
+                await expect(odds.locator("dd")).to_have_text(displayed)
+                await tab.wait_for_function(
+                    "deadline => Date.now() > Date.parse(deadline)",
+                    arg=refreshed["book"]["valid_until"],
+                )
+                await expect(odds.locator("dd")).to_have_text(displayed)
+                await expect(inspector).not_to_contain_text("total displayed")
+                await expect(checked_revision).to_have_attribute(
+                    "title", refreshed["snapshot_id"]
+                )
+                await dialog.get_by_text("Advanced details", exact=True).click()
+                async with tab.expect_download() as download:
+                    await dialog.get_by_role(
+                        "link", name="Export original quote"
+                    ).click()
+                frozen = json.loads((await (await download.value).path()).read_bytes())
+                self.assertEqual(
+                    frozen["native_offer"]["row"]["revision"], updated["snapshot_id"]
+                )
+                await tab.unroute(amount_route)
                 await dialog.get_by_role("button", name="Close", exact=True).click()
                 games = await browser.new_page()
                 games.on("response", lambda response: watch_view("games", response))
