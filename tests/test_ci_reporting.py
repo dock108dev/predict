@@ -649,6 +649,11 @@ def test_offline_partial_rerun_requires_retained_success(tmp_path, monkeypatch):
     jobs[0]["run_attempt"] = 2
     path.write_text(json.dumps(dict(jobs=jobs, total_count=len(jobs))))
     assert shards.attempts(path) == [2] + [1] * (shards.PARTS - 1)
+    newer = tmp_path / "offline-part-44-2-2"
+    newer.mkdir()
+    with pytest.raises(ValueError, match="Newer offline report"):
+        shards.attempts(path)
+    newer.rmdir()
     path.write_text(json.dumps(dict(jobs=jobs, total_count=len(jobs) + 1)))
     with pytest.raises(ValueError, match="Incomplete"):
         shards.attempts(path)

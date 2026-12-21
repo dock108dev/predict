@@ -68,6 +68,12 @@ ordered inventory and revision, and combines the raw branch data before
 generating coverage JSON and XML. CI readiness checks the combined JUnit
 files, client logs and counts against the full catalog. On a partial rerun,
 only successful parts retained by GitHub for the same run can carry over.
+GitHub can assign a new job ID and attempt to a retained execution. When
+the job finished before its new record was created, follow the same job
+through prior attempts and match the run, head, runner, execution times,
+steps and success. Missing or ambiguous history cannot authorize reuse.
+The offline combiner, readiness gate and advisory report share this lookup.
+A fresh execution still requires its own report.
 Use the first part's start through the combined job's completion to measure
 hosted elapsed time. The parts run concurrently and consume more total setup
 time than one runner.

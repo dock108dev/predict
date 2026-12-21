@@ -151,6 +151,14 @@ class RequiredEvidenceTests(unittest.TestCase):
                     Mock(side_effect=ValueError("unavailable")),
                 )[0]
             )
+            # A missing or malformed intermediate report cannot hide behind
+            # an earlier success when the API inventory lags.
+            newer = root / "ci-browser-10-2"
+            newer.mkdir()
+            self.assertTrue(
+                module.evaluate(root, "a" * 40, "10", "3", "owner/repo", fetch)[0]
+            )
+            newer.rmdir()
             # A new failure wins even if the API still reports the old job.
             paths[("ci-browser", None)].rename(root / "ci-browser-10-2")
             path = root / "ci-browser-10-2/metrics.json"
@@ -263,6 +271,65 @@ class RequiredEvidenceTests(unittest.TestCase):
                 (result,) = fast.preflight_evidence(commands, {})
                 self.assertEqual(result["status"], "FAIL")
                 self.assertIn(name, result["error"])
+
+    def test_reissued_job_ids_require_the_exact_prior_execution(self):
+        from unittest.mock import Mock
+
+        module = load("retained_jobs")
+        original = dict(
+            name="Source, security and package",
+            run_id=10,
+            id=1,
+            run_attempt=1,
+            status="completed",
+            conclusion="success",
+            head_sha="a" * 40,
+            runner_id=7,
+            created_at="2026-12-21T05:05:28Z",
+            started_at="2026-12-21T05:05:29Z",
+            completed_at="2026-12-21T05:07:20Z",
+            steps=[dict(name="check", conclusion="success")],
+        )
+        copy = dict(original, id=2, run_attempt=2, created_at="2026-12-21T05:19:26Z")
+        copy_again = dict(copy, id=3, run_attempt=3, created_at="2026-12-21T05:35:27Z")
+        repeated = dict(original, name="Ordinary browser journey", run_attempt=3)
+        part = dict(original, name="Offline part (1)")
+
+        def inventory(*jobs):
+            return dict(jobs=list(jobs), total_count=len(jobs))
+
+        latest = inventory(copy_again, repeated, dict(copy_again, name=part["name"]))
+        second = inventory(copy, dict(copy, name=part["name"]))
+        fetch = Mock(side_effect=[latest, second, inventory(original, part)])
+        result = module.execution_jobs("owner/repo", "10", "3", fetch)
+        self.assertEqual(result, inventory(original, repeated, part))
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(
+            load("signals_context").inherited_artifact_attempts(result, 10, 3),
+            {("ci-quality", None): 1},
+        )
+        for prior in (
+            inventory(),
+            inventory(original, original),
+            dict(jobs=[original], total_count=2),
+            *(
+                inventory(dict(original, **change))
+                for change in (
+                    dict(conclusion="failure"),
+                    dict(run_attempt=2),
+                    dict(head_sha="b" * 40),
+                    dict(runner_id=8),
+                    dict(steps=[]),
+                    dict(run_id=11),
+                    dict(created_at=None),
+                    dict(started_at="2026-12-21T05:05:30Z"),
+                )
+            ),
+        ):
+            with self.subTest(prior=prior), self.assertRaises(ValueError):
+                module.execution_jobs(
+                    "owner/repo", "10", "2", Mock(side_effect=[inventory(copy), prior])
+                )
 
     def test_rerun_inventory_truncation_or_duplicates_grants_no_reuse(self):
         from unittest.mock import patch

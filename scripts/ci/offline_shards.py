@@ -101,6 +101,11 @@ def attempts(jobs):
             or (attempt != current and job["conclusion"] != "success")
         ):
             raise ValueError("Offline job does not qualify for this rerun")
+        if any(
+            (jobs.parent / f"offline-part-{job['run_id']}-{newer}-{part}").exists()
+            for newer in range(attempt + 1, current + 1)
+        ):
+            raise ValueError("Newer offline report conflicts with retained job")
         versions.append(attempt)
     return versions
 

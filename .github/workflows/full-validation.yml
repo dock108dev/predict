@@ -159,7 +159,7 @@ jobs:
         if: github.run_attempt != '1'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > test-results/parts/jobs.json
+        run: python scripts/ci/retained_jobs.py > test-results/parts/jobs.json
       - name: Require all offline checks and combine branch coverage
         id: offline
         env:
