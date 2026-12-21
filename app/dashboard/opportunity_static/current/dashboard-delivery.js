@@ -152,8 +152,7 @@ async function reportView() {
     return;
   }
   const ids = new Set();
-  const visible = foreground.visible || foreground.revisions();
-  foreground.visible = null;
+  const visible = foreground.revisions();
   for (const revision of visible) {
     const row = foreground.received.get(revision);
     const id = row?.offer_id || row?.id;
@@ -182,8 +181,6 @@ async function reportView() {
     }
     if (!acknowledged) {
       retryAt = performance.now() + 3000;
-      // Re-read the viewport on recovery, even after a failed heartbeat.
-      if (foreground) foreground.visible = null;
       return scheduleView(0);
     }
     if (changedWhileSending) return scheduleView(0);
@@ -208,6 +205,11 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
     trace.outcome = outcome === 'visible' ? 'awaiting_paint' : outcome;
     if (outcome === 'visible') trace.merged_at = new Date().toISOString();
   }
+  // A tab may hide between merge and paint and resume on a 304. Keep
+  // the viewport reader across that gap without recording a hidden paint.
+  const reportable = outcome === 'visible' && (surface === 'dashboard' || surface === 'games');
+  const received = new Map(deliveredQuotes(surface, packet).filter(row => row.revision).map(row => [row.revision, row]));
+  if (reportable) foreground = {current, revisions, received};
   const mark = () => {
     // Keep a bounded browser-local register, available to a foreground audit.
     const earlier = performance.getEntriesByName(name, 'mark');
@@ -215,11 +217,7 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
     const visible = new Set(outcome === 'visible' ? revisions().filter(Boolean) : []);
     const previous = lastPaint.get(surface);
     if (outcome === 'visible') lastPaint.set(surface, visible);
-    const received = new Map(deliveredQuotes(surface, packet).filter(row => row.revision).map(row => [row.revision, row]));
-    if (outcome === 'visible' && (surface === 'dashboard' || surface === 'games')) {
-      foreground = {current, revisions, received, visible};
-      scheduleView(0);
-    }
+    if (reportable) scheduleView(0);
     const exact = [...visible].slice(0, 64).map(revision => received.get(revision)).filter(Boolean);
     const shownDepth = new Set(outcome === 'visible' && surface !== 'inspector' ?
       [...document.querySelectorAll('[data-depth-revision]')].filter(inViewport).map(node => node.dataset.depthRevision) : []);

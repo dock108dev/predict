@@ -2300,6 +2300,15 @@ function eligibilityDeadline(packet) {
   return Math.min(...packet.rows.map(gameStart).filter(Number.isFinite));
 }
 
+function nextWorktableRead() {
+  if (!snapshot || boardReadFailed || expiredWorktable()) return worktableReadDelay;
+  // The display uses an upper bound on server time. A conditional read
+  // fired at that bound may legitimately return the pre-kickoff page.
+  // Retry after 250 ms, doubling the interval up to the ordinary poll.
+  const overdue = dashboardClock.now() - eligibilityDeadline(snapshot);
+  return overdue >= 0 ? Math.min(worktableReadDelay, 250 + overdue) : worktableReadDelay;
+}
+
 let lastEligibilityRefresh = -Infinity;
 function scheduleDisplay() {
   clearTimeout(displayTimer);
@@ -3005,7 +3014,7 @@ async function refresh(resetOrder = false, manual = false) {
       if (refreshAfterRead && !document.hidden) {
         refreshAfterRead = false;
         refresh();
-      } else schedule(retryDelay ?? (usingWorktable ? worktableReadDelay : undefined));
+      } else schedule(retryDelay ?? (usingWorktable ? nextWorktableRead() : undefined));
     }
   }
 }

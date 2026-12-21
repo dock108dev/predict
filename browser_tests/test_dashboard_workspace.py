@@ -5104,7 +5104,10 @@ def test_worktable_kickoff_refills_current_page_without_republishing(width, last
         browser.close()
 
 
-def test_visible_worktable_retry_uses_fresh_viewport_and_preserves_heartbeat():
+@pytest.mark.parametrize("hide_before_paint", [False, True])
+def test_visible_worktable_retry_uses_fresh_viewport_and_preserves_heartbeat(
+    hide_before_paint,
+):
     from playwright.sync_api import expect, sync_playwright
 
     at = datetime.now(timezone.utc).replace(microsecond=0)
@@ -5190,13 +5193,24 @@ def test_visible_worktable_retry_uses_fresh_viewport_and_preserves_heartbeat():
         version = 2
         page.locator("#dashboard-reload").click()
         expect(row).to_have_attribute("data-bet", "offer-2")
-        for _ in range(3):
+        if hide_before_paint:
+            # The updated DOM is current, but its second animation frame
+            # has not painted. Resume can only get a 304 for these rows.
+            page.evaluate("hideTab(true)")
+            page.clock.run_for(3500)
+            assert calls == [[first]]
+            with page.expect_response("**/api/research/dashboard?*") as resumed:
+                page.evaluate("hideTab(false)")
+                page.clock.run_for(60)
+            assert resumed.value.status == 304
+        else:
+            for _ in range(3):
+                page.evaluate("window.dispatchEvent(new Event('scroll'))")
+                page.clock.run_for(990)
             page.evaluate("window.dispatchEvent(new Event('scroll'))")
-            page.clock.run_for(990)
-        page.evaluate("window.dispatchEvent(new Event('scroll'))")
-        page.clock.run_for(29)
-        assert calls == [[first]]
-        page.clock.run_for(1)
+            page.clock.run_for(29)
+            assert calls == [[first]]
+            page.clock.run_for(1)
         expect(html).to_have_attribute("data-reports", "503,204")
         assert calls == [[first], [first]]
 
@@ -5230,4 +5244,157 @@ def test_visible_worktable_retry_uses_fresh_viewport_and_preserves_heartbeat():
         page.clock.run_for(50)
         expect(html).to_have_attribute("data-reports", "503,204,503,204,204,204")
         assert calls == [[first]] * 5 + [[second]]
+        browser.close()
+
+
+def test_late_initial_worktable_read_recovers_the_nearest_remaining_page():
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    requests = []
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            offset = int(parse_qs(url.query)["offset"][0])
+            requests.append(offset)
+            late = len(requests) == 1
+            if late:
+                # Kickoff passes before the first response can arm its timer.
+                page.clock.run_for(2000)
+            total = 101 if late else 51
+            row = dict(
+                offer(),
+                bet_id="departed" if late else "survivor",
+                upcoming=True,
+                kickoff=clock(2 if late else 60),
+                book_status="fresh",
+                calculation=dict(status="positive", net_ev_percent="1"),
+            )
+            route.fulfill(
+                json=dict(
+                    worktable=True,
+                    snapshot_state="ready",
+                    snapshot_version="same",
+                    snapshot_etag=f"{offset}-{total}",
+                    read_at=clock(0),
+                    snapshot_built_at=clock(0),
+                    served_at=clock(0 if late else 2),
+                    rows=[row] if offset < total else [],
+                    offset=offset,
+                    total=total,
+                    next_eligibility_at=row["kickoff"],
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.add_init_script("window.EventSource = undefined")
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/?board_offset=100")
+        expect(page.locator("#dashboard-rows > tr")).to_have_attribute(
+            "data-bet", "survivor"
+        )
+        expect(page.locator("#dashboard-page")).to_have_text("51–51 of 51 bets")
+        expect(page.locator("#dashboard-previous")).to_be_enabled()
+        expect(page.locator("#dashboard-next")).to_be_disabled()
+        assert page.url.endswith("?board_offset=50")
+        page.clock.run_for(1000)
+        assert requests == [100, 100, 50]
+        browser.close()
+
+
+@pytest.mark.parametrize("unchanged", [304, 200])
+def test_kickoff_rechecks_early_clock_estimate_after_unchanged_page(unchanged):
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    reads = []
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    def serve(route):
+        path = urlparse(route.request.url).path
+        if path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif path == "/api/research/dashboard":
+            # Only the initial outbound trip is slow. Its upper clock bound
+            # puts the display 200 ms ahead of the independent server clock.
+            if not reads:
+                page.clock.run_for(200)
+            elapsed = page.evaluate("Date.now()") - int(at.timestamp() * 1000)
+            reads.append(elapsed)
+            early = elapsed < 2000
+            if len(reads) > 1 and early:
+                assert route.request.headers.get("if-none-match") == '"51"'
+                if unchanged == 304:
+                    route.fulfill(status=304)
+                    return
+            total = 51 if early else 1
+            kickoff = clock(2 if early else 4)
+            rows = [
+                dict(
+                    offer(),
+                    id=f"{index:064x}",
+                    bet_id=str(index),
+                    upcoming=True,
+                    kickoff=kickoff,
+                    book_status="fresh",
+                    calculation=dict(status="positive", net_ev_percent="1"),
+                )
+                for index in (range(50) if early else [50])
+            ]
+            route.fulfill(
+                json=dict(
+                    worktable=True,
+                    snapshot_state="ready",
+                    snapshot_version="same",
+                    snapshot_etag=str(total),
+                    read_at=clock(0),
+                    snapshot_built_at=clock(0),
+                    served_at=clock(elapsed / 1000),
+                    rows=rows,
+                    total=total,
+                    offset=0,
+                    next_eligibility_at=kickoff,
+                )
+            )
+        elif (asset := ASSETS / Path(path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        page = browser.new_page()
+        page.add_init_script("window.EventSource = undefined")
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        label = page.locator("#dashboard-page")
+        expect(label).to_have_text("1–50 of 51 bets")
+        with page.expect_response("**/api/research/dashboard?*") as result:
+            page.clock.run_for(1600)
+        assert result.value.status == unchanged
+        assert reads == [200, 1800]
+        expect(page.locator("#dashboard-status")).to_contain_text("Updating markets")
+        for _ in range(10):
+            page.clock.run_for(50)
+        expect(label).to_have_text("1–1 of 1 bets", timeout=1000)
+        expect(page.locator("#dashboard-rows > tr")).to_have_attribute("data-bet", "50")
+        assert len(reads) == 3 and 2000 <= reads[2] <= 2300
         browser.close()
