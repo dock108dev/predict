@@ -183,6 +183,7 @@ class DashboardLandingRead(IsolatedAsyncioTestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
+        from app.dashboard.dashboard_worktable import DashboardWorktable
         from app.dashboard.prepared_views import PreparedViews
         from app.dashboard.workspace_app import create_app as create_workspace
 
@@ -193,7 +194,7 @@ class DashboardLandingRead(IsolatedAsyncioTestCase):
         connection = MagicMock()
         connection.__enter__.return_value = db
         connect = self.enterContext(patch('app.dashboard.research_api.connect', return_value=connection))
-        self.enterContext(patch('app.collection.mens_d1_jobs._late_capture_due', return_value=False))
+        self.enterContext(patch('app.collection.mens_d1_jobs._late_capture_due', side_effect=AssertionError))
         self.enterContext(patch('app.storage.native_trading.dashboard_books', return_value={}))
         # A MagicMock connection has no blocking LISTEN iterator. Leave the
         # periodic notification and availability owners to their SQL tests.
@@ -201,20 +202,34 @@ class DashboardLandingRead(IsolatedAsyncioTestCase):
         self.enterContext(patch('app.dashboard.research_api.DashboardWorktable.refresh_availability', new_callable=AsyncMock))
         quote = dict(id='offer', league='NCAAB', family='spread', venue='novig',
                      posted=dict(native_price_probability='4/9'), display=dict(posted_odds='+125'))
-        read = self.enterContext(patch('app.storage.native_trading.dashboard', return_value=
-            dict(rows=[quote.copy()], total=1, offset=0, positive_offers=[]),
-        ))
+        # Each publisher consumes its own packet, including the rows array.
+        def packet(*args, **kwargs):
+            return dict(rows=[quote.copy()], total=1, offset=0, positive_offers=[])
+
+        read = self.enterContext(patch('app.storage.native_trading.dashboard', side_effect=packet))
+        tables = []
+
+        def capture_table(*args):
+            tables.append(DashboardWorktable(*args))
+            return tables[-1]
+
+        self.enterContext(patch('app.dashboard.research_api.DashboardWorktable', capture_table))
         prepared = PreparedViews(Path(self.enterContext(TemporaryDirectory())))
         provider = InjectedTestProvider()
         provider.database_mode = provider.remote_runtime = True
         async with TestClient(TestServer(create_workspace(provider, owner(), prepared=prepared))) as client:
+            table, = tables
+            # Land on the first completed wide page. The first HTTP read
+            # also wakes the separate Novig publisher. Wait for its commit
+            # before testing whether conditional reads or filters rebuild.
             async with asyncio.timeout(2):
-                while True:
-                    first = await client.get(path)
-                    frame = await first.json()
-                    if frame['snapshot_state'] == 'ready':
-                        break
+                while table.default.snapshot is None:
                     await asyncio.sleep(.01)
+                first = await client.get(path)
+                frame = await first.json()
+                while table.default.novig_snapshot is None:
+                    await asyncio.sleep(.01)
+            self.assertEqual(frame['snapshot_state'], 'ready')
             self.assertEqual(first.status, 200)
             self.assertEqual(frame['schema'], 'predict-dashboard-1')
             self.assertEqual(frame['rows'][0]['display']['posted_odds'], '+125')
@@ -232,5 +247,6 @@ class DashboardLandingRead(IsolatedAsyncioTestCase):
             absent = await empty.json()
             self.assertEqual(absent['snapshot_version'], frame['snapshot_version'])
             self.assertEqual(absent['rows'], [])
-        read.assert_called_once()
-        connect.assert_called_once()
+        self.assertEqual([(c.kwargs['venue'], c.kwargs['recent_novig'], c.kwargs['include_schedule'])
+                          for c in read.call_args_list], [(None, False, True), ('novig', True, False)])
+        self.assertEqual(connect.call_count, 2)

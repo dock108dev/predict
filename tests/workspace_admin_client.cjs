@@ -11,17 +11,22 @@ for(const action of ['stop','recover']){const button=new Element('button');butto
 document.querySelector=selector=>selector.includes('"stop"')?controls.stop:selector.includes('"recover"')?controls.recover:null;
 document.querySelectorAll=selector=>selector==='[data-control]'?Object.values(controls):document.body.querySelectorAll(selector);
 document.addEventListener=()=>{};Element.prototype.scrollIntoView=function(){};
-const context={document,window:{addEventListener(){}},location:{pathname:'/admin',hash:'',search:'?section=preferences'},URLSearchParams,AbortSignal,Date,JSON,Number,String,Error,Set,console,setInterval(){},requestAnimationFrame:fn=>fn(),Intl:{DateTimeFormat:Intl.DateTimeFormat,supportedValuesOf:()=>['UTC']},Option:function(text,value){const element=new Element('option');element.textContent=text;element.value=value;return element;},
+const context={document,window:{addEventListener(){}},location:{pathname:'/admin',hash:'',search:'?section=preferences'},URLSearchParams,AbortSignal,AbortController,Date,JSON,Number,String,Error,Set,console,setInterval(){},setTimeout(){},clearTimeout(){},requestAnimationFrame:fn=>fn(),Intl:{DateTimeFormat:Intl.DateTimeFormat,supportedValuesOf:()=>['UTC']},Option:function(text,value){const element=new Element('option');element.textContent=text;element.value=value;return element;},
  accountingFacts:()=>[],accountingEvidence:()=>({sportsgameodds:{object_holds:[],interrupted_scans:[]},the_odds_api:{}}),applyTheme(){},readPreference:()=>'',savePreference(){},timezone:()=> 'UTC',
  fetch:(url,options={})=>new Promise(resolve=>calls.push({url,options,resolve,settled:false}))};
+vm.runInNewContext(fs.readFileSync('app/dashboard/opportunity_static/current/operating-issues.js','utf8').replace(/^export /gm,''),context,{filename:'operating-issues.js'});
 vm.runInNewContext(fs.readFileSync('app/dashboard/opportunity_static/current/settings.js','utf8').replace(/^import .*;\n/gm,''),context,{filename:'settings.js'});
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function reply(path,value,status=200){const call=calls.find(call=>!call.settled&&call.url===path);assert(call,'Expected request '+path);call.settled=true;call.resolve({ok:status>=200&&status<300,json:async()=>value});await tick();}
 (async()=>{
- assert.equal($('settings-operations').hidden,false);
+ assert.equal($('settings-operations').hidden,true);
+ assert.equal(calls.some(call=>call.url==='/api/admin/status'),false,'Preferences does not start operations reads');
  assert.equal($('preferences').open,true,'Preferences query opens the compact section');
+ context.location.search='?section=sources';
+ vm.runInNewContext('revealDiagnostic()',context);
+ assert.equal($('settings-operations').hidden,false);
  await reply('/api/admin/status',{dispatch_enabled:true,data_runtime:{healthy:true},config:{},sources:[],
-  issues:[{provider:'novig',code:'source_commit_failed',impact:'Saved publication failed',attempt_id:'attempt-1'}],
+  issues:[{last_at:new Date().toISOString(),provider:'novig',code:'source_commit_failed',impact:'Saved publication failed',attempt_id:'attempt-1'}],
   exclusions:[{source:'sportsgameodds',event_id:'event-1',reason:'participant_roles_unverified'}],
   worker_health:{paper:{decisions:{state:'running',committed:1,due:1},grading:{state:'waiting',pending_finals:1}}}});
  assert.equal(controls.stop.disabled,false);
