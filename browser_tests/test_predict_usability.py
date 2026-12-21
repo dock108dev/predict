@@ -276,44 +276,8 @@ def test_market_price_provenance_and_retired_watchlist_across_widths():
                 )
             )
         elif url.path == "/api/research/game-research":
-            assert parse_qs(url.query) == dict(
-                event_id=["fixture-game"], kickoff=[starts]
-            )
-            route.fulfill(
-                json=dict(
-                    decisions=[
-                        dict(
-                            campaign_id="f" * 64,
-                            campaign="Pregame paper study",
-                            state="trade",
-                            tickets=[
-                                dict(
-                                    id="ticket-example",
-                                    side="home",
-                                    label="Orlando Magic",
-                                    line="-1.5",
-                                    family="spread",
-                                    venue="novig",
-                                    posted_odds="+300",
-                                )
-                            ],
-                        ),
-                        dict(
-                            campaign_id="e" * 64,
-                            campaign="Observed screen",
-                            state="pass",
-                            evaluation="verified_pass",
-                            tickets=[],
-                        ),
-                        dict(
-                            campaign_id="b" * 64,
-                            campaign="Missed screen",
-                            state="pass",
-                            evaluation="unevaluated",
-                            tickets=[],
-                        ),
-                    ]
-                )
+            raise AssertionError(
+                "Opening a game must not read experiment participation"
             )
         else:
             route.fulfill(status=404)
@@ -367,7 +331,11 @@ def test_market_price_provenance_and_retired_watchlist_across_widths():
             detail.locator("#dashboard-inspector-details > summary").click()
             expect(
                 detail.get_by_role("button", name="Follow offer", exact=True)
+            ).to_have_count(0)
+            expect(
+                detail.get_by_role("link", name="Export original quote")
             ).to_be_visible()
+            expect(detail.get_by_role("link", name="T−10 trail")).to_have_count(0)
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
             detail.get_by_role("button", name="Close").click()
             expect(opener).to_be_focused()
@@ -392,24 +360,9 @@ def test_market_price_provenance_and_retired_watchlist_across_widths():
             expect(
                 page.get_by_text("Some market details are unavailable.", exact=False)
             ).to_be_visible()
-            page.get_by_text("Experiment participation", exact=True).click()
             expect(
-                page.get_by_text("Paper trade recorded", exact=False)
-            ).to_be_visible()
-            expect(
-                page.get_by_role("listitem").filter(has_text="Observed screen")
-            ).to_contain_text("Verified pass")
-            expect(
-                page.get_by_role("listitem").filter(has_text="Missed screen")
-            ).to_contain_text("Evaluation incomplete")
-            expect(
-                page.get_by_role("link", name="Orlando Magic -1.5 · Novig · +300")
-            ).to_have_attribute(
-                "href",
-                "/experiments?campaign="
-                + "f" * 64
-                + "&view=ledger&trade=ticket-example",
-            )
+                page.get_by_text("Experiment participation", exact=True)
+            ).to_have_count(0)
             expect(
                 page.get_by_role("button", name="Save game", exact=True)
             ).to_have_count(0)

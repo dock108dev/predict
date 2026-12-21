@@ -1,7 +1,7 @@
 """Prospective sporting-result admission from durable experiment tickets.
 
 A modeled trade remains a target independently of a Paper send or fill. Passes,
-working candidates, Follow and browser saves never enter this population.
+working candidates and browser saves never enter this population.
 """
 from datetime import timedelta
 from zoneinfo import ZoneInfo

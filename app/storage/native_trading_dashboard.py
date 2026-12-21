@@ -1823,7 +1823,7 @@ def dashboard(
     return packet
 
 
-def follow_instrument(value):
+def quote_instrument(value):
     book, record, game_link = value["book"], value["record"], value["game_link"]
     event = record["event"]
     return hashed(
@@ -1839,26 +1839,12 @@ def follow_instrument(value):
     )
 
 
-def _follow_published_quote(current, stake):
-    quote = current["quote"]
-    depth = quote.get("dashboard_depth")
-    basis = wire(F(stake))
-    # Observed quotes can carry a sweep in liquidity. Only the qualified
-    # Dashboard depth is suitable for Follow's posted-price request.
-    if (depth and quote["revision"] == current["snapshot_id"]
-            and depth.get("price_limit_policy") == "explicit_limit"
-            and depth.get("limit_price") == quote["posted"]["native_price_probability"]
-            and depth.get("intended_stake_usd") == quote["calculation"].get("basis_usd") == basis
-            and depth.get("fee_mode") == current["fee_mode"]
-            and depth.get("full_size_supported") and quote["calculation"].get("net_ev_ratio") is not None):
-        return quote
-    return None
-
-
 def _novig_target_preview(output, current, value, target, at):
     authority = current["quote_authority"]
     book_until = authority["book_valid_until"]
     quote = dict(current["quote"], reference=current["reference"])
+    if not current["state"]["active"]:
+        return dict(output, liquidity=posted_profit_unknown(target, "native_market_withdrawn"))
     if quote["book_status"] != "fresh":
         return dict(output, liquidity=posted_profit_unknown(target, authority["reason"]))
     quote["observed_until"] = quote["eligible_until"]
@@ -1883,7 +1869,7 @@ def _novig_target_preview(output, current, value, target, at):
     return dict(output, liquidity=depth, liquidity_evidence=book, preview_offer=quote)
 
 
-def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, follow=False):
+def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
     from app.dashboard.local_security import PublicRequestError
     from app.comparison.fee_mode import read as read_fee_mode
 
@@ -1918,7 +1904,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
                      else posted_profit_unknown(target_profit, reason))
         return dict(output, liquidity=liquidity)
 
-    if follow_identity is None:
+    if quote_identity is None:
         if frozen or preview_requested:
             row = db.execute(
                 "SELECT s.payload FROM public.native_trading_snapshot s" + lookup, keys
@@ -1942,9 +1928,9 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
         )
         if frozen:
             return dict(output, liquidity=payload["row"]["liquidity"])
-        follow_identity = follow_instrument(payload)
+        quote_identity = quote_instrument(payload)
     if preview_requested or query.get("liquidity") == "1":
-        output["_follow_identity"] = follow_identity
+        output["_quote_identity"] = quote_identity
     current = None
     if preview_requested:
         output["liquidity_evidence"] = None
@@ -1953,7 +1939,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
             return unavailable("native_observation_superseded")
         current = offers[0]
         value = current["payload"]
-        if follow_instrument(value) != follow_identity:
+        if quote_instrument(value) != quote_identity:
             return unavailable("native_identity_changed")
         row = dict(current["state"], book_current=current["state"]["active"])
     else:
@@ -1991,14 +1977,6 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
         return unavailable(book_reason)
     mode = current["fee_mode"] if current else read_fee_mode(db)
     at_posted_price = query.get("price_scope") != "displayed_depth"
-    if (follow and current and not invalid and at_posted_price and target_profit is None
-            and (offer := _follow_published_quote(current, stake))):
-        valid_until = book_until.isoformat()
-        limit_reason = "kickoff" if book_until == kickoff else "market_lifecycle"
-        preview = dict(offer["dashboard_depth"], published_at=row["published_at"].isoformat(),
-                       valid_until=valid_until, book_valid_until=valid_until)
-        offer.update(eligible_until=valid_until, eligible_until_reason=limit_reason, reference=ref)
-        return dict(output, liquidity=preview, liquidity_evidence=book, preview_offer=offer)
     if preview_requested:
         if row["published_at"] > at or not (book.get("levels") or book.get("complete")):
             return unavailable("book_unobserved")
@@ -2036,13 +2014,21 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
             commitment = F(preview["modeled_stake_usd"])
             preview["unfilled_stake_usd"] = wire(F(stake) - commitment)
             preview["modeled_win_receipt_usd"] = wire(commitment + F(preview["modeled_win_profit_usd"]))
-        if follow and updated["calculation"]["net_ev_ratio"] is not None:
-            if preview["full_size_supported"] and F(preview.get("available_purchase_usd") or 0) >= F(stake):
-                updated["calculation"] = dashboard_calculation(preview)
-            else:
-                preview["modeled_net_ev"] = updated["display"]["net_ev"] = None
-                updated["calculation"].update(status="unavailable", net_ev_ratio=None, net_ev_percent=None,
-                                              reason="below_minimum_size")
+        if (target_profit is None and at_posted_price and preview.get("full_size_supported")
+                and updated["calculation"].get("net_ev_ratio") is not None):
+            # Preserve the board's calculation clock only for the same published
+            # revision, posted price, fee policy, amount and valuation.
+            calculation = dashboard_calculation(preview)
+            quote = current["quote"]
+            depth = quote.get("dashboard_depth") or {}
+            published = quote["calculation"]
+            if (quote["revision"] == current["snapshot_id"] and not invalid
+                    and depth.get("price_limit_policy") == "explicit_limit"
+                    and depth.get("limit_price") == preview.get("limit_price")
+                    and depth.get("fee_mode") == mode and depth.get("full_size_supported")
+                    and all(published.get(k) == calculation[k] for k in ("basis_usd", "net_ev_ratio"))):
+                calculation = published
+            updated["calculation"] = calculation
         output["liquidity_evidence"] = book
         output["preview_offer"] = dict(
             **{field: value["row"][field] for field in ("id", "market_id", "pull_id", "revision")},

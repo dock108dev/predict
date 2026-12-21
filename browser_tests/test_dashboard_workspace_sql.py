@@ -1,4 +1,4 @@
-"""Dashboard and Follow journeys backed by disposable PostgreSQL."""
+"""Dashboard and inspector journeys backed by disposable PostgreSQL."""
 
 from datetime import datetime, timedelta, timezone
 import re
@@ -16,7 +16,7 @@ from tests.pregame_fixture import PregameFixture
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardUpcoming(PregameFixture):
-    async def test_rest_recovery_requires_the_exact_committed_quote_in_markets_games_and_follow(
+    async def test_rest_recovery_requires_the_exact_committed_quote_in_markets_games_and_inspector(
         self,
     ):
         from copy import deepcopy
@@ -135,17 +135,18 @@ class DashboardUpcoming(PregameFixture):
                 )
                 row = tab.locator("#dashboard-rows tr[data-bet]")
                 offer = row.locator("[data-exact-quote]")
-                follow = tab.locator("#dashboard-followed-current")
+                current_quote = tab.locator("#dashboard-inspector-content")
                 banner = tab.locator("#dashboard-quote-feeds")
                 await expect(offer).to_have_attribute(
                     "data-exact-quote", exact(initial)
                 )
                 await expect(row).to_contain_text("25¢")
                 await expect(row).not_to_contain_text("Last known price")
-                await row.get_by_role("button", name=re.compile("Follow")).click()
-                await expect(follow).to_have_attribute(
+                await offer.click()
+                await expect(current_quote).to_have_attribute(
                     "data-current-exact", exact(initial)
                 )
+                await tab.locator("#dashboard-back").click()
 
                 retry = {
                     "reason": "provider_retry_after",
@@ -187,8 +188,8 @@ class DashboardUpcoming(PregameFixture):
                     )
                 )
                 await expect(banner).to_be_hidden()
-                await expect(follow).to_have_attribute(
-                    "data-current-exact", exact(initial)
+                await expect(offer).to_have_attribute(
+                    "data-exact-quote", exact(initial)
                 )
                 await collection.locator("summary").click()
 
@@ -207,13 +208,11 @@ class DashboardUpcoming(PregameFixture):
                 await expect(row.locator(".relative-age")).to_have_attribute(
                     "data-age-at", initial["times"]["confirmed_at"]
                 )
-                await expect(follow).to_contain_text("Last known 25¢")
                 await tab.set_viewport_size({"width": 390, "height": 850})
                 feed("waiting", interrupted_through=interruption, **retry)
                 await expect(banner).to_contain_text(
                     "Waiting for the provider’s retry window", timeout=7000
                 )
-                await expect(follow).to_contain_text("Last known 25¢")
                 await offer.click()
                 await expect(
                     tab.locator("#dashboard-inspector-status")
@@ -260,7 +259,8 @@ class DashboardUpcoming(PregameFixture):
                 )
                 await expect(row).to_contain_text("25¢")
                 await expect(row).not_to_contain_text("Last known price")
-                await expect(follow).to_have_attribute(
+                await offer.click()
+                await expect(current_quote).to_have_attribute(
                     "data-current-exact", exact(confirmed)
                 )
 
@@ -270,7 +270,7 @@ class DashboardUpcoming(PregameFixture):
                 )
                 await expect(row).to_contain_text("32¢")
                 await expect(row).not_to_contain_text("Last known price")
-                await expect(follow).to_have_attribute(
+                await expect(current_quote).to_have_attribute(
                     "data-current-exact", exact(repaired)
                 )
 
@@ -456,19 +456,7 @@ class DashboardUpcoming(PregameFixture):
             await quiet.get_by_role("button", name=re.compile("View details")).click()
             dialog = tab.get_by_role("dialog")
             await dialog.locator(INSPECTOR_DETAILS).click()
-            await expect(
-                dialog.get_by_role("link", name="T−10 trail")
-            ).to_have_attribute(
-                "href",
-                "/admin?"
-                + urlencode(
-                    dict(
-                        section="t-10",
-                        event_id=schedule["data"][0]["eventID"],
-                        source_start=schedule["data"][0]["status"]["startsAt"],
-                    )
-                ),
-            )
+            await expect(dialog.get_by_role("link", name="T−10 trail")).to_have_count(0)
             await expect(
                 dialog.locator("#dashboard-odds-comparison").get_by_text("Saved ask")
             ).to_have_count(0)
@@ -582,7 +570,7 @@ class DashboardUpcoming(PregameFixture):
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
-class DashboardFollowBooks(PregameFixture):
+class DashboardInspectorBooks(PregameFixture):
     async def test_short_cache_publication_paints_while_full_reads_are_busy(self):
         import asyncio
         import json
@@ -682,10 +670,8 @@ class DashboardFollowBooks(PregameFixture):
                   };
                   const seen = new Set();
                   new MutationObserver(() => {
-                    for (const [surface, selector, attribute] of [
-                      ['arrival', '#dashboard-new-list button[data-exact-quote]', 'exactQuote'],
-                      ['follow', '#dashboard-followed-current[data-current-exact]', 'currentExact'],
-                    ]) for (const item of document.querySelectorAll(selector)) {
+                    const surface = 'arrival', attribute = 'exactQuote';
+                    for (const item of document.querySelectorAll('#dashboard-new-list button[data-exact-quote]')) {
                       const exact = item.dataset[attribute], key = JSON.stringify([surface, exact]);
                       if (!exact || seen.has(key)) continue;
                       seen.add(key);
@@ -725,9 +711,7 @@ class DashboardFollowBooks(PregameFixture):
                             '#dashboard-rows .dashboard-quoted-ev[data-sign="negative"]'
                         )
                     ).to_be_visible()
-                    await row.get_by_role("button", name=re.compile(r"^Follow")).click()
-                    follow = fast.locator("#dashboard-followed-current")
-                    await expect(follow).to_contain_text("% EV")
+                    offer = row.locator(".dashboard-bet")
                     initial_exact = json.dumps(
                         [
                             initial[key]
@@ -735,11 +719,11 @@ class DashboardFollowBooks(PregameFixture):
                         ],
                         separators=(",", ":"),
                     )
-                    await expect(follow).to_have_attribute(
-                        "data-current-exact", initial_exact
+                    await expect(offer).to_have_attribute(
+                        "data-exact-quote", initial_exact
                     )
                     await fast.wait_for_function(
-                        "() => dashboardNotices.filter(notice => notice.ready).length >= 2"
+                        "() => dashboardNotices.some(notice => notice.ready)"
                     )
                     await legacy.wait_for_function(
                         "() => dashboardNotices.some(notice => notice.ready)"
@@ -785,7 +769,7 @@ class DashboardFollowBooks(PregameFixture):
                         * 1000
                     )
                     await fast.wait_for_function(
-                        "exact => dashboardPaints.filter(frame => frame.exact === exact).length === 2",
+                        "exact => dashboardPaints.some(frame => frame.exact === exact)",
                         arg=exact,
                     )
                     frames = await fast.evaluate(
@@ -798,7 +782,6 @@ class DashboardFollowBooks(PregameFixture):
                     )
                     arrival = fast.locator("#dashboard-new-list button")
                     await expect(arrival).to_have_attribute("data-exact-quote", exact)
-                    await expect(follow).to_have_attribute("data-current-exact", exact)
                     assert await row.evaluate(
                         "element => element === window.initialDashboardRow"
                     )
@@ -832,10 +815,16 @@ class DashboardFollowBooks(PregameFixture):
                         "element => element === window.initialDashboardRow"
                     )
                     await expect(arrival).to_have_attribute("data-exact-quote", exact)
-                    await expect(follow).to_have_attribute("data-current-exact", exact)
+                    await arrival.click()
+                    current_quote = fast.locator("#dashboard-inspector-content")
+                    await expect(current_quote).to_have_attribute(
+                        "data-current-exact", exact
+                    )
                     publish(None, 5, 12)
+                    await expect(current_quote).to_contain_text(
+                        "No liquidity at this price."
+                    )
                     await expect(arrival).to_have_count(0)
-                    await expect(follow).to_contain_text("No displayed size")
                     await expect(row).to_contain_text("EV unavailable")
                     focused_data = [await response.json() for response in fast_packets]
                     assert focused_data and all(
@@ -883,13 +872,13 @@ class DashboardFollowBooks(PregameFixture):
         packet.pop("focused_updates", None)
         await route.fulfill(response=response, json=packet)
 
-    async def test_ranked_quote_follows_committed_depth_on_desktop(self):
-        await self.verify_following(width=1360, view="ranked")
+    async def test_ranked_inspector_refreshes_committed_depth_on_desktop(self):
+        await self.verify_inspector(width=1360, view="ranked")
 
-    async def test_fresh_quote_follows_and_returns_from_history_on_phone(self):
-        await self.verify_following(width=390, view="fresh")
+    async def test_fresh_inspector_refreshes_and_returns_from_history_on_phone(self):
+        await self.verify_inspector(width=390, view="fresh")
 
-    async def verify_following(self, *, width, view):
+    async def verify_inspector(self, *, width, view):
         import asyncio
         import json
         from copy import deepcopy
@@ -978,6 +967,7 @@ class DashboardFollowBooks(PregameFixture):
         delay_next = False
         previews = []
         amount_requests = []
+        detail_requests = []
 
         @web.middleware
         async def observe_amount(request, handler):
@@ -1030,6 +1020,7 @@ class DashboardFollowBooks(PregameFixture):
                     external.append(request.url)
                 if urlparse(request.url).path == amount_path:
                     body = request.post_data_json
+                    detail_requests.append(body)
                     if "amount" in body:
                         amount_requests.append(body)
 
@@ -1074,33 +1065,34 @@ class DashboardFollowBooks(PregameFixture):
                 await expect(button).to_be_visible()
                 row_top = (await button.bounding_box())["y"]
                 row = button.locator("xpath=ancestor::tr")
-                await row.get_by_role("button", name=re.compile(r"^Follow ")).click()
-                current = tab.locator("#dashboard-followed-current")
+                await button.click()
+                current = tab.locator("#dashboard-inspector-content")
                 await expect(current).to_have_attribute(
                     "data-current-exact", re.compile(initial["revision"])
                 )
-                await expect(current).to_contain_text("$25.00 at posted odds or better")
+                await expect(current).to_contain_text("$25.00 total displayed")
                 thin_posted = publish([(".25", "8000"), (".30", "50000")])
-                await expect(current).to_contain_text("Below minimum size")
+                await expect(current).to_have_attribute(
+                    "data-current-exact", re.compile(thin_posted["revision"])
+                )
+                await expect(current).to_contain_text("$20.00 total displayed")
                 if view == "ranked":
                     await expect(row).to_contain_text("$20.00 available")
                     await expect(row).not_to_contain_text("$170.00 available")
-                await expect(current).not_to_contain_text("% EV")
-                await expect(current).not_to_contain_text("at posted odds or better")
-                assert not await current.get_attribute("data-current-exact")
-                assert any(
-                    packet["result"].get("preview_offer", {}).get("revision")
-                    == thin_posted["revision"]
-                    and packet["result"]["liquidity"]["available_purchase_usd"] == "20"
-                    for packet in previews
-                )
-                await tab.get_by_role("button", name="Unfollow").click()
+                await tab.locator("#dashboard-back").click()
+                closed_count = len(detail_requests)
+                assert closed_count > 0
                 initial = publish([(".25", "10000"), (".30", "300000")])
                 identity.update(
                     pull_id=initial["pull_id"], revision=initial["revision"]
                 )
                 await expect(button).to_have_attribute(
                     "data-exact-quote", re.compile(initial["revision"])
+                )
+                assert len(detail_requests) == closed_count
+                assert not any(
+                    "follow" in body or "follow_anchor" in body
+                    for body in detail_requests
                 )
                 amount_requests.clear()
                 await button.click()
@@ -1238,6 +1230,14 @@ class DashboardFollowBooks(PregameFixture):
                 history_href = await current_history.get_attribute("href")
                 exact_history = parse_qs(urlparse(history_href).query)
                 assert exact_history["revision"] == [latest["revision"]]
+                async with tab.expect_download() as opened_download:
+                    await dialog.get_by_role(
+                        "link", name="Export original quote"
+                    ).click()
+                exported = json.loads(
+                    (await (await opened_download.value).path()).read_bytes()
+                )
+                assert exported["native_offer"] == opening_native
                 await current_history.click()
                 await expect(tab.locator("#game-detail")).to_contain_text(
                     initial["game"]
@@ -1262,13 +1262,11 @@ class DashboardFollowBooks(PregameFixture):
                     ).to_have_value("")
                     await expect(tab.locator("#dashboard-view")).to_have_value(view)
                 else:
-                    await tab.get_by_role(
-                        "button", name=re.compile(r"^Follow .*Novig$")
-                    ).click()
-                    followed = tab.get_by_role("complementary", name="Followed offer")
-                    await expect(followed).to_contain_text("Original 2.08x (+108)")
-                    await expect(followed).to_contain_text("Current 2.08x (+108)")
-                    original_link = followed.get_by_role(
+                    await button.click()
+                    odds = dialog.locator("#dashboard-odds-comparison")
+                    await expect(odds).to_contain_text("2.08x (+108)")
+                    await dialog.locator(INSPECTOR_DETAILS).click()
+                    original_link = dialog.get_by_role(
                         "link", name="Export original quote"
                     )
                     await expect(original_link).to_have_attribute(
@@ -1283,11 +1281,8 @@ class DashboardFollowBooks(PregameFixture):
                         json.loads(original_bytes)["native_offer"]["row"]["revision"]
                         == latest["revision"]
                     )
-                    await tab.locator(".dashboard-more-filters > summary").click()
-                    await tab.get_by_role("combobox", name="Sport").select_option("NFL")
-                    await expect(followed).to_contain_text("Current 2.08x (+108)")
                     publish([], reason="native_market_withdrawn")
-                    await expect(followed).to_contain_text("Quote withdrawn")
+                    await expect(current).to_contain_text("Quote withdrawn")
                     with self.connect() as db:
                         db.execute(
                             "DELETE FROM native_trading_snapshot WHERE id=%s",
@@ -1298,10 +1293,20 @@ class DashboardFollowBooks(PregameFixture):
                     assert (
                         await (await retained_download.value).path()
                     ).read_bytes() == original_bytes
-                    publish([(".55", "45000")], source_time=True)
-                    await expect(followed).to_contain_text("Current 1.82x (-122)")
-                    await expect(followed).to_contain_text("-9.09% EV")
-                    await expect(followed).to_contain_text("Original 2.08x (+108)")
+                    restored = publish([(".55", "45000")], source_time=True)
+                    await expect(current).to_have_attribute(
+                        "data-current-exact", re.compile(restored["revision"])
+                    )
+                    await expect(odds).to_contain_text("1.82x (-122)")
+                    await expect(current).to_contain_text("-9.09%")
+                    await dialog.get_by_text(
+                        "Originally opened quote", exact=True
+                    ).click()
+                    await expect(
+                        dialog.locator(".dashboard-facts").filter(
+                            has_text="Saved venue price"
+                        )
+                    ).to_contain_text("2.08x (+108)")
                 assert not external
             finally:
                 release.set()

@@ -162,7 +162,7 @@
   line-height: 1.25;
 }
 
-.decision-workspace :is(button,.research-button):where(:not(:disabled,.dashboard-bet,.dashboard-follow,.row-open)):hover {
+.decision-workspace :is(button,.research-button):where(:not(:disabled,.dashboard-bet,.row-open)):hover {
   background-color: var(--control-hover);
 }
 

@@ -1,6 +1,7 @@
 """Dashboard board, immutable evidence, and freshness states through the normal UI."""
 
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import re
 from urllib.parse import parse_qs, urlparse
@@ -455,7 +456,8 @@ def test_novig_commit_refreshes_the_open_all_venue_worktable(width):
 
 
 @pytest.mark.parametrize("width", [390, 1360])
-def test_worktable_expires_novig_during_304_and_delayed_reads(width):
+@pytest.mark.parametrize("reference_seconds", [5, 30])
+def test_worktable_expires_novig_during_304_and_delayed_reads(width, reference_seconds):
     from playwright.sync_api import expect, sync_playwright
 
     at = datetime.now(timezone.utc).replace(microsecond=0)
@@ -498,7 +500,8 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width):
             ),
         )
 
-    main = quote("a", "Expiring book", 12, 30)
+    main = quote("a", "Expiring book", 12, reference_seconds)
+    valid_until = clock(min(12, reference_seconds))
     alternate = quote("b", "Alternate comparison", 30, 17, alternate=True)
     interrupted = quote("c", "Interrupted book", 30, 15)
     interrupted.update(
@@ -546,11 +549,27 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width):
                     snapshot_expires_at=clock(150),
                 )
             )
-        elif (
-            url.path == "/api/research/dashboard-liquidity"
-            and reply_to_initial_win_target(route)
-        ):
-            return
+        elif url.path == "/api/research/market-export":
+            route.fulfill(json=dict(native_offer=dict(row=main)))
+        elif url.path == "/api/research/dashboard-liquidity":
+            authority = main["quote_authority"]
+            route.fulfill(
+                json=dict(
+                    read_at=clock(0),
+                    result=dict(
+                        preview_offer=dict(
+                            main, observed_until=clock(3600), eligible_until=valid_until
+                        ),
+                        liquidity=dict(
+                            sizing_mode="fixed_profit",
+                            target_status="supported",
+                            valid_until=valid_until,
+                            book_valid_until=authority["book_valid_until"],
+                            at_price_liquidity=dict(total_purchase_usd="310"),
+                        ),
+                    ),
+                )
+            )
         elif (asset := ASSETS / Path(url.path).name).is_file():
             route.fulfill(path=asset)
         else:
@@ -580,14 +599,29 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width):
             arrivals.get_by_role("button", name=re.compile("Expiring book"))
         ).to_be_visible()
 
+        # The venue book expires long before observation retention ends.
+        main_row.locator(".dashboard-bet").click()
+        inspector = tab.locator("#dashboard-inspector-content")
+        odds = tab.locator("#dashboard-odds-comparison")
+        expect(inspector).to_contain_text("$310.00 total displayed")
+        expect(odds).to_contain_text("Venue ask")
         state = "304"
         with tab.expect_response(
             lambda response: (
                 response.status == 304 and "/api/research/dashboard?" in response.url
             )
         ):
-            tab.clock.run_for(12_100)
+            tab.clock.run_for(6_000)
+            expect(odds).to_contain_text("Venue ask")
+            if reference_seconds == 5:
+                expect(odds).to_contain_text("Saved fair odds")
+            tab.clock.run_for(6_100)
         assert any(mode == "304" and etag for mode, etag in seen)
+        expect(odds).to_contain_text("Saved ask")
+        expect(odds).to_contain_text("+125")
+        expect(inspector).not_to_contain_text("total displayed")
+        assert inspector.get_attribute("data-current-exact") is None
+        tab.locator("#dashboard-back").click()
         expect(main_row).to_contain_text("Saved price")
         expect(main_row).to_contain_text("Saved EV")
         expect(
@@ -786,7 +820,6 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
     )
     reads = []
     nfl_reads = []
-    follow_seconds = 0
     hold_full = False
     send_wrong_scope = False
 
@@ -821,26 +854,11 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
                 hold("full", route)
             else:
                 route.fulfill(json=dict(full("NBA", 0, 1, 60), rows=[initial], total=1))
-        elif url.path == "/api/research/market-export":
-            route.fulfill(json={"original": initial["revision"]})
-        elif url.path == "/api/research/dashboard-liquidity":
-            proof = initial if not follow_seconds else renewed
-            depth = dict(
-                valid_until=proof["eligible_until"],
-                reference_valid_until=clock(45),
-                full_size_supported=True,
-                price_limit_policy="explicit_limit",
-                limit_price=proof["posted"]["native_price_probability"],
-                intended_stake_usd=route.request.post_data_json["amount"],
-                available_purchase_usd="75",
-                modeled_net_ev=".08",
-            )
-            route.fulfill(
-                json=dict(
-                    read_at=clock(follow_seconds),
-                    result=dict(preview_offer=proof, liquidity=depth),
-                )
-            )
+        elif url.path in {
+            "/api/research/market-export",
+            "/api/research/dashboard-liquidity",
+        }:
+            raise AssertionError("A legacy selection cannot initiate a quote read")
         elif (asset := ASSETS / Path(url.path).name).is_file():
             route.fulfill(path=asset)
         else:
@@ -856,14 +874,19 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
           close() {}
         };""")
         page.route("**/*", serve)
+        legacy = json.dumps({"search": "?board_sport=NBA", "follow": initial})
+        page.add_init_script(
+            f"""sessionStorage.setItem('predict-dashboard-window-v1', {json.dumps(legacy)})"""
+        )
         page.goto("http://predict.fixture/?board_sport=NBA")
         card = page.locator('[data-venue="novig"]')
         count = card.locator(".dashboard-venue-price-count")
         arrivals = page.locator("#dashboard-new-list button")
         expect(count).to_have_text("1 market with a stored price")
-        page.get_by_role("button", name=re.compile(r"^Follow ")).click()
-        followed = page.locator("#dashboard-followed-current")
-        expect(followed).to_contain_text("+8.00% EV")
+        expect(page.locator("#dashboard-followed, .dashboard-follow")).to_have_count(0)
+        expect(
+            page.get_by_role("button", name=re.compile("follow", re.I))
+        ).to_have_count(0)
 
         page.clock.run_for(5_000)
         expect(count).to_have_text("1 market with a stored price")
@@ -887,7 +910,6 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         with page.expect_request("**/api/research/dashboard?*"):
             page.get_by_role("button", name="Refresh Dashboard").click()
         delayed = held(1, "full")
-        follow_seconds = 7
         page.evaluate("updateStream.onmessage({data:'{}'})")
         with page.expect_request("**/api/research/dashboard-live?*"):
             page.clock.run_for(2_000)
@@ -901,13 +923,10 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         held(3, "focused").fulfill(json=focused("NBA", 8, 0))
         expect(count).to_have_text("0 markets with a stored price")
         expect(arrivals).to_have_count(0)
-        expect(followed).not_to_contain_text("+8.00% EV")
 
-        follow_seconds = 9
         page.evaluate("updateStream.onmessage({data:'{}'})")
         page.clock.run_for(100)
-        expect(count).to_have_text("Checking stored price count")
-        expect(followed).to_contain_text("+8.00% EV")
+        expect(count).to_have_text("0 markets with a stored price")
         held(4, "focused").fulfill(json=focused("NBA", 9, 1, 30, [renewed]))
         expect(count).to_have_text("1 market with a stored price")
 
@@ -922,7 +941,6 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
             page.clock.run_for(100)
         expect(count).to_have_text("2 markets with a stored price")
         expect(arrivals).to_have_count(0)
-        expect(followed).to_contain_text("+8.00% EV")
         assert len(nfl_reads) == 2
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
@@ -1238,14 +1256,6 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         expect(rows).to_have_count(2)
         expect(rows.locator(".dashboard-quoted-ev")).to_have_text(["+2.00%", "+8.00%"])
         expect(rows.locator(".dashboard-book-cue").first).to_contain_text("$99")
-        state = "deferred"
-        refresh.click()
-        paused = page.get_by_text(
-            "Predict collection delayed for Novig. Board updates paused for scheduled capture. Showing last published offers.",
-            exact=True,
-        )
-        expect(paused).to_be_visible()
-        expect(rows).to_have_count(2)
         state = "delayed"
         refresh.click()
         delayed = page.get_by_text(

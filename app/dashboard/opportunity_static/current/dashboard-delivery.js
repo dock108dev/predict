@@ -88,7 +88,7 @@ export function noteDeliveryResponse(packet, started, response, surface) {
   if (!tracing || !surface) return;
   const turns = packet?.delivery_turns;
   if (turns?.length) afterTurn = turns.at(-1).version;
-  const revisions = packet?.rows && Array.isArray(packet.rows)
+  const revisions = Array.isArray(packet?.rows) || (surface === 'inspector' && packet?.result)
     ? deliveredQuotes(surface, packet).filter(row => (row.venue || row.book) === 'novig'
       && row.reference !== true && row.revision).map(row => row.revision) : [];
   const event = record({surface, outcome: response.status === 304 ? 'unchanged' : 'not_merged',
@@ -105,7 +105,7 @@ export function noteDeliveryResponse(packet, started, response, surface) {
 function deliveredQuotes(surface, packet) {
   if (surface === 'games') return packet.rows.flatMap(game => Object.values(game.markets)
     .flatMap(market => Object.values(market).filter(Array.isArray).flat()));
-  if (surface === 'follow') return [packet.result?.preview_offer].filter(Boolean);
+  if (surface === 'inspector') return [packet.result?.preview_offer].filter(Boolean);
   return [...(packet.rows || []).flatMap(row => [row, ...(row.other_quotes || [])]),
     ...(packet.tracked_offers || []), ...(packet.positive_offers || []), ...(packet.ranked_offers || [])];
 }
@@ -204,7 +204,7 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
       scheduleView(0);
     }
     const exact = [...visible].slice(0, 64).map(revision => received.get(revision)).filter(Boolean);
-    const shownDepth = new Set(outcome === 'visible' && surface !== 'follow' ?
+    const shownDepth = new Set(outcome === 'visible' && surface !== 'inspector' ?
       [...document.querySelectorAll('[data-depth-revision]')].filter(inViewport).map(node => node.dataset.depthRevision) : []);
     const entry = performance.mark(name, {detail: {operation_id: packet.operation_id, publication_id: packet.snapshot_version,
       request_at: packet.deliveryResponse?.requestAt, server_timing: packet.deliveryResponse?.serverTiming,

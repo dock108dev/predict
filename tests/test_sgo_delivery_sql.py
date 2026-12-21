@@ -187,9 +187,9 @@ class SgoDeliverySQL(PregameFixture):
             )
             quote, = board["tracked_offers"]
             query = {key: quote[key] for key in ("market_id", "pull_id", "revision")}
-            follow = native_trading.detail(db, dict(query, offer_id=self.target, amount="25"),
-                                           at=at, stake="25", follow=True)
-        return quote, follow
+            preview = native_trading.detail(db, dict(query, offer_id=self.target, amount="25"),
+                                           at=at, stake="25")
+        return quote, preview
 
     def test_unchanged_t10_reference_commits_with_original_finite_book_deadline(self):
         event = deepcopy(self.events[TARGET])
@@ -224,8 +224,8 @@ class SgoDeliverySQL(PregameFixture):
     def test_confirmation_preserves_original_price_clock_then_change_and_withdrawal_commit(self):
         from app.dashboard.data_upcoming import read as read_upcoming
 
-        def assert_same_current_marks(quote, followed):
-            preview = followed["preview_offer"]
+        def assert_same_current_marks(quote, details):
+            preview = details["preview_offer"]
             data, = read_upcoming(self.connect, {"event": TARGET})["rows"]
             market = data["markets"]["spread"]
             line, = [line for line in (*market["main"], *market["alternates"]) if line["offer_id"] == self.target]
@@ -239,10 +239,10 @@ class SgoDeliverySQL(PregameFixture):
             self.assertEqual(line["basis"]["basis_usd"], quote["calculation"]["basis_usd"])
 
         initial = self.snapshot()
-        first, first_follow = self.read()
+        first, first_preview = self.read()
         self.assertEqual(first["calculation"], initial["snapshot"]["dashboard_calculation"])
-        self.assertEqual(first["calculation"], first_follow["preview_offer"]["calculation"])
-        assert_same_current_marks(first, first_follow)
+        self.assertEqual(first["calculation"], first_preview["preview_offer"]["calculation"])
+        assert_same_current_marks(first, first_preview)
         edited = deepcopy(self.events[TARGET])
         for odd in edited["odds"].values():
             for price in odd["byBookmaker"].values():
@@ -255,7 +255,7 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(quote["reference_checked_at"], confirmed["received_at"])
         self.assertEqual(quote["reference_checked_at"], result["preview_offer"]["reference_checked_at"])
         calculation = result["preview_offer"]["calculation"]
-        original_calculation = first_follow["preview_offer"]["calculation"]
+        original_calculation = first_preview["preview_offer"]["calculation"]
         self.assertEqual(calculation, quote["calculation"])
         self.assertGreaterEqual(stamp(calculation["as_of"]), stamp(original_calculation["as_of"]))
         self.assertEqual({**calculation, "as_of": original_calculation["as_of"]}, original_calculation)
@@ -285,20 +285,20 @@ class SgoDeliverySQL(PregameFixture):
             self.assertEqual(after["snapshot"]["sgo_delivery"]["receipt_sha256"], receipt["receipt_sha256"])
             self.assertEqual(after["snapshot"]["sgo_delivery"]["inputs"][exact["id"]]["revision"], exact["revision"])
             self.assertEqual(self.exact_reference(exact["id"])["revision"], exact["revision"])
-            shown, followed = self.read()
+            shown, details = self.read()
             self.assertEqual(shown["revision"], after["snapshot_id"])
-            self.assertEqual(followed["preview_offer"]["revision"], shown["revision"])
+            self.assertEqual(details["preview_offer"]["revision"], shown["revision"])
             self.assertEqual(shown["display"]["posted_odds"], first["display"]["posted_odds"])
             if withdrawal:
                 self.assertIsNone(after["net_ev"])
                 self.assertIsNone(after["snapshot"]["reference"])
                 self.assertEqual(shown["calculation"]["reason"], "reference_two_trusted_books_required")
-                self.assertEqual(followed["preview_offer"]["calculation"]["reason"], shown["calculation"]["reason"])
+                self.assertEqual(details["preview_offer"]["calculation"]["reason"], shown["calculation"]["reason"])
             else:
                 self.assertNotEqual(after["net_ev"], initial["net_ev"])
                 self.assertEqual(shown["calculation"]["net_ev_percent"],
-                                 followed["preview_offer"]["calculation"]["net_ev_percent"])
-                assert_same_current_marks(shown, followed)
+                                 details["preview_offer"]["calculation"]["net_ev_percent"])
+                assert_same_current_marks(shown, details)
             self.report["cases"]["withdrawal" if withdrawal else "material_price"] = dict(
                 receipt, publication=after["published_at"], revision=after["snapshot_id"],
                 calculation=shown["calculation"], source_at=shown["reference_as_of"],
@@ -323,12 +323,12 @@ class SgoDeliverySQL(PregameFixture):
         self.assertNotEqual(revalued["snapshot_id"], previous["snapshot_id"])
         self.assertEqual(revalued["snapshot"]["book"], original)
         self.assertIn("+120", {price["price_american"] for price in revalued["snapshot"]["reference"]["prices"]})
-        quote, followed = self.read(at)
+        quote, details = self.read(at)
         self.assertEqual(quote["display"]["posted_odds"], previous["snapshot"]["row"]["display"]["posted_odds"])
         self.assertIsNotNone(quote["display"]["fair_odds"])
         self.assertIsNotNone(quote["calculation"]["net_ev_percent"])
-        self.assertEqual(followed["preview_offer"]["revision"], quote["revision"])
-        self.assertEqual(followed["preview_offer"]["display"], quote["display"])
+        self.assertEqual(details["preview_offer"]["revision"], quote["revision"])
+        self.assertEqual(details["preview_offer"]["display"], quote["display"])
 
         refreshed_at = at + timedelta(seconds=1)
         incoming = dict(
@@ -341,9 +341,9 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(result["published"], 1)
         current = self.snapshot()
         self.assertIn("+120", {price["price_american"] for price in current["snapshot"]["reference"]["prices"]})
-        quote, followed = self.read(refreshed_at)
+        quote, details = self.read(refreshed_at)
         self.assertEqual(quote["calculation"]["net_ev_percent"],
-                         followed["preview_offer"]["calculation"]["net_ev_percent"])
+                         details["preview_offer"]["calculation"]["net_ev_percent"])
 
     def test_native_storage_refusal_commits_new_trusted_reference_and_clears_current_ev(self):
         from app.collection import current_storage_policy
@@ -377,13 +377,13 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(blocked["snapshot_id"], old["snapshot_id"])
         self.assertEqual(blocked["snapshot"], old["snapshot"])
         self.assertEqual(blocked["net_ev"], old["net_ev"])
-        shown, followed = self.read()
-        for quote in (shown, followed["preview_offer"]):
+        shown, details = self.read()
+        for quote in (shown, details["preview_offer"]):
             self.assertEqual(quote["display"]["posted_odds"], old["snapshot"]["row"]["display"]["posted_odds"])
             self.assertIsNone(quote["display"]["fair_odds"])
             self.assertIsNone(quote["display"]["net_ev"])
             self.assertEqual(quote["calculation"]["reason"], "native_reference_publication_pending")
-        self.assertIsNone(followed["preview_offer"]["reference"])
+        self.assertIsNone(details["preview_offer"]["reference"])
 
         now = clock()
         native = dict(
@@ -399,8 +399,8 @@ class SgoDeliverySQL(PregameFixture):
         recovered = self.snapshot()
         self.assertEqual(recovered["snapshot"]["reference"]["book"], "betmgm")
         self.assertNotEqual(recovered["net_ev"], old["net_ev"])
-        quote, followed = self.read(now)
-        self.assertEqual(followed["preview_offer"]["calculation"], quote["calculation"])
+        quote, details = self.read(now)
+        self.assertEqual(details["preview_offer"]["calculation"], quote["calculation"])
 
         # A known withdrawal still wins over the compact capacity reason.
         edited["odds"][HOME]["byBookmaker"]["betmgm"].update(
@@ -408,10 +408,10 @@ class SgoDeliverySQL(PregameFixture):
         )
         with patch.object(current_storage_policy, "BOARD_SQL_BYTE_CAP", board_cap):
             self.ingest_page([edited])
-        quote, followed = self.read()
+        quote, details = self.read()
         self.assertEqual(quote["calculation"]["reason"], "reference_withdrawn")
-        self.assertEqual(followed["preview_offer"]["calculation"]["reason"], "reference_withdrawn")
-        self.assertIsNone(followed["preview_offer"]["reference"])
+        self.assertEqual(details["preview_offer"]["calculation"]["reason"], "reference_withdrawn")
+        self.assertIsNone(details["preview_offer"]["reference"])
 
     def test_concurrent_audit_gap_cannot_rollback_a_changed_reference(self):
         from app.storage import receipt_audit
@@ -841,9 +841,9 @@ class SgoDeliverySQL(PregameFixture):
             self.assertEqual(current_frame, receipt["receipt_sha256"])
         self.assertEqual(self.snapshot()["snapshot"], old["snapshot"])
         self.assertEqual(self.snapshot()["net_ev"], old["net_ev"])
-        shown, followed = self.read()
+        shown, details = self.read()
         self.assertEqual(shown["calculation"]["reason"], "native_reference_publication_pending")
-        self.assertEqual(followed["preview_offer"]["calculation"]["reason"], "native_reference_publication_pending")
+        self.assertEqual(details["preview_offer"]["calculation"]["reason"], "native_reference_publication_pending")
         exact = next(item for item in receipt["inputs"] if item["book"] == "fanduel"
                      and self.exact_reference(item["id"])["facts"]["price_american"] == "+120")
         self.assertEqual(self.exact_reference(exact["id"])["revision"], exact["revision"])
@@ -942,9 +942,9 @@ class SgoDeliverySQL(PregameFixture):
             reader_timing["dashboard_s"] = monotonic() - started
             query = {key: quote[key] for key in ("market_id", "pull_id", "revision")}
             started = monotonic()
-            follow = CatalogReads(self.connect).market(dict(query, offer_id=self.target, amount="25"), follow=True)
-            reader_timing["follow_s"] = monotonic() - started
-            return quote, follow["preview_offer"]
+            preview = CatalogReads(self.connect).market(dict(query, offer_id=self.target, amount="25"))
+            reader_timing["preview_s"] = monotonic() - started
+            return quote, preview["preview_offer"]
 
         publish = native_trading.publish
         new_native = {key: dict(book, sequence=11, source_at=clock().isoformat(), received_at=clock().isoformat())
@@ -955,9 +955,9 @@ class SgoDeliverySQL(PregameFixture):
             try:
                 self.assertTrue(await asyncio.to_thread(contacted.wait, 4))
                 native = asyncio.create_task(asyncio.to_thread(self.trader.write, new_native))
-                visible, followed = await asyncio.to_thread(read_prepared)
+                visible, details = await asyncio.to_thread(read_prepared)
                 self.assertEqual(visible["revision"], exact_before["snapshot_id"])
-                self.assertEqual(followed["revision"], exact_before["snapshot_id"])
+                self.assertEqual(details["revision"], exact_before["snapshot_id"])
             finally:
                 release.set()
             receipt = await asyncio.wait_for(writer, timeout=60)

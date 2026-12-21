@@ -65,12 +65,16 @@ function dashboardResult(result, now) {
   const validUntil = bookEndsFirst ? depth.valid_until : offerUntil || depth?.valid_until;
   const deadline = Date.parse(validUntil);
   const closed = deadline <= now;
-  const confirmationExpired = Date.parse(result.preview_offer?.execution_valid_until) <= now;
+  // A reference can expire before the book. Keep the observed quote, but
+  // independently retire the ask at its venue confirmation deadline.
+  const bookDeadline = Date.parse(depth?.book_valid_until || result.preview_offer?.quote_authority?.book_valid_until);
+  const confirmationExpired = bookDeadline <= now || Date.parse(result.preview_offer?.execution_valid_until) <= now;
   const observationDeadline = Date.parse(result.preview_offer?.observed_until);
-  const observed = observationDeadline > now;
+  const observed = observationDeadline > now && !(bookDeadline <= now);
   const inactive = closed || inactiveBooks.has(depth?.reason);
   if (inactive) {
-    return {deadline: observed ? observationDeadline : Infinity, inactive, observed, model: {
+    const nextDeadline = bookDeadline < observationDeadline ? bookDeadline : observationDeadline;
+    return {deadline: observed ? nextDeadline : Infinity, inactive, observed, model: {
       ...result,
       preview_offer: observed || depth?.reason === 'native_book_gap' || confirmationExpired ? result.preview_offer : null,
       liquidity_book_inactive: true,
@@ -86,6 +90,7 @@ function dashboardResult(result, now) {
         as_of: depth?.as_of,
         published_at: depth?.published_at,
         valid_until: validUntil,
+        book_valid_until: depth?.book_valid_until || result.preview_offer?.quote_authority?.book_valid_until,
       },
     }};
   }
@@ -165,7 +170,7 @@ function archivedCalculation(depth, originalMode, label, dashboard, book) {
 
 // This component has no journal dependency. Recording always uses the inspected quote.
 export function amountResearch(kind,snapshot,renderResult,
-  {dataType='all',signal,savedLiquidity,clock,follow,initialAnchor,priceScopes=false,targetProfit=false}={}){
+  {dataType='all',signal,savedLiquidity,clock,quoteUpdates,initialAnchor,onResponse,priceScopes=false,targetProfit=false}={}){
   const frozen = structuredClone(snapshot);
   const dashboard = kind === 'dashboard';
   const quoteKey = dashboard ? amountQuoteKey(frozen) : null;
@@ -231,9 +236,9 @@ export function amountResearch(kind,snapshot,renderResult,
   if (targetProfit) output.setAttribute('aria-live','polite');
   const overview = kind === 'arb' ? node('div',undefined,'amount-overview') : null;
 
-  let revision = 0, controller, expiryTimer, typingTimer, displayed, followAnchor = initialAnchor, pending = false;
+  let revision = 0, controller, expiryTimer, typingTimer, displayed, quoteAnchor = initialAnchor, pending = false;
   let readFailure;
-  let followIdentity = frozen;
+  let quoteIdentity = frozen;
   let lastVerifiedOffer;
   let latestResultAt = -Infinity;
   const unavailableRevisions = new Map();
@@ -298,7 +303,7 @@ export function amountResearch(kind,snapshot,renderResult,
       }
       draw(presentation, !targetProfit && (inactive || readFailure) ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel, dashboard, frozen.venue) : null);
       displayed = state;
-      if (!controller) status.textContent = targetProfit ? '' : readFailure || (follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount));
+      if (!controller) status.textContent = targetProfit ? '' : readFailure || (quoteUpdates ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount));
     }
     if (Number.isFinite(deadline) && !document.hidden) {
       expiryTimer = setTimeout(() => {
@@ -327,7 +332,7 @@ export function amountResearch(kind,snapshot,renderResult,
     else evaluate(false);
   }
 
-  follow?.addEventListener('refresh', checkCurrent, {signal});
+  quoteUpdates?.addEventListener('refresh', checkCurrent, {signal});
   if (targetProfit) {
     input.addEventListener('change', () => {
       saveDraft();
@@ -336,7 +341,7 @@ export function amountResearch(kind,snapshot,renderResult,
   } else if (dashboard) {
     input.addEventListener('input', () => {
       saveDraft();
-      if (!follow) return;
+      if (!quoteUpdates) return;
       clearTimeout(typingTimer);
       if (form.checkValidity() && section.dataset.evaluatedAmount !== input.value) {
         status.textContent = 'Updating amount…';
@@ -355,7 +360,7 @@ export function amountResearch(kind,snapshot,renderResult,
       if (form.checkValidity()) evaluate(false);
     }, {signal});
   }
-  follow?.addEventListener('invalidate', event => {
+  quoteUpdates?.addEventListener('invalidate', event => {
     const {revision: previousRevision, readAt, reason} = event.detail;
     if (!Number.isFinite(readAt)) return;
     if (unavailableRevisions.get(previousRevision) === readAt) return;
@@ -394,9 +399,9 @@ export function amountResearch(kind,snapshot,renderResult,
     const timer = setTimeout(() => requestController.abort(),12000);
     const endpoint = dashboard ? '/api/research/dashboard-liquidity' :
       '/api/pregame/research?'+new URLSearchParams({data_type:dataType||'all'});
-    const body = dashboard ? {market_id:followIdentity.market_id,pull_id:followIdentity.pull_id,offer_id:followIdentity.id,
-      revision:followIdentity.revision, ...(targetProfit ? {target_profit_usd: requestedAmount} : {amount:requestedAmount}),
-      ...(followAnchor ? {follow_anchor: followAnchor} : {}),
+    const body = dashboard ? {market_id:quoteIdentity.market_id,pull_id:quoteIdentity.pull_id,offer_id:quoteIdentity.id,
+      revision:quoteIdentity.revision, ...(targetProfit ? {target_profit_usd: requestedAmount} : {amount:requestedAmount}),
+      ...(quoteAnchor ? {quote_anchor: quoteAnchor} : {}),
       ...(requestedScope === 'displayed_depth' ? {price_scope: requestedScope} : {})} :
       {kind,snapshot:frozen,amount:requestedAmount};
     const requestSignal = signal ? AbortSignal.any([signal,requestController.signal]) : requestController.signal;
@@ -404,12 +409,13 @@ export function amountResearch(kind,snapshot,renderResult,
       const requestStarted = performance.now();
       const response = await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:requestSignal});
       const data = await response.json();
+      const onRendered = onResponse?.(data, requestStarted, response);
       if (token !== revision || requestSignal.aborted ||
           (dashboard && (input.value !== requestedAmount || priceScope?.value !== requestedScope))) return;
       if (!response.ok) {
-        if (followAnchor && data.reason === 'dashboard_follow_anchor_expired') {
-          followAnchor = undefined;
-          followIdentity = lastVerifiedOffer || frozen;
+        if (quoteAnchor && data.reason === 'dashboard_quote_anchor_expired') {
+          quoteAnchor = undefined;
+          quoteIdentity = lastVerifiedOffer || frozen;
           pending = true;
           return;
         }
@@ -419,8 +425,8 @@ export function amountResearch(kind,snapshot,renderResult,
         const current = data.result;
         const at = data.read_at || current.liquidity?.as_of;
         const readAt = Date.parse(at);
-        if (follow) {
-          followAnchor = data.follow_anchor || followAnchor;
+        if (quoteUpdates) {
+          quoteAnchor = data.quote_anchor || quoteAnchor;
           if (readAt <= unavailableRevisions.get(current.preview_offer?.revision) || readAt < latestResultAt) return;
           if (Number.isFinite(readAt)) latestResultAt = readAt;
           if (amountQuoteKey(current.preview_offer || {})) lastVerifiedOffer = current.preview_offer;
@@ -429,8 +435,8 @@ export function amountResearch(kind,snapshot,renderResult,
         if (explicit) reportEvaluation(requestedAmount, evaluationDisposition(checked), at);
         const {as_of: ignoredPrevious, ...previousDepth} = result.liquidity || {};
         const {as_of: ignoredCurrent, ...currentDepth} = current.liquidity || {};
-        const changed = !follow || readFailure || (targetProfit && section.dataset.evaluatedAmount !== requestedAmount) ||
-          current.preview_offer?.revision !== result.preview_offer?.revision ||
+        const changed = !quoteUpdates || readFailure || (targetProfit && section.dataset.evaluatedAmount !== requestedAmount) ||
+          JSON.stringify(current.preview_offer) !== JSON.stringify(result.preview_offer) ||
           JSON.stringify(currentDepth) !== JSON.stringify(previousDepth);
         readFailure = undefined;
         result = {...current, liquidity_evidence: current.liquidity_evidence || result.liquidity_evidence,
@@ -440,6 +446,7 @@ export function amountResearch(kind,snapshot,renderResult,
         if (requestedScope) section.dataset.evaluatedPriceScope = requestedScope;
         clock?.observe(data.read_at, requestStarted);
         refreshDashboard({force: changed});
+        onRendered?.();
       } else {
         draw(data.result);
         status.textContent = 'Modeled for up to '+money(requestedAmount)+' total cash. '+
@@ -463,7 +470,7 @@ export function amountResearch(kind,snapshot,renderResult,
         output.removeAttribute('aria-busy');
         if (dashboard) {
           const {model} = dashboardResult(result, clock?.now() ?? Date.now());
-          status.textContent = targetProfit ? '' : readFailure || (follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount));
+          status.textContent = targetProfit ? '' : readFailure || (quoteUpdates ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount));
         }
         if (pending) {
           pending = false;
@@ -489,14 +496,14 @@ export function amountResearch(kind,snapshot,renderResult,
     section.append(form,status,output,presets);
   } else {
     form.append(label,presets,apply);
-    if (follow) section.append(heading,form,status,output);
+    if (quoteUpdates) section.append(heading,form,status,output);
     else if (overview) section.append(overview,heading,intro,form,status,output);
     else section.append(output,heading,intro,form,status);
   }
   if (latest) section.append(latest);
   if (dashboard) {
     refreshDashboard({force: true});
-    if (follow) checkCurrent();
+    if (quoteUpdates) checkCurrent();
   }
   else draw(frozen);
   return section;

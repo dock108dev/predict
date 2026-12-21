@@ -71,7 +71,7 @@ function gameLink(game, query, navigate) {
   return link;
 }
 
-function offerLabel(offer, family) {
+export function offerLabel(offer, family) {
   return selection({...offer, family, outcome: offer.label || sideNames[offer.side] || offer.side});
 }
 
@@ -268,49 +268,7 @@ function disclosure(key, label, content, disclosureState, defaultOpen = false) {
   return details;
 }
 
-export function gameResearch(eventId, kickoff) {
-  const panel = node('details', undefined, 'data-game-research');
-  const content = node('div');
-  panel.append(node('summary', 'Experiment participation'), content);
-  let requested = false;
-  panel.addEventListener('toggle', async () => {
-    if (!panel.open || requested) return;
-    requested = true;
-    content.textContent = 'Reading game decisions…';
-    content.setAttribute('role', 'status');
-    try {
-      const value = await readJSON('/api/research/game-research?' + new URLSearchParams({event_id: eventId, kickoff}),
-        {signal: AbortSignal.timeout(5000)});
-      if (!Array.isArray(value.decisions)) throw Error();
-      const states = {trade: 'Paper trade recorded', pass: 'Recorded pass', verified_pass: 'Verified pass',
-        unevaluated: 'Evaluation incomplete', excluded: 'Excluded',
-        source_failure: 'Source unavailable', evidence_failure: 'Evidence unavailable', deadline_miss: 'Decision window missed'};
-      const list = node('ul');
-      for (const decision of value.decisions) {
-        const item = node('li');
-        const experiment = '/experiments?' + new URLSearchParams({campaign: decision.campaign_id});
-        const disposition = ['trade', 'pass'].includes(decision.state) ? decision.evaluation || decision.state : decision.state;
-        item.append(link(decision.campaign || 'Experiment', experiment),
-          node('span', ' · ' + (states[disposition] || 'Decision unavailable')));
-        for (const ticket of decision.tickets || []) {
-          if (!ticket.id) continue;
-          item.append(link(`${offerLabel(ticket, ticket.family)} · ${venue(ticket.venue)} · ${odds(ticket.posted_odds)}`,
-            experiment + '&' + new URLSearchParams({view: 'ledger', trade: ticket.id})));
-        }
-        list.append(item);
-      }
-      content.removeAttribute('role');
-      if (list.childElementCount) content.replaceChildren(list, ...(value.bounded ? [node('p', 'Earlier decisions omitted.')] : []));
-      else content.textContent = 'No experiment decision recorded for this occurrence.';
-    } catch {
-      requested = false;
-      content.textContent = 'Could not read game decisions. Reopen to retry.';
-    }
-  });
-  return panel;
-}
-
-function renderGame(game, query, navigate, disclosureState, focusHeading, research, ambiguous) {
+function renderGame(game, query, navigate, disclosureState, focusHeading, ambiguous) {
   const header = node('header', undefined, 'data-game-detail-heading');
   const back = node('button', 'Back to games');
   back.type = 'button';
@@ -331,7 +289,7 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
   if (!game) {
     results.append(node('p', ambiguous
       ? 'This link matches more than one start. Choose the game and start from the Games list.'
-      : 'This game may have started or its schedule may have changed. Retained experiment tickets and saved quote links keep their original evidence.'));
+      : 'This game may have started or its schedule may have changed. Saved quote links keep their original evidence.'));
     return;
   }
   results.append(node('p', game.sport + ' · ' + dateTime(game.starts_at), 'research-muted'));
@@ -353,7 +311,6 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
   const actions = node('div', undefined, 'data-browser-links');
   actions.append(history);
   results.append(actions);
-  if (research) results.append(research);
   if (game.members?.length) {
     const list = node('ul');
     const reasons = {occurrence_identity_conflict:'Team or event evidence conflicts',
@@ -562,17 +519,7 @@ function renderUpcoming(state, packet) {
   let message = '';
   if (event) {
     const game = packet.rows[0];
-    const researchId = game?.source_event_id ?? (game && !game.id.includes(':') ? game.id : null);
-    const researchStart = game?.source_start || game?.starts_at;
-    const researchKey = researchId && JSON.stringify([researchId, researchStart]);
-    if (state.researchKey !== researchKey) {
-      state.researchKey = researchKey;
-      state.researchPanel = researchKey ? gameResearch(researchId, researchStart) : undefined;
-    }
-    if (state.researchPanel) {
-      state.researchPanel.querySelector('summary').dataset.upcomingControl = 'research';
-    }
-    renderGame(game, query, navigate, disclosureState, !state.packet, state.researchPanel, packet.ambiguous_game);
+    renderGame(game, query, navigate, disclosureState, !state.packet, packet.ambiguous_game);
   }
   else if (packet.rows.length) {
     const view = grid(packet.rows, query, navigate);

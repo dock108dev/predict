@@ -246,7 +246,7 @@ class NativeTradingSQL(PregameFixture):
             self.assertIs(worker._write_maintenance(), False)
             monitor_idle.set()
             protected[0] = True
-            self.assertIs(worker._write_maintenance(), False)
+            self.assertTrue(worker._maintenance_window_open())
             protected[0] = False
             db.execute("UPDATE public.data_runtime SET global_stopped=true,dispatch=false WHERE singleton")
             self.assertIsNone(worker._write_maintenance())
@@ -576,9 +576,9 @@ class NativeTradingSQL(PregameFixture):
                                 if quote['native_source']['native_market_id'] == 'polymarket_us-stream')
             self.assertEqual(stale_stream['calculation']['status'], 'positive')
             query = {key: stale_stream[key] for key in ('market_id', 'pull_id', 'revision')}
-            stale_follow = native_trading.detail(db, dict(query, offer_id=stale_stream['id'], amount='25'),
-                                                 at=checked, stake='25', follow=True)
-            self.assertEqual(stale_follow['liquidity']['size_status'], 'full_size')
+            stale_preview = native_trading.detail(db, dict(query, offer_id=stale_stream['id'], amount='25'),
+                                                 at=checked, stake='25')
+            self.assertEqual(stale_preview['liquidity']['size_status'], 'full_size')
             db.execute("UPDATE data_runtime SET heartbeat_at=%s,status=%s WHERE singleton", (gap_at, Jsonb(status)))
             after_gap = gap_at + timedelta(seconds=2)
             packet = native_trading.dashboard(db, at=after_gap, until=after_gap + native_trading.HORIZON,
@@ -594,7 +594,7 @@ class NativeTradingSQL(PregameFixture):
             detail = native_trading.detail(db, dict(query, offer_id=stream_after['id']), at=after_gap, stake='25')
             self.assertEqual(detail['liquidity']['size_status'], 'full_size')
 
-    async def test_novig_interruption_fences_rank_follow_and_paper_until_each_book_confirms(self):
+    async def test_novig_interruption_fences_rank_details_and_paper_until_each_book_confirms(self):
         from app.collection.runtime_status import NOVIG_INTERRUPTED_THROUGH, RuntimeState
         from app.dashboard.data_flow_audit import Scope, _OFFERS, _book_replay, _section
         from app.dashboard.data_upcoming import _venue_line
@@ -665,8 +665,8 @@ class NativeTradingSQL(PregameFixture):
                     self.assertEqual(stamp(row['times']['received_at']), at)
                     self.assertEqual(stamp(row['last_calculation']['calculated_at']), checked)
                     query = dict(offer_id=row['id'], market_id=row['market_id'], pull_id=row['pull_id'], revision=row['revision'])
-                    follow = native_trading.detail(db, dict(query, amount='25'), at=checked, stake='25', follow=True)
-                    self.assertEqual(follow['liquidity']['reason'], 'native_book_gap')
+                    preview = native_trading.detail(db, dict(query, amount='25'), at=checked, stake='25')
+                    self.assertEqual(preview['liquidity']['reason'], 'native_book_gap')
                     (exact,) = native_trading_dashboard.current_offers(db, at=checked, ids=[row['id']], exact=True, observed=True)
                     self.assertFalse(exact['executable'])
                     game = (exact['event_id'], exact['starts_at'])
@@ -776,7 +776,7 @@ class NativeTradingSQL(PregameFixture):
                 self.assertEqual(frozen['native_offer']['book']['sequence'], 1188)
                 self.assertEqual(frozen['native_offer']['row']['display']['posted_odds'], '+147')
 
-    async def test_exact_reference_recheck_and_material_change_reach_follow(self):
+    async def test_exact_reference_recheck_and_material_change_reach_details(self):
         from dataclasses import replace
         import json
 
@@ -804,7 +804,7 @@ class NativeTradingSQL(PregameFixture):
             query = dict(offer_id=first["id"], market_id=first["market_id"],
                          pull_id=first["pull_id"], revision=first["revision"])
             original = native_trading.detail(db, query, at=at, frozen=True)
-            exact = native_trading.follow_instrument(original["native_offer"])
+            exact = native_trading.quote_instrument(original["native_offer"])
             late = at + timedelta(minutes=15, seconds=.6)
             (in_flight,) = dashboard(late, focused=True)["positive_offers"]
             self.assertEqual(in_flight["revision"], first["revision"])
@@ -818,7 +818,7 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(stamp(same_price["reference_checked_at"]), checked)
             self.assertEqual(stamp(confirmation["positive_offers"][0]["reference_checked_at"]), checked)
             self.assertEqual(same_price["reference_as_of"], original["native_offer"]["row"]["reference_as_of"])
-            updated = native_trading.detail(db, dict(query, amount="100"), at=checked, follow_identity=exact)
+            updated = native_trading.detail(db, dict(query, amount="100"), at=checked, quote_identity=exact)
             self.assertEqual(updated["preview_offer"]["revision"], same_price["revision"])
             self.assertEqual(stamp(updated["preview_offer"]["reference_checked_at"]), checked)
             self.assertEqual(native_trading.detail(db, query, at=checked, frozen=True), original)
@@ -1173,14 +1173,14 @@ class NativeTradingSQL(PregameFixture):
                     self.assertEqual(depth["modeled_net_ev"], "0.1")
                     self.assertIsNone(depth["book_source_at"])
                     self.assertEqual(depth["book_received_at"], book["received_at"])
-            anchor = packet["follow_anchor"]
-            self.assertEqual(export.headers["X-Predict-Quote-Follow"], anchor)
+            anchor = packet["quote_anchor"]
+            self.assertEqual(export.headers["X-Predict-Quote-Anchor"], anchor)
             for target, status in (("25", "supported"), ("50", "supported"), ("100", "shortage")):
-                fixed = await client.post(path, json=dict(query, target_profit_usd=target, follow_anchor=anchor),
+                fixed = await client.post(path, json=dict(query, target_profit_usd=target, quote_anchor=anchor),
                                           headers={"Origin": origin})
                 self.assertEqual(fixed.status, 200, await fixed.text())
                 packet = await fixed.json()
-                self.assertEqual(packet["follow_anchor"], anchor)
+                self.assertEqual(packet["quote_anchor"], anchor)
                 self.assertEqual(packet["provider_requests"], 0)
                 self.assertEqual(packet["scheduled_calculations"], 0)
                 self.assertEqual(packet["result"]["preview_offer"]["revision"], revision)
@@ -1195,7 +1195,7 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(invalid.status, 422)
             # Inspecting deeper displayed levels changes the selected amount
             # calculation while retaining exactly the same accepted offer.
-            deeper = await check("100", follow_anchor=anchor, price_scope="displayed_depth")
+            deeper = await check("100", quote_anchor=anchor, price_scope="displayed_depth")
             self.assertEqual(deeper["result"]["preview_offer"]["revision"], revision)
             self.assertEqual(deeper["scheduled_calculations"], 0)
             sized = deeper["result"]["liquidity"]
@@ -1205,10 +1205,13 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(sized["modeled_loss_usd"], "-100")
             self.assertEqual(sized["modeled_net_ev"], "-0.0375")
             exact = await client.get("/api/research/market", params=dict(query, liquidity="1"))
-            self.assertEqual((await exact.json())["follow_anchor"], anchor)
+            self.assertEqual((await exact.json())["quote_anchor"], anchor)
 
-            # Hold the sole ordinary lane after admission. Both priority reads
-            # must complete with the full response still waiting.
+            # Retired tracking requests cannot claim a separate read lane.
+            rejected = await client.post(path, json=dict(query, amount="25", follow=True),
+                                         headers={"Origin": origin})
+            self.assertEqual(rejected.status, 422)
+            # Focused board reads remain independent of catalog saturation.
             from app.owned_work import joined_thread
 
             ordinary_entered = asyncio.Event()
@@ -1226,10 +1229,7 @@ class NativeTradingSQL(PregameFixture):
                 ))
                 try:
                     await asyncio.wait_for(ordinary_entered.wait(), 2)
-                    focus, followed = await asyncio.gather(
-                        client.get("/api/research/dashboard-live", params={"pins": query["offer_id"]}),
-                        check("25", follow_anchor=anchor, follow=True),
-                    )
+                    focus = await client.get("/api/research/dashboard-live", params={"pins": query["offer_id"]})
                     self.assertFalse(full.done())
                     self.assertEqual(focus.status, 200, await focus.text())
                     self.assertIn("current_valuation", focus.headers["Server-Timing"])
@@ -1240,10 +1240,6 @@ class NativeTradingSQL(PregameFixture):
                     summary = focused_packet["confirmed_venue_books"]
                     self.assertEqual(summary["read_at"], focused_packet["read_at"])
                     self.assertEqual(summary["scope"], dict(sport=None, family=None, horizon_seconds=86400))
-                    self.assertEqual(followed["result"]["preview_offer"]["revision"], revision)
-                    self.assertEqual(followed["result"]["liquidity"]["intended_stake_usd"], "25")
-                    self.assertEqual(followed["result"]["preview_offer"]["calculation"]["basis_usd"], "25")
-                    self.assertEqual(followed["result"]["preview_offer"]["calculation"]["as_of"], at.isoformat())
                     with patch.object(native_trading, "DASHBOARD_LIVE_MAX_BYTES", 1):
                         overflow = await client.get("/api/research/dashboard-live")
                         self.assertEqual(overflow.status, 503)
@@ -1269,38 +1265,29 @@ class NativeTradingSQL(PregameFixture):
                 (market,) = dashboard["rows"]
             self.assertEqual(market["revision"], thin_revision)
             self.assertEqual(market["eligibility_reason"], "below_minimum_size")
-            standard = (await check("25", follow_anchor=anchor))["result"]
-            followed = (await check("25", follow_anchor=anchor, follow=True))["result"]
+            standard = (await check("25", quote_anchor=anchor))["result"]
             self.assertEqual(standard["preview_offer"]["revision"], thin_revision)
-            self.assertEqual(followed["preview_offer"]["revision"], thin_revision)
-            for result in (standard, followed):
-                depth = result["liquidity"]
-                self.assertEqual(depth["intended_stake_usd"], "25")
-                self.assertEqual(depth["available_purchase_usd"], "20")
-                self.assertEqual(depth["size_status"], "partial_size")
-                self.assertFalse(depth["full_size_supported"])
-            self.assertIsNone(followed["preview_offer"]["calculation"]["net_ev_percent"])
-            self.assertIsNone(followed["liquidity"]["modeled_net_ev"])
-            self.assertEqual(followed["preview_offer"]["calculation"]["reason"], "below_minimum_size")
-            smaller = (await check("10", follow_anchor=anchor, follow=True))["result"]
+            depth = standard["liquidity"]
+            self.assertEqual(depth["intended_stake_usd"], "25")
+            self.assertEqual(depth["available_purchase_usd"], "20")
+            self.assertEqual(depth["size_status"], "partial_size")
+            self.assertFalse(depth["full_size_supported"])
+            smaller = (await check("10", quote_anchor=anchor))["result"]
             self.assertEqual(smaller["preview_offer"]["revision"], thin_revision)
             self.assertEqual(smaller["preview_offer"]["calculation"]["basis_usd"], "10")
             self.assertEqual(smaller["preview_offer"]["calculation"]["net_ev_percent"], "10")
             self.assertTrue(smaller["liquidity"]["full_size_supported"])
-            sweep = (await check("100", follow_anchor=anchor, price_scope="displayed_depth"))["result"]
+            sweep = (await check("100", quote_anchor=anchor, price_scope="displayed_depth"))["result"]
             self.assertEqual(sweep["preview_offer"]["revision"], thin_revision)
             self.assertEqual(sweep["liquidity"]["available_purchase_usd"], "170")
             self.assertEqual(sweep["liquidity"]["modeled_net_ev"], "-9333/199996")
             with self.connect() as db:
                 enabled = fee_mode.set_enabled(db, True)
-            standard = (await check("10", follow_anchor=anchor))["result"]
-            followed = (await check("10", follow_anchor=anchor, follow=True))["result"]
-            self.assertEqual(followed["preview_offer"]["revision"], thin_revision)
-            self.assertEqual(followed["liquidity"]["fee_mode"]["revision"], enabled["revision"])
-            self.assertNotEqual(followed["liquidity"]["modeled_entry_fee_usd"], "0")
-            self.assertNotEqual(followed["liquidity"]["modeled_net_ev"], smaller["liquidity"]["modeled_net_ev"])
-            for field in ("fee_mode", "full_size_supported", "modeled_entry_fee_usd", "modeled_net_ev"):
-                self.assertEqual(followed["liquidity"][field], standard["liquidity"][field])
+            standard = (await check("10", quote_anchor=anchor))["result"]
+            self.assertEqual(standard["preview_offer"]["revision"], thin_revision)
+            self.assertEqual(standard["liquidity"]["fee_mode"]["revision"], enabled["revision"])
+            self.assertNotEqual(standard["liquidity"]["modeled_entry_fee_usd"], "0")
+            self.assertNotEqual(standard["liquidity"]["modeled_net_ev"], smaller["liquidity"]["modeled_net_ev"])
             with self.connect() as db:
                 fee_mode.set_enabled(db, False)
 
@@ -1312,7 +1299,7 @@ class NativeTradingSQL(PregameFixture):
             with self.connect() as db:
                 db.execute("DELETE FROM public.native_trading_snapshot WHERE id=%s", (revision,))
             self.assertEqual((await client.get("/api/research/market-export", params=query)).status, 422)
-            changed = await check("100", follow_anchor=anchor)
+            changed = await check("100", quote_anchor=anchor)
             self.assertEqual(changed["result"]["preview_offer"]["revision"], latest_revision)
             self.assertIsNone(changed["result"]["preview_offer"]["reference"])
             depth = changed["result"]["liquidity"]
@@ -1321,12 +1308,12 @@ class NativeTradingSQL(PregameFixture):
             self.assertIsNotNone(depth["modeled_win_receipt_usd"])
             self.assertIsNone(depth["modeled_net_ev"])
 
-            invalid = await client.post(path, json=dict(query, amount="100", follow_anchor=anchor[:-1] + ("1" if anchor[-1] == "0" else "0")),
+            invalid = await client.post(path, json=dict(query, amount="100", quote_anchor=anchor[:-1] + ("1" if anchor[-1] == "0" else "0")),
                                         headers={"Origin": origin})
-            self.assertEqual((await invalid.json())["reason"], "dashboard_follow_anchor_expired")
-            crossed = await client.post(path, json={**query, "revision": latest_revision, "amount": "100", "follow_anchor": anchor},
+            self.assertEqual((await invalid.json())["reason"], "dashboard_quote_anchor_expired")
+            crossed = await client.post(path, json={**query, "revision": latest_revision, "amount": "100", "quote_anchor": anchor},
                                         headers={"Origin": origin})
-            self.assertEqual((await crossed.json())["reason"], "dashboard_follow_anchor_expired")
+            self.assertEqual((await crossed.json())["reason"], "dashboard_quote_anchor_expired")
 
             received = datetime.now(timezone.utc)
             fee_unknown = dict(latest, sequence=4, received_at=received.isoformat(), source_at=received.isoformat(),
@@ -1334,7 +1321,7 @@ class NativeTradingSQL(PregameFixture):
             with self.connect() as db:
                 fee_mode.set_enabled(db, True)
             publish(fee_unknown, received)
-            no_fees = (await check("100", follow_anchor=anchor))["result"]
+            no_fees = (await check("100", quote_anchor=anchor))["result"]
             self.assertIn("preview_offer", no_fees)
             self.assertEqual(no_fees["liquidity"]["reason"], "fee_schedule_unverified")
             self.assertIsNone(no_fees["liquidity"].get("modeled_stake_usd"))
@@ -1344,7 +1331,7 @@ class NativeTradingSQL(PregameFixture):
                              levels=[dict(price=".25", quantity="10000", orders=["10000"])],
                              fee={**book["fee"], "coefficient": ".03"})
             publish(known_fee, received)
-            charged = (await check("100", follow_anchor=anchor))["result"]["liquidity"]
+            charged = (await check("100", quote_anchor=anchor))["result"]["liquidity"]
             self.assertTrue(charged["fee_mode"]["enabled"])
             self.assertEqual(charged["modeled_entry_fee_usd"], "0.5625")
             self.assertEqual(charged["modeled_stake_usd"], "25.5625")
@@ -1355,7 +1342,7 @@ class NativeTradingSQL(PregameFixture):
             fragmented = dict(known_fee, sequence=6, received_at=received.isoformat(), source_at=received.isoformat(),
                               levels=[dict(price=".25", quantity="10000")])
             publish(fragmented, received, reference={**fair, "probability": ".2558"})
-            uncertain = (await check("100", follow_anchor=anchor))["result"]["liquidity"]
+            uncertain = (await check("100", quote_anchor=anchor))["result"]["liquidity"]
             self.assertEqual(uncertain["reason"], "fee_rounding_ambiguous")
             self.assertEqual(uncertain["size_status"], "unknown")
             self.assertEqual(uncertain["available_purchase_usd"], "25")
@@ -1365,7 +1352,7 @@ class NativeTradingSQL(PregameFixture):
             incompatible = dict(latest, sequence=7, received_at=received.isoformat(), source_at=received.isoformat(),
                                 contract={**latest["contract"], "settlement": {**latest["contract"]["settlement"], "rule_id": "different"}})
             publish(incompatible, received)
-            gap = (await check("100", follow_anchor=anchor))["result"]
+            gap = (await check("100", quote_anchor=anchor))["result"]
             self.assertNotIn("preview_offer", gap)
             self.assertIsNone(gap["liquidity_evidence"])
             self.assertEqual(gap["liquidity"]["reason"], "native_identity_changed")
@@ -1374,18 +1361,18 @@ class NativeTradingSQL(PregameFixture):
             withdrawn = dict(latest, sequence=8, received_at=received.isoformat(), source_at=received.isoformat(),
                              levels=[], reason="native_market_withdrawn")
             publish(withdrawn, received)
-            unavailable = (await check("100", follow_anchor=anchor))["result"]
+            unavailable = (await check("100", quote_anchor=anchor))["result"]
             self.assertNotIn("preview_offer", unavailable)
             self.assertIsNone(unavailable["liquidity_evidence"])
             self.assertEqual(unavailable["liquidity"]["reason"], "native_market_withdrawn")
-            followed = (await check("25", follow_anchor=anchor, follow=True))["result"]
-            self.assertEqual(followed["liquidity"]["reason"], "native_market_withdrawn")
-            self.assertNotIn("preview_offer", followed)
+            withdrawn = (await check("25", quote_anchor=anchor))["result"]
+            self.assertEqual(withdrawn["liquidity"]["reason"], "native_market_withdrawn")
+            self.assertNotIn("preview_offer", withdrawn)
 
             received = datetime.now(timezone.utc)
             recovered = dict(known_fee, sequence=9, received_at=received.isoformat(), source_at=received.isoformat())
             new_revision = publish(recovered, received)
-            self.assertEqual((await check("100", follow_anchor=anchor))["result"]["preview_offer"]["revision"], new_revision)
+            self.assertEqual((await check("100", quote_anchor=anchor))["result"]["preview_offer"]["revision"], new_revision)
 
     async def test_focused_dashboard_matches_exact_live_state_and_reports_withdrawals(self):
         at = stamp(AT)
@@ -1502,7 +1489,7 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(current["eligibility_reason"], "native_market_withdrawn")
             self.assertIsNone(current["calculation"]["net_ev_percent"])
 
-    async def test_exact_follow_uses_remaining_depth_then_distinguishes_confirmed_empty(self):
+    async def test_exact_quote_uses_remaining_depth_then_distinguishes_confirmed_empty(self):
         at = stamp(AT)
         with self.connect() as db, db.transaction(force_rollback=True):
             self.ingest(db, page())
