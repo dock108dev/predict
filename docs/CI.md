@@ -226,7 +226,9 @@ pending requests even when a superseded preparation finishes late. It verifies
 current `main` through GitHub while it holds that lock and checks the exact
 role digests. It skips a superseded candidate and rejects unavailable or invalid
 freshness evidence before rollout. Manual rescue runs use the same release
-checks. The first v2 handoff requires the one-time
+checks. For the known previous v2 database handler the runner can verify a
+guard-only installation, recheck main and hand off the same candidate once.
+Other unsupported handlers require the manual
 [host guard bootstrap](hetzner.md#bootstrap-the-v2-release-guard).
 
 ## Image qualification

@@ -344,6 +344,7 @@ def release_host(tmp_path):
         tip_sequence=None,
         protocol_override=None,
         release_script=RELEASE,
+        guard_request="",
     ):
         config = configuration(read_only_web=web_state_fault != "writable")
         if database_change:
@@ -454,10 +455,18 @@ def release_host(tmp_path):
         ]
         if legacy:
             supplied_images = candidate
-        request = header + "".join(
-            f"{image} {key}\n"
-            for image, key in zip(supplied_images, new_inputs, strict=True)
+        request = (
+            header
+            + "".join(
+                f"{image} {key}\n"
+                for image, key in zip(supplied_images, new_inputs, strict=True)
+            )
+            + guard_request
         )
+        if guard_request:
+            for role, image in zip(ROLES, supplied_images, strict=True):
+                config["services"][role]["image"] = image
+            (tmp_path / "candidate-compose.json").write_text(json.dumps(config))
         invocations.write_text("")
         (tmp_path / "main-tips").write_text(
             "\n".join(tip_sequence or [SHA, SHA]) + "\n"
@@ -1052,6 +1061,92 @@ def test_compose_change_quiesces_writers_before_database_reconfiguration(release
     assert (installed.parent / "compose.yml").read_text() == "candidate-compose\n"
 
 
+@pytest.mark.parametrize(
+    "fault",
+    ["", "unknown", "digest", "role", "pin", "lock", "volume", "symlink", "candidate"],
+)
+def test_checked_v2_upgrade_installs_only_the_guard_and_stops(release_host, fault):
+    previous, candidate, installed, _, run = release_host
+    root = installed.parent
+    old = root / "release.sh"
+    guard = run_path(str(ROOT / "deploy/managed-config.py"))
+    if source := os.environ.get("PREDICT_PRE_DATABASE_RELEASE"):
+        predecessor = Path(source).read_bytes()
+        assert sha256(predecessor).hexdigest() == guard["OLD_HANDLER"]
+    else:
+        # Portable old invocation. The legacy handler did not capture stdout.
+        predecessor = (
+            RELEASE.read_text()
+            .replace(' --database-transition > "$staging/db-images"', "")
+            .encode()
+        )
+    old.write_bytes(predecessor)
+    managed = root / "bundle/managed-config.py"
+    managed.write_text(
+        managed.read_text()
+        .replace(guard["OLD_HANDLER"], sha256(predecessor).hexdigest())
+        .replace('HOST_ROOT = Path("/srv/predict")', "HOST_ROOT = Path.cwd()")
+        .replace("info.st_uid != 0", "info.st_uid != os.getuid()")
+        .replace(guard["DATABASE_CHANGE"][0], POSTGRES_PREFIX + "1" * 64)
+        .replace(
+            guard["DATABASE_CHANGE"][1],
+            POSTGRES_PREFIX + ("3" if fault == "pin" else "2") * 64,
+        )
+    )
+    if fault == "lock" or not shutil.which("flock"):
+        flock = root / "bin/flock"
+        flock.write_text(
+            "#!/bin/sh\n"
+            + (
+                "exit 0\n"
+                if fault == "lock"
+                else "exec python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'\n"
+            )
+        )
+        flock.chmod(0o755)
+    if fault == "unknown":
+        old.write_bytes(predecessor + b"# unknown\n")
+    if fault == "symlink":
+        old.rename(root / "original")
+        old.symlink_to(root / "original")
+    if fault == "candidate":
+        (root / "bundle/release.sh").write_bytes(RELEASE.read_bytes() + b"# unknown\n")
+    before = (installed.read_bytes(), old.read_bytes())
+    checksum = sha256(RELEASE.read_bytes()).hexdigest()
+    assert checksum == guard["DATABASE_HANDLER"]
+    refs = previous if fault == "role" else candidate
+    binding = " ".join([SHA, "0" * 64 if fault == "digest" else checksum, *refs])
+    result, commands = run(
+        changed=set(ROLES),
+        database_change=True,
+        release_script=old,
+        bad_managed=fault == "volume",
+        guard_request=f"predict-guard-v1 {binding}\n",
+    )
+    assert result.returncode == 1
+    assert not any(
+        " up " in c or " stop " in c or " pg_dump " in c or " run " in c
+        for c in commands
+    )
+    assert installed.read_bytes() == before[0]
+    assert (root / "compose.yml").read_text() == "original-compose\n"
+    assert (root / "caddy/predict.Caddyfile").read_text() == "original-proxy\n"
+    assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
+    if fault:
+        assert old.read_bytes() == before[1]
+        assert "PREDICT_DATABASE_GUARD_INSTALLED" not in result.stderr
+        return
+    assert result.stderr.splitlines()[-2:] == [
+        f"PREDICT_DATABASE_GUARD_INSTALLED {binding}",
+        "Managed host configuration validation failed; no services or installed configuration changed.",
+    ], result.stderr
+    assert old.read_bytes() == RELEASE.read_bytes()
+    result, commands = run(changed=set(ROLES), database_change=True, release_script=old)
+    assert result.returncode == 0, result.stderr
+    assert "PREDICT_RELEASE_DEPLOYED" in result.stderr
+    assert any(" pg_dump " in c for c in commands)
+
+
 def test_database_pin_requires_updated_host_handler_before_service_changes(
     release_host,
 ):
@@ -1081,6 +1176,21 @@ def test_database_pin_requires_updated_host_handler_before_service_changes(
     )
     result, _ = run(changed={"web"}, database_change=True, release_script=old)
     assert result.returncode == 0, result.stderr
+
+
+def test_current_host_consumes_guard_request_without_extra_handoff(release_host):
+    _, candidate, _, _, run = release_host
+    binding = " ".join([SHA, sha256(RELEASE.read_bytes()).hexdigest(), *candidate])
+    result, commands = run(
+        changed=set(ROLES),
+        database_change=True,
+        guard_request=f"predict-guard-v1 {binding}\n",
+        fast=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "PREDICT_DATABASE_GUARD_INSTALLED" not in result.stderr
+    assert result.stderr.count("PREDICT_RELEASE_DEPLOYED") == 1
+    assert sum(" pg_dump " in c for c in commands) == 1
 
 
 @pytest.mark.parametrize("pending", [0, 2])

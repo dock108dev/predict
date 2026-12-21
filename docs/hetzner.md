@@ -192,14 +192,32 @@ PostgreSQL role cutover below controls SQL privileges.
 
 ### Bootstrap the v2 release guard
 
-Perform this transition as part of an authorized production release. The old
-forced-command script reads the next request before it can retrieve managed
-files from the candidate web image. Its v1 parser rejects the new v2 request.
-For an existing v2 handler, check for `DATABASE_TRANSITION_VERSION=1` before
-the first PostgreSQL pin change. The installed script drives that change.
-An older v2 invocation of the incoming validator refuses a changed database
-pin before stopping services. Use the same checked bootstrap below to install
-the transition guard before that handoff.
+The installed forced command drives the release before the incoming web
+image can replace it. Check for `RELEASE_PROTOCOL_VERSION=2` and
+`DATABASE_TRANSITION_VERSION=1`. The second marker protects changes to
+the PostgreSQL pin.
+
+During a normal authorized handoff, the checked runner can upgrade the
+known previous v2 handler for the recorded PostgreSQL 16 image pair.
+The optional `predict-guard-v1` request identifies the revision, checked
+handler checksum and three role digests. The staged validator checks the
+Compose protections, installed and incoming script hashes, deployment
+paths, held lock, image pair and role references. It atomically installs
+only the handler. The old process must then exit without changing Compose,
+services or data.
+
+Only the exact guard receipt followed by that refusal allows the runner
+to proceed. It retains `server-guard.log`, checks current main again and
+sends the original manifest once over a new connection. The replacement
+handler acquires the lock, checks main again and performs the ordinary
+backup, image, cluster and health checks. Verify `server-release.log` and
+the final deployment receipt. A guard receipt alone proves no rollout.
+An already upgraded handler uses the normal single handoff.
+
+Use the manual bootstrap below for a v1 installation, an unrecognized
+predecessor or an unverified guard transition. Check installed state first
+if transport was interrupted. Never retry an ambiguous service transition
+as a guard-only install.
 
 Prepare the checked candidate first and verify the SHA-256 of its
 `deploy/release.sh` against the same checked revision on the trusted checkout.
