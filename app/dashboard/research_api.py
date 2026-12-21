@@ -687,7 +687,7 @@ def mount(app, *, prepared=None):
         body = await read_json(request)
         if (request.query or not isinstance(body, dict)
                 or not offer_keys <= body.keys() <= offer_keys | {
-                    'amount', 'target_profit_usd', 'quote_anchor', 'price_scope',
+                    'amount', 'target_profit_usd', 'comparison_stake_usd', 'quote_anchor', 'price_scope',
                 }
                 or len({'amount', 'target_profit_usd'} & body.keys()) != 1
                 or not all(isinstance(body[key], str) and body[key].strip() for key in offer_keys)):
@@ -695,6 +695,8 @@ def mount(app, *, prepared=None):
         query = {key: body[key] for key in offer_keys}
         validate(query, market=True)
         fixed_profit = 'target_profit_usd' in body
+        if 'comparison_stake_usd' in body and not fixed_profit:
+            raise PublicRequestError('Choose a comparison stake only alongside a net win target.')
         displayed_depth = 'price_scope' in body
         if displayed_depth and (body['price_scope'] != 'displayed_depth'
                                 or not query['pull_id'].startswith('native:')):
@@ -715,9 +717,12 @@ def mount(app, *, prepared=None):
         selection = dict(query, liquidity='1')
         if fixed_profit:
             selection['target_profit_usd'] = body['target_profit_usd']
-        else:
+        # The observed comparison and the win target use separate budgets.
+        # Only the target is constrained to a preset.
+        amount_key = 'comparison_stake_usd' if fixed_profit else 'amount'
+        if amount_key in body:
             try:
-                selection['amount'] = str(parse_amount(body['amount']))
+                selection[amount_key] = str(parse_amount(body[amount_key]))
             except (ValueError, TypeError, ArithmeticError) as error:
                 raise PublicRequestError(str(error)) from None
         if displayed_depth:

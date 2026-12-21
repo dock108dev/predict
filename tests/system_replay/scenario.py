@@ -483,8 +483,8 @@ async def check_book_change(backend, pages, previous, prior_frames):
     )
     market = tab.locator(row_selector(row))
     await expect(market.locator(".dashboard-bet")).to_have_attribute("data-exact-quote", exact(row))
-    await expect(market.locator(".market-size .dashboard-book-cue")).to_contain_text("Saved depth")
-    await expect(details.locator("#dashboard-odds-comparison")).to_contain_text("Saved ask")
+    await expect(market.locator(".market-size .dashboard-book-cue")).to_contain_text("Recheck before execution")
+    await expect(details.locator("#dashboard-odds-comparison")).to_contain_text("Venue ask")
     inspector = details.locator("#dashboard-inspector-content")
     assert await inspector.get_attribute("data-current-exact") is None
     await expect(inspector).not_to_contain_text("total displayed")
@@ -599,7 +599,10 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
             row = tab.locator(row_selector(initial))
             await open_details(details, base + "/", initial)
             await row.evaluate("element => element.scrollIntoView({block: 'center'})")
-            await check_view(tab, details, initial)
+            # Account discovery alone has yet to check the seeded pair.
+            # The first real provider receipt below must restore current EV.
+            assert initial_packet["rows"][0]["eligibility_reason"] == "reference_source_interrupted"
+            await check_view(tab, details, initial, withdrawn=True)
             original = details.locator("#dashboard-inspector-evidence details").filter(
                 has_text="Originally opened quote"
             )

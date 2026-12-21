@@ -100,6 +100,17 @@ function dashboardResult(result, now) {
       },
     }};
   }
+  // Cash sizing can outlive either confirmation. An expired reference
+  // removes the probability-dependent values, leaving the fill and fee.
+  if (!fixedProfit && authority?.environment === 'production') {
+    if (referenceDeadline <= now) {
+      return {deadline, inactive, model: {...result, liquidity: {
+        ...depth, reason: 'reference_stale', modeled_net_ev: null, modeled_expected_profit_usd: null,
+        eligible: false, supported_eligible: false,
+      }}};
+    }
+    if (referenceDeadline < deadline) return {deadline: referenceDeadline, inactive, model: result};
+  }
   return {deadline, inactive, model: result};
 }
 
@@ -176,7 +187,7 @@ function archivedCalculation(depth, originalMode, label, dashboard, book) {
 
 // This component has no journal dependency. Recording always uses the inspected quote.
 export function amountResearch(kind,snapshot,renderResult,
-  {dataType='all',signal,savedLiquidity,clock,quoteUpdates,initialAnchor,onResponse,priceScopes=false,targetProfit=false}={}){
+  {dataType='all',signal,savedLiquidity,clock,quoteUpdates,initialAnchor,onResponse,priceScopes=false,targetProfit=false,comparisonBudget}={}){
   const frozen = structuredClone(snapshot);
   const dashboard = kind === 'dashboard';
   const quoteKey = dashboard ? amountQuoteKey(frozen) : null;
@@ -298,7 +309,8 @@ export function amountResearch(kind,snapshot,renderResult,
     const archivedState = model.liquidity?.reason === 'native_observation_superseded' ? 'superseded' : '';
     const archivedLabel = 'Earlier size estimate'+(archivedState ? ` (${archivedState})` : '');
     const referenceStale = Date.parse(model.preview_offer?.quote_authority?.reference_valid_until) <= now;
-    const state = inactive ? [observed, referenceStale, model.liquidity.reason, archivedState].join(':') : 'current';
+    const state = inactive ? [observed, referenceStale, model.liquidity.reason, archivedState].join(':')
+      : referenceStale ? 'reference_stale' : 'current';
     if (force || state !== displayed) {
       let presentation = model;
       if (readFailure) presentation = {
@@ -411,6 +423,7 @@ export function amountResearch(kind,snapshot,renderResult,
       '/api/pregame/research?'+new URLSearchParams({data_type:dataType||'all'});
     const body = dashboard ? {market_id:quoteIdentity.market_id,pull_id:quoteIdentity.pull_id,offer_id:quoteIdentity.id,
       revision:quoteIdentity.revision, ...(targetProfit ? {target_profit_usd: requestedAmount} : {amount:requestedAmount}),
+      ...(targetProfit && comparisonBudget ? {comparison_stake_usd: comparisonBudget} : {}),
       ...(quoteAnchor ? {quote_anchor: quoteAnchor} : {}),
       ...(requestedScope === 'displayed_depth' ? {price_scope: requestedScope} : {})} :
       {kind,snapshot:frozen,amount:requestedAmount};

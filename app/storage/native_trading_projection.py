@@ -125,9 +125,17 @@ def dashboard_row(row, found):
         if venue_depth:
             row["liquidity"] = dict(venue_depth, modeled_net_ev=None, eligible=False, supported_eligible=False)
         else:
-            row["liquidity"] = {k: v for k, v in row["liquidity"].items()
-                                if not k.startswith("modeled_")}
-            row["liquidity"].update(full_size_supported=False, eligible=False, supported_eligible=False)
+            # The discovery fill can span several prices. Carry only
+            # observed facts at the displayed level into a failed preview.
+            original = row["liquidity"]
+            reason = found.get("eligibility_reason") or found.get("valuation_gap") or original.get("reason")
+            depth = unknown(reason or "valuation_unavailable", stake=found["comparison_stake"])
+            for key in ("best_level_purchase_usd", "best_level_quantity", "fee_mode", "book_received_at"):
+                if key in original:
+                    depth[key] = original[key]
+            if reason == "below_minimum_size":
+                depth["size_status"] = "partial_size"
+            row["liquidity"] = dict(depth, full_size_supported=False)
     if last_seen := found.get("last_seen"):
         row.update(
             book_status="last_seen",
@@ -194,7 +202,7 @@ def stored_calculation(row, depth, calculation):
                 net_ev_percent=wire(F(depth['modeled_net_ev']) * 100),
                 calculated_at=calculation.get('as_of') or depth.get('published_at') or row['times']['calculated_at'],
                 evidence_available=True,
-                basis_usd=wire(F(DASHBOARD_MIN_DEPTH_USD)), posted_odds=row['display']['posted_odds'])
+                basis_usd=wire(F(depth.get("intended_stake_usd") or DASHBOARD_MIN_DEPTH_USD)), posted_odds=row['display']['posted_odds'])
 
 
 def dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted, *, ranked=()):

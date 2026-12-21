@@ -39,10 +39,25 @@ NOVIG_WATERMARK_SQL = f"""COALESCE((data_runtime.status->>'{NOVIG_INTERRUPTED_TH
      WHERE feed->>'provider'='novig' AND feed->>'owner'='dashboard_collector'
        AND feed->>'state' IN ('stalled','failed','retrying','unavailable') LIMIT 1))"""
 
+
+def novig_runtime_gap(at):
+    # A healthy collector can rotate through quiet markets for many minutes.
+    # Its *own* expired heartbeat or an explicit control is a distinct event.
+    # An unrelated runtime (e.g. a sportsbook-only collector) provides
+    # no Novig heartbeat. Explicit controls always apply.
+    return f"""(data_runtime.global_stopped OR data_runtime.paused_sources ? 'novig'
+        OR ((NOT data_runtime.dispatch OR data_runtime.state NOT IN ('running','starting')
+             OR data_runtime.heartbeat_at<({at})::timestamptz-interval '{HEARTBEAT_SECONDS} seconds')
+            AND (data_runtime.config->>'direct_novig_enabled'='true'
+                 OR data_runtime.status#>'{{worker_health,feeds}}' @>
+                    '[{{"provider":"novig","owner":"dashboard_collector"}}]'::jsonb))) IS TRUE"""
+
+
 # Preserve the last confirmed interruption across receiving heartbeats and
 # process restarts. Only offer-specific evidence can clear the quote's gate.
 _NOVIG_WATERMARK = f"""jsonb_strip_nulls(jsonb_build_object('{NOVIG_INTERRUPTED_THROUGH}',
-    GREATEST({NOVIG_WATERMARK_SQL}, %s::timestamptz)))"""
+    GREATEST({NOVIG_WATERMARK_SQL}, %s::timestamptz,
+             CASE WHEN {novig_runtime_gap('%s')} THEN %s::timestamptz END)))"""
 
 
 def _quote_watermarks(incoming):
@@ -345,9 +360,11 @@ class RuntimeState:
         with self.connector() as db:
             db.execute("SET lock_timeout='100ms'")
             try:
-                return bool(db.execute("""UPDATE data_runtime SET heartbeat_at=%s
+                now = clock()
+                return bool(db.execute(f"""UPDATE data_runtime SET heartbeat_at=%s,
+                    status=CASE WHEN heartbeat_at<%s THEN status || {_NOVIG_WATERMARK} ELSE status END
                     WHERE singleton AND runtime_id=%s AND state='running'""",
-                    (clock(), runtime_id)).rowcount)
+                    (now, now - timedelta(seconds=HEARTBEAT_SECONDS), None, now, now, runtime_id)).rowcount)
             except LockNotAvailable:
                 return False
 
@@ -363,14 +380,15 @@ class RuntimeState:
                 interruption = novig_interruption(value['status'].get('worker_health', {}))
                 quote_interruptions = value['status'].get(QUOTE_INTERRUPTION_TIMES, {})
                 try:
+                    now = clock()
                     changed=db.execute(f'''UPDATE data_runtime SET heartbeat_at=%s,
                         source_status=%s,status=%s || {_NOVIG_WATERMARK} || {_quote_watermarks('%s')},dispatch=%s,
                         revision=revision+CASE WHEN fingerprint<>%s THEN 1 ELSE 0 END,
                         fingerprint=%s
                         WHERE singleton AND runtime_id=%s AND state='running'
                         AND paused_sources=%s AND global_stopped=%s''',
-                        (clock(),Jsonb(value['states']),Jsonb(value['status']),
-                         interruption,Jsonb(quote_interruptions),value['dispatch'],
+                        (now,Jsonb(value['states']),Jsonb(value['status']),
+                         interruption,now,now,Jsonb(quote_interruptions),value['dispatch'],
                          value['fingerprint'],value['fingerprint'],value['runtime_id'],
                          Jsonb(value['paused_sources']),value['global_stopped'])).rowcount
                     if changed and interruption and interruption != self.novig_notice:
@@ -393,6 +411,7 @@ class RuntimeState:
         interruption = novig_interruption(status.get('worker_health', {}))
         if interruption:
             status = dict(status, **{NOVIG_INTERRUPTED_THROUGH: interruption})
+        now = clock()
         db.execute(f'''INSERT INTO data_runtime
             (singleton,runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,
              dispatch,status,revision,fingerprint,paused_sources,global_stopped)
@@ -406,9 +425,9 @@ class RuntimeState:
              revision=data_runtime.revision+CASE WHEN data_runtime.fingerprint<>excluded.fingerprint THEN 1 ELSE 0 END,
              fingerprint=excluded.fingerprint,paused_sources=excluded.paused_sources,
              global_stopped=excluded.global_stopped''',
-            (value['runtime_id'], os.getpid(), self.started_at, clock(), value['state'], Jsonb(value['config']),
+            (value['runtime_id'], os.getpid(), self.started_at, now, value['state'], Jsonb(value['config']),
              Jsonb(value['states']), value['dispatch'], Jsonb(status), value['fingerprint'],
-             Jsonb(value['paused_sources']), value['global_stopped'], interruption))
+             Jsonb(value['paused_sources']), value['global_stopped'], interruption, now, now))
         from app.storage import odds_archive
         if odds_archive.enabled():
             with odds_archive.capture(db) as archive:

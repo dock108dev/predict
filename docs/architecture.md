@@ -89,16 +89,54 @@ a rule. Browser code consumes the resulting evidence. Register new browser
 imports in `workspace_app.WORKSPACE_ASSETS` so the installed server can
 serve them from the wheel.
 
-A production offer can lose its valid reference before its book expires.
-Direct and focused Markets reads apply that deadline immediately. A published
-worktable can outlive the reference, so its page applies deadlines at read
-time. The [client](../app/dashboard/opportunity_static/current/dashboard-page.js)
-also schedules a redraw for an open page even if the next request returns
-304. The observed price can remain visible in Upcoming while current EV and
-ranked authority disappear. After book expiry, retained price and calculation
-history cannot authorize a current action. Games and Verify can still inspect
-the observation. A committed replacement or withdrawal is reconciled by
-exact offer identity before grouping. Focus protection only controls placement.
+#### Novig comparison and execution
+
+Markets answers what the venue last offered and what that exact ask costs
+at the selected purchase budget. Use one committed revision for the venue,
+depth, fee policy and matched sportsbook inputs. Read those facts even with
+zero experiments. Acquisition and publication use ordinary demand and source
+ordering. A T−10 task, Paper decision or optional audit cannot reserve a
+place in the ordinary queue, set its deadline or veto a market commit.
+
+| Evidence or change | Ordinary comparison | Execution and history |
+| --- | --- | --- |
+| Active pregame ask | Show observed price, age and quantity. Model only the supported amount at that price. | Assess the original receipt and exact revision independently. |
+| HTTP cache or action window ends | Keep the price, supported fee, valid EV and order. Show “Recheck before execution.” | Reject at the exclusive deadline, including during a delayed publication, 304 or restart. |
+| New book or size | Recompute using that image, purchase budget and applicable fees. A thin ask shows the actual size. | Require actual evidence for the requested size. A win target is a separate calculation. |
+| Exact sportsbook change | Revalue the affected offer and update the full order without moving its observation time. | Neither the receipt nor the action deadline advances. |
+| Missing, pending, changed, withdrawn, interrupted or expired reference | Preserve venue economics. Withhold current fair odds and EV until the exact paired witnesses qualify. | Keep any previous calculation dated and attached to its original inputs. |
+| Empty, suspended, withdrawn, rescheduled or closed market | Honor the specific reason. Clear unsupported comparisons and end pregame at the earliest applicable close. | Refuse the action. Retain historical values only with their own identity. |
+| Collector interruption, Stop or pause | Withhold current authority. An unrelated runtime cannot establish venue health. | Persist the interruption through recovery. Require a newer receipt and confirmation for each affected offer. |
+
+The public REST adapter records source time when supplied, local receipt,
+HTTP origin evidence and sequence. Its cache-adjusted five-second ceiling
+can leave one second or less after receipt. Keep that ceiling in
+[execution authority](../app/storage/native_trading_quote.py). A repeated
+cached response, heartbeat, read, rescore or repaint cannot renew it.
+Prolonged silence during healthy rotation leaves a dated observation whose
+liquidity may have changed. A delayed poll proves neither an empty book nor
+an unchanged fill. A stalled or failed Novig feed or the loss of its owning
+runtime heartbeat is independent evidence of interruption. Check the
+[runtime watermark](../app/collection/runtime_status.py) on direct reads and
+when serving an existing worktable. A cold saved page cannot prove membership.
+
+[Valuation](../app/storage/native_trading_values.py) owns the posted-level
+fee, payout and net EV. Preserve fee exclusions and unsupported terms.
+Use the selected budget in Markets, the inspector and Verify. Never borrow
+the discovery fill, a neighboring line or a different saved ask. Inspect
+the original export separately from the latest preview. Preserve frozen
+decisions, grades and the stricter checks before Paper dispatch.
+
+[Direct and focused reads](../app/storage/native_trading_dashboard.py),
+[prepared pages](../app/dashboard/dashboard_snapshot.py) and the
+[open browser](../app/dashboard/opportunity_static/current/dashboard-eligibility.js)
+apply comparison and action limits separately. Reconcile replacements by
+identity. Filter and group the complete population, order alternatives and
+groups by exact EV or displayed observation clock, then paginate. Resolve
+ties deterministically. A new receipt may move an unchanged book in age
+order. Use the separate state-change clock to avoid a false New +EV alert.
+Keep confirmed market counts separate from comparable sides and grouped bets.
+See the [regression checks](development.md#markets-delivery-under-concurrent-writes).
 
 ## HTTP surfaces
 

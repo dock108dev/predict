@@ -2,6 +2,17 @@
 
 The assignment covers the operating product, its research methods, and the evidence needed to review both. Engineering status and owner acceptance are recorded separately. Owner acceptance is pending for every workstream.
 
+## December 21 · Pregame market comparisons
+
+[The current comparison contract](../architecture.md#novig-comparison-and-execution)
+applies throughout pregame with zero or more studies. Markets and Games keep
+a supported Novig observation, fees and exact EV after the action deadline.
+Show observation age and the need to recheck. Keep actual source gaps,
+reference loss and withdrawal distinct. The selected purchase amount follows
+the displayed comparison through details and Verify. Win targets and Paper
+retain their own evidence requirements. The dated delivery entries below
+describe their respective revisions.
+
 ## December 19 · Workspace cleanup assignment
 
 Installed on web, collector, and archive at `1b3509e0`. Markets, Upcoming

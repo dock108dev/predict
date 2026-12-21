@@ -762,7 +762,14 @@ function evidenceButton(row, label) {
   return button;
 }
 
-function verificationSelection(row) {
+function comparisonStake(row) {
+  // Capture the selected cash budget before opening details. Worktable
+  // filters can serialize fractional dollars as ratios (e.g. 41/4).
+  const applied = row.dashboard_depth?.intended_stake_usd ?? snapshot?.filters?.min_depth_usd;
+  return String(number(applied) ?? liveDefaults.min_depth_usd);
+}
+
+function verificationSelection(row, budget = comparisonStake(row)) {
   if (isMarketCoverage || row.venue !== 'novig' || row.period !== 'full_game' ||
       !['moneyline', 'spread', 'total'].includes(row.family)) return null;
   const savedPrice = row.saved_price;
@@ -773,8 +780,9 @@ function verificationSelection(row) {
   if (![offer, revision].every(id => /^[0-9a-f]{64}$/.test(id))) return null;
   const recorded = row.last_calculation;
   const matchingCalculation = recorded?.id === offer && recorded?.revision === revision ? recorded : null;
-  const stake = matchingCalculation?.basis_usd || (shown === row && ev(row) !== 'EV unavailable' && row.calculation.basis_usd) ||
-    snapshot?.filters?.min_depth_usd || liveDefaults.min_depth_usd;
+  const stake = shown === row && !row.savedSnapshot && row.book_status === 'fresh' ? budget :
+    shown.fee_basis?.intended_stake_usd || matchingCalculation?.basis_usd ||
+    (shown === row && ev(row) !== 'EV unavailable' && row.calculation.basis_usd) || budget;
   return {offer, revision, stake:String(stake), older:Boolean(matchingCalculation && revision !== row.revision), displayedPrice:venuePrice(row)};
 }
 
@@ -1243,6 +1251,7 @@ function appendQuoteSources(output, quote) {
 
 function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAnchor, originalQuote) {
   if (evidence.native_offer) {
+    const comparisonBudget = selectedQuote.comparisonBudget;
     const native = evidence.native_offer;
     const book = quoteUpdates ? {liquidity: {reason: 'native_book_unverified'}} :
       {liquidity: (archived && native.row?.liquidity) || evidence.liquidity || row.liquidity,
@@ -1277,7 +1286,7 @@ function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAn
         // Replace the next Verify target only when this exact quote is displayed.
         // A completed or pending check retains the selection captured at click.
         if (selectedQuote.verification && displayed?.quote === preview) {
-          selectedQuote.verification = verificationSelection(preview) || selectedQuote.verification;
+          selectedQuote.verification = verificationSelection(preview, comparisonBudget) || selectedQuote.verification;
           inspectorVerify.disabled = Boolean(verificationRead);
           if (selectedQuote.lastStatus === 'Checking current quote') {
             selectedQuote.lastStatus = row.revision === preview.revision ? undefined : 'Quote replaced';
@@ -1309,7 +1318,8 @@ function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAn
       });
     };
     const size = archived ? savedLiquidity({...row, ...book}) : quoteUpdates ? amountResearch('dashboard', {...row, ...book},
-      refreshTarget, {signal, clock: dashboardClock, quoteUpdates, initialAnchor, onResponse, targetProfit: true}) : null;
+      refreshTarget, {signal, clock: dashboardClock, quoteUpdates, initialAnchor, onResponse, targetProfit: true,
+        comparisonBudget: row.venue === 'novig' ? comparisonBudget : undefined}) : null;
     const advanced = archived ? null : advancedSizing(row, book, {
       signal, quoteUpdates, initialAnchor, savedLiquidity: native.row?.liquidity,
       onModel: quoteUpdates ? null : modeled => nativeDecision(summary, native, row, modeled, false),
@@ -1325,9 +1335,16 @@ function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAn
     }
     if (row.revision) actions.append(link('Trace this offer revision',
       '/admin?' + new URLSearchParams({section: 'data-flow', revision: row.revision})));
+    // A current health gap can invalidate EV without changing the
+    // calculation saved on this exact ask. Never borrow an older revision.
+    const last = row.last_calculation;
+    const recorded = row.upcoming_unranked && last?.revision === row.revision &&
+      last?.pull_id === row.pull_id && last?.id === row.id && last?.market_id === row.market_id &&
+      last?.venue === row.venue && last?.posted_odds === row.display.posted_odds &&
+      number(last?.basis_usd) > 0 && number(last.basis_usd) === number(row.liquidity?.intended_stake_usd);
     const saved = row.savedSnapshot || quoteUpdates ? facts([
       ['Saved venue price', venuePrice(row)], ['Saved fair odds', row.display.fair_odds || 'Unavailable'],
-      ['Saved EV', ev(row)],
+      ['Saved EV', recorded ? percent(last.net_ev_percent) : ev(row)],
     ]) : null;
     const original = saved ? node('details') : null;
     if (original) original.append(node('summary', 'Originally opened quote'), saved);
@@ -1544,7 +1561,7 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
     bet: betKey(row), saved: row.savedSnapshot, table,
   });
   if (origin?.dataset.verifyKey) position.verify = origin.dataset.verifyKey;
-  const selected = {row, lastStatus, quoteUpdates, position, opening: Boolean(quoteUpdates),
+  const selected = {row, lastStatus, quoteUpdates, position, comparisonBudget: comparisonStake(row), opening: Boolean(quoteUpdates),
     alternates: sameGroup ? prior.alternates : row.other_quotes ? [row, ...row.other_quotes] : [row],
     archived: !quoteUpdates && Boolean(lastStatus), verification: verificationSelection(row)};
   selectedQuote = selected;

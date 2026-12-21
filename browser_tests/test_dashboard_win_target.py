@@ -21,6 +21,7 @@ from app.storage import native_trading
 from app.storage.store import stamp
 from tests.current_fixture import InjectedTestProvider
 from tests.latest_board_fixture import SOCKET
+from tests.novig_paper_fixture import production_receipt
 from tests.pregame_fixture import PregameFixture, page as sgo_page
 from tests.system_replay.fixture import PASSWORD, USERNAME
 from tests.test_current_state import owner
@@ -148,6 +149,116 @@ class DashboardWinTarget(PregameFixture):
 
     async def test_win_target_in_split_view(self):
         await self.verify_target(width=1360, include_fees=False)
+
+    async def test_novig_inspector_and_verify_keep_the_custom_dashboard_budget(self):
+        # This $15 ask supports the phone's $10.25 budget. It would disappear
+        # if the win-target response replaced the comparison with a $25 one.
+        at = datetime.now(timezone.utc) - timedelta(seconds=10)
+        self.ingest_current_schedule(at)
+
+        def publish(quantity):
+            with self.connect() as db:
+                _, book = native_book(db, at)
+                book["_record"]["comparison_source_metadata"] = {"alternate": False}
+                terms = {
+                    "preGame": {"coefficient": "0.03"},
+                    "live": {"coefficient": "0.06"},
+                }
+                book.update(
+                    levels=[dict(price=".48", quantity=quantity)],
+                    valid_until=(at + timedelta(seconds=5)).isoformat(),
+                    fee=novig_fee(terms, at, dashboard=True),
+                    sequence=int(quantity),
+                )
+                image = production_receipt(book)
+                assert (
+                    native_trading.publish(db, {"ask": image}, at=at)["published"] == 1
+                )
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        with patch("app.dashboard.research_api.connect", self.connect):
+            app = create_app(provider, owner())
+        async with TestServer(app) as server, async_playwright() as runtime:
+            browser = await runtime.chromium.launch()
+            try:
+                for width, budget, quantity in (
+                    (390, "10.25", "3125"),
+                    (1360, "50", "12500"),
+                ):
+                    at += timedelta(seconds=1)
+                    publish(quantity)
+                    tab = await browser.new_page(
+                        viewport={"width": width, "height": 844}
+                    )
+                    path = "/?board_venue=novig&board_view=ranked&board_min_depth_usd="
+                    await tab.goto(str(server.make_url(path + budget)))
+                    row = tab.locator("#dashboard-rows tr[data-offer-revision]")
+                    await expect(row).to_contain_text("+105")
+                    ev = await row.locator(".dashboard-quoted-ev").text_content()
+                    for target in ("25", "50"):
+                        async with tab.expect_response(
+                            "**/api/research/dashboard-liquidity"
+                        ) as checked:
+                            if target == "25":
+                                await row.locator(".dashboard-bet").first.click()
+                            else:
+                                await tab.locator(
+                                    "#dashboard-win-target"
+                                ).select_option(target)
+                        reply = await checked.value
+                        assert reply.ok
+                        request = reply.request.post_data_json
+                        assert request["target_profit_usd"] == target
+                        assert request["comparison_stake_usd"] == budget
+                        packet = await reply.json()
+                        assert (
+                            packet["provider_requests"]
+                            == packet["scheduled_calculations"]
+                            == 0
+                        )
+                        result = packet["result"]
+                        comparison = result["preview_offer"]
+                        assert Fraction(
+                            comparison["calculation"]["basis_usd"]
+                        ) == Fraction(budget)
+                        depth = comparison["liquidity"]
+                        assert Fraction(depth["best_level_purchase_usd"]) == Fraction(
+                            ".0048"
+                        ) * int(quantity)
+                        assert not comparison["quote_authority"]["eligible"]
+                        assert (
+                            result["liquidity"]["reason"]
+                            == "native_book_confirmation_expired"
+                        )
+                        strip = tab.locator("#dashboard-odds-comparison")
+                        await expect(strip).to_contain_text(
+                            f"${float(budget):.2f} stake"
+                        )
+                        await expect(strip).to_contain_text(ev)
+                        await expect(strip).to_contain_text("+105")
+                    with patch("app.dashboard.novig_verify.connect", self.connect):
+                        async with tab.expect_response(
+                            "**/api/markets/novig-recorded?*"
+                        ) as checked:
+                            await tab.locator("#dashboard-inspector-verify").click()
+                        verified = await checked.value
+                        assert verified.ok
+                        recorded = (await verified.json())["dashboard"]
+                        assert Fraction(recorded["stake_usd"]) == Fraction(budget)
+                        assert recorded["stake_ev_as_displayed"] == ev
+                    invalid = await tab.request.post(
+                        reply.url,
+                        data={**request, "comparison_stake_usd": "10.001"},
+                        headers={"Origin": str(server.make_url("/")).rstrip("/")},
+                    )
+                    assert invalid.status == 422
+                    assert await tab.evaluate(
+                        "document.documentElement.scrollWidth === innerWidth"
+                    )
+                    await tab.close()
+            finally:
+                await browser.close()
 
     def ingest_current_schedule(self, at):
         schedule = json.loads(

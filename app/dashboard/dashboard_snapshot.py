@@ -216,8 +216,10 @@ class DashboardSnapshot:
         if market := native.get('native_market_id'):
             row['_market_key'] = (native_id, market)
         times = row.get('times', {})
-        age = (times.get('state_changed_at') or times.get('confirmed_at')
-               or times.get('source_at') or times.get('received_at'))
+        # Match the clock printed beside the price. An unchanged check
+        # can advance observation age without being a new opportunity.
+        age = ((None if row.get('venue') == 'novig' else times.get('confirmed_at'))
+               or times.get('source_at') or times.get('received_at') or times.get('state_changed_at'))
         row['_age_clock'] = stamp(age).timestamp() if age else None
         return (row, kickoff, Fraction(price) if price else None,
                 Fraction(ev) if ev is not None else None, book, reference)

@@ -9,7 +9,7 @@ from time import monotonic
 from psycopg.types.json import Jsonb
 
 from app.collection.native_trading_identity import expected
-from app.collection.runtime_status import HEARTBEAT_SECONDS, NOVIG_WATERMARK_SQL
+from app.collection.runtime_status import HEARTBEAT_SECONDS, NOVIG_WATERMARK_SQL, novig_runtime_gap
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import evaluate_current_net_win, posted_profit_unknown
 from app.comparison.native_evidence import native_book
@@ -85,11 +85,12 @@ def _dashboard_stream_interrupted(book, *, at, confirmation=None):
     venue = f"{book}->>'venue'"
     received = f"({book}->>'received_at')::timestamptz"
     return (f"({_stream_interrupted(source, venue, received, at=at)}"
-            f" OR {_novig_interrupted(venue, received, 'o.snapshot_id', confirmation=confirmation)})")
+            f" OR {_novig_interrupted(venue, received, 'o.snapshot_id', confirmation=confirmation, at=at)})")
 
 
-def _novig_interrupted(venue, received, snapshot_id, *, confirmation=None):
-    watermark = f"(SELECT {NOVIG_WATERMARK_SQL} FROM public.data_runtime WHERE singleton)"
+def _novig_interrupted(venue, received, snapshot_id, *, confirmation=None, at="%(at)s"):
+    watermark = (f"(SELECT CASE WHEN {novig_runtime_gap(at)} THEN 'infinity'::timestamptz"
+                 f" ELSE {NOVIG_WATERMARK_SQL} END FROM public.data_runtime WHERE singleton)")
     if confirmation is None:
         confirmation = ("(SELECT (s.payload#>>'{book_evidence,confirmed_at}')::timestamptz "
                         f"FROM public.native_trading_snapshot s WHERE s.id={snapshot_id})")
@@ -98,12 +99,16 @@ def _novig_interrupted(venue, received, snapshot_id, *, confirmation=None):
             "ELSE false END)")
 
 
-def novig_availability(db):
-    return db.execute(f"""SELECT {NOVIG_WATERMARK_SQL} AS interrupted_through,
+def novig_availability(db, *, at=None):
+    value = db.execute(f"""SELECT {NOVIG_WATERMARK_SQL} AS interrupted_through,
+        {novig_runtime_gap("COALESCE(%s::timestamptz,statement_timestamp())")} AS unknown,
         (SELECT jsonb_build_object('state',feed->'state','reason',feed->'reason')
          FROM jsonb_array_elements(status#>'{{worker_health,feeds}}') feed
          WHERE feed->>'provider'='novig' AND feed->>'owner'='dashboard_collector' LIMIT 1) health
-        FROM public.data_runtime WHERE singleton""").fetchone() or {}
+        FROM public.data_runtime WHERE singleton""", (at,)).fetchone() or {}
+    if value.get("unknown"):
+        value["health"] = {"state": "unavailable", "reason": "data_runtime_unavailable"}
+    return value
 
 
 def _stream_interrupted(source, venue, received, *, at="%(at)s"):
@@ -278,12 +283,14 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
         if not (row.get("observed") and row.get("venue") == "novig" and row["fresh"]):
             continue
         row["venue_depth"] = None
+        row["comparison_stake"] = wire(stake)
         if row["fee_mode"] != mode or not row["posted_probability"] or not supports_stake(
                 row["best_level_purchase_usd"], stake):
             continue
         if default and row["committed_depth"]:
             row["venue_depth"] = row["committed_depth"]
-        elif not row["reference_valid_until"] or row["valuation_gap"]:
+        elif (not row["reference_valid_until"] or row["valuation_gap"]
+              or not in_odds_range(F(row["posted_probability"]), longest, shortest)):
             price_only.append(row)
     by_id = _dashboard_inputs(db, price_only + [row for row, legacy in candidates if legacy or not default])
     for row in price_only:
@@ -926,8 +933,8 @@ def _current_market_heads(
         o.family paper_family,snap."row"->>'period' paper_period,
         snap.book->>'received_at' paper_received_at""" if paper else ""
     calculation_fields = ("NULL committed_depth,NULL committed_calculation" if paper else """
-        CASE WHEN %(qualified)s THEN snap.dashboard_depth END committed_depth,
-        CASE WHEN %(qualified)s THEN snap.dashboard_calculation END committed_calculation""")
+        CASE WHEN %(qualified)s OR (o.venue='novig' AND NOT %(show_all)s) THEN snap.dashboard_depth END committed_depth,
+        CASE WHEN %(qualified)s OR (o.venue='novig' AND NOT %(show_all)s) THEN snap.dashboard_calculation END committed_calculation""")
     snapshot_join = """JOIN LATERAL (
         SELECT payload FROM public.native_trading_snapshot WHERE id=o.snapshot_id LIMIT 1
     ) s ON true""" if paper or hydrated else "JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id"
@@ -991,8 +998,8 @@ def _current_market_heads(
         CASE WHEN %(show_all)s THEN EXTRACT(EPOCH FROM
           (rank.times->>'received_at')::timestamptz) END saved_received_clock,
         CASE WHEN %(sort_age)s THEN EXTRACT(EPOCH FROM
-          COALESCE(rank.times->>'state_changed_at',rank.times->>'confirmed_at',
-            rank.times->>'source_at',rank.times->>'received_at')::timestamptz) END quote_clock,
+          COALESCE(CASE WHEN o.venue<>'novig' THEN rank.times->>'confirmed_at' END,
+            rank.times->>'source_at',rank.times->>'received_at',rank.times->>'state_changed_at')::timestamptz) END quote_clock,
         CASE WHEN o.reference_valid_until IS NOT NULL AND (
           o.active OR %(show_upcoming)s OR o.id=ANY(%(pins)s)) THEN
         """
@@ -1084,6 +1091,7 @@ def _current_market_heads(
 def current_offers(
     db, *, at, until=None, games=None, members=None, sport=None, family=None, event=None, ids=None,
     paper=False, exact=False, priced_only=False, main_only=False, observed=False, include_recheck=False,
+    comparison_stake=DASHBOARD_MIN_DEPTH_USD,
 ):
     """Read current offers on the Dashboard's published basis without paging.
 
@@ -1106,7 +1114,7 @@ def current_offers(
         rows = list(tracked.values())
     if observed and not paper:
         apply_market_deadlines(rows, tracked, at=at)
-    stake, shortest, longest = F(DASHBOARD_MIN_DEPTH_USD), F(1), F(0)
+    stake, shortest, longest = F(comparison_stake), F(1), F(0)
     _rank_dashboard_depth(db, rows, at=at, mode=mode, stake=stake, shortest=shortest, longest=longest)
     if by_member:
         # Games uses the same hydrated witnesses as Markets. Avoid a second
@@ -1128,7 +1136,7 @@ def current_offers(
             **row, **saved, "show_witnesses": True, "reference_interrupted": interrupted,
             "upcoming_unranked": "eligibility_reason" in row,
         })
-        if row.get("eligibility_reason"):
+        if observed and not paper and row.get("eligibility_reason"):
             quote["eligibility_reason"] = row["eligibility_reason"]
         reason = current_reference_reason(row)
         link = row["game_link"]
@@ -1317,6 +1325,15 @@ def dashboard(
         hydrated_at = datetime.now(timezone.utc).isoformat()
     apply_market_deadlines(current, tracked, at=at)
     start = monotonic()
+    if view in ("fresh", "unavailable"):
+        # The same displayed ask has the same sizing basis in inventory
+        # and ranked views. Only the latter applies an EV/odds filter.
+        observed = [row for row in current if row["venue"] == "novig" and row["fresh"]]
+        _rank_dashboard_depth(db, observed, at=at, mode=mode, stake=F(min_depth_usd), shortest=F(1), longest=F(0))
+        for row in observed:
+            if not row.get("dashboard_depth"):
+                row.update(net_ev=None, upcoming_unranked=True, eligibility_reason=dashboard_exclusion(
+                    row, stake=F(min_depth_usd), shortest=F(1), longest=F(0)))
     price_available = any(
         row["fresh"] and row["posted_odds"] is not None for row in current
     )
@@ -1498,7 +1515,8 @@ def dashboard(
                     quote["last_calculation"] = previous
             if worktable:
                 quote["_posted_probability"] = row["posted_probability"]
-                quote["_valuation_unavailable"] = row["valuation_gap"] is not None or row["net_ev"] is None
+                quote["_valuation_unavailable"] = (row["valuation_gap"] is not None or row["net_ev"] is None
+                                                   or "venue_depth" in row and not row.get("dashboard_depth"))
                 # The worktable owns one copy. The page expands the display alias.
                 if "dashboard_depth" in quote:
                     quote.pop("dashboard_depth")
@@ -1666,7 +1684,11 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
     current = None
     if preview_requested:
         output["liquidity_evidence"] = None
-        offers = current_offers(db, at=at, ids=[query["offer_id"]], exact=True, observed=True)
+        # The selected purchase budget is independent of the optional
+        # target net profit. Both previews must use the same committed head.
+        comparison_stake = query.get("comparison_stake_usd") or DASHBOARD_MIN_DEPTH_USD
+        offers = current_offers(db, at=at, ids=[query["offer_id"]], exact=True, observed=True,
+                                comparison_stake=comparison_stake)
         if not offers:
             return unavailable("native_observation_superseded")
         current = offers[0]
