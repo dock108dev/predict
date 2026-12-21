@@ -8,7 +8,7 @@ from app.comparison.cashflows import exact_wire
 from app.storage.pregame_known_withdrawals import phase_closed
 from app.storage.store import hashed, stamp
 
-from . import experiment_analytics, paper_campaigns, paper_ledger, paper_price_audit, workspace
+from . import experiment_analytics, paper_campaigns, paper_ledger, paper_price_audit, result_scope, workspace
 
 VERSION = 'novig-week-report-2'
 # Reuse the experiment analytics read limits. Refuse an oversized population
@@ -81,9 +81,7 @@ def _decisions(db, values):
                d.payload->>'league' AS league,grade.outcome_id,grade.payload AS result,
                outcome.recorded_at AS settled_at
         FROM public.paper_first_decision d JOIN public.ev_experiment_game g ON g.id=d.game_id
-        LEFT JOIN public.paper_first_decision_grade grade
-          ON (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,COALESCE(grade.payload->>'result_head_id',grade.outcome_id))
-           = (d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
+        ''' + result_scope.CURRENT_GRADE_JOIN + '''
         LEFT JOIN public.ev_experiment_record outcome ON outcome.id=grade.outcome_id
         WHERE d.campaign_id=ANY(%(ids)s) AND d.target_at>=%(first_target_at)s
           AND d.target_at<%(through)s AND d.decided_at>=%(opened)s AND d.decided_at<%(through)s

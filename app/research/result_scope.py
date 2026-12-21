@@ -12,6 +12,13 @@ VERSION = 'durable-experiment-ticket-results-1'
 EXCLUDED = 'no_durable_experiment_bet_for_provider_occurrence'
 CHANGED = 'ticket_frozen_provider_occurrence_does_not_match_current_schedule'
 
+# The grade's outcome is the evidence for this frozen start. Its head is
+# the latest game revision examined, which may describe another start.
+GRADE_HEAD_SQL = "COALESCE(grade.payload->>'result_head_id',grade.outcome_id)"
+CURRENT_GRADE_JOIN = f"""LEFT JOIN public.paper_first_decision_grade grade ON
+          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,{GRADE_HEAD_SQL})
+          =(d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)"""
+
 
 def _field(db, identity, key):
     """Read checkpoint metadata without decoding its potentially large snapshot."""

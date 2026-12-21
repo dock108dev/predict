@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
 from fractions import Fraction as F
+from functools import partial
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import skipUnless
@@ -98,6 +99,18 @@ def test_current_paper_plan_reprices_and_rechecks_strict_floor_and_configured_ca
         auto.full_size(book, PHASE_TERMS, decision, risk, current=exact_floor, order=fixed)
     with pytest.raises(auto.Skip, match='paper_insufficient_depth'):
         auto.full_size({F('.505'): 10000}, PHASE_TERMS, decision, risk, current=current, order=fixed)
+
+
+@pytest.mark.parametrize(('open_limit', 'daily_limit'), [
+    ('15', None), (None, '25'), ('15', '30'), ('20', '25'), (None, None),
+])
+def test_paper_budget_allows_equality_at_each_enabled_limit(open_limit, daily_limit):
+    risk = dict(open_exposure_budget=open_limit, daily_loss_limit=daily_limit)
+    exposure = dict(open_cash=Decimal('4.68656'), daily_cash=Decimal('14.68656'))
+    assert not auto._exceeds_budget(risk, exposure, Decimal('10.31343'))
+    assert not auto._exceeds_budget(risk, exposure, Decimal('10.31344'))
+    enabled = open_limit is not None or daily_limit is not None
+    assert auto._exceeds_budget(risk, exposure, Decimal('10.31345')) is enabled
 
 
 @pytest.mark.parametrize(('first_reason', 'expected_attempts', 'terminal'), [
@@ -427,14 +440,20 @@ class AutomationSQL(WaveFixture):
                 db.execute('''UPDATE public.execution_order_intent
                     SET evidence_reference=evidence_reference || jsonb_build_object('reference',%s::text)
                     WHERE id=%s''', ('alternate-candidate', result['intent_id']))
-                db.execute('UPDATE public.ev_experiment_game SET outcome_id=schedule_id WHERE id=%s',
-                           (first['game_id'],))
+                # A later result belongs to another start. The grader retained
+                # the original loss after examining that newer head.
+                original, _ = experiment._write(db, 'outcome', dict(schedule_id=first['schedule_id']),
+                                                game_id=first['game_id'], checkpoint='outcome')
+                head, _ = experiment._write(db, 'outcome', dict(supersedes_id=original),
+                                            game_id=first['game_id'], checkpoint='outcome')
+                db.execute('UPDATE public.ev_experiment_game SET outcome_id=%s WHERE id=%s',
+                           (head, first['game_id']))
                 db.execute('''INSERT INTO public.paper_first_decision_grade
                     (campaign_id,game_id,schedule_id,target_at,outcome_id,payload)
-                    VALUES (%s,%s,%s,%s,%s,jsonb_build_object('tickets',
-                        jsonb_build_object(%s::text,jsonb_build_object('state','win'))))''',
+                    VALUES (%s,%s,%s,%s,%s,jsonb_build_object('result_head_id',%s::text,'tickets',
+                        jsonb_build_object(%s::text,jsonb_build_object('state','loss'))))''',
                     (auto.CAMPAIGN, first['game_id'], first['schedule_id'], first['target_at'],
-                     first['schedule_id'], ticket['id']))
+                     original, head, ticket['id']))
                 execution.save_preview(db, auto.CAMPAIGN, {'open_exposure_budget':'15'})
 
             venue.sr = 'sr:match:123457'
@@ -448,6 +467,18 @@ class AutomationSQL(WaveFixture):
                 db.execute('''UPDATE public.execution_order_intent
                     SET evidence_reference=evidence_reference || jsonb_build_object('reference',%s::text)
                     WHERE id=%s''', (ticket['id'], result['intent_id']))
+                sent = stamp(result['dispatched_at'])
+                execution.save_preview(db, auto.CAMPAIGN, {'daily_loss_limit':'15', 'open_exposure_budget':None})
+            venue.sr = 'sr:match:123459'
+            daily, = self.write(venue, label='exposure-daily')['payload']['tickets']
+            # Pin just the daily accounting date across a possible midnight.
+            with patch.object(auto, '_exposure', partial(auto._exposure, at=sent)):
+                self.run_tick(venue)
+            with self.connect() as db:
+                result = auto.read_result(db, auto.CAMPAIGN, daily['id'])
+                self.assertEqual(result['reason'], 'paper_exposure_limit')
+                self.assertIsNone(result['dispatched_at'])
+                execution.save_preview(db, auto.CAMPAIGN, {'daily_loss_limit':None, 'open_exposure_budget':'15'})
             self.assertEqual(len(venue.posts), 1)
 
             venue.sr = 'sr:match:123458'
@@ -738,3 +769,106 @@ class AutomationSQL(WaveFixture):
                 assert result['status'] == 'skipped' and result['reason'] == 'paper_worker_stopping', result
                 assert result['dispatched_at']
             assert venue.posts == []
+
+    def _observe_score(self, db, event, score, at):
+        from app.storage.store import hashed
+
+        source = dict(event, source='sportsgameodds', event_id=event['source_event_id'],
+                      receipt_sha256=hashed(at.isoformat()), received_at=at.isoformat(),
+                      knowledge_at=at.isoformat(), final=score is not None, home_score=score, away_score=90)
+        if score is None:
+            source['reason'] = 'sporting_result_score_conflict'
+        assert experiment.observe_outcomes(db, [source], at=at)['matched'] == 1
+
+    def test_exposure_tracks_two_ticketed_occurrences_through_correction_and_dispute(self):
+        from app.research import paper_campaigns, paper_ledger, paper_live_results, result_scope
+        from tests.test_paper_first_decision_wave_sql import seed_dashboard_wave
+
+        with TemporaryDirectory() as root:
+            venue = self.configure(root)
+            first = self.write(venue, label='rescheduled', target=experiment.utc()-timedelta(minutes=3))
+            self.run_tick(venue)
+            with self.connect() as db:
+                fresh = paper_campaigns.restart_novig_week(db, auto.CAMPAIGN)
+                venue.order, venue.fill = str(uuid4()), str(uuid4())
+
+                # The provider reuses the event ID at a new start with a new market.
+                def rescheduled(*args, **kwargs):
+                    kwargs['variant'] = ('rescheduled', 'BOS', 'LAL')
+                    return seed_dashboard_wave(*args, **kwargs)
+
+                with patch('tests.novig_paper_fixture.seed_dashboard_wave', side_effect=rescheduled):
+                    seed(self, db, venue, label='new-market', production_fee=True,
+                         target=stamp(fresh['activation_at'])+timedelta(milliseconds=2))
+                assert paper_board.publish(db) > 0
+                second, = committed_rows(db, fresh['id'])
+                assert first['game_id'] == second['game_id'] and first['schedule_id'] != second['schedule_id']
+            self.run_tick(venue)
+            assert len(venue.posts) == 2
+            with self.connect() as db:
+                candidate = dict(id=uuid4(), connection_id=venue.adapter().connection_id)
+                targets = {r['schedule_id']: r['event'] for r in result_scope.events(db, game_id=first['game_id'])}
+                frozen = fingerprint(db)['paper_first_decision']
+                # Each signed fill costs 3532 × $0.00285 plus a $0.21592 fee.
+                spent = Decimal('10.28212')
+                cases = [(first, 80, ('loss', 'unresolved'), spent),
+                         (second, 110, ('loss', 'win'), 0),
+                         (first, 105, ('win', 'win'), 0),
+                         (first, None, ('conflicting', 'win'), spent)]
+                for minute, (decision, score, states, open_cash) in enumerate(cases):
+                    event = targets[decision['schedule_id']]
+                    at = venue.start + timedelta(days=1, minutes=minute)
+                    self._observe_score(db, event, score, at)
+                    # A new, unprocessed head invalidates both old grades.
+                    assert auto._exposure(db, candidate, at=at)['open_cash'] == 2 * spent
+                    assert paper_live_results.publish(db) > 0
+                    assert paper_live_results.publish(db) == 0
+                    for row, state in zip((first, second), states):
+                        trade, = paper_ledger.read_paper_trades(db, row['campaign_id'])['rows']
+                        ticket, = row['payload']['tickets']
+                        assert trade['result']['tickets'][ticket['id']]['state'] == state
+                    expected = dict(open_cash=open_cash, daily_cash=0)
+                    assert auto._exposure(db, candidate, at=at) == expected
+                    assert fingerprint(db)['paper_first_decision'] == frozen
+
+    def test_exposure_reserves_sent_cash_until_eastern_midnight_and_respects_legacy_grades(self):
+        from app.research import paper_live_results, result_scope
+
+        with TemporaryDirectory() as root:
+            venue = self.configure(root)
+            first = self.write(venue)
+            self.run_tick(venue)
+            with self.connect() as db:
+                midnight = stamp('2026-07-02T04:00:00Z')
+                sent = midnight - timedelta(seconds=1)
+                order, = db.execute('''UPDATE execution_order_intent SET dispatched_at=%s
+                    RETURNING id,connection_id,actual_cost,actual_fee,maximum_cash''', (sent,)).fetchall()
+                candidate = dict(order, id=uuid4())
+                assert order['actual_cost'] == Decimal('10.06620') and order['actual_fee'] == Decimal('0.21592')
+                spent, maximum = Decimal('10.28212'), Decimal('10.31344')
+                assert order['maximum_cash'] == maximum
+                assert auto._exposure(db, order, at=sent) == dict(open_cash=0, daily_cash=0)
+                assert auto._exposure(db, candidate, at=sent) == dict(open_cash=spent, daily_cash=spent)
+                assert auto._exposure(db, candidate, at=midnight) == dict(open_cash=spent, daily_cash=0)
+                target, = result_scope.events(db, game_id=first['game_id'])
+                self._observe_score(db, target['event'], 80, venue.start + timedelta(hours=3))
+                assert paper_live_results.publish(db) > 0
+                db.execute("UPDATE paper_first_decision_grade SET payload=payload-'result_head_id'")
+                assert auto._exposure(db, candidate, at=sent) == dict(open_cash=0, daily_cash=spent)
+                assert auto._exposure(db, candidate, at=midnight) == dict(open_cash=0, daily_cash=0)
+                # Explicit stale head must override even an apparently matching outcome_id.
+                db.execute("""UPDATE paper_first_decision_grade SET payload=payload || '{"result_head_id":"stale"}'""")
+                assert auto._exposure(db, candidate, at=sent) == dict(open_cash=spent, daily_cash=spent)
+                db.execute("UPDATE paper_first_decision_grade SET payload=payload-'result_head_id'")
+                # Project alternative intent snapshots without replaying or altering signed events.
+                for state in ('queued', 'needs_reconciliation', 'open', 'partially_filled'):
+                    quantity = 100 if state == 'partially_filled' else 0
+                    db.execute('''UPDATE execution_order_intent SET state=%s,filled_quantity=%s,
+                        actual_cost=%s,actual_fee=%s WHERE id=%s''',
+                        (state, quantity, Decimal('.285') if quantity else 0,
+                         Decimal('.00612') if quantity else 0, order['id']))
+                    assert auto._exposure(db, candidate, at=sent) == dict(open_cash=maximum, daily_cash=maximum)
+                    assert auto._exposure(db, candidate, at=midnight) == dict(open_cash=maximum, daily_cash=0)
+                db.execute("""UPDATE execution_order_intent SET state='queued',dispatched_at=NULL,
+                    filled_quantity=0,actual_cost=0,actual_fee=0 WHERE id=%s""", (order['id'],))
+                assert auto._exposure(db, candidate, at=sent) == dict(open_cash=0, daily_cash=0)

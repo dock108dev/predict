@@ -14,7 +14,7 @@ from . import experiment, paper, paper_board, paper_scoring, records, result_sco
 def grading_progress(db):
     """Find the newest retained final awaiting grading, including board-only games."""
     row = db.execute('''SELECT count(*) FILTER (WHERE
-            COALESCE(grade.payload->>'result_head_id',grade.outcome_id) IS DISTINCT FROM g.outcome_id)
+            ''' + result_scope.GRADE_HEAD_SQL + ''' IS DISTINCT FROM g.outcome_id)
             AS pending_finals,max(outcome.recorded_at) AS final_at
         FROM public.paper_first_decision d
         JOIN public.ev_experiment_game g ON g.id=d.game_id
@@ -84,7 +84,7 @@ def publish(db, *, limit=8):
           (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at)
           =(d.campaign_id,d.game_id,d.schedule_id,d.target_at)
         WHERE d.state='trade' AND g.outcome_id IS NOT NULL
-          AND COALESCE(grade.payload->>'result_head_id',grade.outcome_id) IS DISTINCT FROM g.outcome_id
+          AND ''' + result_scope.GRADE_HEAD_SQL + ''' IS DISTINCT FROM g.outcome_id
         ORDER BY d.target_at DESC,d.game_id,d.campaign_id LIMIT %s''', (limit,)).fetchall()
     if not rows:
         return 0
@@ -113,7 +113,7 @@ def publish(db, *, limit=8):
                 FROM public.ev_experiment_game WHERE id=%(game_id)s AND outcome_id=%(head_id)s
                 ON CONFLICT (campaign_id,game_id,schedule_id,target_at) DO UPDATE
                     SET outcome_id=excluded.outcome_id,payload=excluded.payload
-                WHERE COALESCE(grade.payload->>'result_head_id',grade.outcome_id)
+                WHERE ''' + result_scope.GRADE_HEAD_SQL + '''
                     IS DISTINCT FROM excluded.payload->>'result_head_id' ''',
                 dict(row, head_id=head_id, payload=Jsonb(payload))).rowcount
     return changed

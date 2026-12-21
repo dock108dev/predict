@@ -9,7 +9,7 @@ from statistics import median
 
 from app.storage.store import hashed, stamp
 
-from . import experiment, paper, paper_campaigns, paper_ledger, workspace
+from . import experiment, paper, paper_campaigns, paper_ledger, result_scope, workspace
 from .experiment_models import analyze, unavailable
 from .paper_report_stats import RESOLVED
 
@@ -124,9 +124,7 @@ def _load(db, identity):
             grade.payload AS result,outcome.recorded_at AS settled_at
         FROM public.paper_first_decision d
         JOIN public.ev_experiment_game g ON g.id=d.game_id
-        LEFT JOIN public.paper_first_decision_grade grade ON
-          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,COALESCE(grade.payload->>'result_head_id',grade.outcome_id))
-          =(d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
+        ''' + result_scope.CURRENT_GRADE_JOIN + '''
         LEFT JOIN public.ev_experiment_record outcome ON outcome.id=grade.outcome_id
         WHERE d.campaign_id=%s
         ORDER BY d.target_at,d.game_id,d.schedule_id LIMIT %s''', (identity, MAX_DECISIONS + 1)).fetchall()

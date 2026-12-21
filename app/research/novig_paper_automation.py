@@ -24,9 +24,10 @@ from app.storage.native_trading_dashboard import current_offers
 from app.storage.native_trading_quote import NOVIG_PRODUCTION_SOURCE
 from app.storage.store import connect, hashed, now, stamp
 
-from . import execution_framework as execution
+from . import execution_framework as execution, result_scope
 from .novig_paper_execution import NovigPaper, PAPER_ENVIRONMENT
 from .paper_audit_storage import hydrate
+from .paper_report_stats import RESOLVED
 from .paper_price_audit import EXECUTION_AUDIT_VERSION, _book_observation, _quote_identity
 
 CAMPAIGN = '2a43aff6ce9bd211f49e94174809a0860a7dacd081c9dbb3f506b8df4617c218'
@@ -632,6 +633,31 @@ def _save_recheck(db, item, evidence):
         (Jsonb(evidence), item['campaign_id'], item['ticket_id']))
 
 
+def _exposure(db, order, *, at=None):
+    # Reserve worst cash for unsettled orders. Treat sent cash as at risk for
+    # the daily cap until the next Eastern day even when a position is graded.
+    return db.execute('''SELECT COALESCE(sum(cash) FILTER (WHERE unsettled),0) open_cash,
+             COALESCE(sum(cash) FILTER (WHERE sent_today),0) daily_cash
+        FROM (SELECT CASE WHEN i.state='filled' THEN i.actual_cost+i.actual_fee ELSE i.maximum_cash END cash,
+           (i.state<>'filled' OR NOT COALESCE(i.evidence_reference->>'reference'=w.ticket_id
+                    AND grade.payload->'tickets'->w.ticket_id->>'state' = ANY(%s),false)) unsettled,
+             (i.dispatched_at AT TIME ZONE 'America/New_York')::date
+                 =(COALESCE(%s::timestamptz,statement_timestamp()) AT TIME ZONE 'America/New_York')::date sent_today
+           FROM public.execution_order_intent i
+           LEFT JOIN public.novig_paper_work w ON w.intent_id=i.id
+           LEFT JOIN public.paper_price_audit_decision d ON (d.campaign_id,d.ticket_id)=(w.campaign_id,w.ticket_id)
+           LEFT JOIN public.ev_experiment_game g ON g.id=d.game_id
+           ''' + result_scope.CURRENT_GRADE_JOIN + '''
+           WHERE i.environment='novig_paper' AND i.connection_id=%s AND i.id<>%s AND i.dispatched_at IS NOT NULL
+             AND i.state IN ('filled','open','partially_filled','queued','needs_reconciliation')) scoped''',
+        (sorted(RESOLVED), at, order['connection_id'], order['id'])).fetchone()
+
+
+def _exceeds_budget(risk, exposure, maximum_cash):
+    return any(risk[key] is not None and exposure[field] + maximum_cash > Decimal(risk[key])
+               for key, field in (('open_exposure_budget', 'open_cash'), ('daily_loss_limit', 'daily_cash')))
+
+
 def _validate(db, item, order, stop, send_by, *, paper_proof=None):
     from app.collection.runtime_status import AUTHORITY_LOCK
     from app.research import records
@@ -698,27 +724,7 @@ def _validate(db, item, order, stop, send_by, *, paper_proof=None):
     risk = config['risk']
     if risk['open_exposure_budget'] is None and risk['daily_loss_limit'] is None:
         return None, send_by
-    # Reserve worst cash for unsettled orders. Treat sent cash as at risk for
-    # the daily cap until the next Eastern day even when a position is graded.
-    exposure = db.execute('''SELECT COALESCE(sum(cash) FILTER (WHERE unsettled),0) open_cash,
-             COALESCE(sum(cash) FILTER (WHERE sent_today),0) daily_cash
-        FROM (SELECT CASE WHEN i.state='filled' THEN i.actual_cost+i.actual_fee ELSE i.maximum_cash END cash,
-           (i.state<>'filled' OR NOT COALESCE(i.evidence_reference->>'reference'=w.ticket_id
-                    AND g.payload->'tickets'->w.ticket_id->>'state' IN ('win','loss','push','void'),false)) unsettled,
-             (i.dispatched_at AT TIME ZONE 'America/New_York')::date
-                 =(clock_timestamp() AT TIME ZONE 'America/New_York')::date sent_today
-           FROM public.execution_order_intent i
-           LEFT JOIN public.novig_paper_work w ON w.intent_id=i.id
-           LEFT JOIN public.paper_price_audit_decision a ON (a.campaign_id,a.ticket_id)=(w.campaign_id,w.ticket_id)
-           LEFT JOIN public.ev_experiment_game game ON game.id=a.game_id
-           LEFT JOIN public.paper_first_decision_grade g
-             ON (g.campaign_id,g.game_id,g.schedule_id,g.target_at,g.outcome_id)
-               =(a.campaign_id,a.game_id,a.schedule_id,a.target_at,game.outcome_id)
-           WHERE i.environment='novig_paper' AND i.connection_id=%s AND i.id<>%s AND i.dispatched_at IS NOT NULL
-             AND i.state IN ('filled','open','partially_filled','queued','needs_reconciliation')) scoped''',
-        (order['connection_id'], order['id'])).fetchone()
-    if any(risk[key] is not None and exposure[field] + order['maximum_cash'] > Decimal(risk[key])
-           for key, field in (('open_exposure_budget', 'open_cash'), ('daily_loss_limit', 'daily_cash'))):
+    if _exceeds_budget(risk, _exposure(db, order), order['maximum_cash']):
         return 'paper_exposure_limit', send_by
     return None, send_by
 
