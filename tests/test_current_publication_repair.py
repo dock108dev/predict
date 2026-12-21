@@ -445,8 +445,10 @@ class PublicationRepairSQL(IsolatedAsyncioTestCase):
             proof=latest.marker(db);owner=latest.runtime(db,at=self.at.isoformat())
             status=db.execute('SELECT facts FROM latest_board_status').fetchone()['facts']
         self.at+=timedelta(seconds=3);self.state.write(self.service)
-        with patch.object(latest,'discover',side_effect=AssertionError('Optional stage forbidden for source-only temporal publication')):
+        with patch('app.storage.discovery_index.prepare',
+                   side_effect=AssertionError('Optional stage forbidden for source-only temporal publication')) as prepare:
             with self.connect() as db:result=latest.reconcile(db,at=self.at.isoformat(),observations_only=True)
+        prepare.assert_not_called()
         self.assertTrue(result['published'])
         refreshed=fixtures.decoded_board(self.snapshot(),key,view='odds',filter='all')
         selected=[q for q in refreshed['prices'] if q['venue']!='novig' and q['selection']['participant']==future['selection']['participant']
