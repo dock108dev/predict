@@ -16,6 +16,10 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 
 from selection import (
+    client_consumers,
+    client_input,
+    CLIENT_WRAPPERS,
+    is_test_module,
     helper_consumers,
     mixed_nodes,
     portable_exclusions,
@@ -47,7 +51,8 @@ from lane_targets import (
     workspace_browser,
 )
 from reporting import behavior_table, safe
-from required_evidence import system_replay_evidence, validate_focused_junit
+from clients import inventory, validate_results
+from required_evidence import system_replay_evidence, verify_selected_report
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = {
@@ -166,7 +171,7 @@ DOMAINS = {
 
 def plan(root, paths, *, broad=False):
     pure, sql, scopes, notes = set(CORE), set(), set(), []
-    browser = set(BASELINE_BROWSER) if broad else set()
+    browser = set()
     policy = json.loads((root / "scripts/ci/python-policy.json").read_text())
     contracted_portable = {
         test
@@ -177,9 +182,11 @@ def plan(root, paths, *, broad=False):
     # A missing base runs each focused application selector. The historical Full
     # suite remains separately registered with its own execution contract.
     consumers, uncertainties = helper_consumers(root, paths)
+    consumers.update(client_consumers(paths))
+    clients = any(client_input(path) for path in set(paths) | consumers)
     inputs = set(paths) | consumers
     if consumers:
-        notes.append("Transitive fixture consumers: " + ", ".join(sorted(consumers)))
+        notes.append("Transitive consumers: " + ", ".join(sorted(consumers)))
     for path in paths:
         candidate = Path(path)
         if candidate.is_absolute() or ".." in candidate.parts or not path:
@@ -190,6 +197,8 @@ def plan(root, paths, *, broad=False):
             continue
         if not (root / path).is_file():
             uncertainties.append("Deleted or renamed input: " + path)
+        elif client_input(path) or path in CLIENT_WRAPPERS:
+            continue
         elif path.startswith(TEST_ROOTS):
             if not (path.endswith(".py") or system_replay_support_path(path)):
                 uncertainties.append("Unmodeled fixture or client: " + path)
@@ -226,6 +235,7 @@ def plan(root, paths, *, broad=False):
         pure.update(policy["quality"])
         notes.append("CI policy and workflow regressions")
     if broad:
+        browser.update(BASELINE_BROWSER)
         inputs.update(
             git_paths(
                 root, "ls-files", "-z", "--", "app", "deploy", ".github", "scripts/ci"
@@ -254,13 +264,7 @@ def plan(root, paths, *, broad=False):
             sql.add(
                 "tests/test_ordinary_publication_sql.py::OrdinarySQL::test_reused_root_fragments_equal_full_member_composition"
             )
-        if (
-            path.startswith(
-                ("tests/test_", "browser_tests/test_", "integration_tests/test_")
-            )
-            and candidate.suffix == ".py"
-            and (root / path).is_file()
-        ):
+        if is_test_module(path) and (root / path).is_file():
             if path.startswith("browser_tests/"):
                 browser.add(path)
             elif sql_module(path) or (
@@ -721,6 +725,9 @@ def plan(root, paths, *, broad=False):
             )
     for scope in scopes:
         pure.update(DOMAINS[scope])
+    if scopes:
+        notes.append("Application and deployment domains: " + ", ".join(sorted(scopes)))
+    notes.append("Always include the portable data, pricing and checkpoint baseline.")
     pure = {
         node for node in pure if "::" not in node or node.split("::", 1)[0] not in pure
     }
@@ -760,6 +767,9 @@ def plan(root, paths, *, broad=False):
             ],
         ),
     ]
+    if broad or clients:
+        notes.append("Check generated assets and all registered Node clients")
+        commands.append(("clients", [sys.executable, "scripts/ci/clients.py"]))
     if sql:
         commands.append(
             (
@@ -1018,7 +1028,7 @@ def run_checks(commands, *, root=ROOT):
     its sibling: both results and elapsed times are collected before returning.
     """
     checks = []
-    validation_names = {"secrets", "portable", "postgres", "browser"}
+    validation_names = {"secrets", "portable", "postgres", "browser", "clients"}
 
     def measured(item):
         name, command = item
@@ -1060,6 +1070,16 @@ def run_checks(commands, *, root=ROOT):
 def preflight_evidence(commands, optional_skips, *, tested_sha=None):
     evidence = []
     for name, command in validation_jobs(commands):
+        if name == "clients":
+            report = Path(command[-1]) / "clients.json"
+            result = dict(name=name, report=str(report), status="PASS")
+            try:
+                validate_results(report)
+                result["tests"] = dict(tests=len(inventory()), skipped=0)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                result.update(status="FAIL", error=str(exc))
+            evidence.append(result)
+            continue
         if name == "portable":
             report = Path(command[-1])
             targets = [arg for arg in command[:-2] if arg.startswith("tests/")]
@@ -1079,12 +1099,7 @@ def preflight_evidence(commands, optional_skips, *, tested_sha=None):
             required = (
                 required_browser_targets(targets) if name == "browser" else targets
             )
-            collected = json.loads(report.with_suffix(".nodes.json").read_text())
-            if not isinstance(collected, list) or not collected:
-                raise ValueError("Missing or malformed selected node inventory")
-            result["tests"] = validate_focused_junit(
-                report, required, optional_skips, collected=collected
-            )
+            result["tests"] = verify_selected_report(report, required, optional_skips)
             if SYSTEM_REPLAY_CASE in required:
                 result["system_replay"] = system_replay_evidence(
                     report.parent, tested_sha
@@ -1119,6 +1134,11 @@ def preflight_checks(selected, output, *, include_sql, include_portable=False):
                 command[command.index("--report-dir") + 1] = str(output / "postgres")
                 commands.append((name, command))
     if include_portable:
+        commands.extend(
+            (name, [*command, "--output", str(output / "clients")])
+            for name, command in selected["commands"]
+            if name == "clients"
+        )
         commands.extend(
             (
                 name,
@@ -1248,6 +1268,8 @@ def validate_comparison(decision, head):
         or sorted(set(paths)) != paths
     ):
         raise ValueError("Malformed release selection")
+    if not {"base", "base_run"} <= decision.keys():
+        raise ValueError("Missing release comparison")
     base, run = decision["base"], decision["base_run"]
     if decision["broad"]:
         if (
@@ -1311,7 +1333,7 @@ def main(argv=None):
         raise ValueError(
             "GitHub release validation requires its prepared candidate selection"
         )
-    if decision is not None or os.environ.get("RELEASE_SELECTION"):
+    if args.ci_input or os.environ.get("RELEASE_SELECTION"):
         validate_comparison(decision, os.environ["GITHUB_SHA"])
     paths = (
         decision["paths"]
@@ -1331,7 +1353,6 @@ def main(argv=None):
             selected["notes"].append(
                 f"Installed release comparison: {decision['base']} (CI run {decision['base_run']}) through {decision['head']}"
             )
-    if decision:
         comparison = {
             key: decision[key]
             for key in ("head", "base", "base_run", "paths", "broad", "reason")
@@ -1376,7 +1397,9 @@ def main(argv=None):
                 f"{label} preflight must match the planned candidate revision"
             )
         selected["commands"] = [
-            item for item in selected["commands"] if item[0] != name
+            item
+            for item in selected["commands"]
+            if item[0] != name and not (name == "portable" and item[0] == "clients")
         ]
         selected["notes"].append(
             f"Required candidate preflight passed {label} checks for {verified_sha}"
@@ -1408,13 +1431,38 @@ def main(argv=None):
     )
     reports.mkdir(parents=True)
     for name, command in selected["commands"]:
-        if name == "secrets":
+        if name == "portable":
+            command.extend(
+                (
+                    "-p",
+                    "scripts.ci.selected_nodes",
+                    "--junitxml",
+                    str(reports / "portable.xml"),
+                )
+            )
+        elif name == "clients":
+            command.extend(("--output", str(reports / "clients")))
+        elif name == "secrets":
             command.extend(("--output", str(reports / "secrets")))
         elif name == "postgres":
             command[command.index("--report-dir") + 1] = str(reports / "postgres")
     started = time.monotonic()
     checks, code = run_checks(selected["commands"], root=ROOT)
+    evidence = []
+    local_jobs = [
+        (name, command)
+        for name, command in selected["commands"]
+        if name in {"portable", "postgres", "clients"}
+    ]
+    if not code and local_jobs:
+        policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
+        evidence = preflight_evidence(local_jobs, policy["preflight_optional_skips"])
+        for row in evidence:
+            if row["status"] == "FAIL":
+                print(f"{row['name']} evidence: FAIL ({row['error']})", file=sys.stderr)
+                code = 1
     metrics = dict(
+        evidence=evidence,
         schema=1,
         execution="serial_baseline_then_joined_parallel_portable_postgres",
         overall="PASS" if code == 0 else "FAIL",
@@ -1439,6 +1487,8 @@ def main(argv=None):
     text += "\n".join(
         f"- {row['name']}: {row['status']} ({row['seconds']}s)" for row in checks
     )
+    if selected["browser"] and not decision:
+        text += "\n\nBrowser targets were planned but not run. Use --preflight to include them."
     text += "\n\nAfter lint and workflow checks, secrets, portable tests and PostgreSQL fixtures run concurrently. Every selected validation process is joined."
     text += f"\n\nFocused checks took {metrics['seconds']}s. Setup, build, deployment and runner queue are measured separately.\n"
     if selected["notes"]:

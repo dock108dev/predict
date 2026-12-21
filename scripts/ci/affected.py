@@ -11,7 +11,12 @@ import subprocess
 import sys
 import tempfile
 
+from required_evidence import verify_selected_report
 from selection import (
+    client_consumers,
+    client_input,
+    CLIENT_WRAPPERS,
+    is_test_module,
     helper_consumers,
     mixed_nodes,
     portable_exclusions,
@@ -39,6 +44,7 @@ from lane_targets import (
     receipt_audit_backend_path,
     system_replay_support_path,
     workspace_browser,
+    required_browser_targets,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -113,14 +119,13 @@ def plan(root, paths, *, full=False):
     docs = False
     broad = full
     consumers, uncertainties = helper_consumers(root, paths)
+    consumers.update(client_consumers(paths))
+    clients = any(client_input(path) for path in set(paths) | consumers)
     if uncertainties:
         broad = True
         reasons.extend(uncertainties)
     if consumers:
-        reasons.append(
-            "Include transitive shared helpers consumers: "
-            + ", ".join(sorted(consumers))
-        )
+        reasons.append("Include transitive consumers: " + ", ".join(sorted(consumers)))
     if full:
         reasons.append(
             "Explicit --full: all registered behavior lanes plus quality tests"
@@ -161,7 +166,7 @@ def plan(root, paths, *, full=False):
             reasons.append(
                 "Selector tooling: quality tests (including selector qualification)"
             )
-        elif path.startswith("browser_tests/test_") and p.suffix == ".py":
+        elif path.startswith("browser_tests/") and is_test_module(path):
             browser.add(path)
             reasons.append(f"Changed browser test {path}")
         elif path == DASHBOARD_WORKSPACE_SUPPORT:
@@ -193,11 +198,7 @@ def plan(root, paths, *, full=False):
             reasons.append(f"Native trading and focused Dashboard reads: {path}")
         elif path in BROWSER_SETUP and path.startswith("requirements-browser."):
             reasons.append(f"Locked Chromium smoke for browser dependencies: {path}")
-        elif (
-            path.startswith("tests/test_")
-            and p.suffix == ".py"
-            and path not in policy["deferred"]
-        ):
+        elif is_test_module(path) and path not in policy["deferred"]:
             # New test: never omit it merely because the manifest is not updated yet.
             # Unknown storage/setup requirements force the registered lanes too.
             unit.add(path)
@@ -254,6 +255,8 @@ def plan(root, paths, *, full=False):
             and consumers
         ):
             reasons.append(f"Shared fixture {path}")
+        elif client_input(path) or path in CLIENT_WRAPPERS:
+            reasons.append(f"Frontend or client test input: {path}")
         elif path not in FOCUSED_BACKEND_TESTS:
             broad = True
             reasons.append(
@@ -310,6 +313,9 @@ def plan(root, paths, *, full=False):
             commands.append(
                 [python, "-m", "pytest", "-q", *sorted(browser - SQL_BROWSER)]
             )
+        if clients:
+            commands.append([python, "scripts/ci/clients.py"])
+            reasons.append("Check generated assets and all registered Node clients")
     if docs:
         commands.append([python, "scripts/ci/docs.py"])
     return dict(
@@ -327,6 +333,31 @@ def execute(commands, root):
         result = subprocess.run(command, cwd=root)
         if result.returncode:
             return result.returncode  # Includes pytest's zero-collection exit 5.
+        if command[1:3] == ["-m", "pytest"] and command[-1].startswith("--junitxml="):
+            report = Path(command[-1].partition("=")[2])
+            targets = [
+                arg
+                for arg in command
+                if arg.startswith(TEST_ROOTS) or arg == "browser_tests"
+            ]
+        elif "scripts/ci/postgres.py" in command and "--report-dir" in command:
+            directory = Path(command[command.index("--report-dir") + 1])
+            report = directory / "junit.xml"
+            targets = (
+                command[command.index("--tests") + 1 : command.index("--report-dir")]
+                if "--tests" in command
+                else REGISTERED_SQL
+            )
+            if json.loads((directory / "targets.json").read_text()) != targets:
+                raise ValueError("Disposable test selection differs from local plan")
+        else:
+            continue
+        policy = json.loads((root / "scripts/ci/python-policy.json").read_text())
+        verify_selected_report(
+            report,
+            required_browser_targets(targets),
+            policy.get("preflight_optional_skips", {}),
+        )
     return 0
 
 
@@ -358,7 +389,10 @@ def main(argv=None):
             if "scripts/ci/postgres.py" in command:
                 command.extend(["--report-dir", str(report / f"postgres-{index}")])
             elif command[1:3] == ["-m", "pytest"]:
+                command.extend(["-p", "scripts.ci.selected_nodes"])
                 command.append(f"--junitxml={report / f'pytest-{index}.xml'}")
+            elif "scripts/ci/clients.py" in command:
+                command.extend(["--output", str(report / "clients")])
             elif "scripts/ci/run_checks.py" in command:
                 command.extend(["--output", str(report / "portable")])
     print(json.dumps(selected, indent=2), flush=True)

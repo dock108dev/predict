@@ -14,6 +14,22 @@ from tests.ci_support import load
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def isolate_workflow_outputs(monkeypatch):
+    # Synthetic preflights must never append their simulated failures, passes
+    # or release outputs to the workflow that is testing them.
+    for key in (
+        "GITHUB_STEP_SUMMARY",
+        "GITHUB_OUTPUT",
+        "RELEASE_SELECTION",
+        "RELEASE_BROWSER_VERIFIED_SHA",
+        "RELEASE_PORTABLE_VERIFIED_SHA",
+        "RELEASE_POSTGRES_VERIFIED_SHA",
+        "RELEASE_SYSTEM_REPLAY_VERIFIED_SHA",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
 def selected(path):
     return load("fast_checks").plan(ROOT, [path])
 

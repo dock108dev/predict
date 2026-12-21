@@ -122,3 +122,70 @@ def test_unresolved_inputs_broaden_even_alongside_known_changes(path):
     assert "tests/test_ci_fast_release.py" in commands["portable"]
     assert "tests/test_database_roles_sql.py" in commands["postgres"]
     assert "browser_tests/test_system_replay.py" in release["browser"]
+
+
+@pytest.mark.parametrize("planner", ["affected", "fast_checks"])
+def test_clients_generated_sources_and_visible_offers_have_owners(planner):
+    def commands(path):
+        result = load(planner).plan(ROOT, [path])
+        return (
+            list(dict(result["commands"]).values())
+            if planner == "fast_checks"
+            else result["commands"]
+        )
+
+    for path in (
+        "app/dashboard/visible_offers.py",
+        "app/storage/native_trading_views.py",
+    ):
+        assert any("tests/test_visible_offers.py" in cmd for cmd in commands(path))
+    views = commands("app/storage/native_trading_views.py")
+    assert any("tests/test_sgo_reference_turns.py" in cmd for cmd in views)
+    assert any("tests/test_sgo_delivery_sql.py" in cmd for cmd in views)
+    for path in ("tests/ev07_dom.cjs", "tests/data_workspace_client.cjs"):
+        assert any(
+            "tests/test_data_workspace_client.py" in cmd for cmd in commands(path)
+        )
+    for path in (
+        "app/storage/pregame_ranking.py",
+        "app/dashboard/appearance_policy.py",
+        "tests/availability_client_fixture.py",
+        "tests/shared_current_client_fixture.py",
+        "tests/fee_fixture.py",
+        "tests/test_f07_desk_ui.cjs",
+    ):
+        assert any("scripts/ci/clients.py" in cmd for cmd in commands(path)), path
+
+
+def test_nested_relative_helper_reaches_both_pytest_naming_conventions(tmp_path):
+    folder = tmp_path / "tests/sub"
+    folder.mkdir(parents=True)
+    (folder / "tools.py").write_text("VALUE = 3")
+    (folder / "chain.py").write_text("from . import tools")
+    expected = {"tests/sub/test_read.py", "tests/sub/price_test.py"}
+    for path in expected:
+        (tmp_path / path).write_text("from .chain import tools")
+    assert load("selection").helper_consumers(tmp_path, ["tests/sub/tools.py"]) == (
+        expected,
+        [],
+    )
+
+
+def test_empty_client_or_nonzero_exit_cannot_claim_success(tmp_path, monkeypatch):
+    import json
+
+    clients = load("clients")
+    monkeypatch.setattr(clients, "inventory", lambda: ["authored"])
+    report = tmp_path / "clients.json"
+    log = tmp_path / "authored.log"
+    for code, text in (
+        (0, "0 passed, 0 executed"),
+        (12, "PASS"),
+        (0, "not a passing assertion"),
+    ):
+        log.write_text(text)
+        report.write_text(
+            json.dumps([dict(name="authored", status="PASS", exit_code=code)])
+        )
+        with pytest.raises(ValueError):
+            clients.validate_results(report)

@@ -58,6 +58,18 @@ def behavior_table(rows, limits):
     )
 
 
+def require_client_report(path):
+    """The registered Node entry points finish with an explicit pass line."""
+    lines = path.read_text().strip().splitlines()
+    last = lines[-1] if lines else ""
+    if not re.search(r"^PASS\b|\bpass(?:ed)?(?:$|:)", last, re.I) or re.search(
+        r"\b(?:0|no)\s+(?:tests?|passed|executed)\b", last, re.I
+    ):
+        raise ValueError(
+            "Required client suite has no completion result; empty execution cannot pass"
+        )
+
+
 def junit(path):
     """Count case elements and preserve pytest's separate subtest-inclusive totals."""
     root = ET.parse(path).getroot()

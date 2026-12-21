@@ -117,6 +117,11 @@ RAW_FAILURE_SOURCES = {
     "app/storage/storage_maintenance.py",
 }
 FOCUSED_BACKEND_TESTS = {
+    "app/dashboard/visible_offers.py": ({"tests/test_visible_offers.py"}, set()),
+    "app/storage/native_trading_views.py": (
+        {"tests/test_visible_offers.py", "tests/test_sgo_reference_turns.py"},
+        {SGO_DASHBOARD_DELIVERY_SQL},
+    ),
     "app/research/novig_stream_shadow.py": (
         {"tests/test_novig_stream_shadow.py", "tests/test_novig_v3_stream.py"},
         set(),

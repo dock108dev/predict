@@ -7,7 +7,7 @@ import re
 import subprocess
 from xml.etree.ElementTree import ParseError
 
-from reporting import case_status, junit
+from reporting import case_status, junit, require_client_report
 from lane_targets import (
     REGISTERED_SQL,
     SQL_BROWSER,
@@ -48,6 +48,11 @@ def offline_modules():
     }
 
 
+def offline_clients():
+    policy = json.loads((ROOT / "scripts/ci/browser-suites.json").read_text())
+    return {Path(name).stem for name in policy["required"]}
+
+
 def offline_inventory():
     browser = json.loads((ROOT / "scripts/ci/browser-suites.json").read_text())
     policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
@@ -57,7 +62,7 @@ def offline_inventory():
         "syntax-" + path.relative_to(ROOT).as_posix().replace("/", "-")
         for path in (ROOT / "app/dashboard").rglob("*.js")
     )
-    required.update(Path(name).stem for name in browser["required"])
+    required.update(offline_clients())
     optional = (
         set(browser["deferred"])
         | set(policy["deferred"])
@@ -113,8 +118,6 @@ def validate_focused_junit(path, targets, optional_skips, *, collected=None):
     if declared["tests"] < counts["tests"]:
         raise ValueError("JUnit declares fewer tests than test cases")
     targets = set(targets)
-    required_passes = set()
-    observed = set()
     if collected is not None:
         if not isinstance(collected, (list, tuple)) or not all(
             isinstance(node, str) for node in collected
@@ -125,6 +128,8 @@ def validate_focused_junit(path, targets, optional_skips, *, collected=None):
             node.partition("::")[0].removesuffix(".py").replace("/", ".")
             for node in expected
         }
+    required_passes = set()
+    observed = set()
     for case in cases:
         classname, name = case.get("classname"), case.get("name")
         if not classname or not name:
@@ -180,6 +185,13 @@ def validate_focused_junit(path, targets, optional_skips, *, collected=None):
                 f"unexpected={sorted(observed - expected)[:5]}, duplicates={len(collected) - len(expected)}"
             )
     return counts
+
+
+def verify_selected_report(report, targets, optional_skips):
+    collected = json.loads(report.with_suffix(".nodes.json").read_text())
+    if not isinstance(collected, list) or not collected:
+        raise ValueError("Missing or malformed selected node inventory")
+    return validate_focused_junit(report, targets, optional_skips, collected=collected)
 
 
 def system_replay_evidence(directory, candidate):
@@ -301,6 +313,7 @@ def validate(artifact, lane, shard, collection):
             verify(path / "junit.xml", targets, skips=optional_skips)
     else:
         modules = offline_modules()
+        clients = offline_clients()
         # Full validation installs Poppler and runs the Linux descriptor tests.
         # The corresponding local preflight exceptions do not apply here.
         exclusions = policy["archival_nodes"].keys() | mixed_nodes(modules.values())
@@ -312,6 +325,10 @@ def validate(artifact, lane, shard, collection):
             name = check["name"]
             if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
                 raise ValueError("Unsafe offline check name")
+            if name in clients:
+                if type(check.get("exit_code")) is not int or check["exit_code"] != 0:
+                    raise ValueError("Missing successful client exit status: " + name)
+                require_client_report(path / (name + ".log"))
             if name in modules:
                 counts = verify(
                     path / (name + ".xml"), [modules[name]], exclude=excluded

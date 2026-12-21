@@ -75,7 +75,11 @@ def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
             )
         checks = [dict(name=name, status="PASS") for name in names]
         if lane == "ci-offline":
+            clients = module.offline_clients()
             for check in checks:
+                if check["name"] in clients:
+                    check["exit_code"] = 0
+                    (path / (check["name"] + ".log")).write_text("PASS authored case")
                 if check["name"] in modules:
                     check["tests"] = dict(tests=1, failed=0, skipped=0)
                     write_cases(

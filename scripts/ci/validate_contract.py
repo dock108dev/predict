@@ -219,6 +219,8 @@ def validate(root, collected=None):
         for suffix in ("cjs", "mjs", "js")
         for p in (root / "tests").rglob(f"test_*.{suffix}")
     }
+    if len({Path(name).stem for name in active}) != len(active):
+        raise ValueError("Client report name collision")
     if active & deferred or active | deferred != actual_browser or not active:
         raise ValueError("Browser test classification drift")
     if collected is not None:

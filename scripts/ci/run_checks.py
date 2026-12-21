@@ -22,6 +22,7 @@ from reporting import (
     case_status,
     junit as read_junit,
     run_reference,
+    require_client_report,
     safe,
 )
 
@@ -51,13 +52,6 @@ def coverage_totals(path):
 
 def junit_counts(path):
     return read_junit(path)[1]
-
-
-def require_client_report(path):
-    if not re.search(r"\bpass(?:ed)?\b", path.read_text(), re.I):
-        raise ValueError(
-            "Required client suite has no completion result; empty execution cannot pass"
-        )
 
 
 def execute(name, command, output, timeout=300, junit=False):

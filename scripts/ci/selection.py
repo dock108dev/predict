@@ -15,8 +15,63 @@ from lane_targets import (
 TEST_ROOTS = ("tests/", "browser_tests/", "integration_tests/")
 
 
+def is_test_module(path):
+    return path.startswith(TEST_ROOTS) and (
+        Path(path).match("test_*.py") or Path(path).match("*_test.py")
+    )
+
+
+# Non-import dependencies: Node entry points launched by subprocess, generated
+# frontend contracts, and Python fixtures launched from JS.
+CLIENT_WRAPPERS = {
+    "tests/data_workspace_client.cjs": "tests/test_data_workspace_client.py",
+    "tests/admin_database_client.cjs": "tests/test_admin_workspace_client.py",
+    "tests/workspace_admin_client.cjs": "tests/test_admin_workspace_client.py",
+    "tests/market_workspace_client.cjs": "tests/test_market_workspace_client.py",
+    "tests/workspace_fee_settings_client.cjs": "tests/test_workspace_fee_mode_api.py",
+    "browser_tests/sc04_browser.cjs": "browser_tests/test_sc04.py",
+    "browser_tests/sc05_browser.cjs": "browser_tests/test_sc05.py",
+    "browser_tests/da_separation.cjs": "tests/test_da_separation_sql.py",
+}
+CLIENT_INPUTS = {
+    "tests/availability_client_fixture.py",
+    "tests/shared_current_client_fixture.py",
+    "browser_tests/test_fee_desk.py",
+    "app/storage/pregame_ranking.py",
+    "app/dashboard/appearance_policy.py",
+    "scripts/build_stored_frontend.py",
+    "scripts/ci/browser-suites.json",
+    "scripts/ci/node-isolation.cjs",
+    "scripts/ci/clients.py",
+}
+
+
+def client_input(path):
+    return (
+        path in CLIENT_INPUTS
+        or path.startswith("app/dashboard/opportunity_static/")
+        or (path.startswith("tests/") and path.endswith((".cjs", ".mjs", ".js")))
+    )
+
+
+def client_consumers(paths):
+    wrappers = {CLIENT_WRAPPERS[p] for p in paths if p in CLIENT_WRAPPERS}
+    if any(
+        p == "tests/ev07_dom.cjs" or p.startswith("app/dashboard/opportunity_static/")
+        for p in paths
+    ):
+        wrappers.update(
+            target
+            for target in CLIENT_WRAPPERS.values()
+            if target.endswith(("_client.py", "_api.py"))
+        )
+    return wrappers
+
+
 def sql_module(path):
-    return path in SQL_MODULES or path.startswith("integration_tests/test_")
+    return path in SQL_MODULES or (
+        path.startswith("integration_tests/") and is_test_module(path)
+    )
 
 
 def mixed_nodes(paths):
@@ -76,7 +131,8 @@ def helper_consumers(root, paths):
     for path in changed:
         if (
             not edges[path]
-            and not Path(path).name.startswith("test_")
+            and not is_test_module(path)
+            and not client_input(path)
             and not system_replay_support_path(path)
         ):
             errors.append(f"No known consumers of shared helpers in {path}")
@@ -91,6 +147,6 @@ def helper_consumers(root, paths):
                 found.add(SYSTEM_REPLAY_BROWSER)
             elif not path.startswith(TEST_ROOTS):
                 errors.append(f"Application imports shared helpers via {path}")
-            elif not edges[path] and not Path(path).name.startswith("test_"):
+            elif not edges[path] and not is_test_module(path):
                 errors.append(f"Unresolved shared helpers in {path}")
-    return {p for p in found if Path(p).name.startswith("test_")}, errors
+    return {p for p in found if is_test_module(p)}, errors
