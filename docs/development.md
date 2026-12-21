@@ -24,8 +24,10 @@ Routine investigation and verification stay with engineering.
 For a running study, compare the selected run in Experiments with the
 current campaign, retirement and activation records. For Novig use the
 authenticated read of `/api/research/workspace/novig-week` without a
-historical selection and compare the baseline campaign with
-`paper_automation` from `/api/research/workspace/execution`. Report study
+historical selection and compare its baseline `id` with
+`paper_automation.campaign_id` from `/api/research/workspace/execution`.
+If either source is missing or the IDs disagree, record the gap and
+verify the current run before attributing any activity. Report study
 state, Paper control and Live authorization separately. Record the start
 and effective cutoff in UTC and the study's named local zone. The earlier
 of expiry and retirement governs. Recheck on or after the cutoff, on a

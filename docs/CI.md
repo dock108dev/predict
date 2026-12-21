@@ -244,16 +244,18 @@ Record the environment, UTC observation time and source of each fact.
    [handoff runner](../deploy/fast-release.py). In the matching
    `personal-beta-<run>-<attempt>` artifact check `release/metrics.json`
    for the expected SHA, `status=PASS`, `publish_only=false` and
-   `deployed=true`. Match the
-   `PREDICT_RELEASE_DEPLOYED` line in `release/server-release.log` to
-   that SHA and the ordered web, collector and archive digests. A passing
+   `deployed=true`. Match `PREDICT_RELEASE_DEPLOYED` in
+   `release/server-release.log` to that SHA and the ordered web,
+   collector and archive digests. A passing
    preparation, publish-only run, guard receipt or superseded handoff
    cannot establish deployment. Keep this receipt as a point in time.
 3. On the authorized host compare the [release log](hetzner.md#releases)
    and `current-images.env` with each configured container. Inspect only
    the role, image reference, build revision, input fingerprint, state and
    health. Compare the running digest with the manifest and receipt, and
-   the role and input labels with the [release inputs](../deploy/image-inputs.py).
+   the role and input labels with that role’s `images[].role` and
+   `images[].inputs` in the deployment metrics. The [input helper](../deploy/image-inputs.py)
+   reads HEAD. Use its output only when HEAD is the release commit.
    Resolve each pinned registry reference with `docker image inspect`
    and compare its local `.Id` to the container's `.Image`. Registry
    digests and local image IDs identify different objects. A reused
