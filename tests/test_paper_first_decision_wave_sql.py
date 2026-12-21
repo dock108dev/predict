@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from functools import partial
 from pathlib import Path
@@ -840,14 +840,33 @@ class FirstDecisionWaveSQL(WaveFixture):
             row, = committed_rows(db, week['id'])
             ticket, = row['payload']['tickets']
             self.assertEqual((ticket['venue'], ticket['frozen_quote_id']), ('novig', replacement))
+
+    async def test_earlier_native_cutoff_crosses_eastern_source_game_date(self):
+        # Keep the campaign on the source game's date even if the native
+        # start and its T−10 target both fall on the previous Eastern day.
+        target = datetime(2026, 12, 20, 23, 42, tzinfo=paper_campaigns.EASTERN).astimezone(timezone.utc)
+        game = fixture_game('midnight', target + timedelta(minutes=15))
+        key = game['source_event_id'], stamp(game['starts_at'])
+        with self.connect() as db, db.transaction(force_rollback=True):
+            wrong_day = fixture_campaign(db, target, name='native date')
+            campaign = fixture_campaign(db, target, source_start=key[1])
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            experiment.discover(db, [game], at=target - timedelta(minutes=2))
+            pregame_clock.record(db, {key: (target + timedelta(minutes=10), 'novig', 'confirmed')})
+            paper_t10_trail.record_sportsbook(db, [key], received_at=target, at=target)
+            rows = db.execute('SELECT campaign_id, target_at FROM public.paper_t10_trail '
+                              'WHERE campaign_id=ANY(%s)', ([campaign, wrong_day],)).fetchall()
+            self.assertEqual(rows, [dict(campaign_id=campaign, target_at=target)])
+
     async def test_earlier_confirmed_start_drives_capture_trail_and_paper_cutoff(self):
         target = experiment.utc() - timedelta(seconds=1)
         kickoff = target + timedelta(minutes=10)
         source_target = target + timedelta(minutes=15)
         early = target - timedelta(minutes=2)
         with self.connect() as db:
-            campaign = fixture_campaign(db, target, live_net=True)
-            traced_campaign = fixture_campaign(db, target, name='native capture trace')
+            source_start = source_target + timedelta(minutes=10)
+            campaign = fixture_campaign(db, target, live_net=True, source_start=source_start)
+            traced_campaign = fixture_campaign(db, target, name='native capture trace', source_start=source_start)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (early,))
             game = seed_dashboard_wave(self, db, early, source_target, discover=False)
             experiment.discover(db, [game], at=early)
@@ -860,7 +879,8 @@ class FirstDecisionWaveSQL(WaveFixture):
             book['market_id'] = record['quote']['source']['native_market_id'] = market
             book['contract'].update(expected(record))
             self.assertEqual(native_trading.publish(db, {market: book}, at=early)['published'], 1)
-            clock = db.execute('SELECT * FROM public.pregame_clock').fetchone()
+            clock = db.execute('SELECT * FROM public.pregame_clock WHERE source_event_id=%s AND source_starts_at=%s',
+                               (game['source_event_id'], stamp(game['starts_at']))).fetchone()
             self.assertEqual((clock['starts_at'], clock['source_starts_at']), (kickoff, stamp(game['starts_at'])))
             link = db.execute('SELECT game_link FROM public.native_trading_offer WHERE native_market_id=%s',
                               (market,)).fetchone()['game_link']
