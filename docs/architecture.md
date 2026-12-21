@@ -72,6 +72,27 @@ and clients close and ownership is released. The data runtime calls shared
 financial owners. Explicit selected Details and ticket calculations retain bounded
 transient sizing.
 
+### Following an offer through Markets
+
+The writer stores an exact revision and its default calculation. A read
+selects committed heads first and hydrates selected snapshots in batches.
+For a new minimum-size rule, change `supports_stake` in
+[eligibility](../app/storage/native_trading_eligibility.py). The default
+calculation, retained and live depth, pin explanation and page coverage use
+that predicate. Stake selection and legacy revaluation remain explicit at
+the call sites. Browser code consumes the resulting evidence.
+
+A production offer can lose its valid reference before its book expires.
+Direct and focused Markets reads apply that deadline immediately. A published
+worktable can outlive the reference, so its page applies deadlines at read
+time. The [client](../app/dashboard/opportunity_static/current/dashboard-page.js)
+also schedules a redraw for an open page even if the next request returns
+304. The observed price can remain visible in Upcoming while current EV and
+ranked authority disappear. After book expiry, retained price and calculation
+history cannot authorize a current action. Games and Verify can still inspect
+the observation. A committed replacement or withdrawal is reconciled by
+exact offer identity before grouping. Focus protection only controls placement.
+
 ## HTTP surfaces
 
 | Installed surface | Responsibility |
@@ -165,9 +186,14 @@ Paths are relative to `app/`.
 | --- | --- |
 | Entry points and workspace routes | `dashboard/opportunity_board.py`, `dashboard/workspace_app.py`, `dashboard/workspace_routes.py` |
 | Workbench and paper results | `dashboard/research_workspace_api.py`, `research/workspace.py`, `research/paper_campaigns.py`, `dashboard/paper_results_view.py` |
-| Dashboard publication and committed reads | `storage/native_trading.py` owns publication and exposes the read entry points. `storage/native_trading_dashboard.py` reads committed boards, exact offers and coverage. Both use `storage/native_trading_values.py` for exact valuation and retained calculations. |
-| Live paper decision inputs | `storage/native_trading_paper.py` screens the committed Dashboard rows and loads exact sizing evidence for `research/paper_board.py`. The Dashboard query remains the authority for shared book and reference freshness. |
-| Dashboard browser state | `dashboard/opportunity_static/current/dashboard.js` owns rendering, read lifetimes and viewport state. `dashboard-committed.js` applies committed packets. `research-tools.js` refreshes open details and preserves the original evidence for export. |
+| Dashboard publication | `storage/native_trading.py` commits native observations, publishes changes and exposes the read entry points. `storage/native_trading_values.py` computes exact values for the committed basis and retained calculations. |
+| Committed reads | `dashboard/research_api.py` owns the read-only repeatable-read transaction and SQL clock. `storage/native_trading_dashboard.py` selects heads, batches missing depth and display evidence, and assembles the response in that transaction. Data and research consume its current-offer reads. |
+| Eligibility | `storage/native_trading_eligibility.py` classifies heads and applies the ordered price, execution, odds and size checks for both ranking and pin explanations. `storage/native_trading_quote.py` owns production quote authority and deadline reasons. |
+| Display evidence | `storage/native_trading_projection.py` turns the supplied heads and hydrated views into display rows, saved evidence, tracked pins and arrivals. It performs no SQL. |
+| Page publication | `dashboard/dashboard_snapshot.py` groups complete bets, filters and orders pages at read time. `dashboard/dashboard_worktable.py` owns refresh, overlay generations, cache validity and publication wakeups. |
+| Live paper decision inputs | `storage/native_trading_paper.py` consumes committed heads and sizing evidence for `research/paper_board.py`. The Dashboard can run without any configured experiments. Study checkpoint schedules never determine board eligibility or publication priority. |
+| Dashboard browser selection | In `dashboard/opportunity_static/current/`, `dashboard-eligibility.js` projects a quote for the selected view and time, including exact pins, interruption and saved evidence. `dashboard-page.js` selects and orders visible quotes from the packet and a sampled clock and lane state. It computes the next display boundary. |
+| Dashboard controller | `dashboard.js` owns request generations, subscriptions, timers, focus, pointer protection and DOM updates. `dashboard-committed.js` reconciles scoped packets by exact identity. `research-tools.js` refreshes open details and preserves original export evidence. |
 | Data views and evidence | `dashboard/research_api.py`, `storage/market_board.py`, `storage/acquisition_snapshot.py`, `storage/research_catalog.py`, `dashboard/replay_api.py` |
 | Background lifecycle/status/controls | `collection/data_runtime.py`, `collection/runtime_status.py`, `collection/runtime_client.py` |
 | Configuration and lifecycle | `collection/current_policy.py`, `collection/current_service.py`, `collection/local_ownership.py`, `collection/current_native.py` |
