@@ -85,11 +85,13 @@ def witness(db, claim, checkpoint, received):
         schedule_id=claim['schedule_id'], target_at=claim['target_at'], deadline_at=claim['deadline_at'])
 
 
-def fixture_campaign(db, target, *, name=None, retained_day=False, live_net=False, source_start=None):
+def fixture_campaign(db, target, *, name=None, retained_day=False, live_net=False, source_start=None,
+                     through_target=None):
     game_day = (paper_campaigns._target_day(target) if source_start is None
                 else stamp(source_start).astimezone(paper_campaigns.EASTERN).date())
     day = game_day.isoformat()
-    body = native_fixed_config(start_date=day, end_date=day, prospective_start_at=experiment.clock(target))
+    end = paper_campaigns._target_day(through_target).isoformat() if through_target is not None else day
+    body = native_fixed_config(start_date=day, end_date=end, prospective_start_at=experiment.clock(target))
     if name:
         body['name'] = name
     if live_net:
@@ -1118,7 +1120,8 @@ class FirstDecisionWaveSQL(WaveFixture):
         moved_target = target + timedelta(minutes=1)
         variant = ('moved-after-assessment', 'New York Knicks', 'Brooklyn Nets')
         with self.connect() as db:
-            campaign = fixture_campaign(db, target, live_net=True)
+            # The one-minute reschedule can move the game into tomorrow.
+            campaign = fixture_campaign(db, target, live_net=True, through_target=moved_target)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             seed_dashboard_wave(self, db, at, target, variant=variant,
                                 quotes=[('unverified', '.30', '5000')])
