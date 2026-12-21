@@ -47,6 +47,8 @@ RECEIPT_AUDIT_API = "tests/test_receipt_audit_api.py"
 RECEIPT_AUDIT_SQL = "tests/test_receipt_audit_sql.py"
 DATA_FLOW_AUDIT_TEST = "tests/test_data_flow_audit.py"
 CURRENT_MARKET_SQL = {
+    DASHBOARD_FOCUS_SQL,
+    "tests/test_sgo_last_seen_sql.py",
     PAPER_FIRST_DECISION_SQL,
     SGO_DASHBOARD_DELIVERY_SQL,
     "tests/test_pregame_occurrence_sql.py",
@@ -205,6 +207,9 @@ WIN_TARGET_SOURCES = {
     "app/storage/native_trading_dashboard.py",
 }
 CURRENT_MARKET_SOURCES = {
+    "app/dashboard/dashboard_worktable.py",
+    "app/dashboard/market_history.py",
+    "app/storage/sgo_last_seen.py",
     "app/collection/native_trading.py",
     "app/dashboard/data_upcoming.py",
     "app/dashboard/prepared_worker.py",

@@ -564,7 +564,9 @@ class ExperimentSQL(LatestBoardFixture):
                     records._writer_lock(other)
                     with self.assertRaisesRegex(ValueError, "research_retention_capacity"):
                         records._record(other, "observation", {"reason": "optional"})
-                    owner._admit(other, 1, ordinary=True)
+                    from app.storage import acquisition_snapshot
+                    pull = acquisition_snapshot.begin(other, dict(leagueID="NBA", limit=1), at=self.now)
+                    acquisition_snapshot.finish(other, pull, "complete")
                 self.advance(target)
                 claimed, = owner.due(db, late_only=True)
                 self.assertEqual(claimed["storage_reservation_bytes"], floor)
@@ -636,6 +638,24 @@ class ExperimentSQL(LatestBoardFixture):
                 self.assertEqual(read_snapshot(db, pull_id), snapshot)
                 charged = records.retention_usage(db)
                 self.assertLessEqual(charged['total'] + charged['reserved'], cap)
+
+    async def test_storage_status_distinguishes_ordinary_capacity_from_study_forecast(self):
+        from app.research import storage_status
+
+        with self.connect() as db:
+            event = self.event()
+            owner.discover(db, [event])
+            early, = owner.due(db)
+            owner.fail_checkpoint(db, early["game_id"], "early", "source_guard_refused", token=early["token"])
+            self.advance(owner.stamp(event["starts_at"]) - owner.LATE_LEAD)
+            page = owner.sql_runway_bytes(owner.ordinary_page_runway())
+            with patch.object(storage_status, "sql_usage", return_value=storage_status.SQL_BYTE_CAP - page):
+                status = storage_status.report(db, self.now)
+                self.assertGreater(status["due_capture_bytes"], 0)
+                self.assertIsNone(status["ordinary_blocker"])
+                self.assertEqual(status["due_capture_blocker"], "research_sql_runway")
+            with patch.object(storage_status, "sql_usage", return_value=storage_status.SQL_BYTE_CAP - page + 1):
+                self.assertEqual(storage_status.report(db, self.now)["ordinary_blocker"], "research_sql_runway")
 
     async def test_physical_capacity_defers_late_before_paid_claim_and_keeps_its_window(self):
         from app.collection import current_storage_policy as storage

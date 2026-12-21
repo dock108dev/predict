@@ -31,7 +31,7 @@ from .native_trading_dashboard import (
     dashboard as dashboard,
     dashboard_books as dashboard_books,
     detail as detail,
-    follow_instrument as follow_instrument,
+    quote_instrument as quote_instrument,
     fresh_books as fresh_books,
 )
 from .native_trading_values import (

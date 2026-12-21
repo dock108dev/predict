@@ -19,8 +19,7 @@ ROW_LIMIT = 200
 # Start from the existing started_order index. The data surface is a bounded
 # recent slice; historical filters still use the unrestricted catalog path.
 _RECENT_WINDOW = '''WITH recent_pulls AS MATERIALIZED (
-    SELECT pull_id,started_order,requested_at,details->>'checkpoint' AS checkpoint,
-        details#>>'{checkpoint_identity,id}' AS checkpoint_id FROM public.market_pull
+    SELECT pull_id,started_order,requested_at FROM public.market_pull
     ORDER BY started_order DESC LIMIT %s
 ), latest_scopes AS MATERIALIZED (
     SELECT DISTINCT ON (s.event_id,s.family,s.period)
@@ -44,31 +43,11 @@ _RECENT_WINDOW = '''WITH recent_pulls AS MATERIALIZED (
     )
 ), visible AS MATERIALIZED (
     SELECT * FROM recent_keys ORDER BY latest_at DESC,started_order DESC NULLS LAST,event_id,family,period LIMIT %s
-), early_pulls AS (
-    SELECT DISTINCT ON (checkpoint_id) checkpoint_id,pull_id FROM recent_pulls
-    WHERE checkpoint='early' AND checkpoint_id IS NOT NULL
-    ORDER BY checkpoint_id,started_order DESC
 )
-SELECT w.*,g.id AS checkpoint_game_id,
-    CASE WHEN g.id IS NOT NULL THEN jsonb_build_object(
-        'first_seen',jsonb_build_object('state',e.state,'reason',e.last_reason,
-            'target_at',g.first_observed_at,'received_at',er.payload#>>'{summary,received_at}',
-            'pull_id',ep.pull_id),
-        't_minus_10',jsonb_build_object('state',l.state,'reason',l.last_reason,
-            'target_at',l.target_at,'received_at',lr.payload#>>'{summary,received_at}',
-            'pull_id',c.pull_id,'commit_verified',c.commit_observed_at<=c.deadline_at)
-    ) END AS checkpoints,
+SELECT w.*,
     CASE WHEN m.members IS NOT NULL THEN jsonb_build_object('received_at',s.received_at,'title',s.title,
         'sport',s.league,'starts_at',s.starts_at,'receipt_sha256',s.receipt_sha256,'members',m.members) END AS last_seen
 FROM visible w
-LEFT JOIN public.ev_experiment_game g ON g.provider='sportsgameodds' AND g.source_event_id=w.event_id
-LEFT JOIN public.ev_experiment_task e ON e.game_id=g.id AND e.checkpoint='early'
-LEFT JOIN public.ev_experiment_task l ON l.game_id=g.id AND l.checkpoint='late' AND l.schedule_id=g.schedule_id
-LEFT JOIN public.ev_experiment_record er ON er.id=g.early_id AND er.id=e.result_id AND e.state='captured'
-LEFT JOIN public.ev_experiment_record lr ON lr.id=g.late_id AND lr.id=l.result_id AND l.state='captured'
-    AND lr.id IS DISTINCT FROM er.id
-LEFT JOIN early_pulls ep ON ep.checkpoint_id=er.id
-LEFT JOIN public.ev_experiment_checkpoint_commit c ON c.checkpoint_id=lr.id AND c.schedule_id=l.schedule_id
 LEFT JOIN public.sgo_last_seen s USING(event_id)
 LEFT JOIN LATERAL (
     SELECT jsonb_agg(jsonb_build_object('bookmaker_id',member->'bookmaker_id','side',member->'side',
@@ -103,11 +82,9 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) selected ON true'''
 
-_EVENT_TITLES = '''SELECT wanted.event_id,COALESCE(
-    (SELECT NULLIF(NULLIF(g.event->>'title',''),wanted.event_id) FROM public.ev_experiment_game g
-       WHERE g.provider='sportsgameodds' AND g.source_event_id=wanted.event_id),
+_EVENT_TITLES = '''SELECT wanted.event_id,
     (SELECT NULLIF(NULLIF(e.facts->>'title',''),wanted.event_id) FROM public.current_event e
-       WHERE e.provider='sportsgameodds' AND e.native_event_id=wanted.event_id)) title
+       WHERE e.provider='sportsgameodds' AND e.native_event_id=wanted.event_id) title
 FROM unnest(%s::text[]) wanted(event_id)'''
 
 
@@ -172,16 +149,24 @@ def _last_seen_row(row):
 
 
 def _capture_fields(row):
-    return {key: value for key, value in row.items() if key not in ('checkpoints', 'checkpoint_game_id', 'last_seen')}
+    return {key: value for key, value in row.items() if key not in ('checkpoints', 'checkpoint_game_id', 'trail_unavailable', 'last_seen')}
 
 
-def build_market_history(connector, previous=None):
+def build_market_history(connector, previous=None, *, capture_trails=None):
     with connector() as db, db.transaction():
         db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         db.execute("SET LOCAL statement_timeout='2s'")
         db.execute("SET LOCAL jit='off'")
         window = db.execute(_RECENT_WINDOW, (PULL_LIMIT, ROW_LIMIT, ROW_LIMIT)).fetchall()
-        watermark = hashed([(*_identity(row), row['state'], row['latest_at'].isoformat(), row['checkpoints'],
+        if capture_trails and window:
+            trails = capture_trails(db, sorted({row['event_id'] for row in window}), PULL_LIMIT)
+            for row in window:
+                if trails is None:
+                    row['trail_unavailable'] = True
+                elif row['event_id'] in trails:
+                    row.update(trails[row['event_id']])
+        watermark = hashed([(*_identity(row), row['state'], row['latest_at'].isoformat(),
+                             row.get('checkpoint_game_id'), row.get('checkpoints'), row.get('trail_unavailable'),
                              (row['last_seen'] or {}).get('receipt_sha256'),
                              (row['last_seen'] or {}).get('received_at')) for row in window])
         previous_rows = (previous or {}).get('rows', [])
@@ -204,7 +189,7 @@ def build_market_history(connector, previous=None):
 
         def materialize(row):
             capture = _capture_fields(saved[_identity(row)]) if row['pull_id'] else _last_seen_row(row)
-            if row['checkpoints']:
+            if row.get('checkpoints'):
                 points = {}
                 for label, point in row['checkpoints'].items():
                     point_capture = saved.get(_point_key(row, point)) if point['pull_id'] else None
@@ -212,6 +197,8 @@ def build_market_history(connector, previous=None):
                         point_capture = _capture_fields(point_capture)
                     points[label] = dict(point, capture=point_capture)
                 capture.update(checkpoints=points, checkpoint_game_id=row['checkpoint_game_id'])
+            if row.get('trail_unavailable'):
+                capture['trail_unavailable'] = True
             if row['last_seen']:
                 capture['last_seen'] = row['last_seen']
             return capture

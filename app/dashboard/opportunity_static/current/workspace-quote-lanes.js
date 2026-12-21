@@ -21,8 +21,6 @@ const stageLabels = {
   publication: 'Quote publication', commit: 'Quote publication',
 };
 const reasons = {
-  protected_capture: 'Scheduled capture has priority',
-  protected_tminus10_capture_due: 'Scheduled capture has priority',
   provider_retry_after: 'Waiting for the provider’s retry window',
   sgo_provider_rate_limited: 'Waiting for the provider’s retry window',
   native_dashboard_source_budget: 'Collection budget reached',

@@ -94,13 +94,6 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
         db.execute("SET LOCAL jit='off'")
         at = db.execute("SELECT transaction_timestamp() at").fetchone()["at"]
         timings['transaction_setup'] = (monotonic() - transaction_started) * 1000
-        if publication:
-            from app.collection.mens_d1_jobs import _late_capture_due
-
-            started = monotonic()
-            if _late_capture_due(db, at):
-                return None
-            timings['capture_check'] = (monotonic() - started) * 1000
         if coverage_path:
             started = monotonic()
             packet = coverage(db, at=at, **selection)
@@ -236,7 +229,7 @@ class CatalogReads(RawReads):
                     population='One game/market/period per latest covering acquisition attempt; '
                         'numeric headlines use only eligible source-designated main trading offers.')
 
-    def market(self, query, frozen=False, follow_identity=None, follow=False):
+    def market(self, query, frozen=False, quote_identity=None):
         from app.storage import market_board
 
         if query.get('token') and not query['token'].startswith(market_history.TOKEN_PREFIX):
@@ -257,7 +250,7 @@ class CatalogReads(RawReads):
 
                 at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
                 value = detail(db, query, at=at, stake=query.get('amount', '100'), frozen=frozen,
-                               follow_identity=follow_identity, follow=follow)
+                               quote_identity=quote_identity)
                 return value if frozen else dict(value, read_at=at.isoformat())
             value = market_board.detail(db, market_id=query['market_id'], pull_id=query['pull_id'],
                 offer_id=query.get('offer_id'), revision=query.get('revision'))
@@ -298,42 +291,33 @@ def mount(app, *, prepared=None):
     visible_ids = demand.visible_ids
     gate = asyncio.Semaphore(CATALOG_READ_CAPACITY)
     focused_reads = _FocusedReads()
-    # A busy ordinary read cannot delay either exact-price path.
-    follow_lane = asyncio.Semaphore(1)
     # Keep one drawer on its verified instrument without extending snapshot retention.
-    follow_key = token_bytes(32)
+    quote_key = token_bytes(32)
     offer_keys = frozenset(('market_id', 'pull_id', 'offer_id', 'revision'))
 
-    def follow_signature(identities, identity):
-        return hmac.digest(follow_key, encoded([identities, identity]), 'sha256').hex()
+    def quote_signature(identities, identity):
+        return hmac.digest(quote_key, encoded([identities, identity]), 'sha256').hex()
 
-    def follow_anchor(query, identity):
+    def quote_anchor(query, identity):
         keys = {key: query[key] for key in offer_keys}
-        return f'{identity}.{follow_signature(keys, identity)}'
+        return f'{identity}.{quote_signature(keys, identity)}'
 
-    def add_follow_anchor(value, query):
-        identity = value.pop('_follow_identity', None)
+    def add_quote_anchor(value, query):
+        identity = value.pop('_quote_identity', None)
         if identity is not None:
-            value['follow_anchor'] = follow_anchor(query, identity)
+            value['quote_anchor'] = quote_anchor(query, identity)
 
     @asynccontextmanager
-    async def admission(*, priority=None):
-        slot = follow_lane if priority == 'follow' else gate
-        if priority:
-            if slot.locked():
-                raise web.HTTPServiceUnavailable(reason="Live offer reads are busy.",
-                    headers={"Retry-After": "1"})
-            await slot.acquire()
-        else:
-            try:
-                await asyncio.wait_for(slot.acquire(), timeout=CATALOG_ADMISSION_WAIT_SECONDS)
-            except TimeoutError:
-                raise web.HTTPServiceUnavailable(reason='Stored data reads are busy. Retry shortly.',
-                    headers={'Retry-After': '1'}) from None
+    async def admission():
+        try:
+            await asyncio.wait_for(gate.acquire(), timeout=CATALOG_ADMISSION_WAIT_SECONDS)
+        except TimeoutError:
+            raise web.HTTPServiceUnavailable(reason='Stored data reads are busy. Retry shortly.',
+                headers={'Retry-After': '1'}) from None
         try:
             yield
         finally:
-            slot.release()
+            gate.release()
 
     async def joined(fn, *args):
         from app.owned_work import joined_thread
@@ -350,8 +334,6 @@ def mount(app, *, prepared=None):
                                             include_schedule=not novig_board, recent_novig=novig_board,
                                             previous_novig=previous_novig, view_ids=view_ids),
                                        timings=timings, publication=True, novig_board=novig_board)
-            if packet is None:
-                return None
             started = monotonic()
             snapshot = DashboardSnapshot(packet)
             timings['snapshot'] = (monotonic() - started) * 1000
@@ -673,12 +655,12 @@ def mount(app, *, prepared=None):
                 raise web.HTTPConflict(reason='Exact market export unavailable because the quote snapshot cannot be verified.')
             headers = {**HEADERS, 'Content-Disposition': 'attachment; filename="predict-market-evidence.json"'}
             if value.get('native_offer'):
-                from app.storage.native_trading import follow_instrument
+                from app.storage.native_trading import quote_instrument
 
-                headers['X-Predict-Quote-Follow'] = follow_anchor(query, follow_instrument(value['native_offer']))
+                headers['X-Predict-Quote-Anchor'] = quote_anchor(query, quote_instrument(value['native_offer']))
             return web.Response(text=json.dumps(value, sort_keys=True, indent=2, allow_nan=False)+'\n',
                 content_type='application/json', headers=headers)
-        add_follow_anchor(value, query)
+        add_quote_anchor(value, query)
         return web.json_response(value, headers=HEADERS)
 
     async def native_market_history(request):
@@ -704,7 +686,7 @@ def mount(app, *, prepared=None):
         body = await read_json(request)
         if (request.query or not isinstance(body, dict)
                 or not offer_keys <= body.keys() <= offer_keys | {
-                    'amount', 'target_profit_usd', 'follow_anchor', 'follow', 'price_scope',
+                    'amount', 'target_profit_usd', 'quote_anchor', 'price_scope',
                 }
                 or len({'amount', 'target_profit_usd'} & body.keys()) != 1
                 or not all(isinstance(body[key], str) and body[key].strip() for key in offer_keys)):
@@ -712,26 +694,23 @@ def mount(app, *, prepared=None):
         query = {key: body[key] for key in offer_keys}
         validate(query, market=True)
         fixed_profit = 'target_profit_usd' in body
-        priority_follow = 'follow' in body
-        if priority_follow and (body['follow'] is not True or not query['pull_id'].startswith('native:')):
-            raise PublicRequestError('Follow requires an exact native Dashboard offer.')
         displayed_depth = 'price_scope' in body
-        if displayed_depth and (body['price_scope'] != 'displayed_depth' or priority_follow
+        if displayed_depth and (body['price_scope'] != 'displayed_depth'
                                 or not query['pull_id'].startswith('native:')):
             raise PublicRequestError('Displayed price levels require an exact native Dashboard amount check.')
         if fixed_profit and (body['target_profit_usd'] not in ('25', '50', '100') or displayed_depth
-                             or priority_follow or not query['pull_id'].startswith('native:')):
+                             or not query['pull_id'].startswith('native:')):
             raise PublicRequestError('Choose a $25, $50, or $100 win target at the posted ask of an exact native offer.')
-        follow_identity = None
-        if 'follow_anchor' in body:
-            anchor = body['follow_anchor']
+        quote_identity = None
+        if 'quote_anchor' in body:
+            anchor = body['quote_anchor']
             if isinstance(anchor, str) and re.fullmatch(r'[0-9a-f]{64}\.[0-9a-f]{64}', anchor):
                 identity, signature = anchor.split('.')
-                if query['pull_id'].startswith('native:') and hmac.compare_digest(signature, follow_signature(query, identity)):
-                    follow_identity = identity
-            if follow_identity is None:
-                return web.json_response(dict(error='Reopen quote details to follow this market again.',
-                                              reason='dashboard_follow_anchor_expired'), status=422, headers=HEADERS)
+                if query['pull_id'].startswith('native:') and hmac.compare_digest(signature, quote_signature(query, identity)):
+                    quote_identity = identity
+            if quote_identity is None:
+                return web.json_response(dict(error='Reopen quote details to refresh this quote.',
+                                              reason='dashboard_quote_anchor_expired'), status=422, headers=HEADERS)
         selection = dict(query, liquidity='1')
         if fixed_profit:
             selection['target_profit_usd'] = body['target_profit_usd']
@@ -743,19 +722,18 @@ def mount(app, *, prepared=None):
         if displayed_depth:
             selection['price_scope'] = 'displayed_depth'
         queued = monotonic()
-        async with admission(priority="follow" if priority_follow else None):
+        async with admission():
             admitted = monotonic()
-            value = await joined(reads.market, selection, False, follow_identity, priority_follow)
+            value = await joined(reads.market, selection, False, quote_identity)
         read_finished = monotonic()
-        add_follow_anchor(value, query)
+        add_quote_anchor(value, query)
         result = {key: value[key] for key in ('liquidity', 'liquidity_evidence')}
         if 'preview_offer' in value:
             result['preview_offer'] = value['preview_offer']
         packet = dict(result=result, read_at=value['read_at'], provider_requests=0, scheduled_calculations=0)
-        if priority_follow:
-            packet.update(operation_id=uuid4().hex, served_at=datetime.now(timezone.utc).isoformat())
-        if 'follow_anchor' in value:
-            packet['follow_anchor'] = value['follow_anchor']
+        packet.update(operation_id=uuid4().hex, served_at=datetime.now(timezone.utc).isoformat())
+        if 'quote_anchor' in value:
+            packet['quote_anchor'] = value['quote_anchor']
         started = monotonic()
         response = web.json_response(packet, headers=HEADERS)
         finished = monotonic()

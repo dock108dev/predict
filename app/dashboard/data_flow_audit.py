@@ -264,8 +264,9 @@ def _foreground(scope, path):
         if not isinstance(entries, list) or len(entries) > 128:
             raise ValueError('Foreground capture exceeds its entry limit.')
         marks = []
+        # Existing foreground reports can also contain the retired Follow surface.
         names = {f'predict-{surface}-{outcome}': (surface, outcome)
-                 for surface in ('dashboard', 'follow', 'games') for outcome in ('visible', 'superseded')}
+                 for surface in ('dashboard', 'inspector', 'games', 'follow') for outcome in ('visible', 'superseded')}
         for entry in entries:
             if not isinstance(entry, dict) or entry.get('name') not in names:
                 continue

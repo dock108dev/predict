@@ -97,7 +97,9 @@ to decisions the owner makes in the app.
    (`docs/engineering/phase2-20261122/queue.md`), Git diff, served revision,
    and available data before drawing conclusions.
 2. Use the app at phone and desktop widths. On Dashboard, scan for a price
-   and open its evidence and Follow. In Games, find an upcoming game, change filters,
+   and open offer details. Check sizing, Verify and the original export. Close
+   details and confirm only the board keeps refreshing. Repeat with zero studies
+   and a due task for a different game. In Games, find an upcoming game, change filters,
    and reopen exact quote evidence and contextual price history. In Experiments, open a paper trade
    and its audit or T−10 trail. In Admin, inspect collection status,
    the distinct collection and Paper controls, and Preferences. Fill gaps in local data with the repo's

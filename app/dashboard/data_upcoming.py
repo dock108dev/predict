@@ -11,7 +11,6 @@ from psycopg.errors import QueryCanceled
 from app.collection.current_policy import SPORTS
 from app.comparison.native_evidence import sportsbook_side
 from app.comparison.reference_scope import REQUEST_BOOKS
-from app.research.paper_ledger import decision_evaluation
 from app.storage.native_trading_dashboard import current_games, current_offers
 from app.storage.native_trading_values import verified_main_line
 from app.storage.pregame_known_withdrawals import reference_known_unavailable
@@ -347,6 +346,8 @@ def read(connector, query, *, at=None):
 
 def research_for_game(connector, event_id, kickoff):
     """Expose recorded decisions for the exact odds-provider game occurrence."""
+    from app.research.paper_ledger import decision_evaluation
+
     with connector() as db, db.transaction():
         db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         db.execute("SET LOCAL statement_timeout='3s'")

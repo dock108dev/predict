@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = "browser_tests/test_system_replay.py::test_sgo_source_to_screen"
 PROFILES = ("ordinary", "busy-slate")
 TRANSITIONS = ("reprice", "withdrawal")
-SURFACES = ("dashboard", "follow")
+SURFACES = ("dashboard", "inspector")
 TYPICAL_MS = (3000, 5000)
 REFERENCE_P95_MS = 10000
 # Nearest-rank p95 is the sample maximum below 20 observations.
@@ -142,7 +142,7 @@ def samples_from(report, revision, profile):
             )
         if by_transition.setdefault(row["transition"], keys) != keys:
             raise ValueError(
-                "Dashboard and Follow disagree about the replay receipt or revision"
+                "Markets and quote details disagree about the replay receipt or revision"
             )
         clocks = row["clocks"]
         if any(
@@ -403,7 +403,7 @@ def markdown(result):
             lines.append(
                 f"- Run {run['repetition']} took {run['seconds']:.1f} seconds including setup and teardown. "
                 f"Median receipt to viewport was {display(timing_values[0])} ms on Dashboard "
-                f"and {display(timing_values[1])} ms on Follow."
+                f"and {display(timing_values[1])} ms in quote details."
             )
         lines.append("")
     return "\n".join(lines)

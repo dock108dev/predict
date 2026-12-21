@@ -555,7 +555,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
                     with db.transaction():
                         evidence_publication.admit(db, 1024)
                 self.assertTrue(acquisition_snapshot.renew_ordinary_page(db, ordinary_pull))
-            with self.assertRaisesRegex(ActivityBudgetDelayed, 'protected_tminus10_capture_due'):
+            with self.assertRaisesRegex(ActivityBudgetDelayed, 'sgo_request_in_flight'):
                 await SportsGameOddsWorker._fetch(worker, {'leagueID': 'NCAAB'})
             self.assertEqual(await venue, ({}, {'novig': 'unavailable'}))
             self.assertTrue(await running)
@@ -1021,6 +1021,24 @@ class ExperimentAcquisitionSQL(PregameFixture):
                              [(received.receipt_sha256, [event_id])])
             self.assertEqual(db.execute('SELECT count(*) n FROM market_pull_scope WHERE pull_id=%s AND snapshot IS NOT NULL',
                                         (pull_id,)).fetchone()['n'], 0)
+
+    async def test_ordinary_intake_does_not_read_or_lock_the_study_schedule(self):
+        from app.storage import acquisition_snapshot as snapshots
+
+        now = datetime.now(timezone.utc)
+        with self.connect() as db, self.connect() as study, study.transaction(force_rollback=True):
+            db.execute("SET lock_timeout='100ms'")
+            study.execute('LOCK TABLE ev_experiment_task IN ACCESS EXCLUSIVE MODE')
+            study.execute('SELECT pg_advisory_xact_lock(%s)', (experiment.LOCK,))
+            pull = snapshots.begin(db, dict(leagueID='NBA', limit=1), at=now)
+            self.assertTrue(snapshots.renew_ordinary_page(db, pull))
+            receipt = dict(pull_id=pull, attempt_id='ordinary', receipt_sha256='a' * 64,
+                           received_at=now.isoformat(), next_cursor_hash=None,
+                           membership=dict(event_ids=['B'], next_cursor_present=False))
+            snapshots.accept_working_receipt(db, receipt)
+            self.assertEqual(db.execute('SELECT membership FROM market_pull_receipt WHERE pull_id=%s',
+                                        (pull,)).fetchone()['membership'], receipt['membership'])
+            snapshots.finish(db, pull, 'complete')
 
     async def test_ordinarily_funded_receipt_keeps_reserve_and_sql_and_disk_limits(self):
         from app.collection import current_storage_policy as storage

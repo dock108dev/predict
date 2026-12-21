@@ -60,27 +60,6 @@
 .dashboard-new-offers h2 { margin: 0; font-size: inherit; }
 #dashboard-new-list { display: flex; align-items: center; gap: .45rem; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; }
 #dashboard-new-list button { flex: none; padding: .2rem .35rem; font-size: inherit; }
-.dashboard-followed { position: fixed; z-index: 5; inset: auto 1rem max(1rem, env(safe-area-inset-bottom)) auto;
-  width: min(29rem, calc(100vw - 2rem)); box-sizing: border-box; padding: .55rem .7rem; border: 1px solid var(--line);
-  border-radius: .45rem; background: var(--paper); color: var(--ink); font-size: .82rem; box-shadow: 0 .2rem .7rem rgb(0 0 0 / 14%); }
-.dashboard-followed-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
-.dashboard-followed h2 { margin: 0; font-size: .9rem; }
-.dashboard-followed button { padding: .2rem .35rem; font-size: inherit; }
-.dashboard-followed p { margin: .3rem 0; }
-body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11rem; }
-.dashboard-table .dashboard-follow {
-  display: inline-flex;
-  align-items: center;
-  border: 0;
-  background: transparent;
-  min-height: 1.4rem;
-  margin-inline-start: .35rem;
-  padding: 0 .12rem;
-  color: var(--p-accent);
-  font-size: .75rem;
-  text-decoration: underline;
-  text-underline-offset: .13em;
-}
 .dashboard-recovery { margin-block: .5rem; }
 
 #dashboard-status { margin: 0; color: var(--muted); font-size: .875rem; }
@@ -251,7 +230,6 @@ html:has(#dashboard-main) { overflow-anchor: none; }
 .dashboard-table .market-price small { display: block; margin: .15rem 0 0; overflow-wrap: anywhere; }
 .dashboard-table .market-game small { display: block; margin: .15rem 0 0; }
 .dashboard-table .market-bet small { display: inline; }
-.dashboard-table .market-bet .dashboard-follow { padding-inline: .2rem; }
 .dashboard-table .dashboard-verify-row {
   border: 0;
   background: transparent;
@@ -454,9 +432,15 @@ html:has(#dashboard-main) { overflow-anchor: none; }
 }
 .dashboard-target-liquidity strong { color: var(--ink); overflow-wrap: anywhere; }
 .dashboard-target-liquidity small { font-size: inherit; }
+.dashboard-source-clocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
+  column-gap: 1rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .dashboard-target [aria-busy="true"] { opacity: .65; }
 #dashboard-inspector [data-price-scope] { min-width: 0; }
-#dashboard-inspector-follow { margin-block: .5rem; }
 #dashboard-inspector-venues { border-top: 1px solid var(--line); margin-block: .5rem; padding-block: .5rem; }
 #dashboard-inspector-venues ul { padding: 0; list-style: none; }
 #dashboard-inspector-venues li { border-block-end: 1px solid var(--line); padding: .3rem 0; }
@@ -495,12 +479,11 @@ html:has(#dashboard-main) { overflow-anchor: none; }
 .dashboard-inspector :is(.dashboard-facts,.liquidity-details dl) { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
 .dashboard-board:has(+ .dashboard-offer-pane .dashboard-inspector[open]) { display: none; }
 .dashboard-offer-pane:has(.dashboard-inspector[open]) { display: block; max-width: 65rem; margin-inline: auto; }
-.dashboard-inspector + .dashboard-followed, body:has(.dashboard-inspector[open]) .dashboard-followed { position: relative; inset: auto; margin: .5rem auto; }
 @container dashboard (width < 480px) {
   .dashboard-odds-comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (pointer: coarse) {
   .dashboard-layout :is(button,input,select,summary) { min-height: 44px; }
   .dashboard-layout :is(input,select) { font-size: 16px; }
-  .dashboard-table button.dashboard-bet, .dashboard-table .dashboard-follow { min-height: 32px; }
+  .dashboard-table button.dashboard-bet { min-height: 32px; }
 }

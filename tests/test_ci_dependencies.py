@@ -95,6 +95,27 @@ def test_focused_publication_and_market_owners_accumulate(planner, module):
     assert "browser_tests/test_sgo_dashboard_delivery.py" in browser
 
 
+@pytest.mark.parametrize("planner", ["affected", "fast_checks"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "dashboard/dashboard_worktable",
+        "dashboard/market_history",
+        "storage/sgo_last_seen",
+    ],
+)
+def test_market_publication_reaches_both_readers_and_open_details(planner, source):
+    _, sql, browser = targets(planner, f"app/{source}.py")
+    assert {
+        "tests/test_dashboard_focus_sql.py",
+        "tests/test_sgo_last_seen_sql.py",
+    } <= sql
+    assert {
+        "browser_tests/test_dashboard_workspace_sql.py",
+        "browser_tests/test_sgo_dashboard_delivery.py",
+    } <= browser
+
+
 def test_docs_only_preserve_the_distinct_local_and_release_baselines():
     paths = ["docs/CI.md"]
     local = load("affected").plan(ROOT, paths)

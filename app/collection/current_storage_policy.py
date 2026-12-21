@@ -118,6 +118,19 @@ def sql_usage(db):
     ).fetchone()['n'])
 
 
+def sql_runway_bytes(size):
+    return size * 3 + 8 * MIB
+
+
+def require_sql_runway(db, size):
+    """Check physical growth, including indexes and transient allocation."""
+    from app.storage.store import ROOT
+
+    if sql_usage(db) + sql_runway_bytes(size) > SQL_BYTE_CAP:
+        raise ValueError("research_sql_runway")
+    require_disk_space(ROOT / ".local/postgres", append_bytes=size * 3)
+
+
 def database_sql_usage(db):
     """Total PostgreSQL footprint for the combined process safety guard."""
     return _validate_usage(db.execute('SELECT pg_database_size(current_database()) n').fetchone()['n'])

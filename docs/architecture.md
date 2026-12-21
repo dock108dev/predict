@@ -167,7 +167,7 @@ Paths are relative to `app/`.
 | Workbench and paper results | `dashboard/research_workspace_api.py`, `research/workspace.py`, `research/paper_campaigns.py`, `dashboard/paper_results_view.py` |
 | Dashboard publication and committed reads | `storage/native_trading.py` owns publication and exposes the read entry points. `storage/native_trading_dashboard.py` reads committed boards, exact offers and coverage. Both use `storage/native_trading_values.py` for exact valuation and retained calculations. |
 | Live paper decision inputs | `storage/native_trading_paper.py` screens the committed Dashboard rows and loads exact sizing evidence for `research/paper_board.py`. The Dashboard query remains the authority for shared book and reference freshness. |
-| Dashboard browser state | `dashboard/opportunity_static/current/dashboard.js` owns rendering, read lifetimes and viewport state. Its `dashboard-committed.js` and `dashboard-follow.js` apply committed packets and retain exact offer evidence. |
+| Dashboard browser state | `dashboard/opportunity_static/current/dashboard.js` owns rendering, read lifetimes and viewport state. `dashboard-committed.js` applies committed packets. `research-tools.js` refreshes open details and preserves the original evidence for export. |
 | Data views and evidence | `dashboard/research_api.py`, `storage/market_board.py`, `storage/acquisition_snapshot.py`, `storage/research_catalog.py`, `dashboard/replay_api.py` |
 | Background lifecycle/status/controls | `collection/data_runtime.py`, `collection/runtime_status.py`, `collection/runtime_client.py` |
 | Configuration and lifecycle | `collection/current_policy.py`, `collection/current_service.py`, `collection/local_ownership.py`, `collection/current_native.py` |
@@ -241,7 +241,7 @@ storage/account limits and operation. [Offline pricing](offline-pricing.md) and
 ## Acquisition and publication
 
 SportsGameOdds discovery stores the request scope and received pages before
-catalog publication. The discovery traversal and the early and T−10 experiment
+catalog publication. `PregameOwner` starts ordinary trading independently of capture workers. The discovery traversal and the early and T−10 experiment
 checkpoints have independent clocks and admission guards. Native bulk discovery
 builds metadata in an owned CPU process per source and replaces books by exact
 source, event and market identity. Cancellation joins active calls and child

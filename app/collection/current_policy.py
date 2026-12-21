@@ -23,7 +23,7 @@ DEFAULT = dict(schema=VERSION, authority=GRANT, enabled=True, aggregate_enabled=
     backoff_seconds=[2, 5, 15, 30, 60], reconnect_failures=5,
     ingress_records=16000, ingress_bytes=8*MIB, issue_records=200,
     issue_bytes=MIB, discovery_pages=36)
-OPTIONAL_FLAGS = ('direct_novig_enabled', 'direct_kalshi_enabled', 'direct_polymarket_us_enabled', 'live_enabled')
+OPTIONAL_FLAGS = ('experiment_capture_enabled', 'direct_novig_enabled', 'direct_kalshi_enabled', 'direct_polymarket_us_enabled', 'live_enabled')
 AGGREGATE_PROVIDERS = ('disabled', 'the_odds_api', 'sportsgameodds')
 
 RETIRED_ODDS_SOURCE = 'the_odds_api'

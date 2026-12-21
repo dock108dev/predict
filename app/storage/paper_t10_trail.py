@@ -1,6 +1,7 @@
 """Small, transactional witnesses for the campaign's working offer and decision."""
 
 from datetime import timedelta
+from functools import wraps
 
 from psycopg.errors import SerializationFailure
 from psycopg.types.json import Jsonb
@@ -67,6 +68,23 @@ def _scope(events, at):
                 book_lead=timedelta(seconds=BOOK_FRESH_SECONDS))
 
 
+def _optional_trail(boundary):
+    """Study diagnostics must not queue a market writer behind a study lock."""
+    def decorate(write):
+        @optional_write(boundary, concurrent_errors=(SerializationFailure,))
+        @wraps(write)
+        def bounded(db, *args, **kwargs):
+            previous = db.execute("SELECT current_setting('lock_timeout') AS value").fetchone()['value']
+            db.execute("SET LOCAL lock_timeout='25ms'")
+            # On an error the enclosing savepoint restores the previous value.
+            result = write(db, *args, **kwargs)
+            db.execute("SELECT set_config('lock_timeout',%s,true)", (previous,))
+            return result
+        return bounded
+    return decorate
+
+
+@_optional_trail('paper_t10_sportsbook')
 def record_sportsbook(db, occurrences, *, received_at, at):
     if not occurrences:
         return
@@ -92,7 +110,7 @@ def receipt_facts(book):
     return book.get('request_started_at'), book.get('http_status')
 
 
-@optional_write('paper_t10_offer', concurrent_errors=(SerializationFailure,))
+@_optional_trail('paper_t10_offer')
 def record_offer(db, offers, *, at):
     # A request or decision may update this diagnostic row after native
     # publication takes its repeatable-read snapshot. The savepoint keeps

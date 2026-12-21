@@ -52,11 +52,9 @@ def prepare(db, workdir):
 
     from app.collection.activity_mode import DEFAULT_SETTINGS
     from app.collection.current_policy import DEFAULT
-    from app.collection.experiment_acquisition import discover_events
     from app.collection.sportsgameodds_adapter import parse_page
     from app.collection.sportsgameodds_current_rows import current_rows
     from app.comparison import fee_mode
-    from app.research import experiment
     from app.storage import native_trading
     from app.storage.current_rows import CurrentRowStore
     from app.storage.sportsgameodds_reference import (
@@ -65,6 +63,7 @@ def prepare(db, workdir):
         upsert_frames,
         upsert_rows,
     )
+    from tests.novig_paper_fixture import production_receipt
     from tests.pregame_fixture import page
     from tests.test_native_trading_sql import native_book
 
@@ -87,12 +86,6 @@ def prepare(db, workdir):
         CurrentRowStore(db).upsert_records(
             current_rows(parsed, parsed.receipt_sha256)[0], now=at.isoformat()
         )
-        # The fixture game already had its independent early Experiment turn.
-        # Seed that closed queue state while leaving the real Experiment owner
-        # and its future T-minus-10 checkpoint active.
-        experiment.discover(db, discover_events(db, at=at, leagues=["NBA"]), at=at)
-        db.execute("""UPDATE ev_experiment_task SET state='missed',last_reason='fixture_prior_turn'
-                      WHERE checkpoint='early' AND state='pending'""")
         fee_mode.set_enabled(db, False)
         # Move daily discovery out of the case. The exact working refresh
         # retains normal request, account, schedule and publication guards.
@@ -108,7 +101,7 @@ def prepare(db, workdir):
         book["valid_until"] = (at + timedelta(minutes=15)).isoformat()
         book["levels"] = [dict(price=".30", quantity="200000")]
         book["_record"]["comparison_source_metadata"]["alternate"] = False
-        native_trading.publish(db, {"book": book}, at=at)
+        native_trading.publish(db, {"book": production_receipt(book)}, at=at)
         initial = db.execute(
             "SELECT payload->'row' AS offer FROM native_trading_snapshot"
         ).fetchone()["offer"]
@@ -132,10 +125,40 @@ def prepare(db, workdir):
             direct_kalshi_enabled=False,
             direct_polymarket_us_enabled=False,
             direct_novig_enabled=False,
+            experiment_capture_enabled=False,
             live_enabled=False,
         ),
     )
     return initial
+
+
+def change_book(backend, previous):
+    """Replace the authored book after the last paid SGO observation."""
+    from app.storage import native_trading
+    from tests.novig_paper_fixture import production_receipt
+    from tests.test_native_trading_sql import native_book
+
+    with backend.connect() as db:
+        at = utc()
+        _, book = native_book(db, at, source_event_id=EVENT_ID)
+        book["_record"]["comparison_source_metadata"]["alternate"] = False
+        book.update(
+            sequence=book["sequence"] + 1,
+            levels=[dict(price=".31", quantity="100000")],
+            valid_until=(at + timedelta(seconds=6)).isoformat(),
+        )
+        result = native_trading.publish(db, {"book": production_receipt(book)}, at=at)
+        assert result["published"] == 1
+    with backend.connect() as db:
+        snapshot = db.execute(
+            """SELECT s.payload FROM native_trading_offer o
+               JOIN native_trading_snapshot s ON s.id=o.snapshot_id WHERE o.id=%s""",
+            (previous["id"],),
+        ).fetchone()["payload"]
+    assert snapshot["row"]["revision"] != previous["revision"]
+    assert snapshot["book"]["sequence"] == book["sequence"]
+    assert snapshot["book"]["levels"] == book["levels"]
+    return snapshot
 
 
 def arm(workdir, transition):

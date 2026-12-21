@@ -117,7 +117,7 @@ def test_unchanged_reference_check_must_be_committed_and_never_renews_book():
     assert result["reason"] == "native_book_confirmation_expired"
 
 
-def test_reference_priority_reorders_only_existing_due_events():
+def test_linked_novig_uses_oldest_due_rotation_and_existing_alternate_rules():
     older = AT - timedelta(hours=1)
     overdue = AT - timedelta(minutes=16)
     linked = dict(novig=dict(host="novig.com", path=(
@@ -133,6 +133,8 @@ def test_reference_priority_reorders_only_existing_due_events():
         events={eid: dict(event, league="NBA") for eid, event in events.items()}, event_in_scope=lambda *_: True,
     )
     lane = NativeReferenceRefresh(worker)
+    assert lane.plan(AT, 24 * 3600) == (["oldest"], False)
+    lane.attempted["oldest"] = AT
     assert lane.plan(AT, 24 * 3600) == (["novig"], True)
     lane.attempted["novig"] = AT
-    assert lane.plan(AT, 24 * 3600) == (["oldest"], False)
+    assert lane.plan(AT, 24 * 3600) == ([], False)

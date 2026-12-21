@@ -16,6 +16,7 @@ const reasons = {
   native_book_confirmation_expired: 'Saved venue confirmation window ended',
   native_book_confirmation_unavailable: 'No exact venue confirmation',
   native_book_gap: 'Venue feed interrupted',
+  native_market_withdrawn: 'Quote withdrawn',
   native_schedule_changed: 'Game start changed',
   native_reference_publication_busy: 'Sportsbook odds saved. EV update delayed by storage contention',
   native_snapshot_capacity: 'EV update needs snapshot space',

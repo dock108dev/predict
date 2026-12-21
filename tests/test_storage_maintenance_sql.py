@@ -618,21 +618,27 @@ deadline.cancel()
         from app.storage import receipt_audit
         with self.connect() as db:
             db.execute('CREATE EXTENSION IF NOT EXISTS pgstattuple')
-            db.execute("""INSERT INTO receipt_audit_item
-                (receipt_id,locator,disposition,last_stage,destinations,recorded_at)
-                SELECT 'sgo:pressure',i::text,'admitted','admission',
-                    jsonb_build_object('payload',repeat('x',1000)),
-                    now()-CASE WHEN i=1 THEN interval '0' ELSE interval '8h' END
-                FROM generate_series(1,2000) i""")
-            receipt_audit.prune(db, db.execute('SELECT now() at').fetchone()['at'])
-            db.execute('VACUUM (TRUNCATE FALSE) receipt_audit_item')
-            with (patch('app.storage.storage_maintenance.PRESSURE_BYTES',0),
-                  patch('app.storage.storage_maintenance.MIN_REUSABLE_BYTES',128*1024)):
-                result = maintain(db)
-            reclaimed = next(item for item in result['rewrites'] if item['table']=='receipt_audit_item')
-            self.assertLess(reclaimed['after_bytes'],reclaimed['before_bytes'])
-            self.assertEqual(db.execute("""SELECT locator FROM receipt_audit_item
-                WHERE receipt_id='sgo:pressure'""").fetchall(),[dict(locator='1')])
+            # Keep the pruned pages for the tested rewrite even when a
+            # background vacuum visits this disposable table first.
+            db.execute('ALTER TABLE receipt_audit_item SET (vacuum_truncate=false)')
+            try:
+                db.execute("""INSERT INTO receipt_audit_item
+                    (receipt_id,locator,disposition,last_stage,destinations,recorded_at)
+                    SELECT 'sgo:pressure',i::text,'admitted','admission',
+                        jsonb_build_object('payload',repeat('x',1000)),
+                        now()-CASE WHEN i=1 THEN interval '0' ELSE interval '8h' END
+                    FROM generate_series(1,2000) i""")
+                receipt_audit.prune(db, db.execute('SELECT now() at').fetchone()['at'])
+                db.execute('VACUUM receipt_audit_item')
+                with (patch('app.storage.storage_maintenance.PRESSURE_BYTES',0),
+                      patch('app.storage.storage_maintenance.MIN_REUSABLE_BYTES',128*1024)):
+                    result = maintain(db)
+                reclaimed = next(item for item in result['rewrites'] if item['table']=='receipt_audit_item')
+                self.assertLess(reclaimed['after_bytes'],reclaimed['before_bytes'])
+                self.assertEqual(db.execute("""SELECT locator FROM receipt_audit_item
+                    WHERE receipt_id='sgo:pressure'""").fetchall(),[dict(locator='1')])
+            finally:
+                db.execute('ALTER TABLE receipt_audit_item RESET (vacuum_truncate)')
 
     async def test_measured_compaction_reduces_physical_guard_without_losing_live_rows(self):
         from app.storage.store import hashed

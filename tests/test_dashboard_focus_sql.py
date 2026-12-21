@@ -103,3 +103,66 @@ class DashboardFocusSQL(PregameFixture):
             self.assertEqual(page_after['valuation_coverage']['priced'], 2)
             self.assertEqual(page_after['valuation_coverage']['current_reference'], 1)
             self.assertEqual(page_after['positive_offers'], after['positive_offers'])
+
+    async def test_publication_tracks_committed_books_during_unrelated_study(self):
+        from contextlib import contextmanager
+        from app.dashboard.market_history import build_market_history
+        from app.dashboard.research_api import _dashboard_packet
+        from tests.novig_paper_fixture import production_receipt, running_sources
+
+        now = stamp(AT)
+
+        @contextmanager
+        def connect():
+            with self.connect() as db:
+                execute = db.execute
+
+                def read(sql, *args, **kwargs):
+                    self.assertNotIn('ev_experiment_', str(sql).lower())
+                    if sql == 'SELECT transaction_timestamp() at':
+                        return execute('SELECT %s::timestamptz at', (now,))
+                    return execute(sql, *args, **kwargs)
+
+                with patch.object(db, 'execute', read):
+                    yield db
+
+        def rows(narrow):
+            packet = _dashboard_packet(
+                connect, dict(sport=None, family=None, venue='novig' if narrow else None),
+                dict(view='upcoming', worktable=True, min_depth_usd='25',
+                     include_schedule=not narrow, recent_novig=narrow, previous_novig=None, view_ids=()),
+                timings={}, publication=True, novig_board=narrow)
+            self.assertIsNotNone(packet)
+            return packet['rows']
+
+        with self.connect() as db:
+            self.ingest(db, page())
+            _, book = native_book(db, now)
+            identity = native_trading.contract_id(book['_record'])
+            for sequence, price, quantity, depth in (
+                    (11, '0.25', '12000', '30'), (12, '0.36', '10000', '36'), (13, '0.36', '30000', '108')):
+                running_sources(db, now)
+                receipt = production_receipt(dict(
+                    book, source_at=None, sequence=sequence, received_at=now.isoformat(),
+                    valid_until=(now + timedelta(seconds=5)).isoformat(),
+                    levels=[dict(price=price, quantity=quantity)]))
+                receipt['receipts'][0]['receipt_id'] = f'novig:{sequence}'
+                self.assertEqual(native_trading.publish(db, {identity: receipt}, at=now)['published'], 1)
+                if sequence == 12:
+                    db.execute("""INSERT INTO ev_experiment_record(id,kind,refs,payload,payload_bytes)
+                        VALUES ('pol','policy','{}','{}',2),('sch','schedule','{}','{}',2)""")
+                    db.execute("""INSERT INTO ev_experiment_game
+                        (id,policy_id,provider,source_event_id,event,discovered_at,first_observed_at,schedule_id)
+                        VALUES ('A','pol','sportsgameodds','unrelated','{}',%s,%s,'sch')""", (now, now))
+                    db.execute("""INSERT INTO ev_experiment_task(game_id,checkpoint,schedule_id,target_at,deadline_at)
+                        VALUES ('A','late','sch',%s,%s)""", (now, now + timedelta(seconds=60)))
+                elif sequence == 13:
+                    db.execute("UPDATE ev_experiment_task SET state='claimed' WHERE game_id='A'")
+                self.assertEqual(build_market_history(connect)['provider_requests'], 0)
+                for narrow in (False, True):
+                    with self.subTest(sequence=sequence, narrow=narrow):
+                        row, = rows(narrow)
+                        self.assertEqual((row['id'], row['book_sequence']), (identity, sequence))
+                        self.assertEqual(row['posted']['native_price_probability'], price)
+                        self.assertEqual(row['liquidity']['available_purchase_usd'], depth)
+                now += timedelta(seconds=1)

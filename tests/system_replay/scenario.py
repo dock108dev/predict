@@ -19,13 +19,14 @@ from tests.system_replay.fixture import (
     PASSWORD,
     USERNAME,
     arm,
+    change_book,
     entries,
     write_json,
 )
 
 
 PAINTS = """
-(offer => {
+(([offer, surface]) => {
   const frames = window.replayFrames = [];
   const delivery = window.replayDelivery = [];
   new PerformanceObserver(list => {
@@ -38,48 +39,85 @@ PAINTS = """
   window.fetch = async function(input, ...args) {
     const response = await fetch.call(this, input, ...args);
     if (!response.ok || !String(input).includes('/api/research/dashboard-liquidity') ||
-        !JSON.parse(args[0]?.body || '{}').follow) return response;
+        !JSON.parse(args[0]?.body || '{}').target_profit_usd) return response;
     const json = response.json;
     response.json = async function(...options) {
       const packet = await json.apply(this, options);
-      window.replayFollow = packet.result;
-      window.replayFollowReads = (window.replayFollowReads || 0) + 1;
+      window.replayInspector = packet.result;
+      window.replayInspectorReads = (window.replayInspectorReads || 0) + 1;
       return packet;
     };
     return response;
   };
   function frame() {
-    const row = document.querySelector(
-      `#dashboard-rows tr:has(td[data-label="Bet"] button[data-exact-quote*="${offer}"])`);
-    const follow = document.querySelector('#dashboard-followed-current');
-    const nodes = [
-      ['dashboard', row?.querySelector('[data-label="Recorded EV"]'),
-       row?.querySelector('button[data-exact-quote]')?.dataset.exactQuote],
-      ['follow', follow, follow?.dataset.currentExact],
-    ];
-    for (const [surface, element, identity] of nodes) {
-      const bounds = element?.getBoundingClientRect();
-      if (!bounds?.height || document.hidden || bounds.bottom <= 0 || bounds.top >= innerHeight ||
-          bounds.right <= 0 || bounds.left >= innerWidth) continue;
-      const message = element.innerText;
-      let exact = identity;
-      const preview = window.replayFollow?.preview_offer;
-      if (surface === 'follow' && !exact && preview &&
-          message.includes('No exact sportsbook reference') && !/% EV/.test(message) &&
-          window.replayFollow.liquidity.modeled_net_ev === null) {
-        exact = JSON.stringify([preview.market_id, preview.pull_id, preview.id, preview.revision]);
+    const button = document.querySelector(
+      `#dashboard-rows td[data-label="Bet"] button[data-exact-quote*="${offer}"]`);
+    const row = button?.closest('tr');
+    const board = surface === 'dashboard';
+    const content = document.querySelector('#dashboard-inspector-content');
+    const exact = board ? button?.dataset.exactQuote
+                        : content?.dataset.currentExact;
+    const metric = board ? row?.querySelector('[data-label="Recorded EV"]')
+                         : content?.querySelector('.dashboard-amount-result-status, .dashboard-amount-summary');
+    const bounds = metric?.getBoundingClientRect();
+    if (exact && bounds?.height && !document.hidden && bounds.bottom > 0 && bounds.top < innerHeight &&
+        bounds.right > 0 && bounds.left < innerWidth) {
+      const message = board ? metric.innerText : content.innerText;
+      const price = (board ? row.querySelector('[data-label="Posted odds"] .dashboard-posted-price')
+                           : document.querySelector('#dashboard-odds-comparison .dashboard-posted-price'))?.innerText;
+      const depth = (board ? row.querySelector('.market-size .dashboard-book-cue')
+                           : content.querySelector('.dashboard-target-liquidity'))?.innerText;
+      const key = JSON.stringify([exact, message, price, depth]);
+      if (!seen.has(key)) {
+        seen.add(key);
+        frames.push({surface, exact, message, price, depth, visible: true,
+                     at: performance.timeOrigin + performance.now()});
       }
-      if (!exact) continue;
-      const key = JSON.stringify([surface, exact, message]);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      frames.push({surface, exact, message, at: performance.timeOrigin + performance.now()});
     }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 })
 """
+
+
+async def instrument(tab, offer, surface):
+    await tab.add_init_script(PAINTS + "(" + json.dumps([offer, surface]) + ")")
+
+
+async def wait_frame(tab, identity):
+    observed = await tab.wait_for_function(
+        "exact => window.replayFrames.find(frame => frame.exact === exact)",
+        arg=identity,
+        timeout=10000,
+    )
+    return await observed.json_value()
+
+
+async def open_details(details, base, row):
+    await instrument(details, row["id"], "inspector")
+    assert (await details.goto(base)).ok
+    await details.locator(
+        f'#dashboard-rows td[data-label="Bet"] .dashboard-bet[data-exact-quote*="{row["id"]}"]'
+    ).click()
+    await expect(details.locator("#dashboard-inspector")).to_be_visible()
+    # The first liquidity response replaces the pending summary. Resolve and
+    # scroll the exact quote in one browser turn, without retaining its node.
+    await details.wait_for_function(
+        """exact => {
+            const content = document.querySelector('#dashboard-inspector-content');
+            if (content?.dataset.currentExact !== exact) return false;
+            const summary = content.querySelector('.dashboard-amount-summary');
+            if (!summary) return false;
+            summary.scrollIntoView({block: 'nearest'});
+            return true;
+        }""",
+        arg=exact(row),
+        timeout=20000,
+    )
+    await expect(
+        details.locator("#dashboard-inspector-content .dashboard-amount-summary")
+    ).to_be_in_viewport()
 
 
 def replay_ms(value):
@@ -363,41 +401,97 @@ async def check_data(tab, base, expected):
         assert offer["ev"] is None
 
 
-async def check_view(tab, expected, *, withdrawn=False):
+async def check_view(tab, details, expected, *, withdrawn=False):
     row = tab.locator(row_selector(expected))
     evidence = row.locator('td[data-label="Bet"] button[data-exact-quote]')
     await expect(evidence).to_have_attribute(
         "data-exact-quote", exact(expected), timeout=20000
     )
     exact_quote(await evidence.get_attribute("data-exact-quote"), expected)
-    follow = tab.locator("#dashboard-followed-current")
+    inspector = details.locator("#dashboard-inspector-content")
+    await expect(inspector).to_have_attribute(
+        "data-current-exact", exact(expected), timeout=20000
+    )
     ev = row.locator('td[data-label="Recorded EV"]')
+    summary = inspector.locator(".dashboard-amount-summary")
     if withdrawn:
         await expect(ev).to_contain_text("Saved EV")
-        await expect(follow).to_contain_text("No exact sportsbook reference")
-        await expect(follow).not_to_contain_text("% EV")
-        await tab.wait_for_function(
-            "revision => window.replayFollow?.preview_offer?.revision === revision && "
-            "window.replayFollow?.liquidity?.modeled_net_ev === null",
+        await expect(inspector).to_contain_text("EV unavailable.")
+        await expect(summary).not_to_contain_text("%")
+        await details.wait_for_function(
+            "revision => window.replayInspector?.preview_offer?.revision === revision && "
+            "window.replayInspector?.liquidity?.modeled_net_ev === null",
             arg=expected["revision"],
         )
     else:
-        await expect(follow).to_have_attribute(
-            "data-current-exact", exact(expected), timeout=20000
-        )
         await expect(ev).to_contain_text(expected["display"]["net_ev"])
+        await expect(summary).to_contain_text(expected["display"]["net_ev"])
         if expected["display"]["net_ev"] == "+54.87%":
-            await tab.wait_for_function(
-                """([revision, receivedAt]) => window.replayFollow?.preview_offer?.revision === revision &&
-                     window.replayFollow.preview_offer.reference_checked_at === receivedAt""",
+            await details.wait_for_function(
+                """([revision, receivedAt]) => window.replayInspector?.preview_offer?.revision === revision &&
+                     window.replayInspector.preview_offer.reference_checked_at === receivedAt""",
                 arg=[expected["revision"], expected["reference_checked_at"]],
             )
-            await expect(follow).to_contain_text("FanDuel +120")
-            await expect(follow).to_contain_text("Sportsbook price")
-            await expect(follow).to_contain_text("Sportsbook checked")
+            await expect(inspector).to_contain_text("FanDuel +120")
+            await expect(inspector).to_contain_text("Sportsbook price")
+            await expect(inspector).to_contain_text("Sportsbook checked")
     await expect(ev).to_be_in_viewport()
-    await expect(follow).to_be_in_viewport()
-    assert await tab.evaluate("document.documentElement.scrollWidth === innerWidth")
+    await expect(summary).to_be_in_viewport()
+    for page in (tab, details):
+        assert await page.evaluate("document.documentElement.scrollWidth === innerWidth")
+
+
+def check_market_frame(frame, row, *, price, depth):
+    """A current revision alone cannot prove the contents were repainted."""
+    exact_quote(frame["exact"], row)
+    assert price == " ".join((frame["price"] or "").split()), ("price", frame)
+    assert depth in (frame["depth"] or ""), ("depth", frame)
+    if row["display"]["net_ev"] is None:
+        withdrawn = "Saved EV" if frame["surface"] == "dashboard" else "EV unavailable."
+        assert withdrawn in frame["message"], ("withdrawal", frame)
+    else:
+        assert row["display"]["net_ev"] in frame["message"], ("EV", frame)
+
+
+def reject_stale(frame, prior, row, fields, **expected):
+    """Keep the latest identity while substituting one previous visible value."""
+    for field in fields:
+        mixed = {**frame, field: prior[field]}
+        try:
+            check_market_frame(mixed, row, **expected)
+        except AssertionError:
+            continue
+        raise AssertionError(f"{frame['surface']} accepted stale {field}")
+
+
+async def check_book_change(backend, pages, previous, prior_frames):
+    snapshot = await asyncio.to_thread(change_book, backend, previous)
+    row, book = snapshot["row"], snapshot["book"]
+    assert Fraction(row["posted"]["native_price_probability"]) == Fraction(".31")
+    assert row["display"]["net_ev"] is None
+    frames = {}
+    for surface, page in pages.items():
+        frame = await wait_frame(page, exact(row))
+        expected = dict(price="3.23x (+223)", depth="$310.00")
+        check_market_frame(frame, row, **expected)
+        reject_stale(frame, prior_frames[surface], row, ("price", "depth"), **expected)
+        frames[surface] = frame
+
+    tab, details = pages["dashboard"], pages["inspector"]
+    await tab.wait_for_function(
+        "deadline => Date.now() > Date.parse(deadline)", arg=book["valid_until"]
+    )
+    market = tab.locator(row_selector(row))
+    await expect(market.locator(".dashboard-bet")).to_have_attribute("data-exact-quote", exact(row))
+    await expect(market.locator(".market-size .dashboard-book-cue")).to_contain_text("Saved depth")
+    await expect(details.locator("#dashboard-odds-comparison")).to_contain_text("Saved ask")
+    inspector = details.locator("#dashboard-inspector-content")
+    assert await inspector.get_attribute("data-current-exact") is None
+    await expect(inspector).not_to_contain_text("total displayed")
+    return dict(
+        revision=row["revision"], sequence=book["sequence"], valid_until=book["valid_until"],
+        frames=frames, expired=True, rejected_stale=["price", "depth", "withdrawal"],
+    )
 
 
 async def sign_in(browser, base):
@@ -474,13 +568,17 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                 accept_downloads=True,
             )
             tab = await context.new_page()
-            await tab.add_init_script(PAINTS + "(" + json.dumps(initial["id"]) + ")")
+            # The quote inspector replaces Markets, so observe two independent
+            # visible pages instead of counting the board hidden by its dialog.
+            details = await context.new_page()
+            pages = dict(dashboard=tab, inspector=details)
+            await instrument(tab, initial["id"], "dashboard")
             external = []
-            tab.on(
+            context.on(
                 "request",
                 lambda request: (
                     external.append(request.url)
-                    if not request.url.startswith(base + "/")
+                    if urlsplit(request.url).scheme in ("http", "https") and not request.url.startswith(base + "/")
                     else None
                 ),
             )
@@ -499,20 +597,21 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                 == 0
             )
             row = tab.locator(row_selector(initial))
-            await row.get_by_role("button", name=re.compile(r"^Follow")).click()
+            await open_details(details, base + "/", initial)
             await row.evaluate("element => element.scrollIntoView({block: 'center'})")
-            await check_view(tab, initial)
-            original = tab.locator("#dashboard-followed-original")
-            original_text = await original.inner_text()
-            assert re.search(r"Original .*\b\d{4}, \d{1,2}:\d{2}", original_text), (
-                original_text
+            await check_view(tab, details, initial)
+            original = details.locator("#dashboard-inspector-evidence details").filter(
+                has_text="Originally opened quote"
             )
+            original_text = await original.text_content()
+            assert initial["display"]["net_ev"] in original_text, original_text
             export = base + "/api/research/market-export?" + urlencode(named(initial))
             original_response = await tab.request.get(export)
             assert original_response.ok
             original_body = await original_response.body()
             assert not event_hits(backend), event_hits(backend)
 
+            prior_frames = {}
             for transition in ("reprice", "withdrawal"):
                 report["stage"] = transition
                 await tab.bring_to_front()
@@ -547,48 +646,30 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                             visible_ms=None,
                         ),
                     )
-                    for surface in ("dashboard", "follow")
+                    for surface in pages
                 ]
                 report["samples"].extend(samples)
                 assert_source(command, current, proof)
-                await check_view(tab, current, withdrawn=transition == "withdrawal")
-                ev = current["display"]["net_ev"]
-                expected_text = (
-                    dict(dashboard=ev, follow=f"{ev} EV")
-                    if ev is not None
-                    else dict(
-                        dashboard="Saved EV",
-                        follow="No exact sportsbook reference",
-                    )
-                )
-                args = [exact(current), expected_text]
-                await tab.wait_for_function(
-                    """([exact, text]) => new Set(window.replayFrames.filter(
-                           frame => frame.exact === exact && frame.message.includes(text[frame.surface])
-                         ).map(frame => frame.surface)).size === 2""",
-                    arg=args,
-                )
-                # The product records a separate, double-animation-frame viewport
-                # witness. Keep the first matching revision only, never a scope
-                # representative or a later response that happened to be ready.
-                marks = await tab.evaluate("""async () => {
-                    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-                    return replayDelivery;
-                }""")
+                await check_view(tab, details, current, withdrawn=transition == "withdrawal")
                 for sample in samples:
-                    visible = await tab.evaluate(
-                        """([exact, surface, text]) => window.replayFrames.find(frame =>
-                             frame.exact === exact && frame.surface === surface &&
-                             frame.message.includes(text))""",
-                        [
-                            exact(current),
-                            sample["surface"],
-                            expected_text[sample["surface"]],
-                        ],
-                    )
+                    surface = sample["surface"]
+                    page = pages[surface]
+                    visible = await wait_frame(page, exact(current))
+                    expected = dict(price="3.33x (+233)", depth="$600.00")
+                    check_market_frame(visible, current, **expected)
+                    if transition == "withdrawal":
+                        reject_stale(visible, prior_frames[surface], current, ("message",), **expected)
+                    prior_frames[surface] = visible
+                    # Join the same page's double-animation-frame viewport witness.
+                    marks = await page.evaluate("""async () => {
+                        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                        return replayDelivery;
+                    }""")
                     sample.update(
                         disposition="visible",
                         text=visible["message"],
+                        price=visible["price"],
+                        depth=visible["depth"],
                         source_at=command["source_at"],
                         ev=current["display"]["net_ev"],
                     )
@@ -628,25 +709,20 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                 )
                 try:
                     validation_tab = await desktop.new_page()
-                    await validation_tab.add_init_script(
-                        PAINTS + "(" + json.dumps(current["id"]) + ")"
-                    )
+                    validation_details = await desktop.new_page()
                     await check_data(validation_tab, base, current)
                     assert (await validation_tab.goto(base + "/")).ok
                     desktop_row = validation_tab.locator(row_selector(current))
-                    await desktop_row.get_by_role(
-                        "button", name=re.compile(r"^Follow")
-                    ).click()
+                    await open_details(validation_details, base + "/", current)
                     await desktop_row.evaluate(
                         "element => element.scrollIntoView({block: 'center'})"
                     )
                     await check_view(
-                        validation_tab, current, withdrawn=transition == "withdrawal"
+                        validation_tab, validation_details, current, withdrawn=transition == "withdrawal"
                     )
                     if transition == "reprice":
                         report["stage"] = "stale_rejection"
-                        # A fresh document removes the working Follow state before
-                        # substituting the earlier real Dashboard response.
+                        # Substitute the earlier real Dashboard response in a fresh document.
                         negative_tab = await desktop.new_page()
                         report["lifecycle"][
                             "stale_revision_negative"
@@ -663,7 +739,7 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                         lambda: runtime(backend), "collector before web replacement"
                     )
                     await tab.bring_to_front()
-                    follow_reads = await tab.evaluate("window.replayFollowReads")
+                    inspector_reads = await details.evaluate("window.replayInspectorReads")
                     async with tab.expect_response(
                         lambda response: (
                             response.ok
@@ -686,13 +762,13 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                         for key in same
                     )
                     assert (await tab.request.get(base + "/api/health")).status == 200
-                    await tab.wait_for_function(
-                        "([count, revision]) => window.replayFollowReads > count && "
-                        "window.replayFollow?.preview_offer?.revision === revision",
-                        arg=[follow_reads, current["revision"]],
+                    await details.wait_for_function(
+                        "([count, revision]) => window.replayInspectorReads > count && "
+                        "window.replayInspector?.preview_offer?.revision === revision",
+                        arg=[inspector_reads, current["revision"]],
                         timeout=30000,
                     )
-                    await check_view(tab, current)
+                    await check_view(tab, details, current)
                     report["lifecycle"]["web_replacement"] = dict(
                         web=replacement,
                         collector_before=before_identity,
@@ -702,10 +778,15 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                     )
                     assert event_hits(backend) == hits_before
 
+            report["stage"] = "native_reprice_and_expiry"
+            report["lifecycle"]["native_reprice_and_expiry"] = await check_book_change(
+                backend, pages, current, prior_frames
+            )
             report["stage"] = "original_and_accounting"
-            assert await original.inner_text() == original_text
-            async with tab.expect_download() as original_download:
-                await tab.locator("#dashboard-followed-export").click()
+            assert await original.text_content() == original_text
+            await details.locator("#dashboard-inspector-details > summary").click()
+            async with details.expect_download() as original_download:
+                await details.locator("#dashboard-inspector-evidence a[download]").click()
             original_path = await (await original_download.value).path()
             assert original_path.read_bytes() == original_body
             renewed_original = await tab.request.get(export)

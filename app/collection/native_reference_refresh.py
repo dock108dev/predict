@@ -4,14 +4,11 @@ from datetime import timedelta
 from math import ceil
 
 from app.storage.native_trading import PRIORITY_WINDOW
-from app.storage.paper_t10_trail import LEAD
 from app.storage.store import stamp
 from .activity_collector import ActivityBudgetDelayed, OrdinaryStorageBusy, admit_dispatch, bounded_failure_reason
 from .current_policy import DEFAULT, PregameWindowClosed, aggregate_scope
-from .experiment_acquisition import REQUEST_RESERVATION_SECONDS, late_protection_until
 from .sportsgameodds_adapter import exact_event_retrieval
 from .sportsgameodds_collector import AccountAdmissionDelayed
-from .sportsgameodds_current_rows import linked_event_ids
 from .sportsgameodds_schedule import response_object_charge
 
 REQUEST_SPACING = timedelta(seconds=15)
@@ -22,7 +19,7 @@ REFRESH_PERIOD = timedelta(minutes=15)
 
 
 class SgoTurnDeferred(ActivityBudgetDelayed):
-    """The serial request slot or protected capture took priority before transport."""
+    """The serial request slot was busy before transport."""
 
 
 class NativeReferenceRefresh:
@@ -53,9 +50,6 @@ class NativeReferenceRefresh:
         eligible = [event_id for _,event_id in self._manual_eligible(at, horizon)]
         if request['state'] == 'queued':
             worker.start_manual_reference_refresh(eligible, at)
-        if worker.experiment_late_waiting or late_protection_until(worker, at=at):
-            request['reason'] = 'protected_tminus10_capture_due'
-            return False
         if (retry_at := request.get('retry_at')) and at < stamp(retry_at):
             request['reason'] = 'ordinary_storage_busy'
             return False
@@ -69,7 +63,7 @@ class NativeReferenceRefresh:
         plan = status.get('ordinary_poll_plan')
         maximum = MANUAL_EVENT_BATCH if plan is None else min(MANUAL_EVENT_BATCH, plan['available'])
         if plan is not None and (maximum <= 0 or not plan['working_objects_per_day']):
-            worker.finish_manual_reference_refresh(plan['reason'] or 'sgo_ordinary_checkpoint_allocation')
+            worker.finish_manual_reference_refresh(plan['reason'] or 'sgo_ordinary_daily_planning_limit')
             return False
         event_ids = remaining[:maximum]
         try:
@@ -147,7 +141,6 @@ class NativeReferenceRefresh:
             if at - when < REFRESH_PERIOD
         }
         due_events, deadlines = [], []
-        approach = at + LEAD + timedelta(seconds=2 * REQUEST_RESERVATION_SECONDS)
         for eid, event in worker.events.items():
             starts = stamp(event["starts_at"])
             if (event['league'] not in leagues or starts <= at or (until is not None and starts > until)
@@ -160,16 +153,9 @@ class NativeReferenceRefresh:
                 continue
             deadlines.append(due)
             if due <= at:
-                # Prioritize only already-due requests for a linked Novig
-                # occurrence approaching T−10. The protected capture, request
-                # spacing and object budget still govern dispatch.
-                novig_priority = starts <= approach and bool(
-                    linked_event_ids(event.get("bookmaker_event_links") or {}).get("novig_event")
-                )
-                due_events.append((not novig_priority, starts if novig_priority else due,
-                                   due, eid, starts <= at + PRIORITY_WINDOW))
+                due_events.append((due, eid, starts <= at + PRIORITY_WINDOW))
         due_events.sort()
-        self.due_at = due_events[0][2] if due_events else None
+        self.due_at = due_events[0][0] if due_events else None
         self.next_due_at = min(deadlines, default=None)
         if not due_events:
             return [], False
@@ -240,11 +226,8 @@ class NativeReferenceRefresh:
         worker = self.worker
         timing = dict(due_at=self.due_at.isoformat(), attempted_at=at.isoformat(),
                       overdue=at > self.due_at)
-        if worker.experiment_late_waiting or late_protection_until(worker, at=at):
-            self.skip('protected_tminus10_capture_due', timing)
-            return False
         if plan is not None and (not plan['available'] or not plan['working_objects_per_day']):
-            self.skip(plan['reason'] or 'sgo_ordinary_checkpoint_allocation', timing)
+            self.skip(plan['reason'] or 'sgo_ordinary_daily_planning_limit', timing)
             return False
         # A considered batch relinquishes its turn even when admission refuses
         # it. Rotate past failures without changing any source clock.

@@ -48,7 +48,7 @@ function formattedTime(value) {
 const referenceReasons = {
   sgo_provider_interval_usage_unreported:'Provider interval usage was not reported.',
   sgo_provider_interval_usage_stale:'Provider interval usage is stale.',
-  sgo_protected_checkpoint_headroom:'Remaining capacity is reserved for scheduled checkpoints.',
+  sgo_protected_checkpoint_headroom:'Insufficient remaining capacity for this request.',
   sgo_provider_rate_limited:'The provider rate-limited the reference feed.',
   sgo_account_usage_unreconciled:'Provider usage and the local ledger could not be reconciled.',
   sgo_account_object_allowance:'The remaining account balance cannot cover this request and the local reserve.',

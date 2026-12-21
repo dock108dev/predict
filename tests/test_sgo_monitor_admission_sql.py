@@ -503,10 +503,6 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         await replacement.initialize()
         replacement.experiment_late_windows = ((time, time+timedelta(seconds=30)),)
         with patch.object(self.service.sink, 'prepare', wraps=self.service.sink.prepare) as writer:
-            self.assertTrue(await replacement.recover_publication())
-            self.assertEqual(replacement.quote_lane['reason'], 'protected_tminus10_capture_due')
-            writer.assert_not_called()
-            replacement.experiment_late_windows = ()
             self.service.paused_sources.add('sportsgameodds')
             self.assertTrue(await replacement.recover_publication())
             writer.assert_not_called()
@@ -524,17 +520,13 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             time = stamp(after_read_failure['retry_at'])
             prepare_page = replacement._prepare_page
 
-            def prepare_against_new_protection(*args):
+            def prepare_during_capture(*args):
                 prepared = prepare_page(*args)
                 replacement.experiment_late_waiting = True
                 return prepared
 
-            with patch.object(replacement, '_prepare_page', side_effect=prepare_against_new_protection):
+            with patch.object(replacement, '_prepare_page', side_effect=prepare_during_capture):
                 self.assertTrue(await replacement.recover_publication())
-            self.assertEqual(replacement.ledger.working_publication()['attempts'], 0)
-            writer.assert_not_called()
-            replacement.experiment_late_waiting = False
-            self.assertTrue(await replacement.recover_publication())
             writer.assert_called_once()
         self.assertFalse(await replacement.recover_publication())
         self.assertEqual(len(transport.receipts), 1)

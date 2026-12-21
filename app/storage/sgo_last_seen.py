@@ -147,10 +147,7 @@ def _write(db, candidates, received_at):
 
 def _project(db, changes, input_rows, received_at, digest, at):
     from app.collection.current_storage_policy import SQL_BYTE_CAP, sql_usage
-    from app.collection.mens_d1_jobs import _late_capture_due
 
-    if _late_capture_due(db, stamp(at)):
-        return dict(state='protected_checkpoint', saved=0)
     database_headroom = SQL_BYTE_CAP - SQL_RUNWAY_BYTES - sql_usage(db)
     if database_headroom <= 0:
         return dict(state='database_headroom', saved=0)

@@ -1193,6 +1193,14 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                     )
                     await expect(row).to_be_visible()
                     # Keep the previously painted frame while SQL commits and prunes.
+                    # The board and inspector refresh independently.
+                    await tab.route(
+                        "**/api/research/dashboard-liquidity",
+                        lambda route: route.fulfill(
+                            status=503,
+                            json={"error": "preview temporarily unavailable"},
+                        ),
+                    )
                     await tab.route(
                         "**/api/research/dashboard?*",
                         lambda route: route.fulfill(status=304),

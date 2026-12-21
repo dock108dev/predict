@@ -44,8 +44,9 @@ window from its own usage read under the shared request lock. Its refusal
 evidence links the exact logical pull and records whether transport started.
 
 Local controls include a 10% account reserve and rolling operating ceilings
-of 300 objects per 15 minutes and 16,800 per day. Pending T−10 work reserves
-headroom ahead of working requests. [Collection timing](monitor-live.md#controls-and-scheduling)
+of 300 objects per 15 minutes and 16,800 per day. The shared ledger counts actual
+charges and holds for every request. The working queue uses due time and
+event ID, independently of planned study requests. [Collection timing](monitor-live.md#controls-and-scheduling)
 defines the discovery, working-refresh and frozen-capture schedules. Source
 status reports deferred, failed or partial refreshes separately from the line
 state. The Dashboard and Experiments show sportsbook evidence and account

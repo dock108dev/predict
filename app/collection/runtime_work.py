@@ -216,7 +216,7 @@ def read_paper_audit(connector):
     return results
 
 
-def prepare(service, experiment_depth, workers, audit, *, at=None):
+def prepare(service, dashboard, workers, audit, *, at=None):
     at = at or clock()
     config = getattr(service, 'config', DEFAULT)
     sources = getattr(service, 'workers', {})
@@ -231,9 +231,9 @@ def prepare(service, experiment_depth, workers, audit, *, at=None):
                 'manual_reference_refresh'):
         if key in sgo:
             diagnostics[key] = deepcopy(sgo[key])
-    if experiment_depth is not None:
-        progress = getattr(experiment_depth, 'dashboard_progress', {})
-        if (task := getattr(experiment_depth, 'task', None)) is not None and task.done():
+    if dashboard is not None:
+        progress = getattr(dashboard, 'progress', {})
+        if (task := getattr(dashboard, 'task', None)) is not None and task.done():
             progress = dict(progress, state='failed', reason='dashboard_owner_exited')
         feeds += dashboard_feeds(progress, at)
         native = progress.get('quote_lanes', {})

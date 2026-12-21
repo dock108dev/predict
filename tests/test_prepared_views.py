@@ -74,7 +74,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             packet = await frames.get()
             if isinstance(packet, Exception):
                 raise packet
-            return DashboardSnapshot(packet) if packet is not None else None
+            return DashboardSnapshot(packet)
 
         selection = dict(sport=None, family=None, venue=None)
 
@@ -123,12 +123,6 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             assert refreshing['snapshot_valid_until'] == old_body['snapshot_valid_until']
             assert refreshing['delivery_due_at'] == old_body['delivery_due_at']
             assert refreshing['rows'] == old_body['rows']
-
-            frames.put_nowait(None)
-            await asyncio.wait_for(attempt.get(), 1)
-            deferred = json.loads(response(worktable).body)
-            assert deferred['snapshot_state'] == 'deferred'
-            assert deferred['rows'] == old_body['rows']
 
             elapsed += 30
             assert json.loads(response(worktable).body)['snapshot_state'] == 'delayed'
@@ -671,7 +665,7 @@ def test_prepared_reader_rejects_oversized_index_and_linked_frame(tmp_path):
     assert reader.frame(name, at=NOW)['snapshot_state'] == 'preparing'
 
 
-def test_novig_wake_survives_protected_read_and_preserves_ready_identity(tmp_path):
+def test_novig_wake_survives_failed_read_and_preserves_ready_identity(tmp_path):
     from app.dashboard.dashboard_updates import DashboardUpdates
 
     async def check():
@@ -681,7 +675,7 @@ def test_novig_wake_survives_protected_read_and_preserves_ready_identity(tmp_pat
         async def read(key):
             builds.append(key)
             if len(builds) == 1:
-                return None
+                raise TimeoutError('temporary read failure')
             return DashboardSnapshot(dict(rows=[], read_at=NOW.isoformat()))
 
         board = DashboardWorktable(PreparedViews(tmp_path), None, build_novig=read)
@@ -697,10 +691,7 @@ def test_novig_wake_survives_protected_read_and_preserves_ready_identity(tmp_pat
             assert builds == [None, None]
             ready = board.default.novig_snapshot.packet['novig_delivery']
             assert ready['wake'] == notice
-            wait = ready['protected_capture']
-            assert wait['refusals'] == 1
-            assert wait['first_attempt_at'] <= wait['last_refused_at'] <= ready['started_at']
-            assert board.default.capture_wait is None
+            assert not board.default.novig_failed
             updates.novig_board_ready(ready)
             updates.publish([dict(notice, revision='b' * 64)])
             message = json.loads(queue.get_nowait().removeprefix(b'data: '))

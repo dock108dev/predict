@@ -83,7 +83,7 @@ class DataRuntime:
         from .background_work import BACKGROUND
         from .runtime_work import prepare
         self.service.worker_health = prepare(
-            self.service, getattr(self.board, 'experiment_depth', None), self.paper_health, self.paper_audit)
+            self.service, getattr(self.board, 'dashboard', None), self.paper_health, self.paper_audit)
         self.service.background_work = dict(BACKGROUND.snapshot(),retained_memory=self.retained_memory,loop_progress=self.loop_progress.snapshot() if self.loop_progress else None,progress=getattr(self.board,'progress',{}),
             component_admission=dict(getattr(self.board,'admission_status',{})),coverage_progress=getattr(self.board,'last_coverage',None),
             catalog_transfer=getattr(getattr(getattr(self.service,'ingress',None),'catalog_preparer',None),'metrics',None),
@@ -416,7 +416,7 @@ class DataRuntime:
         elif action == 'pause' and set(body) == {'source'} and body['source'] in PAUSABLE_SOURCES:
             venue = body['source']
             worker = self.service.workers.get(venue)
-            dashboard_depth = getattr(self.board, 'experiment_depth', None)
+            dashboard_depth = getattr(self.board, 'dashboard', None)
             dashboard_owner = venue == 'novig' or dashboard_depth is not None and venue in ('kalshi', 'polymarket_us')
             if worker is None and not (dashboard_owner and self.service.dispatch):
                 raise SelectionError(409, 'source_not_running', 'This source is not running.')

@@ -327,16 +327,16 @@ timer opens and closes quiet windows. The trade is a model at observed size.
 
 | Clock | What it governs | Verification |
 | --- | --- | --- |
-| Source, receipt, and accepted revision | Preserve the original price and clocks. A partial pull or transport failure retains the last accepted sportsbook price. An accepted exact replacement or withdrawal changes the dependent offer. | `test_native_trading_sql.py` sportsbook/Follow replacement and withdrawal cases, and `test_data_workspace_sql.py` exact source and saved-read cases |
-| Venue lifecycle and continuity | New book, confirmed zero, withdrawal, halt, reschedule, kickoff, and actual stream discontinuity govern current size and modeled eligibility. A stream gap can leave the original quote inspectable. | `test_native_trading_sql.py` exact Follow and venue state cases, and `test_paper_first_decision_wave_sql.py` withdrawal between read and commit |
+| Source, receipt, and accepted revision | Preserve the original price and clocks. A partial pull or transport failure retains the last accepted sportsbook price. An accepted exact replacement or withdrawal changes the dependent offer. | `test_native_trading_sql.py` sportsbook and quote replacement and withdrawal cases, and `test_data_workspace_sql.py` exact source and saved-read cases |
+| Venue lifecycle and continuity | New book, confirmed zero, withdrawal, halt, reschedule, kickoff, and actual stream discontinuity govern current size and modeled eligibility. A stream gap can leave the original quote inspectable. | `test_native_trading_sql.py` exact quote and venue state cases, and `test_paper_first_decision_wave_sql.py` withdrawal between read and commit |
 | Active paper deadline and occupancy | Selection and after-fee sizing use the current pregame offer. The writer checks the exact revision, reference, lifecycle, and occupied game before committing. Closed windows retain a bounded assessment with counts and a revision witness for each recorded reason. | `test_paper_first_decision_wave_sql.py` stale-receipt, overlapping campaign, placed journal and completed-window cases |
-| Dashboard delivery | Worktable age, failure and scheduled capture deferral change delivery text. The publication revision orders packets. The displayed board keeps its values and original times until its next accepted publication or sporting boundary. Ordinary filters project the published basis. | `test_dashboard_workspace.py` worktable refresh and ordering at desktop and phone widths |
-| Saved policy and read resources | Historical paper and cutoff replays keep their original HTTP and sportsbook cutoff semantics. Prepared-view retention, Data/raw read leases and exact Follow anchors govern resources and reopening. | `test_paper_first_decision_wave_sql.py`, `test_prepared_views.py`, `test_data_workspace_sql.py` read-lease recovery, and `test_native_trading_sql.py` Follow anchor checks |
+| Dashboard delivery | Worktable age and read failures change delivery text. Both publishers read committed prices independently of study tasks. The publication revision orders packets. The displayed board keeps its values and original times until its next accepted publication or sporting boundary. Ordinary filters project the published basis. | `test_dashboard_workspace.py` worktable refresh and ordering at desktop and phone widths |
+| Saved policy and read resources | Historical paper and cutoff replays keep their original HTTP and sportsbook cutoff semantics. Prepared-view retention, Data/raw read leases and exact quote anchors govern resources and reopening. | `test_paper_first_decision_wave_sql.py`, `test_prepared_views.py`, `test_data_workspace_sql.py` read-lease recovery, and `test_native_trading_sql.py` quote anchor checks |
 
 Foreground delivery marks record exact response revisions whose quote controls
 intersect the browser viewport after the board adopts the response. Collapsed
-alternate quotes and offscreen rows leave no visible revision witness. Follow
-records its result when the current quote panel intersects the viewport. These
+alternate quotes and offscreen rows leave no visible revision witness. The open
+inspector records its result when the quote panel intersects the viewport. These
 marks are bounded to the foreground browser session.
 
 ## Independent ordinary raw reads

@@ -37,46 +37,80 @@ from tests.test_novig_experiment_depth import (
 )
 
 
+@pytest.mark.parametrize("capture", [False, True])
 @pytest.mark.parametrize("error", [None, RuntimeError("synthetic child failure")])
-def test_depth_owner_reports_and_restarts_an_exited_dashboard_worker(monkeypatch, tmp_path, error):
-    from contextlib import nullcontext
+def test_pregame_owner_supervises_dashboard_independently_of_capture(monkeypatch, tmp_path, capture, error):
+    from unittest.mock import AsyncMock, Mock
 
     from app.collection import experiment_depth
+    from app.collection.data_runtime import DataRuntime
+    from app.collection.experiment_acquisition import ExperimentAcquisition
     from app.collection.native_trading import NativeTrading
+    from app.collection.pregame_owner import PregameOwner
 
     async def exercise():
-        restarted = asyncio.get_running_loop().create_future()
-        launches = 0
-        ticks = asyncio.Event()
+        restarted = asyncio.Event()
+        clients = []
+        ticks = []
 
-        async def worker(self, *_):
-            nonlocal launches
-            launches += 1
-            if launches == 1:
+        async def worker(self, novig, native):
+            clients.append((novig, native))
+            if len(clients) == 1:
                 if error:
                     raise error
                 return
-            restarted.set_result(dict(self.progress))
+            restarted.set()
             await asyncio.Future()
 
-        async def tick(_):
-            ticks.set()
+        async def tick(self, pair):
+            ticks.append(pair)
 
         monkeypatch.setattr(NativeTrading, "run", worker)
-        service = SimpleNamespace(config=dict(requests_per_source=0, source_bytes=0, backoff_seconds=[0]))
-        owner = experiment_depth.ExperimentDepth(service, client_factory=nullcontext,
-                                                stage_path=tmp_path / "depth.sqlite3")
-        monkeypatch.setattr(owner, "tick", tick)
+        monkeypatch.setattr(experiment_depth.ExperimentDepth, "tick", tick)
+        monkeypatch.setattr(ExperimentAcquisition, "run", AsyncMock())
+        service = SimpleNamespace(
+            config=dict(requests_per_source=0, source_bytes=0, backoff_seconds=[0],
+                        experiment_capture_enabled=capture),
+            directory=tmp_path, dispatch=True, globally_stopped=False, paused_sources=set(),
+            pause=AsyncMock(), cleanup_errors=[], ingress=Mock(),
+            workers={"sportsgameodds": SimpleNamespace(now=lambda: AT,
+                experiment_late_windows=[(AT, AT + timedelta(seconds=60))])}, sink=SimpleNamespace())
+        owner = PregameOwner(service)
+        runtime = DataRuntime(service=service)
+        runtime.board = owner
+        runtime.persist_control = AsyncMock()
+        monkeypatch.setattr(owner, "seed", lambda: None)
+        monkeypatch.setattr(owner, "turn", lambda: None)
+        monkeypatch.setattr(owner.research, "start", AsyncMock())
         await owner.start()
         try:
-            progress = await asyncio.wait_for(restarted, timeout=1)
-            supervised = progress["workers"]["native_dashboard"]
+            await asyncio.wait_for(restarted.wait(), timeout=2)
+            assert not owner.acquisition_due()
+            assert len(clients) == 2 and clients[0] == clients[1]
+            assert ticks == ([clients[0]] if capture else [])
+            supervised = owner.dashboard.progress["workers"]["native_dashboard"]
             assert supervised["state"] == "running"
             assert supervised["reason"] == ("RuntimeError" if error else "worker_exited")
-            assert ticks.is_set()
+            if capture:
+                assert owner.experiment is not None
+                await owner.experiment_depth.close()
+                assert owner.experiment_depth.task.done()
+            else:
+                assert owner.experiment is owner.experiment_depth is None
+            assert not owner.dashboard.task.done()
+            assert owner.dashboard.novig_attempts is None
+            assert not clients[0][1].closed
+            runtime.prepare_status()
+            assert service.worker_health["quote_lanes"]["polymarket_us_rest"]["state"] == "quiet"
+            await runtime.control("pause", {"source": "polymarket_us"})
+            service.pause.assert_awaited_once_with("polymarket_us")
+            assert not clients[0][1].allowed("polymarket_us")
+            assert clients[0][1].allowed("kalshi")
         finally:
             await owner.close()
-        assert launches == 2
+        assert owner.dashboard.task.done() and clients[0][1].closed and clients[0][0].client.is_closed
+        runtime.prepare_status()
+        assert service.worker_health["quote_lanes"]["polymarket_us_rest"]["reason"] == "dashboard_owner_exited"
 
     asyncio.run(exercise())
 
@@ -1539,6 +1573,101 @@ def test_novig_three_market_cutoff_retains_unsent_books_for_the_next_turn(monkey
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("minutes", [5, 10, 15])
+def test_novig_rotates_by_due_time_across_study_windows(minutes):
+    from app.collection.native_trading import NativeTrading
+
+    worker = NativeTrading(None, now=lambda: AT)
+    for i, cid in enumerate("ABCD"):
+        start = AT + timedelta(minutes=minutes if cid == "D" else 30)
+        worker.bindings[cid] = dict(venue="novig", event_id=cid, market_id=cid,
+            _record=dict(event=dict(scheduled_start=start.isoformat()),
+                         comparison_source_metadata=dict(alternate=False)))
+        worker.references[cid] = AT + timedelta(minutes=3)
+        worker.attempted["novig", cid, cid] = AT - timedelta(seconds=15 - i)
+    plan, _ = worker._book_plan("novig")
+    assert list(plan) == ["A", "B", "C"]
+
+
+def test_novig_renewal_leaves_room_for_oldest_due_across_full_cohorts():
+    from app.collection.native_trading import NativeTrading
+
+    worker = NativeTrading(None, now=lambda: AT)
+    for cid, age in (("renew", 2), ("referenced", 45), ("near", 31), ("distant", 35)):
+        start = AT + timedelta(hours=4 if cid == "distant" else 1)
+        worker.bindings[cid] = dict(venue="novig", event_id=cid, market_id=cid,
+            _record=dict(event=dict(scheduled_start=start.isoformat())))
+        worker.attempted["novig", cid, cid] = AT - timedelta(seconds=age)
+    worker.references = {cid: AT + timedelta(minutes=3) for cid in ("renew", "referenced")}
+    worker.priced_expiries["renew"] = AT + timedelta(seconds=3)
+    plan, _ = worker._book_plan("novig")
+    assert list(plan) == ["renew", "referenced", "distant"]
+
+
+def test_cached_novig_dispatch_order_ignores_study_timing_and_full_observer():
+    from app.collection.native_trading import NativeTrading
+    from app.collection.novig_experiment_depth import PublicBookDepth
+
+    async def exercise():
+        worker = NativeTrading(None, now=lambda: AT)
+        worker.enabled = lambda _venue: True
+        worker.novig_attempts = asyncio.Queue(maxsize=1)
+        plan, requests = {}, []
+        for cid, minutes in (("A", 30), ("B", 10), ("C", 5)):
+            plan[cid] = dict(venue="novig", event_id=cid, market_id=cid,
+                _binding=binding(1), receipts=[novig_receipt(AT)], reason=None,
+                _record=dict(event=dict(scheduled_start=(AT + timedelta(minutes=minutes)).isoformat()),
+                             comparison_source_metadata=dict(alternate=False)),
+                identity_valid_until=AT + timedelta(seconds=30), phase_valid_until=AT + timedelta(seconds=30))
+
+        async def read_book(mid, cutoff, *, on_dispatch):
+            assert on_dispatch(AT) is not False
+            requests.append(mid)
+            return PublicBookDepth(None, None, "unavailable")
+
+        client = SimpleNamespace(read_book=read_book)
+        _ = [batch async for batch in worker._novig_batches(client, plan, AT + timedelta(seconds=6))]
+        assert requests == ["A", "B", "C"]
+        assert worker.progress["novig_attempt_batches_dropped"] == 4
+        assert all(row["started_at"] is None for row in worker.novig_attempts.get_nowait())
+
+    asyncio.run(exercise())
+
+
+def test_study_observer_filters_novig_attempts_and_resumes_after_trail_failure(monkeypatch):
+    from app.collection.experiment_depth import ExperimentDepth
+
+    async def exercise():
+        study = ExperimentDepth(SimpleNamespace())
+        batches = asyncio.Queue()
+        recorded = []
+
+        def write(rows):
+            recorded.append(rows)
+            if len(recorded) == 1:
+                raise RuntimeError("trail write failed")
+
+        monkeypatch.setattr(study, "_record_novig_attempts", write)
+        observer = asyncio.create_task(study._observe_attempts(batches))
+        try:
+            batch = [dict(starts_at=AT + timedelta(seconds=seconds), selected_at=AT)
+                     for seconds in (606, 605, 600, 1, 0)]
+            async with asyncio.timeout(2):
+                batches.put_nowait(batch)
+                while not study.progress.get("novig_t10_trail_error"):
+                    await asyncio.sleep(0)
+                assert study.progress["novig_t10_trail_error"] == "RuntimeError"
+                batches.put_nowait(batch)
+                while study.progress.get("novig_t10_trail_error"):
+                    await asyncio.sleep(0)
+            assert recorded == [batch[1:4], batch[1:4]]
+        finally:
+            observer.cancel()
+            await asyncio.gather(observer, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("elapsed_seconds", [2, 420])
 def test_novig_renews_main_books_during_the_full_pregame_window(monkeypatch, elapsed_seconds):
     from app.collection.native_trading import NativeTrading
@@ -1561,7 +1690,7 @@ def test_novig_renews_main_books_during_the_full_pregame_window(monkeypatch, ela
             worker.priced_expiries[cid] = expiry
         worker.attempted['novig', eid, mid] = now - timedelta(seconds=2)
         plan, _ = worker._book_plan('novig')
-        assert worker.novig_priority_turn and plan == worker.bindings
+        assert plan == worker.bindings
 
         recorded = []
         monkeypatch.setattr(worker, '_record_novig_attempts', recorded.extend)
@@ -1585,7 +1714,6 @@ def test_novig_renews_main_books_during_the_full_pregame_window(monkeypatch, ela
         assert not worker._book_plan('novig')[0]
         now = CUTOFF + timedelta(minutes=10)
         assert not worker._book_plan('novig')[0]
-        assert not worker.novig_priority_turn
 
     asyncio.run(exercise())
 

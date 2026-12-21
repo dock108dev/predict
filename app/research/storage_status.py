@@ -37,7 +37,7 @@ def report(db, at):
     return dict(
         ordinary_page_bytes=page, ordinary_leased_bytes=used.get('market_page_reserved_bytes', 0),
         due_capture_bytes=imminent['capacity_bytes'], scheduled_capture_bytes=used.get('late_capacity_bytes', 0),
-        ordinary_blocker=lane(protected), due_capture_blocker=lane(protected),
+        ordinary_blocker=lane(page), due_capture_blocker=lane(protected),
         optional_blocker=lane(scheduled) or ('research_retention_capacity' if not optional else None),
         optional_research_headroom_bytes=optional,
         sql_headroom_bytes=max(0, sql_free),

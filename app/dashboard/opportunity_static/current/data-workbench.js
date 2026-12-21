@@ -3,7 +3,7 @@ import {mountDatabase} from './admin-database.js';
 import {byId, count, details, label, link, makeRowClickable, node, pairs, readJSON, stack, table, time} from './workspace-ui.js';
 import {odds, percent, selection, venue} from './workspace-format.js';
 import {coverageURL, renderCoverage} from './mens-d1-coverage.js';
-import {gameResearch, isUpcomingData} from './data-upcoming.js';
+import {isUpcomingData, offerLabel} from './data-upcoming.js';
 
 const views = ['observations', 'pulls', 'checkpoints', 'populations', 'mens-d1', 'tables'];
 const filters = ['date', 'sport', 'search', 'event_id', 'provider', 'original_bookmaker_id', 'family'];
@@ -197,6 +197,48 @@ async function loadPull(query, version) {
   } catch (error) {
     if (version === revision) pullStatus.textContent = error.message;
   }
+}
+
+function gameResearch(eventId, kickoff) {
+  const panel = node('details', undefined, 'data-game-research');
+  const content = node('div');
+  panel.append(node('summary', 'Experiment participation'), content);
+  let requested = false;
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open || requested) return;
+    requested = true;
+    content.textContent = 'Reading game decisions…';
+    content.setAttribute('role', 'status');
+    try {
+      const value = await readJSON('/api/research/game-research?' + new URLSearchParams({event_id: eventId, kickoff}),
+        {signal: AbortSignal.timeout(5000)});
+      if (!Array.isArray(value.decisions)) throw Error();
+      const states = {trade: 'Paper trade recorded', pass: 'Recorded pass', verified_pass: 'Verified pass',
+        unevaluated: 'Evaluation incomplete', excluded: 'Excluded',
+        source_failure: 'Source unavailable', evidence_failure: 'Evidence unavailable', deadline_miss: 'Decision window missed'};
+      const list = node('ul');
+      for (const decision of value.decisions) {
+        const item = node('li');
+        const experiment = '/experiments?' + new URLSearchParams({campaign: decision.campaign_id});
+        const disposition = ['trade', 'pass'].includes(decision.state) ? decision.evaluation || decision.state : decision.state;
+        item.append(link(decision.campaign || 'Experiment', experiment),
+          node('span', ' · ' + (states[disposition] || 'Decision unavailable')));
+        for (const ticket of decision.tickets || []) {
+          if (!ticket.id) continue;
+          item.append(link(`${offerLabel(ticket, ticket.family)} · ${venue(ticket.venue)} · ${odds(ticket.posted_odds)}`,
+            experiment + '&' + new URLSearchParams({view: 'ledger', trade: ticket.id})));
+        }
+        list.append(item);
+      }
+      content.removeAttribute('role');
+      if (list.childElementCount) content.replaceChildren(list, ...(value.bounded ? [node('p', 'Earlier decisions omitted.')] : []));
+      else content.textContent = 'No experiment decision recorded for this occurrence.';
+    } catch {
+      requested = false;
+      content.textContent = 'Could not read game decisions. Reopen to retry.';
+    }
+  });
+  return panel;
 }
 
 async function loadResults(query, version) {

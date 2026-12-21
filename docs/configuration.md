@@ -94,6 +94,11 @@ shows account usage, holds and pacing. SportsGameOdds accounting stays
 separate from The Odds API’s retained reservations and unresolved charges.
 [SportsGameOdds operations](sportsgameodds-operations.md)
 
+The optional collection flag `experiment_capture_enabled` defaults to true.
+Set it to false in a disposable configuration to run ordinary market acquisition
+without scheduling study captures or study depth jobs. The Dashboard still
+uses the same venue clients, ledger, controls and stored quotes.
+
 ## Start and stop
 
 Run these commands from the repository root after setting up the intended

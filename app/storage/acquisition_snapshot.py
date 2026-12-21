@@ -12,6 +12,7 @@ import json
 import zlib
 from psycopg.types.json import Jsonb
 
+from app.collection.current_storage_policy import require_sql_runway
 from app.collection.sportsgameodds_transport import ODD_IDS
 from app.collection.sportsgameodds_adapter import MAX_EVENTS, MAX_IDENTITY_CHARS
 from app.comparison.reference_scope import REQUEST_BOOKS
@@ -78,10 +79,17 @@ def pull_failure_reason(reason, *, fallback=UNCLASSIFIED_FAILURE):
     return reason if isinstance(reason, str) and reason in PULL_FAILURE_REASONS else fallback
 
 
-def _admit(db, size, *, ordinary=False, committed=False):
+def _admit(db, size, *, committed=False):
     from app.research.experiment import _admit as admit, _lock
     _lock(db)
-    admit(db, size, ordinary=ordinary, committed=committed)
+    admit(db, size, committed=committed)
+
+
+def _intake_lock(db):
+    # The shared writer lock serializes the one ordinary page with all
+    # allocations. Research budgets for this page when it reserves storage.
+    from app.research.records import _writer_lock
+    _writer_lock(db)
 
 
 def requested_families(params):
@@ -126,8 +134,11 @@ def start(db, params, *, at, pull_id=None, event=None, started_order=None, late_
             _lock(db)
             _storage_runway(db, size)
             prior_scope_bytes = _scope_bytes(db)
+        elif ordinary:
+            _intake_lock(db)
+            require_sql_runway(db, size)
         else:
-            _admit(db, size, ordinary=ordinary)
+            _admit(db, size)
         if started_order is None:
             pull = db.execute('''INSERT INTO public.market_pull(pull_id,requested_at,request_scope,state,details)
                 VALUES(%s,%s,%s,'in_progress',%s) RETURNING allocation_bytes''',
@@ -167,12 +178,10 @@ def _scope_bytes(db):
 
 def begin(db, params, *, at, lease_id=None):
     """Resume only a declared discovery chain's exact accepted next cursor."""
-    from app.research.experiment import _admit as admit, _lock
-
     with db.transaction():
         pull_id = None
         if params.get('cursor'):
-            _lock(db)
+            _intake_lock(db)
             scope = {key:value for key,value in params.items() if key != 'cursor'}
             cursor_hash = sha256(params['cursor'].encode()).hexdigest()
             row = db.execute('''SELECT pull_id FROM public.market_pull WHERE state='in_progress'
@@ -180,7 +189,7 @@ def begin(db, params, *, at, lease_id=None):
                 ORDER BY started_order DESC LIMIT 1''', (Jsonb(scope),cursor_hash)).fetchone()
             if row:
                 pull_id = row['pull_id']
-        # start() acquires the same three transaction locks before admitting
+        # start() acquires the same shared transaction locks before admitting
         # the manifest. They persist through this outer transaction. A
         # resumed traversal already holds them from the cursor lookup.
         pull_id = pull_id or start(db, params, at=at, ordinary=True)
@@ -188,8 +197,8 @@ def begin(db, params, *, at, lease_id=None):
             AND details ? 'ordinary_page_lease_until'
             AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp() LIMIT 1''').fetchone():
             raise ValueError('ordinary_page_storage_already_reserved')
-        # Recheck physical growth and late commitments after writing scope.
-        admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES, ordinary=True)
+        # Recheck physical growth after writing scope.
+        require_sql_runway(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES)
         db.execute('''UPDATE public.market_pull
             SET details=details||jsonb_build_object('ordinary_intake',true,
                 'ordinary_page_lease_until',clock_timestamp()+%s,'ordinary_page_lease_id',%s::text)
@@ -199,10 +208,8 @@ def begin(db, params, *, at, lease_id=None):
 
 def renew_ordinary_page(db, pull_id, *, lease_id=None):
     """Verify the storage lease again after the financial reservation."""
-    from app.research.experiment import _admit as admit, _lock
-
     with db.transaction():
-        _lock(db)
+        _intake_lock(db)
         held = db.execute('''UPDATE public.market_pull
             SET details=details||jsonb_build_object('ordinary_page_lease_until',clock_timestamp()+%s)
             WHERE pull_id=%s AND state='in_progress'
@@ -210,7 +217,7 @@ def renew_ordinary_page(db, pull_id, *, lease_id=None):
               AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp()
             RETURNING pull_id''', (ORDINARY_PAGE_LEASE, pull_id, lease_id)).fetchone()
         if held:
-            admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES, ordinary=True)
+            require_sql_runway(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES)
     return bool(held)
 
 
@@ -231,7 +238,10 @@ def receipt_index(page):
 
 
 def _accept_receipt(db, receipt, *, final_details=None, ordinary=False, committed=False, release_lease=False):
-    from app.research.experiment import _admit as admit, _lock
+    if ordinary:
+        lock = _intake_lock
+    else:
+        from app.research.experiment import _lock as lock, _admit as admit
 
     pull_id, attempt_id = receipt['pull_id'], receipt['attempt_id']
     digest, received_at = receipt['receipt_sha256'], receipt['received_at']
@@ -239,7 +249,7 @@ def _accept_receipt(db, receipt, *, final_details=None, ordinary=False, committe
         raise ValueError('acquisition_membership_unverified')
     membership = receipt['membership']
     with db.transaction():
-        _lock(db)
+        lock(db)
         previous = db.execute('''SELECT receipt_sha256,received_at,membership FROM public.market_pull_receipt
             WHERE pull_id=%s AND attempt_id=%s''', (pull_id, attempt_id)).fetchone()
         if previous:
@@ -260,7 +270,11 @@ def _accept_receipt(db, receipt, *, final_details=None, ordinary=False, committe
         details_bytes = len(encoded(final_details)) * 2 + 256 if final_details else 0
         if ordinary:
             details_bytes += len(encoded(cursor_mark)) + 16
-        admit(db, 2 * len(encoded(membership)) + 256 + details_bytes, ordinary=ordinary, committed=committed)
+        size = 2 * len(encoded(membership)) + 256 + details_bytes
+        if ordinary:
+            require_sql_runway(db, size)
+        else:
+            admit(db, size, committed=committed)
         db.execute('''INSERT INTO public.market_pull_receipt
             (pull_id,attempt_id,receipt_sha256,received_at,membership) VALUES(%s,%s,%s,%s,%s)''',
             (pull_id, attempt_id, digest, received_at, Jsonb(membership)))
@@ -319,10 +333,9 @@ def reject_ordinary_page(db, page, *, reason, followed_cursor, lease_id=None):
     response = dict(attempt_id=page.attempt_id, receipt_sha256=page.receipt_sha256,
                     received_at=page.received_at, returned_events=len(page.events))
     from .sgo_receipt_audit import record
-    from app.research.experiment import _lock
 
     with db.transaction():
-        _lock(db)
+        _intake_lock(db)
         if not owns_ordinary_page(db, page.pull_id, lease_id):
             return
         finish(db, page.pull_id, 'partial' if followed_cursor else 'refused',

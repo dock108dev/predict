@@ -78,14 +78,7 @@ def budget_admit(ledger, window_id, requested, at):
 
 
 def admit_dispatch(worker, objects):
-    budget_admit(worker.ledger, worker.window_id, objects
-                 + max(0, getattr(worker, "experiment_reserved_objects", 0)), worker.now())
-    reserved_requests = max(0, getattr(worker, "experiment_reserved_requests", 0))
-    if reserved_requests and worker.ledger is not None and worker.window_id is not None:
-        rate = worker.ledger.request_capacity(worker.window_id, now=worker.now())
-        if rate['available'] <= reserved_requests:
-            raise ActivityBudgetDelayed('experiment_checkpoint_rate_headroom',
-                                        max(worker.now()+timedelta(seconds=1), rate['next_at']))
+    budget_admit(worker.ledger, worker.window_id, objects, worker.now())
 
 
 class ModeStore:
@@ -232,22 +225,18 @@ class ActivityCollector:
         leagues = aggregate_scope(self.worker.service.config)
         horizon = status['settings']['monitor_horizon_seconds']
         events = Counter()
-        next_day_events = 0
         for event in self.worker.events.values():
             if event['league'] not in leagues or not self.worker.event_in_scope(event, at):
                 continue
             starts = stamp(event['starts_at'])
-            if starts <= at + timedelta(days=1):
-                next_day_events += 1
             if horizon is None or starts <= at + timedelta(seconds=horizon):
                 events[event['league']] += 1
         prior_cost = self.worker.ledger.monitor_discovery_cost(horizon_seconds=horizon, now=at)
         league_objects = {league: max(1, events[league], prior_cost.get(league, 0)) for league in leagues}
         walk_objects = sum(league_objects.values())
-        # First seen and T−10 are separate acquisitions. Forecast two returned
-        # objects per active event before allocating ordinary working repeats.
-        checkpoints = max(2 * next_day_events, self.worker.experiment_reserved_objects)
-        ordinary = max(0, plan['daily_allowance'] - checkpoints)
+        # Actual consumption and outstanding holds from every lane are
+        # accounted for by the shared ledger before dispatch.
+        ordinary = plan['daily_allowance']
         discovery = ordinary // 4
         interval = status['settings']['monitor_interval_seconds']
         spent = self.worker.ledger.rolling_objects(self.worker.window_id, since=operating_day_start(at),
@@ -258,7 +247,7 @@ class ActivityCollector:
         turn_objects = discovery_available if full_walk_fits else min(
             discovery_available, max(1, ceil(discovery * interval / 86400)))
         plan.update(observed_at=at.isoformat(), discovery_walk_objects=walk_objects, discovery_objects_per_day=discovery,
-                    checkpoint_objects_per_day=checkpoints, working_objects_per_day=ordinary-discovery,
+                    working_objects_per_day=ordinary-discovery,
                     discovery_pace_seconds=pace, discovery_league_objects=league_objects,
                     discovery_day_exposure=spent, discovery_full_walk_fits=full_walk_fits,
                     discovery_turn_objects=turn_objects)
@@ -434,7 +423,7 @@ class ActivityCollector:
             except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
                 reason = exc.reason_code if isinstance(exc, AccountAdmissionDelayed) else str(exc)
                 if isinstance(exc, ActivityBudgetDelayed) and reason in (
-                    'sgo_request_in_flight', 'protected_tminus10_capture_due', 'ordinary_storage_busy',
+                    'sgo_request_in_flight', 'ordinary_storage_busy',
                 ):
                     # Neither guard dispatched a request. Keep the paid pages
                     # and cursor in this slot while the other lane finishes.

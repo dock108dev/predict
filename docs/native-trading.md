@@ -8,7 +8,7 @@ retained as comparison evidence; they never replace a native price.
 ## Source authority and capture policy
 
 The collector reuses the installed transports and provider account and owns the
-collection schedule. Dashboard and Follow read committed data. Keep the venue receipt and execution
+collection schedule. Markets and open offer details read committed data. Keep the venue receipt and execution
 window, sportsbook quote and confirmation, SQL commit, and browser delivery
 clocks independently visible in diagnostics.
 
@@ -25,7 +25,7 @@ with an exact event ID as a stable tie-break. A new accepted sportsbook price
 recalculates the matched venue price and size on the board. Paid dispatch uses
 the existing serial collector, budget and reservation. The first and T−10
 checkpoints request the same declared market and bookmaker scope for the event.
-The T−10 deadline and reserved storage apply to every eligible game.
+The study owns its deadlines and storage reservations for eligible games.
 
 Data distinguishes the first saved capture inside 24 hours, the most recent
 accepted material SGO observation during active collection, and the independent
@@ -42,7 +42,7 @@ requests for the same known committed scope and keeps a single database read
 lane. A failed sport scope shows a recheck while other sports keep their own
 verified state. Quote age is available alongside the stored observation.
 
-**Upcoming**, **Ranked EV** and **Follow** read the latest committed prices and
+**Upcoming**, **Ranked EV** and open offer details read the latest committed prices and
 calculate from the available exact reference and book. New provider observations
 replace those values. The upcoming game leaves the board at kickoff or when the
 schedule reports a cancellation or postponement. An explicit quote or reference
@@ -113,7 +113,7 @@ The existing exact reference policy requires two complete trusted sportsbook
 pairs at the selected signed line. The collector interleaves paced exact-event
 requests for known games in the active slate with ordinary monitor pages.
 The requests use the shared source controls, account and operational budgets,
-and preserve headroom for the next monitor page and protected checkpoint work.
+and account for actual usage and outstanding holds.
 They use the established bookmaker scope and bounded main-line and alternate
 payloads. The same reference-refresh interval applies to the last receipt or
 attempt for every active event. A successful exact result can update Last checked

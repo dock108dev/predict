@@ -30,17 +30,15 @@ MAX_CUSTOM_BASES = 1
 
 @dataclass
 class Page:
-    build: Callable[[], Awaitable[DashboardSnapshot | None]]
+    build: Callable[[], Awaitable[DashboardSnapshot]]
     touched: float
     due: float = 0
     snapshot: DashboardSnapshot | None = None
     failed: bool = False
     started: float | None = None
-    deferred: bool = False
     novig_snapshot: DashboardSnapshot | None = None
     novig_failed: bool = False
     projection: DashboardSnapshot | None = None
-    capture_wait: dict | None = None
     trace_until: float = 0
     turns: deque = field(default_factory=lambda: deque(maxlen=16))
 
@@ -110,16 +108,6 @@ class DashboardWorktable:
                     retry = True
                     continue
                 page.novig_failed = False
-                if snapshot is None:
-                    # A protected capture deferred the read. The original
-                    # commit may be the last notice for this market. Keep
-                    # one interval per scope, independent of coalesced wakes.
-                    if page.capture_wait is None:
-                        page.capture_wait = dict(first_attempt_at=started_at, refusals=0)
-                    page.capture_wait.update(last_refused_at=utc().isoformat(),
-                                             refusals=page.capture_wait['refusals'] + 1)
-                    retry = True
-                    continue
                 if page.novig_snapshot and snapshot.at <= page.novig_snapshot.at:
                     continue
                 hydrated = len(snapshot.novig_reads or {})
@@ -142,9 +130,6 @@ class DashboardWorktable:
                                 hydrated_heads=hydrated, recent_heads=len(snapshot.novig_generations) + deferred,
                                 deferred_heads=deferred,
                                 read_ms=frame.get('board_read_ms'), wake=notice)
-                if page.capture_wait:
-                    delivery['protected_capture'] = page.capture_wait
-                    page.capture_wait = None
                 frame['novig_delivery'] = delivery
                 if started < page.trace_until:
                     # Record this read only. Retained rows belong to their
@@ -159,16 +144,8 @@ class DashboardWorktable:
                     self.invalidate_novig()
             # Coalesce starts. A notification received during a slow build
             # has already waited through the interval.
-            # A fresh quote cannot bypass protected capture. Coalesce
-            # repeated notices into a single eligibility probe per second.
-            protected = any(page.capture_wait for _, page in pages
-                            if monotonic() - page.touched < ACTIVE_SECONDS)
-            interval = 1 if protected else NOVIG_READ_INTERVAL
-            await asyncio.sleep(max(0, interval - (monotonic() - cycle)))
+            await asyncio.sleep(max(0, NOVIG_READ_INTERVAL - (monotonic() - cycle)))
             if retry and not self.novig_wake.is_set():
-                if protected:
-                    self.invalidate_novig(notice)
-                    continue
                 try:
                     await asyncio.wait_for(self.novig_wake.wait(), timeout=1)
                 except TimeoutError:
@@ -262,8 +239,6 @@ class DashboardWorktable:
         deadline = stamp(packet['snapshot_built_at']) + timedelta(seconds=DELIVERY_STATUS_SECONDS)
         if delayed:
             state = 'delayed'
-        elif page.deferred and (snapshot is not novig or novig is None):
-            state = 'deferred'
         elif snapshot is None or at >= deadline:
             state = 'refreshing'
         else:
@@ -342,10 +317,6 @@ class DashboardWorktable:
             snapshot = None
             try:
                 snapshot = await page.build()
-                # A protected capture takes priority over starting a database read.
-                page.deferred = snapshot is None
-                if page.deferred:
-                    continue
                 await joined_thread(__name__, 'finish_dashboard_worktable', self._finish_wide,
                                     snapshot, page.started, page is self.default)
             except Exception as error:
@@ -363,7 +334,7 @@ class DashboardWorktable:
                 if page is self.default:
                     self.default_earliest = due
                     self.default_built = requested
-                    if snapshot is not None and not page.deferred and not page.failed:
+                    if snapshot is not None and not page.failed:
                         deadlines = [kickoff for kickoff, _ in snapshot.schedule if kickoff > snapshot.at]
                         reconcile = DELIVERY_STATUS_SECONDS
                         if deadlines:

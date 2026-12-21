@@ -942,7 +942,7 @@ class FirstDecisionWaveSQL(WaveFixture):
                     self.assertEqual(data_quote['basis']['net_ev_ratio'], quote['calculation']['net_ev_ratio'])
                     selection = {key: quote[key] for key in ('market_id', 'pull_id', 'revision')}
                     detail = native_trading_dashboard.detail(db, dict(selection, offer_id=quote['id'], amount='25'),
-                                                             at=at, follow=True, stake='25')
+                                                             at=at, stake='25')
                     self.assertEqual(detail['preview_offer']['revision'], board['snapshot_id'])
             with patch('app.dashboard.bet_journal.Journal.placed_selections', return_value=[]):
                 self.assertEqual(worker_tick(self.connect)['state'], 'running')

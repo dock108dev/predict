@@ -160,7 +160,7 @@ def test_monitor_keeps_service_available_after_storage_interruption(monkeypatch)
 
 
 @pytest.mark.parametrize("reason", [
-    "sgo_request_in_flight", "protected_tminus10_capture_due", "ordinary_storage_busy",
+    "sgo_request_in_flight", "ordinary_storage_busy",
 ])
 def test_monitor_retries_same_cursor_after_predispatch_deferral(monkeypatch, reason):
     async def scenario():
@@ -606,7 +606,9 @@ def test_discovery_pacing_ignores_inherited_wide_walks_and_uses_only_matching_ho
     plan = owner.planning(store.status(AT), AT)
     assert plan['discovery_league_objects'] == {'NFL': 83, 'NBA': 3}
     assert plan['discovery_walk_objects'] == 86
-    assert plan['discovery_pace_seconds'] == 5.5*3600
+    assert plan['discovery_pace_seconds'] == 5*3600
+    worker.experiment_reserved_objects = 1000
+    assert ActivityCollector(worker, store=store).planning(store.status(AT), AT) == plan
     assert worker.ledger.discovery_cost(now=AT) == {'NFL': 850}
 
 
@@ -618,7 +620,7 @@ def test_tight_discovery_budget_uses_fresh_league_and_horizon_slices(tmp_path):
         worker.window_id = 'fixture'
         worker.ledger.create_window(worker.window_id, limit=100000, initial_used=0, reserve=5000, requests_per_minute=50)
         worker.event_in_scope = lambda event, at: datetime.fromisoformat(event['starts_at']) > at
-        worker.ordinary_planning_snapshot = lambda _: dict(daily_allowance=28, available=300, reason=None)
+        worker.ordinary_planning_snapshot = lambda _: dict(daily_allowance=16, available=300, reason=None)
         worker.publish_ordinary_plan_status = AsyncMock()
         worker.experiment_reserved_objects = 0
         worker.events = {str(index): dict(league='NFL' if index < 3 else 'NBA',
@@ -704,7 +706,7 @@ def test_full_discovery_completion_is_carried_when_next_run_opens():
     asyncio.run(scenario())
 
 
-def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_checkpoint(monkeypatch):
+def test_dashboard_reference_refresh_has_priority_over_monitor_during_checkpoint(monkeypatch):
     from app.collection import native_reference_refresh as refresh
     from app.collection.sportsgameodds_worker import SportsGameOddsWorker
     from app.comparison.reference_scope import REQUEST_BOOKS
@@ -749,9 +751,7 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
         controls["available"] = 3
         worker.at += timedelta(seconds=16)
         worker.experiment_late_windows = [(worker.at, worker.at + timedelta(seconds=1))]
-        await owner.tick()
-        assert len(requests) == 1
-        worker.at += timedelta(seconds=16)
+        worker.experiment_late_waiting = True
         await owner.tick()
         request, second = requests
         assert request["eventIDs"] == "distant" and not request.get("includeAltLines")
@@ -983,7 +983,7 @@ def test_manual_request_lock_refusal_keeps_frozen_unpaid_batch():
     asyncio.run(scenario())
 
 
-def test_manual_protected_turn_after_reservation_releases_hold_without_dispatch(tmp_path):
+def test_manual_storage_lock_after_reservation_releases_hold_without_dispatch(tmp_path):
     from app.collection.native_reference_refresh import NativeReferenceRefresh
     from app.collection.sportsgameodds_collector import GuardedPageCollector
 
@@ -1002,8 +1002,8 @@ def test_manual_protected_turn_after_reservation_releases_hold_without_dispatch(
         worker.collector.pull_id = 'fixture-pull'
 
         def renew(_):
-            worker.experiment_late_waiting = True
-            return True
+            from psycopg.errors import LockNotAvailable
+            raise LockNotAvailable()
 
         worker._renew_pull = renew
         worker._fetch_owned = lambda params: worker.collector.fetch(params, 'fixture', now=AT)
@@ -1013,7 +1013,7 @@ def test_manual_protected_turn_after_reservation_releases_hold_without_dispatch(
         assert not await lane(status)
         pending = worker.queue_manual_reference_refresh()
         assert (pending['id'], pending['state'], pending['reason']) == (
-            request['id'], 'running', 'protected_tminus10_capture_due')
+            request['id'], 'running', 'ordinary_storage_busy')
         assert pending['requested_events'] == pending['charged_objects'] == pending['page_count'] == 0
         assert worker.manual_reference_batch is None and worker.manual_reference_slate == ['game-00']
         assert not await lane(status)
@@ -1058,12 +1058,10 @@ def test_manual_reference_refresh_freezes_and_completes_full_63_event_slate():
             eid:['moneyline','spread','total'] for eid in batch['requested_event_ids']}
         status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=dict(available=100, working_objects_per_day=1440))
         worker.experiment_late_waiting = True
-        assert not await lane(status)
-        assert calls == []
-        assert worker.metrics['manual_reference_refresh']['reason'] == 'protected_tminus10_capture_due'
+        assert await lane(status)
+        assert len(calls) == 1
         worker.events['new-after-freeze'] = dict(worker.events['game-00'],event_id='new-after-freeze')
-        worker.experiment_late_waiting = False
-        for pages in range(1,4):
+        for pages in range(2,4):
             assert await lane(status)
             assert len(calls) == pages
         assert [len(ids) for ids in calls] == [25,25,13]
@@ -1115,7 +1113,7 @@ def test_manual_reference_reports_omissions_and_unrequested_budget_remainder():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('reason', ['ordinary_storage_busy', 'sgo_request_in_flight', 'protected_tminus10_capture_due'])
+@pytest.mark.parametrize('reason', ['ordinary_storage_busy', 'sgo_request_in_flight'])
 @pytest.mark.parametrize('dispatched', [False, True])
 def test_manual_reference_does_not_retry_unproven_refusal(dispatched, reason):
     from app.collection.activity_collector import OrdinaryStorageBusy
@@ -1172,9 +1170,6 @@ def test_manual_reference_storage_retry_rechecks_controls_and_remaining_budget()
         assert not await lane(status)
         worker.service.paused_sources.clear()
         worker.experiment_late_waiting = True
-        assert not await lane(status)
-        assert result['reason'] == 'protected_tminus10_capture_due'
-        worker.experiment_late_waiting = False
         plan.update(available=0, reason='sgo_ordinary_daily_planning_limit')
         assert not await lane(status)
         assert (result['state'],result['reason'],result['unrequested_events']) == ('failed',plan['reason'],1)
