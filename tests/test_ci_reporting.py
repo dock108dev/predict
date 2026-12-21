@@ -543,3 +543,121 @@ class ScheduledAuditTests(unittest.TestCase):
             )
             self.assertTrue(failed)
             self.assertEqual(records[1]["status"], "FAIL")
+
+
+def test_offline_parts_bind_exact_inventory_and_merge_branch_coverage(
+    tmp_path, monkeypatch
+):
+    import pytest
+    from coverage import CoverageData
+
+    shards = load("offline_shards")
+    inventory = load("required_evidence")
+    required, _ = inventory.offline_inventory()
+    modules = inventory.offline_modules()
+    commands = [
+        (key, [], key in modules)
+        for key in sorted(required - {"coverage-json", "coverage-xml"})
+    ]
+    parts = shards.partition(commands)
+    assert len(parts) == shards.PARTS
+    assert all(any(item[2] for item in part) for part in parts)
+    assert sorted(command for part in parts for command in part) == commands
+    with pytest.raises(ValueError, match="Duplicate"):
+        shards.partition(commands + commands[:1])
+
+    monkeypatch.setenv("GITHUB_RUN_ID", "44")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("PR_HEAD_SHA", "b" * 40)
+    commands = [(f"test-{i}", [], True) for i in range(shards.PARTS)]
+    for i, part in enumerate(shards.partition(commands), 1):
+        path = tmp_path / f"offline-part-44-1-{i}"
+        path.mkdir()
+        checks = []
+        for name, _, _ in part:
+            checks.append(dict(name=name, status="PASS"))
+            (path / (name + ".log")).write_text(name)
+            (path / (name + ".xml")).write_text(name)
+        report = dict(
+            tested_sha="a" * 40,
+            pr_head="b" * 40,
+            run_id="44",
+            run_attempt="1",
+            overall="PASS",
+            checks=checks,
+            seconds=i,
+        )
+        metrics = path / "metrics.json"
+        metrics.write_text(json.dumps(report))
+        data = CoverageData(basename=str(path / "coverage-data"))
+        data.add_arcs({"app/test.py": [(i, i + 1)]})
+        data.write()
+        data.close()
+
+    def merge(index):
+        out = tmp_path / f"output-{index}"
+        out.mkdir()
+        return shards.combine(tmp_path, out, commands)
+
+    result, elapsed = merge(0)
+    assert elapsed == shards.PARTS
+    assert [r["name"] for r in result] == [c[0] for c in commands]
+    data = CoverageData(basename=str(tmp_path / "output-0/.coverage"))
+    data.read()
+    assert sorted(data.arcs("app/test.py")) == [
+        (i, i + 1) for i in range(1, shards.PARTS + 1)
+    ]
+    data.close()
+    for i, invalid in enumerate(
+        [
+            dict(tested_sha="c" * 40),
+            dict(run_id="43"),
+            dict(run_attempt="2"),
+            dict(checks=[]),
+            dict(checks=checks * 2),
+            dict(checks=[dict(checks[0], status="FAIL")]),
+        ],
+        1,
+    ):
+        metrics.write_text(json.dumps(dict(report, **invalid)))
+        with pytest.raises(ValueError, match="incomplete"):
+            merge(i)
+    metrics.write_text(json.dumps(report))
+    (path / "coverage-data").unlink()
+    with pytest.raises(ValueError, match="branch coverage"):
+        merge(10)
+
+
+def test_offline_partial_rerun_requires_retained_success(tmp_path, monkeypatch):
+    import pytest
+
+    shards = load("offline_shards")
+    monkeypatch.setenv("GITHUB_RUN_ID", "44")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    path = tmp_path / "jobs.json"
+    jobs = [
+        dict(
+            name=f"Offline part ({i})",
+            run_id=44,
+            run_attempt=1,
+            status="completed",
+            conclusion="success",
+        )
+        for i in range(1, shards.PARTS + 1)
+    ]
+    jobs[0]["run_attempt"] = 2
+    path.write_text(json.dumps(dict(jobs=jobs, total_count=len(jobs))))
+    assert shards.attempts(path) == [2] + [1] * (shards.PARTS - 1)
+    path.write_text(json.dumps(dict(jobs=jobs, total_count=len(jobs) + 1)))
+    with pytest.raises(ValueError, match="Incomplete"):
+        shards.attempts(path)
+    for invalid in [
+        dict(conclusion="failure"),
+        dict(status="in_progress"),
+        dict(run_attempt=True),
+    ]:
+        altered = [jobs[0], dict(jobs[1], **invalid), *jobs[2:]]
+        path.write_text(json.dumps(dict(jobs=altered, total_count=len(altered))))
+        with pytest.raises(ValueError, match="qualify"):
+            shards.attempts(path)

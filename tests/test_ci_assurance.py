@@ -613,12 +613,21 @@ class QualityFirstWorkflowTests(unittest.TestCase):
             load("gate").REQUIRED, ("offline", "quality", "postgres", "browser")
         )
         expected = "${{ !cancelled() && (needs.quality.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.full_diagnostics)) }}"
-        for lane in ("offline", "postgres", "browser"):
+        for lane in ("offline_parts", "postgres", "browser"):
             block = re.search(
                 r"(?ms)^  " + lane + r":\n(.*?)(?=^  [a-z_]+:|\Z)", candidate
             )[1]
             self.assertIn("    needs: quality\n", block)
             self.assertIn("    if: " + expected + "\n", block)
+        offline = candidate.split("  offline:\n", 1)[1].split("  quality:", 1)[0]
+        self.assertIn("    needs: [quality, offline_parts]", offline)
+        self.assertIn("    if: " + expected, offline)
+        self.assertIn("sh scripts/check-ci --combine test-results/parts", offline)
+        self.assertIn('test "$PARTS_RESULT" = success', offline)
+        self.assertIn('run: sh scripts/check-ci --part "${{ matrix.part }}"', candidate)
+        self.assertIn(
+            "part: " + str(list(range(1, load("offline_shards").PARTS + 1))), candidate
+        )
         readiness = candidate.split("  readiness:\n", 1)[1]
         self.assertIn("    needs: [offline, quality, postgres, browser]", readiness)
         self.assertIn("    if: always()", readiness)

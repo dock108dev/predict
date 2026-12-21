@@ -15,6 +15,7 @@ import time
 import tempfile
 import xml.etree.ElementTree as ET
 
+from offline_shards import PARTS, combine, partition
 from selection import portable_exclusions
 from reporting import (
     behavior_table,
@@ -293,6 +294,8 @@ def write_report(output, records, started):
         )
     )
     text += "\n\n".join(summary[1:4]) + "\n\n"
+    if (output / "part-attempts.json").exists():
+        text += "Elapsed time combines the longest offline part and report generation. See Actions job timestamps for setup, transfers and queueing.\n\n"
     text += "### Why these tests ran\n\nThis command runs the registered offline suites in fresh processes. No changed-file selection or cached test outcome enters this report.\n\n"
     text += summary[4] + "\n\n" + "\n".join(summary[5:]) + "\n"
     (output / "summary.md").write_text(text)
@@ -306,6 +309,9 @@ def write_report(output, records, started):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default="test-results/ci")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--part", type=int, choices=range(1, PARTS + 1))
+    mode.add_argument("--combine", type=Path)
     args = parser.parse_args()
     output = Path(args.output).resolve()
     if output.exists() and any(output.iterdir()):
@@ -368,7 +374,7 @@ def main():
     for name in browser["required"]:
         source = ROOT / "tests" / name
         commands.append((source.stem, ["node", str(source)], False))
-    commands += [
+    reports = [
         (
             "coverage-json",
             [
@@ -394,7 +400,16 @@ def main():
             False,
         ),
     ]
-    records = [
+    previous = []
+    if args.part:
+        commands = partition(commands)[args.part - 1]
+    elif args.combine:
+        previous, longest = combine(args.combine, output, commands)
+        started -= longest
+        commands = reports
+    else:
+        commands += reports
+    records = previous + [
         {
             "name": name,
             "status": "NOT RUN",
@@ -403,36 +418,40 @@ def main():
         }
         for name, _, _ in commands
     ]
-    records.extend(
-        {
-            "name": name,
-            "status": "SKIPPED",
-            "required": False,
-            "tests": None,
-            "reason": reason,
-        }
-        for name, reason in browser["deferred"].items()
-    )
-    records.extend(
-        {
-            "name": name,
-            "status": "SKIPPED",
-            "required": False,
-            "tests": None,
-            "reason": reason,
-        }
-        for name, reason in {
-            **policy["deferred"],
-            **policy.get("sql", {}),
-            **policy["archival_nodes"],
-        }.items()
-    )
+    if not args.part:
+        records.extend(
+            {
+                "name": name,
+                "status": "SKIPPED",
+                "required": False,
+                "tests": None,
+                "reason": reason,
+            }
+            for name, reason in browser["deferred"].items()
+        )
+        records.extend(
+            {
+                "name": name,
+                "status": "SKIPPED",
+                "required": False,
+                "tests": None,
+                "reason": reason,
+            }
+            for name, reason in {
+                **policy["deferred"],
+                **policy.get("sql", {}),
+                **policy["archival_nodes"],
+            }.items()
+        )
     write_report(output, records, started)
-    for index, (name, command, junit) in enumerate(commands):
+    for index, (name, command, junit) in enumerate(commands, len(previous)):
         # Continue independent suites after failures, bounded by job and process limits.
         record = execute(name, command, output, junit=junit)
         records[index] = record
         overall = write_report(output, records, started)
+    if args.part:
+        # Artifact upload excludes hidden files by default.
+        (output / ".coverage").rename(output / "coverage-data")
     failed = overall != "PASS"
     failures = [r for r in records if r["status"] == "FAIL"]
     print(

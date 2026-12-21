@@ -47,6 +47,23 @@ no associated PR runs focused validation. Neither path reuses a manual Full
 run. Image preparation and host handoff recheck the merged revision and
 tree, and retain the original PR run in the release receipt.
 
+## Offline checks
+
+Full validation runs the entire offline inventory across twelve standard Linux
+runners. [Recorded durations](../scripts/ci/offline_shards.py) distribute the
+longer modules first. Each Python module still gets its own process. A new
+module receives a default weight and runs automatically. Local `sh scripts/check-ci`
+keeps the serial workflow.
+
+The Offline checks job requires every part to succeed, verifies each part's
+ordered inventory and revision, and combines the raw branch data before
+generating coverage JSON and XML. CI readiness checks the combined JUnit
+files, client logs and counts against the full catalog. On a partial rerun,
+only successful parts retained by GitHub for the same run can carry over.
+Use the first part's start through the combined job's completion to measure
+hosted elapsed time. The parts run concurrently and consume more total setup
+time than one runner.
+
 ## Selection and omissions
 
 [Shared routing](../scripts/ci/selection.py) follows imports in reverse from
