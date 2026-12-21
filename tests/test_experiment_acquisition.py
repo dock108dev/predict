@@ -387,21 +387,35 @@ def test_authority_revoked_after_usage_or_reservation_never_dispatches(tmp_path,
     asyncio.run(scenario())
 
 
-def test_ordinary_mode_keeps_late_object_and_rate_headroom(tmp_path):
+@pytest.mark.parametrize('reserved_objects,reserved_requests', [(0, 0), (1, 0), (0, 3), (1, 3)])
+def test_ordinary_dispatch_respects_actual_usage_independent_of_study_forecast(
+    tmp_path, reserved_objects, reserved_requests
+):
     async def scenario():
         worker, task, _, _ = setup(tmp_path)
-        worker._fetch = AsyncMock()
-        worker.experiment_reserved_requests = 3
-        for _ in range(47):
+        worker.experiment_reserved_objects = reserved_objects
+        worker.experiment_reserved_requests = reserved_requests
+        worker.ledger.reserve(worker.window_id, 'prior-cycle', objects=299, now=worker.now())
+        worker.ledger.resolve('prior-cycle', charged=299, evidence='fixture prior cycle', now=worker.now())
+        # The prior cycle already occupied one of the 50 request slots.
+        for _ in range(46):
             worker.ledger.reserve_request('account', requests_per_minute=50, now=worker.now())
         before = worker.ledger.status(worker.window_id)
         capacity = worker.ledger.request_capacity(worker.window_id, now=worker.now())
         assert capacity['available'] == 3
         collector = ActivityCollector(worker, store=SimpleNamespace())
-        with pytest.raises(ActivityBudgetDelayed, match='checkpoint_rate_headroom'):
-            await collector.dispatch(dict(run={}), acquisition.request_scope(task), {})
-        worker._fetch.assert_not_awaited()
+        job = dict(run={}, scope=dict(scope_start_at=worker.now().isoformat(), scope_end_at=None),
+                   expires_at=worker.now() + timedelta(seconds=15), seen=set())
+        worker._fetch = AsyncMock(return_value=SimpleNamespace(events=[dict(event_id='event')]))
+        params = acquisition.request_scope(task)
+        await collector.dispatch(job, params, {})
+        assert job['seen'] == {'event'}
+        # One object fits. A page of two must still stop before the transport.
+        with pytest.raises(ActivityBudgetDelayed, match='operational_object_budget'):
+            await collector.dispatch(job, dict(params, limit=2), {})
+        worker._fetch.assert_awaited_once_with(params)
         assert before == worker.ledger.status(worker.window_id)
+        assert capacity == worker.ledger.request_capacity(worker.window_id, now=worker.now())
     asyncio.run(scenario())
 
 

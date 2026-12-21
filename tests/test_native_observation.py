@@ -510,10 +510,13 @@ def test_novig_renewal_counts_toward_its_existing_near_share():
     trader.references["hot"] = at + timedelta(seconds=60)
     assert set(trader._book_plan("novig")[0]) == {"renewal", "hot", "distant"}
 
-def test_novig_late_window_prioritizes_verified_main_over_older_alternates():
+
+@pytest.mark.parametrize("minutes", [3, 30])
+@pytest.mark.parametrize("alternate", [None, False])
+def test_novig_main_slot_requires_source_confirmation_at_any_pregame_time(minutes, alternate):
     at = stamp("2026-12-09T02:27:00Z")
     trader = NativeTrading(None, now=lambda: at)
-    event = {"scheduled_start": "2026-12-09T02:30:00Z"}
+    event = {"scheduled_start": (at + timedelta(minutes=minutes)).isoformat()}
     for index in range(4):
         contract = f"alternate-{index}"
         trader.bindings[contract] = dict(venue="novig", event_id="game", market_id=contract,
@@ -521,35 +524,40 @@ def test_novig_late_window_prioritizes_verified_main_over_older_alternates():
         trader.references[contract] = at + timedelta(minutes=3)
         trader.attempted["novig", "game", contract] = at - timedelta(seconds=30)
     trader.bindings["main"] = dict(venue="novig", event_id="game", market_id="main",
-        _record=dict(event=event, comparison_source_metadata=dict(alternate=None)))
+        _record=dict(event=event, comparison_source_metadata=dict(alternate=alternate)))
     trader.references["main"] = at + timedelta(minutes=3)
     trader.reference_main_lines["main"] = True
     trader.attempted["novig", "game", "main"] = at - timedelta(seconds=4)
 
     plan, _ = trader._book_plan("novig")
-    assert list(plan) == ["main", "alternate-0", "alternate-1"]
+    if alternate is False:
+        assert list(plan) == ["main", "alternate-0", "alternate-1"]
+    else:
+        assert list(plan) == ["alternate-0", "alternate-1", "alternate-2"]
 
 
-def test_novig_due_occurrence_gets_a_slot_among_current_main_renewals():
+@pytest.mark.parametrize('seconds', [598, 1800])
+def test_novig_renewal_precedes_due_main_and_first_observation_across_checkpoint(seconds):
     at = stamp('2026-12-19T21:20:02Z')
     trader = NativeTrading(None, now=lambda: at)
     for market in ('renewal-a', 'renewal-b', 'renewal-c', 'unattempted'):
         trader.bindings[market] = dict(venue='novig', event_id=market, market_id=market,
-            _record=dict(event=dict(scheduled_start='2026-12-19T21:30:00Z'),
+            _record=dict(event=dict(scheduled_start=(at + timedelta(seconds=seconds)).isoformat()),
                          comparison_source_metadata=dict(alternate=False)))
         if market != 'unattempted':
             trader.attempted['novig', market, market] = at - timedelta(seconds=3)
             trader.priced_expiries[market] = at + timedelta(seconds=1)
             trader.references[market] = at + timedelta(minutes=5)
     planned, _ = trader._book_plan('novig')
-    assert list(planned) == ['unattempted', 'renewal-a', 'renewal-b']
+    assert list(planned) == ['renewal-a', 'renewal-b', 'unattempted']
 
 
 @pytest.mark.parametrize('oldest', ['near', 'distant'])
-def test_novig_two_urgent_books_leave_one_slot_for_existing_rotation(oldest):
+@pytest.mark.parametrize('minutes_to_start', [9, 30])
+def test_novig_referenced_mains_share_the_turn_with_near_and_distant_books(oldest, minutes_to_start):
     at = stamp('2026-12-09T15:50:00Z')
     trader = NativeTrading(None, now=lambda: at)
-    for market, minutes in (('main-one', 9), ('main-two', 9), ('near', 60), ('distant', 180)):
+    for market, minutes in (('main-one', minutes_to_start), ('main-two', minutes_to_start), ('near', 60), ('distant', 180)):
         main = market.startswith('main-')
         trader.bindings[market] = dict(
             venue='novig', event_id=market, market_id=market,
@@ -562,7 +570,10 @@ def test_novig_two_urgent_books_leave_one_slot_for_existing_rotation(oldest):
             trader.attempted['novig', market, market] = at - timedelta(seconds=31)
 
     plan, _ = trader._book_plan('novig')
-    assert list(plan) == ['main-one', 'main-two', oldest]
+    assert list(plan) == ['main-one', 'near', 'distant']
+    # After the first main is attempted, the other takes its place next turn.
+    trader.attempted['novig', 'main-one', 'main-one'] = at
+    assert list(trader._book_plan('novig')[0]) == ['main-two', 'near', 'distant']
 
 
 def test_novig_turn_keeps_capacity_for_one_due_source_main_market():
