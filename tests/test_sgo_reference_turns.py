@@ -150,6 +150,62 @@ def test_foreground_hints_are_bounded_and_heartbeats_expire_without_waking_sql(m
     assert not worker.visible_offers()
 
 
+def test_foreground_priority_never_overrides_novig_pause_stop_or_book_turn_limit():
+    import asyncio
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from app.collection.native_trading import BOOKS_PER_TURN, NativeTrading
+    from app.collection.native_trading_novig import bindings
+    from app.collection.novig_experiment_depth import PublicBookDepth
+    from tests.test_novig_experiment_depth import CUTOFF, binding, market, receipt
+
+    async def exercise():
+        limit = BOOKS_PER_TURN["novig"]
+        specs = [binding(i, f"-{i}.5") for i in range(10, 10 + 2 * limit)]
+        proof = dict(receipt(), status=200, sha256="1" * 64)
+        raw = {spec["market_id"]: dict(market(spec), receipt=proof) for spec in specs}
+        event = dict(eventId=specs[0]["event_id"], league="NCAAB", status="OPEN_PREGAME",
+                     startsTs=next(iter(raw.values()))["startsTs"])
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources={"novig"})
+        worker = NativeTrading(SimpleNamespace(service=service), now=lambda: CUTOFF)
+        worker.bindings = bindings(event, raw, proof, at=CUTOFF, dashboard=True)
+        ordinary, _ = worker._book_plan("novig")
+        # Foreground demand for an unplanned market must only affect reference work.
+        cid = next(key for key in worker.bindings if key not in ordinary)
+        for _ in range(100):
+            worker.note_visible(cid)
+        assert worker.visible_offers() == (cid,)
+        assert worker._book_plan("novig")[0] == ordinary
+        requests = []
+
+        async def read_book(mid, cutoff, *, on_dispatch):
+            requests.append(mid)
+            assert on_dispatch(CUTOFF) is not False
+            return PublicBookDepth(None, None, "unavailable")
+
+        async def turn():
+            plan, _ = worker._book_plan("novig")
+            batches = worker._novig_batches(SimpleNamespace(read_book=read_book), plan, CUTOFF + timedelta(seconds=1))
+            assert [batch async for batch in batches] == []
+
+        await turn()
+        service.paused_sources.clear()
+        service.globally_stopped = True
+        await turn()
+        assert not requests and not worker.attempted
+        service.globally_stopped = False
+        await turn()
+        assert len(requests) == limit and set(requests) == {row["market_id"] for row in ordinary.values()}
+        worker.note_visible(cid)
+        await turn()
+        assert len(requests) == 2 * limit and set(requests) == set(raw)
+        await turn()
+        assert len(requests) == 2 * limit
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize('parked', [[], ['novig']])
 def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypatch, parked):
     import asyncio
