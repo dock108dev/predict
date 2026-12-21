@@ -14,6 +14,7 @@ import pytest
 from app.collection.native_trading import NativeTrading
 from app.dashboard.local_security import PublicRequestError
 from app.storage import native_trading_dashboard as board
+from app.storage.native_trading_eligibility import current_reference_reason, dashboard_exclusion
 from app.storage.store import stamp
 from tests.pregame_fixture import AT
 
@@ -50,7 +51,7 @@ def test_pending_delivery_revokes_saved_reference_across_current_and_exact_reads
     reads = [sql for sql in db.calls if 'reference_publication_reason' in sql]
     assert reads and all('native_trading_reference_pending' in sql for sql in reads)
     assert all("reference_delivery_revision" in sql for sql in reads)
-    assert board._current_reference(dict(reference_current=True,
+    assert current_reference_reason(dict(reference_current=True,
         reference_publication_reason='native_reference_publication_pending')) == 'native_reference_publication_pending'
 
 
@@ -247,7 +248,7 @@ def test_committed_depth_ranking_and_exact_pin_explanation(patch, reason, funnel
     assert coverage.get('execution_recheck', 0) == int(bool(patch.get('execution_expired')))
     if reason:
         assert not offers and 'dashboard_depth' not in row
-        assert board._dashboard_exclusion(row, **bounds) == reason
+        assert dashboard_exclusion(row, **bounds) == reason
     else:
         assert offers == [row] and row['net_ev'] == Fraction(-1, 8)
         assert row['published_calculation'] == {'status': 'negative'}

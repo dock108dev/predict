@@ -8,14 +8,14 @@ from itertools import chain
 import re
 
 from app.storage.current_pregame_depth import unknown
-from app.storage.native_trading_dashboard import BOOK_GAP, _stored_calculation, dashboard_price
+from app.storage.native_trading_eligibility import (
+    BOOK_CONFIRMATION_EXPIRED as BOOK_EXPIRED, BOOK_GAP, in_odds_range, supports_stake,
+)
+from app.storage.native_trading_projection import stored_calculation
 from app.storage.native_trading_quote import expiry_reason
 from app.storage.native_trading_schedule import schedule_display, schedule_matches
+from app.storage.native_trading_values import dashboard_price
 from app.storage.store import hashed, stamp
-
-
-BOOK_EXPIRED = 'native_book_confirmation_expired'
-REFERENCE_EXPIRED = 'reference_stale'
 
 
 def _search(value, title, *identities):
@@ -389,14 +389,14 @@ class DashboardSnapshot:
                     represented.add(row['_member'])
                 visible_offers += 1
                 unavailable += expired or bool(row.get('_valuation_unavailable'))
-                in_band = price is not None and earliest <= price <= latest
+                in_band = in_odds_range(price, earliest, latest)
                 has_ask = bool(fresh and price)
                 priced += has_ask
                 in_range += bool(fresh and in_band)
                 available = ev is not None and not row.get('upcoming_unranked') and not row.get('eligibility_reason')
                 rechecks += expired or row.get('eligibility_reason') == BOOK_EXPIRED
                 supported = row.get('liquidity', {}).get('best_level_purchase_usd')
-                enough = bool(fresh and in_band and supported and Fraction(supported) >= self.stake)
+                enough = fresh and in_band and supports_stake(supported, self.stake)
                 at_size += enough
                 referenced += bool(enough and row.get('display', {}).get('fair_odds') and not row.get('fair_is_saved'))
                 if ((ranked and filter_odds and not in_band) or
@@ -468,7 +468,7 @@ def _unconfirm_novig(row):
     value.pop('ranked_until', None)
     value.pop('dashboard_depth', None)
     if not value.get('last_calculation') and row['liquidity'].get('modeled_net_ev') is not None:
-        value['last_calculation'] = _stored_calculation(row, row['liquidity'], row['calculation'])
+        value['last_calculation'] = stored_calculation(row, row['liquidity'], row['calculation'])
     if authority := row.get('quote_authority'):
         value['quote_authority'] = dict(authority, eligible=False, reason=BOOK_GAP)
     return value

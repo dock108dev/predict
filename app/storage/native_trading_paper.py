@@ -6,14 +6,12 @@ from fractions import Fraction as F
 from time import monotonic
 
 from .native_trading_dashboard import (
-    BOOK_GAP,
     _current_market_heads,
-    _current_reference,
-    _dashboard_exclusion,
-    _dashboard_row,
     _rank_dashboard_depth,
     _reference_state_matches,
 )
+from .native_trading_eligibility import BOOK_GAP, current_reference_reason, dashboard_exclusion
+from .native_trading_projection import dashboard_row
 from .native_trading_values import DASHBOARD_MIN_DEPTH_USD, HORIZON, verified_main_line
 from .store import stamp
 
@@ -84,12 +82,12 @@ def _paper_offer(db, row, saved, *, at, mode):
     try:
         _rank_dashboard_depth(db, [row], at=at, mode=mode, stake=stake, shortest=shortest, longest=longest)
         if not row.get('dashboard_depth'):
-            row['eligibility_reason'] = _dashboard_exclusion(row, stake=stake, shortest=shortest, longest=longest)
+            row['eligibility_reason'] = dashboard_exclusion(row, stake=stake, shortest=shortest, longest=longest)
     except (ArithmeticError, KeyError, TypeError, ValueError):
         # A damaged display value cannot hide the exact sizing evidence or
         # prevent the ledger from retaining this observed price.
         row['eligibility_reason'] = 'dashboard_sizing_failed'
-    quote = _dashboard_row(saved['view'], {
+    quote = dashboard_row(saved['view'], {
         **row, 'upcoming_unranked': 'eligibility_reason' in row,
     })
     return dict(offer_id=row['id'], snapshot_id=row['snapshot_id'], published_at=row['published_at'],
@@ -114,7 +112,7 @@ def current_paper_revision(db, *, game, offer, at):
         return any(row['snapshot_id'] == offer['snapshot_id'] and row['quote_authority']['eligible']
                    and row['line_role'] == 'main' for row in rows)
     return any(row['snapshot_id'] == offer['snapshot_id'] and row['fresh'] and row['posted_probability']
-               and row['paper_has_reference'] and _current_reference(row) is None for row in rows)
+               and row['paper_has_reference'] and current_reference_reason(row) is None for row in rows)
 
 
 def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False, venue=None, post_only=False,
@@ -151,7 +149,7 @@ def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False, venu
             reject('offer_invalidated' if row['book_reason'] or not row['active'] else
                    'insufficient_size' if row['book_observed'] else 'no_accepted_offer', row)
             continue
-        if not require_execution_authority and (not row['paper_has_reference'] or _current_reference(row)):
+        if not require_execution_authority and (not row['paper_has_reference'] or current_reference_reason(row)):
             reject('reference_unavailable', row)
             continue
         usable.append(row)
