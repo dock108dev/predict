@@ -497,10 +497,13 @@ class LatestBoardSQL(LatestBoardFixture):
         self.fresh_sources();self.reconcile()
         stable=self.rows()[self.second['game_key']]
         self.changed_first()
-        with patch.object(latest,'discover',wraps=latest.discover) as prepare:
+        from app.storage import discovery_index
+        with patch.object(discovery_index, 'prepare', wraps=discovery_index.prepare) as prepare:
             result=self.reconcile()
         self.assertGreaterEqual(result['reused'],1)
-        self.assertNotIn(self.second['game_key'],[call.kwargs.get('game') for call in prepare.call_args_list])
+        prepared = [call.args[1] for call in prepare.call_args_list]
+        self.assertIn(self.first['game_key'], prepared)
+        self.assertNotIn(self.second['game_key'], prepared)
         self.assertEqual(self.rows()[self.second['game_key']]['calculated_at'],stable['calculated_at'])
         self.assertEqual(self.rows()[self.second['game_key']]['facts']['context'],stable['facts']['context'])
 
@@ -682,6 +685,8 @@ class LatestBoardSQL(LatestBoardFixture):
             reason='Fixture ingress failure committed before the next runtime heartbeat.')
         with self.connect() as db:
             CurrentRowStore(db).upsert_records([],now=self.at.isoformat(),source_status=dict(kalshi=failure))
+        # The source writer marks the continuity boundary at this write.
+        collection_failure = dict(failure, book_continuity_lost_at=self.at.isoformat())
         # Leave the persisted heartbeat available to reproduce the actual race.
         self.assertEqual(self.state.read()['states']['kalshi']['state'],'available')
         immediate=decoded_board(self.snapshot(),key,view='odds',filter='all')
@@ -690,7 +695,7 @@ class LatestBoardSQL(LatestBoardFixture):
             self.assert_source_frame(value,current=False)
             self.assertTrue(value['collection']['healthy']);self.assertTrue(value['collection']['active'])
             self.assertFalse(value['collection']['stopped'])
-            self.assertEqual(value['collection']['sources']['kalshi'],failure)
+            self.assertEqual(value['collection']['sources']['kalshi'],collection_failure)
             for q in value['prices']:
                 self.assertEqual((q['original'],q['times']),originals[native_key(q)])
                 if q['venue']=='kalshi':

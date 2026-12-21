@@ -195,7 +195,8 @@ class ComparisonClock(PregameFixture):
                                           valid_until=(received + timedelta(seconds=5)).isoformat()))
             native_trading.publish(db, {'one': new}, at=received)
             self.assertEqual(read(db, received)['live_total'], 1)
-            for control in ("paused_sources='[\"novig\"]'", "paused_sources='[]', global_stopped=true"):
+            for control in ("paused_sources='[\"novig\"]'", "paused_sources='[\"the_odds_api\"]'",
+                            "paused_sources='[]', global_stopped=true"):
                 db.execute('UPDATE data_runtime SET ' + control + ' WHERE singleton')
                 self.assertEqual(read(db, received)['live_total'], 0)
                 self.assertTrue(novig_availability(db, at=received)['unknown'])

@@ -149,11 +149,17 @@ def sgo_quote_lane(metrics, feed, at):
     return lane
 
 
-def novig_interruption(work):
+def novig_interruption(work, *, observed_at=None):
     for row in work.get('feeds', ()):
         if (row['provider'] == 'novig' and row['owner'] == 'dashboard_collector'
                 and row['state'] in ('stalled', 'failed', 'retrying', 'unavailable')):
-            return row.get('last_accepted_at') or row.get('first_attempt_at') or row.get('last_attempt_at')
+            # A crash can precede the first HTTP attempt or leave the
+            # progress report behind the most recent SQL commit.
+            if row['state'] == 'failed' and observed_at:
+                return observed_at.isoformat()
+            # Fence older books at the observed failure, never at a later read.
+            return (row.get('last_accepted_at') or row.get('first_attempt_at') or row.get('last_attempt_at')
+                    or (observed_at.isoformat() if observed_at else None))
     return None
 
 

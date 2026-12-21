@@ -98,7 +98,7 @@ function applyDeadlines(row, now) {
   if (row.saved_reference) row.saved_reference = {...row.saved_reference, valid_until: null};
   if (row.last_seen || ['withdrawn', 'needs_recheck'].includes(row.book_status)) return row;
   const reason = 'reference_stale';
-  return {...row, upcoming_unranked: true, eligibility_reason: reason,
+  return {...row, upcoming_unranked: true, eligibility_reason: row.eligibility_reason || reason,
     ranked_until: undefined, dashboard_depth: undefined,
     liquidity: {...row.liquidity, modeled_net_ev: null, eligible: false, supported_eligible: false},
     display: {...row.display, net_ev: null},

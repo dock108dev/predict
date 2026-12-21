@@ -9,7 +9,7 @@ from time import monotonic
 from psycopg.types.json import Jsonb
 
 from app.collection.native_trading_identity import expected
-from app.collection.runtime_status import HEARTBEAT_SECONDS, NOVIG_WATERMARK_SQL, novig_runtime_gap
+from app.collection.runtime_status import HEARTBEAT_SECONDS, NOVIG_WATERMARK_SQL, QUOTE_INTERRUPTION_TIMES, novig_runtime_gap
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import evaluate_current_net_win, posted_profit_unknown
 from app.comparison.native_evidence import native_book
@@ -108,6 +108,16 @@ def novig_availability(db, *, at=None):
         FROM public.data_runtime WHERE singleton""", (at,)).fetchone() or {}
     if value.get("unknown"):
         value["health"] = {"state": "unavailable", "reason": "data_runtime_unavailable"}
+    # The worktable can outlive the outage and subsequent recovery.
+    # A different game's successful check cannot refresh this pair.
+    reference = _reference_health(db, at)
+    # A recovered pair can be published before the next availability
+    # poll. A prior outage cannot invalidate newer committed witnesses.
+    through = reference['through']
+    if reference['interrupted']:
+        through = max(through or reference['sampled_at'], reference['sampled_at'])
+    if through:
+        value['reference_interrupted_through'] = through.isoformat()
     return value
 
 
@@ -208,8 +218,8 @@ def _reference_check(witnesses, *, at=None):
         ) confirmed ON true)"""
 
 
-def _reference_interrupted(db, at):
-    return db.execute("""SELECT EXISTS (
+def _reference_health(db, at):
+    return db.execute(f"""SELECT EXISTS (
         SELECT 1 FROM public.current_source_status
         WHERE venue='sportsgameodds' AND (
           COALESCE(state->>'state','available') NOT IN ('available','budget_delayed')
@@ -221,8 +231,18 @@ def _reference_interrupted(db, at):
     ) OR EXISTS (
         SELECT 1 FROM public.data_runtime WHERE singleton
           AND (global_stopped OR paused_sources ? 'sportsgameodds' OR NOT dispatch
-               OR state<>'running' OR heartbeat_at<%s)
-    ) interrupted""", (at - timedelta(seconds=HEARTBEAT_SECONDS),)).fetchone()["interrupted"]
+               OR state<>'running' OR heartbeat_at<COALESCE(%s::timestamptz, statement_timestamp())
+                  - interval '{HEARTBEAT_SECONDS} seconds'
+               OR status#>>'{{worker_health,quote_lanes,sportsgameodds,state}}' IN ('stopped','paused','unavailable'))
+    ) interrupted, (SELECT GREATEST(
+           (status#>>'{{{QUOTE_INTERRUPTION_TIMES},sportsgameodds}}')::timestamptz,
+           (status#>>'{{worker_health,quote_lanes,sportsgameodds,interrupted_through}}')::timestamptz)
+        FROM public.data_runtime WHERE singleton) AS through,
+        COALESCE(%s::timestamptz, statement_timestamp()) AS sampled_at""", (at, at)).fetchone()
+
+
+def _reference_interrupted(db, at):
+    return _reference_health(db, at)['interrupted']
 
 
 def _source_event(game_link=None):
@@ -1071,12 +1091,18 @@ def _current_market_heads(
         # With inline witnesses, head_execute includes the SQL verdict.
         # This clock covers the remaining Python witness preparation.
         timings['head_witnesses'] = (monotonic() - start) * 1000
-    reference_interrupted = parameters.get('reference_interrupted')
-    if reference_interrupted is None:
-        reference_interrupted = any(row["venue"] == "novig" for row in rows) and _reference_interrupted(db, at)
+    health = parameters.get('reference_health')
+    if health is None and any(row["venue"] == "novig" for row in rows):
+        health = _reference_health(db, at)
     for found in rows:
         if found["bet_id"] is None:
             continue
+        reference_interrupted = bool(health and health['interrupted'])
+        if found["venue"] == "novig" and health["through"]:
+            current_check = found["reference_checked_at"]
+            committed_check = found["committed_reference_checked_at"]
+            if not (current_check and committed_check and min(current_check, committed_check) > health["through"]):
+                reference_interrupted = True
         item = classify_head(found, observed=observed, paper=paper, at=at, mode=mode,
                              reference_interrupted=reference_interrupted, filter_odds=qualified and filter_odds,
                              longest=longest, shortest=shortest)
@@ -1304,10 +1330,11 @@ def dashboard(
         if previous_novig and previous_novig[0] == read_fee_mode(db):
             previous = previous_novig[1]
             seen = previous_novig[2] if len(previous_novig) > 2 else previous
-        parameters['reference_interrupted'] = _reference_interrupted(db, at)
+        health = parameters['reference_health'] = _reference_health(db, at)
+        parameters['reference_interrupted'] = health['interrupted']
         recent_heads, generations, sampled, deferred, continuation = _novig_board_heads(
             db, at=at, until=parameters['until'], previous=previous, seen=seen, view_ids=view_ids,
-            interrupted=parameters['reference_interrupted'], continuation=novig_continuation)
+            interrupted=(health['interrupted'], health['through']), continuation=novig_continuation)
         timings['novig_board_heads'] = (monotonic() - start) * 1000
         selected_at = datetime.now(timezone.utc).isoformat()
     if compact:

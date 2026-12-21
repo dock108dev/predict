@@ -577,6 +577,8 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
 
     book_seconds = 8 if pending else 12
     main = quote("a", "Expiring book", book_seconds, reference_seconds)
+    main["reference_checked_at"] = clock(0)
+    lanes = {}
     main["display"].update(posted_odds="+108", net_ev="+2.57%")
     main["calculation"].update(
         net_ev_ratio="32081/1249919", net_ev_percent="3208100/1249919"
@@ -619,6 +621,8 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
         url = urlparse(route.request.url)
         if url.path == "/":
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/workspace/quote-lanes":
+            route.fulfill(json={"quote_lanes": lanes})
         elif url.path == "/api/research/dashboard":
             seen.append((state, route.request.headers.get("if-none-match")))
             if state == "304":
@@ -821,6 +825,17 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
         expect(alternate_row).to_contain_text("Saved fair")
         expect(alternate_row).to_contain_text("Saved EV")
         expect(interrupted_row).to_contain_text("Saved fair")
+        if reference_seconds == 30:
+            # An unchanged row may lose its exact reference independently
+            # of the board's ETag and its own action deadline.
+            lanes["sportsgameodds"] = dict(
+                state="receiving", interrupted_through=clock(1)
+            )
+            with tab.expect_response("**/api/workspace/quote-lanes"):
+                tab.clock.run_for(5_100)
+            expect(main_row).to_contain_text("Saved fair")
+            expect(main_row).to_contain_text("Saved EV")
+            expect(after_fees).to_contain_text("+105")
         assert tab.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
 

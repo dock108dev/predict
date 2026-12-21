@@ -264,7 +264,8 @@ class DashboardSnapshot:
         # Health text, pagination and the visible quotes are rendered anew.
         key = (sport, family, venue, view, term, sort, odds_min, odds_max, filter_odds,
                bool(schedule), matching_members if term else None,
-               (novig or {}).get('unknown'), (novig or {}).get('interrupted_through'))
+               (novig or {}).get('unknown'), (novig or {}).get('interrupted_through'),
+               (novig or {}).get('reference_interrupted_through'))
         represented, options, candidates = set(), [], []
         book_markets = defaultdict(dict)
         known_markets = defaultdict(set)
@@ -366,8 +367,9 @@ class DashboardSnapshot:
                 # Recheck the independent reference even after book expiry.
                 expired = bool(book and book <= at and not row.get('last_seen')
                                and row.get('book_status') not in ('withdrawn', 'needs_recheck'))
-                if expired or reference and reference <= at:
-                    row = _apply_deadlines(row, at)
+                interrupted = bool(reference and novig and _interrupted_reference(row, novig))
+                if expired or reference and reference <= at or interrupted:
+                    row = _apply_deadlines(row, at, interrupted=interrupted)
                     if row.get('upcoming_unranked'):
                         ev = None
                 fresh = row.get('book_status') == 'fresh'
@@ -510,19 +512,28 @@ def apply_saved_availability(packet, at):
                                  if row['id'] in identities and row.get('venue') != 'novig'])
 
 
-def _apply_deadlines(row, at):
+def _interrupted_reference(row, availability):
+    through = availability.get('reference_interrupted_through')
+    checked = (row.get('quote_authority') or {}).get('reference_checked_at')
+    return bool(through and (not checked or stamp(checked) <= stamp(through)))
+
+
+def _apply_deadlines(row, at, *, interrupted=False):
     authority = row.get('quote_authority') or {}
     if authority.get('environment') != 'production':
         return row
     book, reference = authority.get('book_valid_until'), authority.get('reference_valid_until')
-    if not (reason := expiry_reason(at=at, book_valid_until=book, reference_valid_until=reference)):
+    reason = expiry_reason(at=at, book_valid_until=book, reference_valid_until=reference)
+    if interrupted:
+        reason = 'reference_source_interrupted'
+    if not reason:
         return row
     if not row.get('last_seen') and row.get('book_status') not in ('withdrawn', 'needs_recheck'):
         if authority.get('eligible') or authority.get('reason') != reason:
             row = dict(row, quote_authority=dict(authority, eligible=False, reason=reason))
-    if not reference or stamp(reference) > at:
+    if not interrupted and (not reference or stamp(reference) > at):
         return row
-    reason = 'reference_stale'
+    reason = 'reference_source_interrupted' if interrupted else 'reference_stale'
     if row.get('display', {}).get('fair_odds') or row.get('saved_reference'):
         row = dict(row, fair_is_saved=True, reference_status='last_known')
         if saved := row.get('saved_reference'):
@@ -533,7 +544,10 @@ def _apply_deadlines(row, at):
     # A quote can carry an observed ask without a current book or fair odds.
     # Keep the exact price/calculation evidence and remove its authority to rank.
     display, calculation = row.get('display', {}), row['calculation']
-    value = dict(row, eligibility_reason=reason, upcoming_unranked=True, _valuation_unavailable=True,
+    # A stale sportsbook cannot turn an empty or thin book into a
+    # different venue state. Retain the original price limitation.
+    value = dict(row, eligibility_reason=row.get('eligibility_reason') or reason,
+                 upcoming_unranked=True, _valuation_unavailable=True,
                  display=dict(display, net_ev=None),
                  calculation=dict(calculation, status='unavailable', reason=reason, net_ev_ratio=None,
                                   net_ev_percent=None))

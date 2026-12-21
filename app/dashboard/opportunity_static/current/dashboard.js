@@ -843,7 +843,7 @@ function otherVenues(row, expanded) {
       : quote.price_is_saved ? `${price} saved`
       : !quote.native_source ? `${price} · ${ev(quote)} quote EV` : price;
     item.append(evidenceButton(quote, bookName(quote.venue)), node('span', label),
-      node('small', `${quote.savedSnapshot || quote.fair_is_saved || saved ? 'Saved fair' : 'Fair'} ${quote.display.fair_odds || 'odds unavailable'} · `));
+      node('small', `${quote.savedSnapshot || quote.fair_is_saved || saved || interruptedReference(quote) ? 'Saved fair' : 'Fair'} ${quote.display.fair_odds || 'odds unavailable'} · `));
     if (showQuoteAge(quote)) item.lastChild.append(quoteAge(quote));
     if (!(quote.observed_board && quote.liquidity) && !quote.savedSnapshot && !quote.price_is_saved && quote.book_status === 'fresh' &&
         Date.parse(productionAuthority(quote)?.book_valid_until) <= dashboardClock.now()) {
@@ -1888,7 +1888,8 @@ function reconcileRows(groups, protectedBets) {
   for (const row of [...groups].reverse()) {
     const key = betKey(row);
     const signature = JSON.stringify([row, sharedBasis,
-      ...[row, ...row.other_quotes].map(quote => [quoteStatus(quote), showQuoteAge(quote)])]);
+      ...[row, ...row.other_quotes].map(quote => [quoteStatus(quote), showQuoteAge(quote),
+        interruptedPrice(quote), interruptedReference(quote)])]);
     const previousRow = existing.get(key);
     let element = previousRow;
     if (!previousRow || renderedQuotes.get(previousRow) !== signature) {

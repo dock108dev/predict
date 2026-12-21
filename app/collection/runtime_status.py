@@ -13,6 +13,7 @@ from uuid import uuid4
 import zlib
 from psycopg.types.json import Jsonb
 from app.storage.store import connect
+from .current_policy import RETIRED_ODDS_SOURCE
 
 HEARTBEAT_SECONDS = 8
 COMMAND_SECONDS = 12
@@ -45,7 +46,7 @@ def novig_runtime_gap(at):
     # Its *own* expired heartbeat or an explicit control is a distinct event.
     # An unrelated runtime (e.g. a sportsbook-only collector) provides
     # no Novig heartbeat. Explicit controls always apply.
-    return f"""(data_runtime.global_stopped OR data_runtime.paused_sources ? 'novig'
+    return f"""(data_runtime.global_stopped OR data_runtime.paused_sources ?| ARRAY['novig','{RETIRED_ODDS_SOURCE}']
         OR ((NOT data_runtime.dispatch OR data_runtime.state NOT IN ('running','starting')
              OR data_runtime.heartbeat_at<({at})::timestamptz-interval '{HEARTBEAT_SECONDS} seconds')
             AND (data_runtime.config->>'direct_novig_enabled'='true'
@@ -377,10 +378,10 @@ class RuntimeState:
                 # long publication cannot suppress liveness. Keep the bounded
                 # row wait for actual control writes; expiry stays eight seconds.
                 db.execute("SET lock_timeout='100ms'")
-                interruption = novig_interruption(value['status'].get('worker_health', {}))
+                now = clock()
+                interruption = novig_interruption(value['status'].get('worker_health', {}), observed_at=now)
                 quote_interruptions = value['status'].get(QUOTE_INTERRUPTION_TIMES, {})
                 try:
-                    now = clock()
                     changed=db.execute(f'''UPDATE data_runtime SET heartbeat_at=%s,
                         source_status=%s,status=%s || {_NOVIG_WATERMARK} || {_quote_watermarks('%s')},dispatch=%s,
                         revision=revision+CASE WHEN fingerprint<>%s THEN 1 ELSE 0 END,
@@ -408,10 +409,10 @@ class RuntimeState:
         from .runtime_work import novig_interruption
 
         status = value['status']
-        interruption = novig_interruption(status.get('worker_health', {}))
+        now = clock()
+        interruption = novig_interruption(status.get('worker_health', {}), observed_at=now)
         if interruption:
             status = dict(status, **{NOVIG_INTERRUPTED_THROUGH: interruption})
-        now = clock()
         db.execute(f'''INSERT INTO data_runtime
             (singleton,runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,
              dispatch,status,revision,fingerprint,paused_sources,global_stopped)
