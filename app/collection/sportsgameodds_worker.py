@@ -843,11 +843,10 @@ class SportsGameOddsWorker:
                                     duplicate_events=traversal.duplicate_events, authoritative_absence=False))
 
     def _fail_pull(self, pull_id, state, reason, keep_cursor=False, attempt_id=None):
-        from app.research.experiment import _lock
-        from app.storage.acquisition_snapshot import finish, owns_ordinary_page
+        from app.storage.acquisition_snapshot import _intake_lock, finish, owns_ordinary_page
         from app.storage.store import connect
         with connect() as db, db.transaction():
-            _lock(db)
+            _intake_lock(db)
             if attempt_id is not None:
                 accepted = db.execute('''SELECT membership FROM public.market_pull_receipt
                     WHERE pull_id=%s AND attempt_id=%s''', (pull_id, attempt_id)).fetchone()

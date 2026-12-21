@@ -54,16 +54,17 @@ stake uses the same payoff function at the requested amount. Native and
 aggregate landing keep distinct receipt formats. Scanner retains its own
 observed-depth sizing and ticket policy.
 
-The four native Dashboard relations have a 512 MiB physical allowance for
+The native Dashboard relations have a 512 MiB physical allowance for
 the heap, indexes and TOAST. The existing shared SQL allowance is measured
 with those relations excluded. T−10 reservations and retained research are
 charged to the shared allowance, while native publication takes only its
 publication lock and checks the Dashboard allowance. The process still
 checks the combined physical limit and the host's free disk floor. Working
 snapshot expiry and protected evidence retention have their existing owners.
-Live book refreshes and current board reads continue during T−10. Bulk
-venue discovery still yields to the capture window, and both paths retain
-their existing venue transport budgets.
+Venue discovery, book refresh and both board publishers continue throughout
+pregame. The ordinary and study workers share the same paced venue clients.
+An optional study trail write that encounters a lock can leave an audit gap
+without rolling back the working price.
 
 An early SportsGameOdds checkpoint claim checks capacity for the required
 paired T−10 reservation before dispatch. If a valid paid pregame page arrives,
@@ -88,9 +89,12 @@ the traversal owner still decides the final pull status.
 | Monitor, ordinary event refresh, discovery | The guarded SQLite request trace records the physical attempt, allowed request scope, HTTP response, and typed parser result. A main-only fallback has its own attempt with the malformed alternate attempt as its parent. A discovery traversal can own several attempts through its accepted cursor chain. | PostgreSQL `market_pull_receipt` owns accepted membership. The working transaction records event and reference dispositions in `receipt_audit_item`. The offer snapshot retains the exact reference inputs and their own receipt times, while `receipt_audit_use` indexes the resulting offer revision. | The ordinary manifest owns the original body and its own availability. SQLite reservation, breakdown, and settlement continue to own provider charges. |
 | Paid early and protected checkpoint acquisition | The same guarded request trace records one physical attempt even when a batch projects onto several logical checkpoint pulls. The trace holds those logical member IDs independently of the attempt. | A paid early response can enter the same working ingress before research admission. The logical `market_pull` and accepted membership carry each member's research disposition separately. Paper only gains an exact-consumption link when the frozen trail names the offer revision. | The original manifest belongs to the ordinary or protected T−10 archive according to the capture lane. Ledger settlement survives both original retention and research refusals. |
 
-The collector funds one in-flight ordinary page under the database and
-filesystem guards. Near-term late windows reserve their league-based packet
-estimates, claim metadata, and existing holds before dispatch. Optional
+The collector funds one in-flight ordinary page under the shared writer lock,
+database cap and filesystem floor. Ordinary admission and receipt recovery
+do not acquire the experiment lock or consult the study schedule. Study
+admission accounts for one ordinary page alongside near-term packet estimates,
+claim metadata and existing holds. A constrained database can admit a working
+page while the study records a capacity gap. Optional
 research publication and odds archive staging leave runway for the
 scheduled capture forecast and the ordinary page. Archive staging reports
 coverage gaps when it exhausts its queue or has insufficient capacity.

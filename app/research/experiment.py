@@ -11,6 +11,9 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
+from app.collection.current_storage_policy import (
+    require_sql_runway as _storage_runway, sql_runway_bytes as sql_runway_bytes,
+)
 from app.storage.store import encoded, hashed, stamp
 from app.comparison.fee_mode import read as read_fee_mode
 from app.comparison.reference_scope import REQUEST_BOOKS, VERSION as REFERENCE_SCOPE_VERSION
@@ -119,14 +122,12 @@ def _value(row, index):
     return unpack(row["payload"]["value"], index)
 
 
-def _admit(db, size, *, reserve=0, ordinary=False, committed=False):
-    if ordinary or committed:
+def _admit(db, size, *, reserve=0, committed=False):
+    if committed:
         from app.storage.acquisition_snapshot import ORDINARY_PAGE_LEASE
 
         runway = late_storage_commitments(db, horizon=ORDINARY_PAGE_LEASE, include_holds=True)
-        sibling_bytes = runway["capacity_bytes"]
-        if committed:
-            sibling_bytes += ordinary_page_runway()
+        sibling_bytes = runway["capacity_bytes"] + ordinary_page_runway()
         _storage_runway(db, size + reserve + sibling_bytes)
         return
     used = records.retention_usage(db, protect_late=True)
@@ -145,20 +146,6 @@ def ordinary_page_runway():
 
 def optional_write_reservation(usage):
     return ordinary_page_runway() + usage.get("late_capacity_bytes", 0)
-
-
-def sql_runway_bytes(size):
-    from app.collection.current_storage_policy import MIB
-
-    return size * 3 + 8 * MIB
-
-
-def _storage_runway(db, size):
-    from app.collection.current_storage_policy import SQL_BYTE_CAP, sql_usage, require_disk_space
-    from app.storage.store import ROOT
-    if sql_usage(db) + sql_runway_bytes(size) > SQL_BYTE_CAP:
-        raise ValueError("research_sql_runway")
-    require_disk_space(ROOT / ".local/postgres", append_bytes=size * 3)
 
 
 def _write(db, kind, value, *, game_id=None, checkpoint=None, reserve=0, summary=None, committed=False):

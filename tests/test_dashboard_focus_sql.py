@@ -106,6 +106,7 @@ class DashboardFocusSQL(PregameFixture):
 
     async def test_publication_tracks_committed_books_during_unrelated_study(self):
         from contextlib import contextmanager
+        from app.dashboard.market_history import build_market_history
         from app.dashboard.research_api import _dashboard_packet
         from tests.novig_paper_fixture import production_receipt, running_sources
 
@@ -117,6 +118,7 @@ class DashboardFocusSQL(PregameFixture):
                 execute = db.execute
 
                 def read(sql, *args, **kwargs):
+                    self.assertNotIn('ev_experiment_', str(sql).lower())
                     if sql == 'SELECT transaction_timestamp() at':
                         return execute('SELECT %s::timestamptz at', (now,))
                     return execute(sql, *args, **kwargs)
@@ -156,6 +158,7 @@ class DashboardFocusSQL(PregameFixture):
                         VALUES ('A','late','sch',%s,%s)""", (now, now + timedelta(seconds=60)))
                 elif sequence == 13:
                     db.execute("UPDATE ev_experiment_task SET state='claimed' WHERE game_id='A'")
+                self.assertEqual(build_market_history(connect)['provider_requests'], 0)
                 for narrow in (False, True):
                     with self.subTest(sequence=sequence, narrow=narrow):
                         row, = rows(narrow)
