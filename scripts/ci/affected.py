@@ -4,7 +4,6 @@ Unknown inputs broaden to all registered behavior lanes. Required CI is unchange
 """
 
 import argparse
-import ast
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,16 @@ import subprocess
 import sys
 import tempfile
 
+from selection import (
+    helper_consumers,
+    mixed_nodes,
+    portable_exclusions,
+    sql_module,
+    TEST_ROOTS,
+)
 from lane_targets import (
+    DA_SEPARATION_SQL,
+    REGISTERED_SQL,
     BROWSER_SETUP,
     DATA_FLOW_AUDIT_TEST,
     CURRENT_MARKET_SOURCES,
@@ -63,16 +71,6 @@ WORKSPACE_SQL = [
     "tests/test_result_scope_sql.py",
     "tests/test_paper_price_audit_sql.py",
 ]
-SELECTABLE_SQL = (
-    set(SQL + SGO_SQL + WORKSPACE_SQL)
-    | CURRENT_MARKET_SQL
-    | {
-        DASHBOARD_FOCUS_SQL,
-        RECEIPT_AUDIT_SQL,
-        "tests/test_database_roles_sql.py",
-        "tests/test_storage_maintenance_sql.py",
-    }
-)
 BOARD_BROWSER = [
     "browser_tests/test_pregame_current.py",
     "browser_tests/test_pregame_games_arbs.py",
@@ -81,41 +79,6 @@ BOARD_BROWSER = [
     "browser_tests/test_pregame_price_formats.py",
     "browser_tests/test_prism.py",
 ]
-
-
-def imported_test_helpers(root, paths):
-    """Test modules can also supply fixtures; do not treat those as isolated leaves."""
-    changed = {
-        p[:-3].replace("/", ".")
-        for p in paths
-        if p.endswith(".py") and p.startswith(("tests/", "browser_tests/"))
-    }
-    dependents = set()
-    if not changed:
-        return dependents
-    for folder in ("app", "tests", "browser_tests"):
-        for file in (root / folder).rglob("*.py"):
-            # A parse error is uncertain impact, handled by a broad fallback.
-            try:
-                tree = ast.parse(file.read_text())
-            except (SyntaxError, UnicodeError):
-                return {"unparseable Python dependency"}
-            for node in ast.walk(tree):
-                names = []
-                if isinstance(node, ast.Import):
-                    names = [a.name for a in node.names]
-                elif isinstance(node, ast.ImportFrom):
-                    if node.level:
-                        # Relative test-helper resolution is outside this bounded router.
-                        if folder in ("tests", "browser_tests"):
-                            return {"relative test dependency"}
-                    names = [
-                        node.module or "",
-                        *[(node.module or "") + "." + a.name for a in node.names],
-                    ]
-                if any(name in changed for name in names):
-                    dependents.add(str(file.relative_to(root)))
-    return dependents
 
 
 def changes(root, base=None):
@@ -149,42 +112,20 @@ def plan(root, paths, *, full=False):
     unit, sql, browser, reasons = set(), set(), set(), []
     docs = False
     broad = full
-    consumers = imported_test_helpers(root, paths)
+    consumers, uncertainties = helper_consumers(root, paths)
+    if uncertainties:
+        broad = True
+        reasons.extend(uncertainties)
     if consumers:
-        # Known shared fixture consumers; unfamiliar dependencies broaden safely.
-        known_browser = (
-            set(BOARD_BROWSER) | DASHBOARD_WORKSPACE_JOURNEYS | {SYSTEM_REPLAY_BROWSER}
+        reasons.append(
+            "Include transitive shared helpers consumers: "
+            + ", ".join(sorted(consumers))
         )
-        replay_support = {
-            path for path in consumers if system_replay_support_path(path)
-        }
-        known = (
-            SELECTABLE_SQL
-            | known_browser
-            | set(by_name["personal-bet-journal"])
-            | replay_support
-        )
-        if consumers - known:
-            broad = True
-            reasons.append(
-                "Changed test module supplies shared helpers: "
-                + ", ".join(sorted(consumers))
-            )
-        else:
-            unit.update(consumers & portable)
-            sql.update(consumers & SELECTABLE_SQL)
-            browser.update(consumers & known_browser)
-            if replay_support:
-                browser.add(SYSTEM_REPLAY_BROWSER)
-            reasons.append(
-                "Include inspected test-helper consumers: "
-                + ", ".join(sorted(consumers))
-            )
     if full:
         reasons.append(
             "Explicit --full: all registered behavior lanes plus quality tests"
         )
-    for path in paths:
+    for path in sorted(set(paths) | consumers):
         p = Path(path)
         if p.name == "AGENTS.md":
             broad = True
@@ -208,14 +149,7 @@ def plan(root, paths, *, full=False):
             reasons.append(f"Deleted/renamed input {path}: dependency reach uncertain")
         elif path in portable:
             unit.add(path)
-            if path == "tests/test_mens_d1_coverage_api.py":
-                sql.add(path + "::MensD1CoverageSQL")
-            for mixed, case in (
-                ("tests/test_execution_framework.py", "ExecutionSQL"),
-                ("tests/test_novig_paper_automation.py", "AutomationSQL"),
-            ):
-                if path == mixed:
-                    sql.add(path + "::" + case)
+            sql.update(mixed_nodes([path]))
             reasons.append(f"Changed portable test {path}")
         elif path in policy["quality"] or (
             path.startswith("tests/test_ci_") and p.suffix == ".py"
@@ -236,7 +170,7 @@ def plan(root, paths, *, full=False):
             )
         elif system_replay_support_path(path):
             reasons.append(f"Cross-process replay support: {path}")
-        elif path in SELECTABLE_SQL:
+        elif sql_module(path):
             sql.add(path)
             reasons.append(f"Changed SQL test {path}")
         elif receipt_audit_backend_path(path):
@@ -313,6 +247,13 @@ def plan(root, paths, *, full=False):
             reasons.append(
                 f"Original archive recovery and acquisition evidence: {path}"
             )
+        elif (
+            path.startswith(TEST_ROOTS)
+            and p.suffix == ".py"
+            and not p.name.startswith("test_")
+            and consumers
+        ):
+            reasons.append(f"Shared fixture {path}")
         elif path not in FOCUSED_BACKEND_TESTS:
             broad = True
             reasons.append(
@@ -342,17 +283,17 @@ def plan(root, paths, *, full=False):
                 *sorted(unit - portable - set(policy["quality"])),
             ],
         ]
+        # Default shards include only selected cases from some DA modules.
+        extra_sql = sorted(set(DA_SEPARATION_SQL) - set(REGISTERED_SQL))
+        if extra_sql:
+            commands.append([python, "scripts/ci/postgres.py", "--tests", *extra_sql])
         if sql_browser:
             commands.append([python, "scripts/ci/postgres.py", "--tests", *sql_browser])
         docs = True
     else:
         if unit:
             # Preserve the portable lane's explicit historical exclusions.
-            exclusions = [
-                "--deselect=" + n
-                for n in policy["archival_nodes"]
-                if n.split("::")[0] in unit
-            ]
+            exclusions = portable_exclusions(unit, policy)
             commands.append([python, "-m", "pytest", "-q", *exclusions, *sorted(unit)])
         if sql:
             commands.append([python, "scripts/ci/postgres.py", "--tests", *sorted(sql)])
@@ -372,7 +313,7 @@ def plan(root, paths, *, full=False):
     if docs:
         commands.append([python, "scripts/ci/docs.py"])
     return dict(
-        mechanism="conservative subsystem routing; no dependency graph or result reuse",
+        mechanism="additive subsystem rules and transitive fixture imports; no result reuse",
         paths=paths,
         fallback=broad,
         reasons=reasons

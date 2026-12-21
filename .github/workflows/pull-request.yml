@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: ./.github/actions/setup
         with:
           python: '3.14'
@@ -28,28 +29,42 @@ jobs:
         id: source
         run: |
           python -m ruff check app tests scripts/ci browser_tests
-          python -m ruff format --check scripts/ci browser_tests tests/test_ci_*.py tests/ci_support.py
-          python scripts/ci/validate_contract.py
           python scripts/ci/docs.py
-      - name: Check default test collection and selector contracts
+      - name: Verify catalog, discovery, both planners and evidence handling
         id: tests
+        run: python scripts/ci/check_contracts.py --report-dir test-results/pr
+      - name: Preview affected behavior on the tested merge
+        id: preview
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if ! python -m pytest --collect-only -q > "$RUNNER_TEMP/predict-collected.txt"; then
-            tail -80 "$RUNNER_TEMP/predict-collected.txt"
-            exit 1
-          fi
-          tail -2 "$RUNNER_TEMP/predict-collected.txt"
-          python -m pytest -q tests/test_ci_affected.py
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^1)" = "$BASE"
+          test "$(git rev-parse HEAD^2)" = "$HEAD"
+          python scripts/ci/affected.py --base "$BASE" --plan > test-results/pr/affected.json
+      - name: Keep discovery and preview
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-contracts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/pr/
+          retention-days: 7
       - name: Summarize pre-merge evidence
         if: always()
         env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PREVIEW: ${{ steps.preview.outcome }}
           SOURCE_RESULT: ${{ steps.source.outcome }}
           TEST_RESULT: ${{ steps.tests.outcome }}
         run: |
           {
             printf '## What was tested and why it matters\n\n'
             printf '| Check | Result | Coverage |\n| --- | --- | --- |\n'
-            printf '| Source and docs | %s | Formatting, registered test inputs, links and generated assets |\n' "$SOURCE_RESULT"
-            printf '| Discovery and selection | %s | Default pytest collection and local selector behavior |\n' "$TEST_RESULT"
+            printf '| Source and docs | %s | Lint and maintained links |\n' "$SOURCE_RESULT"
+            printf '| Discovery and selection | %s | Formatting, generated assets, ownership, both planners and report rejection |\n' "$TEST_RESULT"
+            printf '| Affected plan preview | %s | Download affected.json for proposed local commands and reasons. These commands did not run. |\n' "$PREVIEW"
+            printf '\n**Advisory only.** Base `%s`, PR head `%s`. No release qualification.\n' "$BASE" "$HEAD"
             printf '\nTested merge revision `%s`. This job uses fixture-only checks. Browser, PostgreSQL and deployment evidence come from their own lanes.\n' "$GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"

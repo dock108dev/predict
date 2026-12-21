@@ -141,6 +141,7 @@ jobs:
         id: setup
         with:
           python: '3.14'
+          browser: 'true'
       - name: Install checksum-pinned validators
         id: tools
         run: python scripts/ci/install_tools.py
@@ -176,6 +177,8 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           mkdir -p test-results/quality
+          python -m pytest --collect-only -q > test-results/quality/collected.txt
+          python scripts/ci/validate_contract.py --collected test-results/quality/collected.txt
           python -m pytest -q tests/test_ci_*.py --junitxml=test-results/quality/junit.xml
       - name: Audit locked dependencies
         id: audit

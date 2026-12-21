@@ -60,7 +60,7 @@ def test_shared_sql_fixture_change_preserves_workspace_checks_and_clone_isolatio
         "tests/test_research_catalog_sql.py",
         "tests/test_sql_fixture_template.py",
     ):
-        assert target in result
+        assert target in result or target.partition("::")[0] in result
 
 
 def test_collection_changes_check_financial_guards_and_automatic_acquisition():
@@ -715,7 +715,17 @@ def test_changed_test_files_use_correct_lanes():
     assert postgres in command(plan, "postgres")
     assert mixed + "::NativeReplacementSQL" in command(plan, "postgres")
     assert postgres not in command(plan, "portable")
-    assert plan["browser"] == [browser]
+    # The changed SQL module exports native_book to the Novig fixture.
+    assert set(plan["browser"]) == {
+        browser,
+        "browser_tests/test_dashboard_win_target.py",
+        "browser_tests/test_dashboard_workspace_sql.py",
+        "browser_tests/test_data_game_snapshot.py",
+        "browser_tests/test_novig_paper_week.py",
+        "browser_tests/test_paper_first_decision_wave.py",
+        "browser_tests/test_sgo_dashboard_delivery.py",
+        "browser_tests/test_system_replay.py",
+    }
 
 
 @pytest.mark.parametrize(
@@ -1098,22 +1108,73 @@ def test_candidate_preflight_reuses_the_exact_selected_sql_targets(
     assert command(plan, "postgres") == original
 
 
+def hosted_selection(module, monkeypatch, sha, paths, planned):
+    comparison = dict(head=sha, paths=paths, base="a" * 40, base_run=42, broad=False)
+    monkeypatch.setattr(module, "checkout_sha", lambda: sha)
+    monkeypatch.setenv("RELEASE_BROWSER_VERIFIED_SHA", sha)
+    monkeypatch.setenv(
+        "RELEASE_SELECTION",
+        json.dumps(comparison | module.release_contract(comparison, planned)),
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "paths",
+        "empty",
+        "head",
+        "base",
+        "broad",
+        "browser",
+        "portable",
+        "plan_id",
+        "checkout",
+        "missing-proof",
+    ],
+)
+def test_invalid_release_input_stops_before_execution(monkeypatch, fault):
+    module = load("fast_checks")
+    sha = "b" * 40
+    paths = ["app/dashboard/opportunity_static/current/dashboard.js"]
+    planned = module.plan(ROOT, paths)
+    hosted_selection(module, monkeypatch, sha, paths, planned)
+    monkeypatch.setenv("GITHUB_SHA", sha)
+    monkeypatch.setenv("RELEASE_POSTGRES_VERIFIED_SHA", sha)
+    monkeypatch.setenv("RELEASE_PORTABLE_VERIFIED_SHA", sha)
+    monkeypatch.setenv("RELEASE_SYSTEM_REPLAY_VERIFIED_SHA", sha)
+    decision = json.loads(module.os.environ["RELEASE_SELECTION"])
+    if fault == "checkout":
+        monkeypatch.setattr(module, "checkout_sha", lambda: "a" * 40)
+    elif fault == "missing-proof":
+        monkeypatch.delenv("RELEASE_BROWSER_VERIFIED_SHA")
+    elif fault == "empty":
+        decision["paths"] = []
+    else:
+        decision[fault] = {
+            "paths": {},
+            "head": "c" * 40,
+            "base": None,
+            "broad": "false",
+            "browser": False,
+            "portable": False,
+            "plan_id": "f" * 64,
+        }[fault]
+    monkeypatch.setenv("RELEASE_SELECTION", json.dumps(decision))
+    monkeypatch.setattr(
+        module, "run_checks", lambda *_args, **_kwargs: pytest.fail("invalid plan ran")
+    )
+    with pytest.raises(ValueError):
+        module.main([])
+
+
 def test_release_refuses_a_postgres_preflight_from_another_revision(monkeypatch):
     module = load("fast_checks")
     sha = "b" * 40
     monkeypatch.setenv("GITHUB_SHA", sha)
-    monkeypatch.setenv(
-        "RELEASE_SELECTION",
-        json.dumps(
-            dict(
-                head=sha,
-                paths=["app/research/records.py"],
-                base="a" * 40,
-                base_run=42,
-                broad=False,
-            )
-        ),
-    )
+    paths = ["app/research/records.py"]
+    planned = module.plan(ROOT, paths)
+    hosted_selection(module, monkeypatch, sha, paths, planned)
     monkeypatch.setenv("RELEASE_POSTGRES_VERIFIED_SHA", "a" * 40)
     with pytest.raises(
         ValueError, match="preflight must match the planned candidate revision"
@@ -1134,12 +1195,7 @@ def test_release_requires_system_replay_for_the_exact_revision(
     monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_SHA", sha)
-    monkeypatch.setenv(
-        "RELEASE_SELECTION",
-        json.dumps(
-            dict(head=sha, paths=paths, base="a" * 40, base_run=42, broad=False)
-        ),
-    )
+    hosted_selection(module, monkeypatch, sha, paths, planned)
     monkeypatch.setenv("RELEASE_POSTGRES_VERIFIED_SHA", sha)
     monkeypatch.setenv("RELEASE_PORTABLE_VERIFIED_SHA", sha)
     monkeypatch.delenv("RELEASE_SYSTEM_REPLAY_VERIFIED_SHA", raising=False)
@@ -1199,6 +1255,9 @@ def test_system_replay_preflight_requires_exact_case_and_report(
     suite.set("tests", str(len(suite)))
     suite.set("failures", str(int(fault == "failed")))
     suite.set("skipped", str(int(fault == "skipped")))
+    (tmp_path / "junit.nodes.json").write_text(
+        json.dumps([target + "::" + case.get("name") for case in suite])
+    )
     if fault != "missing-junit":
         (tmp_path / "junit.xml").write_bytes(tostring(suite))
     if fault != "missing-report":
@@ -1251,7 +1310,16 @@ def test_candidate_preflight_keeps_the_exact_portable_suite_without_browser_or_s
         == 5
     )
     assert observed == [
-        ("portable", [*portable, "--junitxml", str(tmp_path / "portable.xml")])
+        (
+            "portable",
+            [
+                *portable,
+                "-p",
+                "scripts.ci.selected_nodes",
+                "--junitxml",
+                str(tmp_path / "portable.xml"),
+            ],
+        )
     ]
 
 
@@ -1297,6 +1365,9 @@ def test_candidate_preflight_requires_complete_executed_case_evidence(
     def run(args, *, cwd):
         if "--junitxml" in args:
             report = Path(args[-1])
+            report.with_suffix(".nodes.json").write_text(
+                json.dumps(["tests/test_portable.py::test_ok"])
+            )
             if fault == "missing":
                 return SimpleNamespace(returncode=0)
             if fault == "subprocess":
@@ -1346,6 +1417,15 @@ def test_candidate_preflight_requires_complete_executed_case_evidence(
                 )
         suite.set("tests", str(len(suite)))
         suite.set("skipped", str(len(suite.findall("testcase/skipped"))))
+        report.with_suffix(".nodes.json").write_text(
+            json.dumps(
+                [
+                    item.get("classname").replace(".", "/") + ".py::" + item.get("name")
+                    for item in suite
+                ]
+                or ["tests/test_portable.py::test_ok"]
+            )
+        )
         report.write_bytes(tostring(suite))
         return SimpleNamespace(returncode=0)
 
@@ -1388,18 +1468,7 @@ def test_hosted_release_requires_its_exact_preflight(
     monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_SHA", sha)
-    monkeypatch.setenv(
-        "RELEASE_SELECTION",
-        json.dumps(
-            dict(
-                head=sha,
-                paths=paths,
-                base="a" * 40,
-                base_run=42,
-                broad=False,
-            )
-        ),
-    )
+    hosted_selection(module, monkeypatch, sha, paths, planned)
     monkeypatch.setenv("RELEASE_POSTGRES_VERIFIED_SHA", sha)
     monkeypatch.setenv("RELEASE_PORTABLE_VERIFIED_SHA", sha)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)

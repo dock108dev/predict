@@ -15,6 +15,7 @@ import time
 import tempfile
 import xml.etree.ElementTree as ET
 
+from selection import portable_exclusions
 from reporting import (
     behavior_table,
     case_id,
@@ -363,11 +364,7 @@ def main():
                         "--cov-append",
                         "--cov-report=",
                         f"--junitxml={output / (name + '.xml')}",
-                        *[
-                            "--deselect=" + node
-                            for node in policy["archival_nodes"]
-                            if node.split("::")[0] == source
-                        ],
+                        *portable_exclusions([source], policy),
                         source,
                     ],
                     True,
@@ -430,7 +427,11 @@ def main():
             "tests": None,
             "reason": reason,
         }
-        for name, reason in {**policy["deferred"], **policy["archival_nodes"]}.items()
+        for name, reason in {
+            **policy["deferred"],
+            **policy.get("sql", {}),
+            **policy["archival_nodes"],
+        }.items()
     )
     write_report(output, records, started)
     for index, (name, command, junit) in enumerate(commands):
