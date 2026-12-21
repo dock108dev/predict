@@ -580,10 +580,10 @@ function eligibilityLabel(reason) {
     valuation_unavailable: 'EV unavailable', current_offer_unavailable: 'Current offer unavailable'})[reason] || calculationReason(reason);
 }
 
-function showOpeningQuote(row) {
+function showOpeningQuote(row, replaced = false) {
   const now = dashboardClock.now();
   const expiry = quoteDeadlineReason(productionAuthority(row), now);
-  const saved = Boolean(savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen ||
+  const saved = Boolean(replaced || savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen ||
     expiry === 'native_book_confirmation_expired' || marketDeadline(row) <= now || interruptedPrice(row));
   const fairSaved = saved || Boolean(row.fair_is_saved || expiry || interruptedReference(row));
   showOddsComparison(row, {saved, fairSaved, recorded: fairSaved});
@@ -595,9 +595,22 @@ function updateInspectorStatus() {
   const displayed = visibleQuotes.get(venueOfferKey(row));
   const currentRevision = displayed && exactKey(displayed) === exactKey(row) ? displayed : row;
   if (selectedQuote.quoteUpdates) {
-    // Both the original export and the first sizing read can outlast the
-    // displayed book. Its own clocks govern until a preview takes over.
-    if (selectedQuote.opening) showOpeningQuote(row);
+    // The board can replace a quote before either opening request finishes.
+    // Two different revisions can have the same second-resolution source clock.
+    if (selectedQuote.opening) {
+      const instrument = instrumentKey(row);
+      const replaces = quote => quote.revision && quote.revision !== row.revision &&
+        !quote.last_seen && instrumentKey(quote) === instrument;
+      if (!selectedQuote.replaced && displayedRows.some(group => replaces(group) || group.other_quotes?.some(replaces))) {
+        selectedQuote.replaced = true;
+        selectedQuote.lastStatus = 'Quote replaced';
+        selectedQuote.quoteUpdates.dispatchEvent(new CustomEvent('invalidate', {
+          detail: {revision: row.revision, readAt: Date.parse(focusedReadAt || snapshot?.read_at)},
+        }));
+        selectedQuote.quoteUpdates.dispatchEvent(new Event('refresh'));
+      }
+      showOpeningQuote(row, selectedQuote.replaced);
+    }
     const lastStatus = selectedQuote.lastStatus || quoteStatus(currentRevision);
     inspectorStatus.hidden = !lastStatus;
     const text = lastStatus ? `Originally opened quote · ${lastStatus}.` : '';

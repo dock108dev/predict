@@ -331,12 +331,14 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
 
 
 @pytest.mark.parametrize("width", [390, 1360])
-def test_novig_commit_refreshes_the_open_all_venue_worktable(width):
+@pytest.mark.parametrize("held_request", ["market-export", "dashboard-liquidity"])
+def test_novig_commit_refreshes_the_open_all_venue_worktable(width, held_request):
     from playwright.sync_api import expect, sync_playwright
 
     at = datetime.now(timezone.utc)
     quotes = []
     requests = []
+    held = []
     errors = []
 
     def clock(seconds):
@@ -357,6 +359,8 @@ def test_novig_commit_refreshes_the_open_all_venue_worktable(width):
         book_status="fresh",
         upcoming=True,
         upcoming_unranked=True,
+        # A new revision can arrive in the same source-clock second.
+        times=dict(received_at=clock(0), state_changed_at=clock(0)),
         calculation=dict(status="unavailable"),
         posted=dict(native_price_probability="20/41"),
         display=dict(posted_odds="+105"),
@@ -411,6 +415,36 @@ def test_novig_commit_refreshes_the_open_all_venue_worktable(width):
                     snapshot_expires_at=clock(150),
                 )
             )
+        elif url.path in (
+            "/api/research/market-export",
+            "/api/research/dashboard-liquidity",
+        ):
+            if url.path.endswith("market-export"):
+                revision = parse_qs(url.query)["revision"][0]
+                selected = original if revision == original["revision"] else replacement
+                packet = dict(native_offer=dict(row=selected))
+            elif quotes[0] is other:
+                packet = dict(
+                    result=dict(liquidity=dict(reason="native_market_withdrawn"))
+                )
+            else:
+                packet = dict(
+                    read_at=clock(len(requests) - 1),
+                    result=dict(
+                        preview_offer=quotes[0],
+                        liquidity=dict(
+                            sizing_mode="fixed_profit",
+                            target_status="supported",
+                            valid_until=quotes[0]["quote_authority"][
+                                "book_valid_until"
+                            ],
+                        ),
+                    ),
+                )
+            if url.path.endswith(held_request) and not held:
+                held.append((route, packet))
+            else:
+                route.fulfill(json=packet)
         elif (asset := ASSETS / Path(url.path).name).is_file():
             route.fulfill(path=asset)
         else:
@@ -426,12 +460,18 @@ def test_novig_commit_refreshes_the_open_all_venue_worktable(width):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
-        novig = page.get_by_role("row").filter(has_text="Novig test")
+        novig = page.locator("#dashboard-rows tr").filter(has_text="Novig test")
         other_venue = page.get_by_role("row").filter(has_text="Other venue")
         expect(novig).to_contain_text("+105")
         expect(other_venue).to_be_visible()
         assert len(requests) == 1 and "venue" not in requests[0]
 
+        with page.expect_request(f"**/api/research/{held_request}*"):
+            novig.locator(".dashboard-bet").click()
+        odds = page.locator("#dashboard-odds-comparison")
+        inspector = page.locator("#dashboard-inspector-content")
+        expect(odds).to_contain_text("Venue ask")
+        expect(odds).to_contain_text("+105")
         quotes[0] = replacement
         page.evaluate("stream.onmessage({data: '{\"novig_board_ready\":true}'})")
         expect(novig).to_contain_text("+115", timeout=3000)
@@ -440,6 +480,22 @@ def test_novig_commit_refreshes_the_open_all_venue_worktable(width):
         expect(novig.locator("button[data-exact-quote]").first).to_have_attribute(
             "data-exact-quote", re.compile('"' + "b" * 64 + '"\\]$')
         )
+        expect(page.locator("#dashboard-inspector-status")).to_contain_text(
+            "Quote replaced"
+        )
+        expect(odds.locator("dt")).to_have_text(
+            ["Saved ask", "Saved after fees", "Saved fair odds", "Recorded EV"]
+        )
+        expect(odds).to_contain_text("+105")
+        assert inspector.get_attribute("data-current-exact") is None
+        route, packet = held[0]
+        route.fulfill(json=packet)
+        expect(inspector).to_have_attribute(
+            "data-current-exact", re.compile(replacement["revision"])
+        )
+        expect(odds).to_contain_text("Venue ask")
+        expect(odds).to_contain_text("+115")
+        page.locator("#dashboard-back").click()
         expect(other_venue).to_be_visible()
         assert len(requests) == 2 and "venue" not in requests[-1]
 
