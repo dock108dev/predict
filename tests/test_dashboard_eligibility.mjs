@@ -62,3 +62,4 @@ const focused = {...packet, worktable: false, rows: [], ranked_offers: [peer, ex
 assert.deepEqual(selectPage(focused, options).map(r => r.id), ['peer']);
 assert.deepEqual(selectPage(focused, {...options, offset: 1}), []);
 assert.deepEqual(row, original);
+console.log('PASS Dashboard eligibility, quote expiry, pins and page selection');
