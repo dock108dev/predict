@@ -3,7 +3,7 @@
 `GET /api/admin/status` and compatible `GET /api/admin/current` project local
 source, quota and issue state. Reading them does not dispatch provider requests,
 consume credits or trigger recovery. The installed browser exposes collection
-controls in **Settings**. Legacy `/admin` links redirect by section, with
+controls in **Admin → Collection controls**. The overview is `/admin`, with
 `/admin?section=t-10` serving the T−10 trail. See the
 [workspace bookmarks](../personal-data-workspace.md#bookmarks-and-preserved-capabilities).
 `GET /api/admin/activity-mode` remains readable for compatibility. The
@@ -148,7 +148,7 @@ accounting recovery, or paper writes.
 
 ## Private receipt audit
 
-**Audit** in the main navigation and **Data-flow audit** in Settings open
+**Admin → Investigation tools → Quote trace** opens
 `/admin?section=data-flow`. The incoming view summarizes the current page,
 and each receipt shows its response, parse, admission, and publication
 evidence. Open **T−10 trail** for paper decisions by game. An exact Dashboard

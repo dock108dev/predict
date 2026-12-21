@@ -124,7 +124,7 @@ New SGO admissions trigger revaluation of retained books in the affected
 league. Deferred revaluations retry using the current admission clock. The reader
 also checks known reference withdrawals and schedule or phase changes.
 
-Settings' operating evidence includes the latest early checkpoint receipt's
+The Admin diagnostics panel includes the latest early checkpoint receipt's
 working admission, SportsGameOdds refresh parse failures by stage and scope, and
 the latest Novig book turn's planned, dispatched and unsent counts. A Novig book
 starts its cooldown at HTTP dispatch. Catalog and pacing time can leave a market

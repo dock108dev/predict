@@ -49,8 +49,8 @@ for the Dashboard collector's evidence and transport rules.
 
 The current pregame fee rules live in the existing PostgreSQL
 `public_fee_schedule.state.pricing_rules` records. Source verification receipts
-remain in those same records. View fee assumptions in **Settings →
-Calculations** and applied terms and cashflows in the selected Dashboard quote.
+remain in those same records. View fee assumptions in **Calculation controls**
+(`/admin?section=calculations`) and applied terms and cashflows in the selected Dashboard quote.
 
 ```sh
 .venv/bin/python -m app.fees.catalog seed
@@ -89,7 +89,7 @@ runtime.
 The background worker shares its SportsGameOdds budget across fixed-slot
 discovery, targeted working-price refreshes, and early and T−10 research
 captures. Read the [active collection schedule](monitor-live.md#controls-and-scheduling)
-for the cadence and what each request updates. **Settings → Credits & holds**
+for the cadence and what each request updates. **Admin → Investigation tools → Collection diagnostics → API usage and holds**
 shows account usage, holds and pacing. SportsGameOdds accounting stays
 separate from The Odds API’s retained reservations and unresolved charges.
 [SportsGameOdds operations](sportsgameodds-operations.md)
@@ -156,7 +156,7 @@ Use the service as the item's name and the account from the table. Store a
 single JSON object as the password. Encode PEM line breaks as `\n` inside
 the JSON string. On macOS, you can enter that JSON at the password prompt
 after running `security add-generic-password -s prediction-arb.kalshi.production -a market-data -w`.
-Check each feed independently in **Settings → Sources**.
+Check each feed independently in **Admin → Investigation tools → Collection diagnostics → Sources and publication**.
 
 For SportsGameOdds, place one `SPORTSGAMEODDS_API_KEY` assignment in a private
 `.env` at the repository root. Use [.env.example](../.env.example) as a template.
@@ -185,13 +185,13 @@ Set `NOVIG_PAPER_TRADING_KEY_ID` there from the matching private connection
 metadata and set `NOVIG_PAPER_TRADING_KEY_FILE=/run/predict-novig-paper/trading.pem`.
 Compose passes these settings and mounts the PEM directory read-only on web.
 Stage changes through a private stream or file transfer, then apply via the
-guarded release. **Settings → Check Paper connection** runs one bounded signed
-read. Ordinary Settings loads show the saved status, last successful check and
+guarded release. **Admin → Paper controls → Recheck Novig Paper** runs one bounded signed
+read. Ordinary Paper controls show the saved status, last successful check and
 retained fill evidence. A rejected or timed-out check updates the status and
 preserves the fill. The production-book study uses its existing collector
 credentials and schedule.
 
-In **Settings → Execution → Win $25 automation**, activate the saved Win $25
+In **Admin → Paper controls → Win $25 automation**, activate the saved Win $25
 campaign to submit qualifying decisions prospectively. The campaign uses its
 existing pregame window and cutoff. **Stop Paper orders** fences fresh sends for
 this campaign, including across configuration edits. Already claimed attempts
@@ -241,14 +241,14 @@ python -m app.research.novig_paper_smoke --reconcile-intent <saved-intent-id>
 ```
 
 This form requires a dispatched intent and uses signed reads to match the
-order and fill IDs to the wallet debits for cost and fee. Settings shows
+order and fill IDs to the wallet debits for cost and fee. The Paper panel shows
 the saved fill details when the current connection can reopen the order.
 [Novig order and fills API](https://docs.novig.com/api-reference/execution/place-an-order)
 
 ## Calculation settings
 
-Dashboard uses the posted-price model. **Settings → Calculations → Include
-fees** changes the fee assumption for current calculations. The Dashboard's
+Dashboard uses the posted-price model. In `/admin?section=calculations`,
+**Include fees** changes the fee assumption for current calculations. The Dashboard's
 modeled stake selects the published board. In a supported native quote, the
 inspector can model a $25, $50 or $100 net win at the posted ask and show the
 stake and size required. [Dashboard sizing and evidence](personal-data-workspace.md#dashboard)

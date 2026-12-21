@@ -8,8 +8,8 @@ for credentials and opt-in.
 
 ## Collection and budget
 
-Open **Collection → Collection controls**. **Settings → Sources** shows provider
-status. **Settings → Credits & holds** shows object allowance, reserves, charges
+Open **Admin → Investigation tools → Collection diagnostics**.
+**Sources and publication** shows provider status. **API usage and holds** shows object allowance, reserves, charges
 and outstanding requests. Use the provider-reported usage and account limits.
 Keep SportsGameOdds and The Odds API ledgers separate.
 

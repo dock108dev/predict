@@ -365,12 +365,18 @@ tests exercise persistence.
 
 The authored frontend is under `app/dashboard/opportunity_static/current/`.
 
-- Research starts with `research-workspace.html` and `research-workspace.js`.
-  It owns the Workbench, campaign forms, saved runs and paper results.
-- Data starts with `data.html`, `data-workbench.js` and `data.js`. It owns
-  market filters, exact offers and the evidence views reached by saved bookmarks.
-- Settings starts with `settings.html` and `settings.js`. It owns the operating
-  status and protects the source and fee controls through their API owners.
+- Markets (`/`) uses `dashboard.html` and `dashboard.js`. Games (`/games`)
+  and exact `/data` bookmarks use `data.html`, `data-workbench.js` and `data.js`.
+- Experiments (`/experiments`) uses
+  [experiment-workspace.html](../app/dashboard/opportunity_static/current/experiment-workspace.html)
+  and [experiment-workspace.js](../app/dashboard/opportunity_static/current/experiment-workspace.js)
+  for campaign forms, saved runs and paper results.
+- Admin (`/admin`) uses `administration.html` and `administration.js`.
+  Collection controls and Paper controls open `/admin?section=operations`
+  at `#collection` and `#execution`. This page loads `settings.html`,
+  `settings.js` and `execution-settings.js`. Use `/admin?section=calculations`
+  for fee assumptions. Old `/settings` links redirect to operations.
+  Hosted pages and redirects require the [owner session](hetzner.md#remembered-sessions).
 - `workspace-nav.js` and `workbench-shell.css` provide shared navigation and
   layout. `app/dashboard/workspace_routes.py` owns the page mounts and legacy
   bookmark mapping.

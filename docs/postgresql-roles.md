@@ -14,7 +14,7 @@ socket. Activate the split profile during authorized database maintenance.
 
 The versioned grant inventory lives in
 [`app/storage/database_roles.py`](../app/storage/database_roles.py).
-Web fee Settings can invalidate working calculations and enqueue recomputation.
+Changes to fee assumptions in Admin can invalidate working calculations and enqueue recomputation.
 The collector grades committed tickets from retained sporting outcomes.
 The collector cannot edit saved paper campaigns or acknowledge archive delivery.
 The archive cannot edit staged payloads or inspect research. All three runtime
@@ -86,7 +86,7 @@ introduced write paths need corresponding grants and disposable PostgreSQL tests
 PostgreSQL 16 limits explicit VACUUM to owners and administrators. PostgreSQL’s
 autovacuum continues and the collector performs ordinary row retention. Under
 storage pressure the collector reports `vacuum_requires_migration_role`. When
-the split collector approaches a physical storage limit, Settings calls for
+the split collector approaches a physical storage limit, Admin calls for
 migrator maintenance and the collector keeps its existing source ownership.
 The disk and SQL guards continue to govern each write. The
 migrator runs physical compaction using its relation ownership and the specific
