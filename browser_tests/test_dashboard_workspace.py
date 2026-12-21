@@ -4901,3 +4901,333 @@ def test_commit_crossing_a_worktable_response_only_fences_its_own_offer(
         expect(rows).to_contain_text("Peer 3")
         assert not errors
         browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+@pytest.mark.parametrize("last_page", [False, True])
+def test_worktable_kickoff_refills_current_page_without_republishing(width, last_page):
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    reads = []
+    pending = []
+    errors = []
+    elapsed = 0
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    offers = [
+        dict(
+            offer(),
+            id=f"{index:064x}",
+            revision=f"{index:064x}",
+            market_id=f"market-{index}",
+            pull_id=f"native:{index:064x}",
+            bet_id=str(index),
+            game=f"Game {index}",
+            kickoff=clock(2 if index < 50 else 8),
+            source_start=clock(4 if last_page else 8) if index == 50 else None,
+            member_start=clock(8 if last_page else 4) if index == 50 else None,
+            upcoming=True,
+            book_status="fresh",
+            venue="novig",
+            native_source=dict(provider="novig"),
+            posted=dict(native_price_probability="0.5"),
+            calculation=dict(status="positive", net_ev_percent="1"),
+        )
+        for index in range(51)
+    ]
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path in ("/", "/games"):
+            asset = "dashboard.html" if url.path == "/" else "data.html"
+            route.fulfill(path=ASSETS / asset, content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            query = parse_qs(url.query)
+            saved = query["view"] == ["all"]
+            start = int(query["offset"][0])
+            token = route.request.headers.get("if-none-match")
+            reads.append((saved, start, token))
+            assert query["limit"] == ["50"] and query["sport"] == ["NBA"]
+            selected = (
+                offers if saved or elapsed < 2 else offers[50:] if elapsed < 4 else []
+            )
+            etag = f"{saved}-{start}-{len(selected)}"
+            packet = dict(
+                rows=selected[start : start + 50],
+                total=len(selected),
+                offset=start,
+                worktable=True,
+                snapshot_state="ready",
+                snapshot_built_at=clock(0),
+                read_at=clock(0),
+                served_at=clock(elapsed),
+                snapshot_expires_at=clock(120),
+                snapshot_version="unchanged",
+                snapshot_etag=etag,
+                next_eligibility_at=clock(2 if elapsed < 2 else 4)
+                if selected and not saved
+                else None,
+                valuation_coverage=dict(priced=len(selected)),
+            )
+            if token == f'"{etag}"':
+                route.fulfill(status=304)
+            elif elapsed == 2 and not pending:
+                pending.append((route, packet))
+                page.evaluate("document.documentElement.dataset.kickoff = 'held'")
+            else:
+                route.fulfill(json=packet)
+        elif url.path == "/api/markets/novig-recorded":
+            query = parse_qs(url.query)
+            route.fulfill(
+                json=dict(
+                    kind="novig-read-only-comparison",
+                    offer_id=query["offer"][0],
+                    revision=query["revision"][0],
+                    as_of=clock(elapsed),
+                    dashboard=dict(
+                        stake_usd="25", book=dict(ask_price="0.5", sequence=10)
+                    ),
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844})
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.add_init_script(
+            "window.EventSource = class {constructor(){window.stream=this;} close(){}};"
+        )
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/?board_sport=NBA")
+        rows = page.locator("#dashboard-rows > tr")
+        label = page.locator("#dashboard-page")
+        expect(label).to_have_text("1–50 of 51 bets")
+        expect(rows).to_have_count(50)
+        if last_page:
+            page.locator("#dashboard-next").click()
+            expect(label).to_have_text("51–51 of 51 bets")
+            expect(page.locator("#dashboard-previous")).to_be_enabled()
+            expect(page.locator("#dashboard-next")).to_be_disabled()
+            expect(rows).to_have_attribute("data-bet", "50")
+        with page.expect_response("**/api/research/dashboard?*") as unchanged:
+            page.evaluate("stream.onmessage({data: JSON.stringify({resumed:true})})")
+        assert unchanged.value.status == 304
+        page.clock.run_for(1999)
+        before = len(reads)
+        elapsed = 2
+        with page.expect_request("**/api/research/dashboard?*"):
+            page.clock.run_for(1)
+        expect(page.locator("html")).to_have_attribute("data-kickoff", "held")
+        expect(page.locator("#dashboard-status")).to_contain_text("Updating markets")
+        expect(page.locator("#dashboard-pages")).to_be_hidden()
+        route, packet = pending[0]
+        route.fulfill(json=packet)
+        expect(label).to_have_text("1–1 of 1 bets")
+        expect(rows).to_have_attribute("data-bet", "50")
+        expect(page.locator("#dashboard-previous")).to_be_hidden()
+        expect(page.locator("#dashboard-next")).to_be_hidden()
+        assert "board_offset" not in page.url
+        assert reads[before:] == (
+            [(False, 50, '"False-50-51"'), (False, 0, None)]
+            if last_page
+            else [(False, 0, '"False-0-51"')]
+        )
+
+        rows.locator(".dashboard-bet").click()
+        page.locator("#dashboard-inspector-verify").click()
+        check = page.get_by_role("button", name="Check current Novig Production")
+        expect(check).to_be_enabled()
+        elapsed = 4
+        page.clock.run_for(2000)
+        expect(rows).to_have_count(0)
+        expect(page.locator("#dashboard-status")).to_contain_text("No upcoming offers")
+        expect(page.locator("#dashboard-pages")).to_be_hidden()
+        expect(check).to_be_disabled()
+        expect(page.locator("#dashboard-verification-status")).to_contain_text(
+            "Displayed revision"
+        )
+        page.locator("#dashboard-back").click()
+
+        page.locator(".dashboard-more-filters > summary").click()
+        view = page.get_by_label("Show", exact=True)
+        view.select_option("all")
+        expect(label).to_have_text("1–50 of 51 bets")
+        expect(rows).to_have_count(50)
+        rows.first.locator(".dashboard-bet").click()
+        page.locator("#dashboard-inspector-verify").click()
+        expect(page.locator("#dashboard-verification-status")).to_contain_text(
+            "Displayed revision"
+        )
+        expect(check).to_have_count(0)
+        page.locator("#dashboard-back").click()
+        # Resolve a fully read saved response after the new current page.
+        # Cancellation alone cannot protect a body that has already arrived.
+        page.evaluate("""() => {
+            const original = window.fetch;
+            window.fetch = async (url, opts) => {
+                const response = await original(url, opts);
+                if (String(url).startsWith('/api/research/dashboard?')) {
+                    window.fetch = original;
+                    const packet = await response.json();
+                    response.json = () => new Promise(resolve => {
+                        window.releaseSaved = () => resolve(packet);
+                    });
+                }
+                return response;
+            };
+        }""")
+        page.locator("#dashboard-reload").click()
+        page.wait_for_function("() => Boolean(window.releaseSaved)")
+        view.select_option("")
+        expect(rows).to_have_count(0)
+        expect(page.locator("#dashboard-status")).to_contain_text("No upcoming offers")
+        page.evaluate("releaseSaved()")
+        expect(rows).to_have_count(0)
+        expect(view).to_have_value("")
+        page.get_by_role("link", name="Games", exact=True).click()
+        page.get_by_role("link", name="Markets", exact=True).click()
+        expect(page.locator("#dashboard-status")).to_contain_text("No upcoming offers")
+        assert page.url == "http://predict.fixture/?board_sport=NBA"
+        expect(
+            page.get_by_role("button", name=re.compile("follow", re.I))
+        ).to_have_count(0)
+        assert not errors
+        browser.close()
+
+
+def test_visible_worktable_retry_uses_fresh_viewport_and_preserves_heartbeat():
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    reads = []
+    calls = []
+    version = 1
+    first, second = "a" * 64, "b" * 64
+
+    def serve(route):
+        path = urlparse(route.request.url).path
+        if path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif path == "/api/research/dashboard-visible":
+            calls.append(route.request.post_data_json)
+            route.fulfill(status=503 if len(calls) in (1, 3) else 204)
+        elif path == "/api/research/dashboard":
+            token = route.request.headers.get("if-none-match")
+            reads.append(token)
+            if token == f'"{version}"':
+                route.fulfill(status=304)
+                return
+            row = dict(
+                offer(),
+                id=first if version <= 2 else second,
+                revision=f"{version:064x}",
+                bet_id=f"offer-{version}",
+                upcoming=True,
+                book_status="fresh",
+                calculation=dict(status="positive", net_ev_percent="1"),
+            )
+            route.fulfill(
+                json=dict(
+                    rows=[row],
+                    total=1,
+                    offset=0,
+                    worktable=True,
+                    operation_id=f"{len(reads):032x}",
+                    read_at=at.isoformat(),
+                    served_at=at.isoformat(),
+                    snapshot_built_at=at.isoformat(),
+                    snapshot_state="ready",
+                    snapshot_version=str(version),
+                    snapshot_etag=str(version),
+                )
+            )
+        elif (asset := ASSETS / Path(path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        page = browser.new_page(viewport={"width": 1360, "height": 1000})
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.add_init_script("""
+            window.EventSource = class {constructor(){window.stream=this;} close(){}};
+            window.hideTab = hidden => {
+                Object.defineProperty(document, 'hidden', {configurable:true, value:hidden});
+                document.dispatchEvent(new Event('visibilitychange'));
+            };
+            const original = window.fetch;
+            window.reports = [];
+            window.fetch = async (url, options) => {
+                const result = await original(url, options);
+                if (url === '/api/research/dashboard-visible') {
+                    reports.push(result.status);
+                    document.documentElement.dataset.reports = reports.join(',');
+                }
+                return result;
+            };
+        """)
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        row = page.locator("#dashboard-rows > tr")
+        html = page.locator("html")
+        expect(row).to_have_attribute("data-bet", "offer-1")
+        page.clock.run_for(50)
+        expect(html).to_have_attribute("data-reports", "503")
+
+        # A new revision of the same offer and rapid scroll events must
+        # neither retry early nor keep pushing the next attempt into the future.
+        version = 2
+        page.locator("#dashboard-reload").click()
+        expect(row).to_have_attribute("data-bet", "offer-2")
+        for _ in range(3):
+            page.evaluate("window.dispatchEvent(new Event('scroll'))")
+            page.clock.run_for(990)
+        page.evaluate("window.dispatchEvent(new Event('scroll'))")
+        page.clock.run_for(29)
+        assert calls == [[first]]
+        page.clock.run_for(1)
+        expect(html).to_have_attribute("data-reports", "503,204")
+        assert calls == [[first], [first]]
+
+        # Neither an unchanged conditional read nor a metadata-only 200
+        # should orphan the last paint or reset its successful heartbeat.
+        with page.expect_response("**/api/research/dashboard?*") as unchanged:
+            page.evaluate("stream.onmessage({data:JSON.stringify({resumed:true})})")
+        assert unchanged.value.status == 304
+        page.locator("#dashboard-reload").click()
+        expect(page.locator("#dashboard-reload")).to_be_enabled()
+        assert reads[-1] is None
+        page.clock.run_for(9999)
+        assert len(calls) == 2
+        page.clock.run_for(1)
+        expect(html).to_have_attribute("data-reports", "503,204,503")
+        page.clock.run_for(2999)
+        assert len(calls) == 3
+        page.clock.run_for(1)
+        expect(html).to_have_attribute("data-reports", "503,204,503,204")
+        assert calls == [[first]] * 4
+
+        page.evaluate("hideTab(true)")
+        page.clock.run_for(12000)
+        assert len(calls) == 4
+        page.evaluate("hideTab(false)")
+        page.clock.run_for(50)
+        expect(html).to_have_attribute("data-reports", "503,204,503,204,204")
+        version = 3
+        page.locator("#dashboard-reload").click()
+        expect(row).to_have_attribute("data-bet", "offer-3")
+        page.clock.run_for(50)
+        expect(html).to_have_attribute("data-reports", "503,204,503,204,204,204")
+        assert calls == [[first]] * 5 + [[second]]
+        browser.close()
