@@ -4,6 +4,7 @@ import {withLiveRanking} from './dashboard-committed.js';
 import {gameStart, hasLiveEV, isRankedView, marketDeadline, productionAuthority,
   quoteAgeClock, visibleQuote} from './dashboard-eligibility.js';
 import {number} from './workspace-format.js';
+import {rational} from './comparison-board.js';
 
 function verificationRank(row, now, lanes) {
   return hasLiveEV(row, now, lanes) ? 0 : row.last_seen ? 2 : 1;
@@ -14,10 +15,26 @@ function evRank(row) {
     ?? number(row.display.net_ev?.replace('%', '')) ?? -Infinity) / 100);
 }
 
+function compareEV(a, b) {
+  // Compare committed fractions before rounding either operand to Number.
+  // Preserve the published order for legacy rows with rounded percentages.
+  if (a.calculation.net_ev_ratio == null || b.calculation.net_ev_ratio == null) return evRank(a) - evRank(b);
+  let difference;
+  try {
+    const [left, scaleLeft] = rational(String(a.calculation.net_ev_ratio));
+    const [right, scaleRight] = rational(String(b.calculation.net_ev_ratio));
+    difference = right * scaleLeft - left * scaleRight;
+  } catch {
+    return evRank(a) - evRank(b);
+  }
+  if (difference) return difference > 0n ? 1 : -1;
+  return Date.parse(a.kickoff) - Date.parse(b.kickoff) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 export function compareOffers(a, b, now, lanes) {
   return verificationRank(a, now, lanes) - verificationRank(b, now, lanes) ||
     Number(Boolean(a.last_seen)) - Number(Boolean(b.last_seen)) ||
-    (a.last_seen ? Date.parse(b.last_seen.stopped_at) - Date.parse(a.last_seen.stopped_at) : evRank(a) - evRank(b));
+    (a.last_seen ? Date.parse(b.last_seen.stopped_at) - Date.parse(a.last_seen.stopped_at) : compareEV(a, b));
 }
 
 export function selectPage(packet, {view, sort, offset, limit, now, lanes}) {

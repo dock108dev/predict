@@ -7,7 +7,8 @@ import {current, currentArrival, ev, gameStart, hasLiveEV, interruptedPrice, int
 import {boardPublishedAt, compareOffers, eligibilityDeadline, nextDisplayChange,
   pastFreshnessNotice, selectPage} from './dashboard-page.js';
 import {opposingLegs} from './dashboard-pairs.js';
-import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, quoteDeadlineReason, quoteExecutionReason, referenceComparisons, novigDepth} from './dashboard-price-evidence.js';
+import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, quoteDeadlineReason, quoteExecutionReason, referenceExpired,
+  referenceComparisons, novigDepth, savedNovigFeeBasis} from './dashboard-price-evidence.js';
 import {verificationBookReason, verificationPaperCard, verificationProductionCard, verificationReason,
   verificationSavedCard} from './dashboard-verification.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
@@ -373,8 +374,16 @@ function showPricingMath(depth) {
   inspectorPricing.replaceChildren(...(details.childElementCount ? [details] : []));
 }
 
+function historicalFeeBasis(row) {
+  if (snapshot?.fee_mode?.enabled === false || row.liquidity?.fee_mode?.enabled === false) {
+    return {fee_mode: {enabled: false}};
+  }
+  return savedNovigFeeBasis(row);
+}
+
 function showOddsComparison(row, {reference, fair = row.display?.fair_odds, saved = false, fairSaved = saved, recorded = false,
   depth = row.savedLiquidity || row.liquidity, value = ev(row)} = {}) {
+  if (saved && row.price_is_saved && row.venue === 'novig') depth = historicalFeeBasis(row);
   const label = saved ? 'Saved ask' : 'Venue ask';
   const selectedBook = reference?.book || (fair && (row.fair_is_saved ? row.saved_reference?.book : row.reference_book));
   const effective = afterFeeOdds(depth);
@@ -412,8 +421,6 @@ const liveEV = row => hasLiveEV(row, dashboardClock.now(), quoteLanes());
 const compareRankedOffers = (a, b) => compareOffers(a, b, dashboardClock.now(), quoteLanes());
 
 function quoteStatus(row) {
-  const deadline = !row.savedSnapshot && quoteDeadlineReason(productionAuthority(row), dashboardClock.now());
-  if (deadline) return eligibilityLabel(deadline);
   if (row.eligibility_reason) return eligibilityLabel(row.eligibility_reason);
   if (row.last_seen) return ({closed: 'Market closed', withdrawn: 'Quote withdrawn',
     replaced: 'Quote replaced', interrupted: 'Venue feed interrupted'})[row.last_seen.reason]
@@ -422,7 +429,8 @@ function quoteStatus(row) {
   if (marketDeadline(row) <= dashboardClock.now()) return 'Market closed';
   if (interruptedPrice(row)) return 'Last known price';
   if (row.book_status === 'needs_recheck') return 'Venue feed interrupted';
-  return null;
+  const deadline = !row.savedSnapshot && quoteDeadlineReason(productionAuthority(row), dashboardClock.now());
+  return deadline ? eligibilityLabel(deadline) : null;
 }
 
 function delayedSnapshot(packet = snapshot) {
@@ -454,7 +462,7 @@ function interruptedEstimate(row) {
 function eligibilityLabel(reason) {
   return ({native_game_started: 'Market closed', native_schedule_changed: 'Schedule changed',
     native_market_withdrawn: 'Quote withdrawn', native_market_halted: 'Market halted or closed',
-    native_book_gap: 'Venue feed interrupted', native_book_confirmation_expired: 'Saved venue confirmation window ended',
+    native_book_gap: 'Venue feed interrupted',
     confirmed_empty: 'No displayed size',
     reference_withdrawn: 'Fair reference withdrawn',
     reference_revision_changed: 'Fair reference updated', below_minimum_size: 'Below minimum size',
@@ -465,10 +473,10 @@ function eligibilityLabel(reason) {
 
 function showOpeningQuote(row, replaced = false) {
   const now = dashboardClock.now();
-  const expiry = quoteDeadlineReason(productionAuthority(row), now);
+  const staleReference = referenceExpired(productionAuthority(row), now);
   const saved = Boolean(replaced || savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen ||
-    expiry === 'native_book_confirmation_expired' || marketDeadline(row) <= now || interruptedPrice(row));
-  const fairSaved = saved || Boolean(row.fair_is_saved || expiry || interruptedReference(row));
+    marketDeadline(row) <= now || interruptedPrice(row));
+  const fairSaved = saved || Boolean(row.fair_is_saved || staleReference || interruptedReference(row));
   showOddsComparison(row, {saved, fairSaved, recorded: fairSaved});
 }
 
@@ -644,7 +652,7 @@ function recentButton(key) {
 }
 
 function showQuoteAge(row, now = dashboardClock.now()) {
-  return row.savedSnapshot || pastFreshnessNotice(quoteAgeClock(row), now);
+  return row.savedSnapshot || Boolean(productionAuthority(row)) || pastFreshnessNotice(quoteAgeClock(row), now);
 }
 
 function quoteAge(row) {
@@ -687,7 +695,8 @@ function bookCue(row) {
     else if (row.book_status === 'expired' || row.price_is_saved || interruptedPrice(row))
       cue.append(node('small', 'Saved depth'));
     else if (row.book_status === 'fresh' && row.quote_authority?.environment === 'production') {
-      cue.append(node('small', 'Current book'));
+      cue.append(node('small', Date.parse(row.quote_authority.book_valid_until) > dashboardClock.now()
+        ? 'Current book' : 'Recheck before execution'));
     }
     return cue;
   }
@@ -828,6 +837,10 @@ function otherVenues(row, expanded) {
     item.append(evidenceButton(quote, bookName(quote.venue)), node('span', label),
       node('small', `${quote.savedSnapshot || quote.fair_is_saved || saved ? 'Saved fair' : 'Fair'} ${quote.display.fair_odds || 'odds unavailable'} · `));
     if (showQuoteAge(quote)) item.lastChild.append(quoteAge(quote));
+    if (!(quote.observed_board && quote.liquidity) && !quote.savedSnapshot && !quote.price_is_saved && quote.book_status === 'fresh' &&
+        Date.parse(productionAuthority(quote)?.book_valid_until) <= dashboardClock.now()) {
+      item.append(node('small', 'Recheck before execution'));
+    }
     if (quote.price_is_saved) item.append(historicalClock('Saved price', quote.saved_price_at, quote, quote.saved_price));
     if (quote.fair_is_saved) item.append(historicalClock('Saved fair odds', quote.saved_reference?.as_of, quote, quote.saved_reference));
     if (quote.referenceIssue) item.append(node('small', quote.referenceIssue));
@@ -937,9 +950,14 @@ function offerRow(row, expanded, sharedBasis) {
     ...(saved && !row.price_is_saved ? [node('small', 'Saved quote', 'dashboard-read-saved')] : []),
     ...(row.price_is_saved ? [row.savedSnapshot || pastFreshnessNotice(row.saved_price_at, dashboardClock.now())
       ? historicalClock('Saved price', row.saved_price_at, row, row.saved_price) : node('small', 'Saved price')] : []));
-  const depth = row.savedLiquidity || row.liquidity;
-  const effective = row.price_is_saved || row.last_seen || interrupted ? null : afterFeeOdds(depth);
-  const effectiveNote = effective ? priceBasis(depth) : depth?.fee_mode?.enabled === false ? 'Fees excluded' : 'Unavailable';
+  const historicalAsk = row.price_is_saved || row.last_seen || interrupted;
+  const depth = historicalAsk ? historicalFeeBasis(row) : row.savedLiquidity || row.liquidity;
+  const effective = afterFeeOdds(depth);
+  const issue = depth?.reason || row.eligibility_reason || row.calculation?.reason;
+  const effectiveNote = effective ? (historicalAsk ? `Saved · ${priceBasis(depth)}` : priceBasis(depth))
+    : depth?.fee_mode?.enabled === false ? 'Fees excluded'
+      : issue === 'below_minimum_size' ? 'Below minimum size'
+        : issue?.includes('fee') ? calculationReason(issue) : 'Unavailable';
   cell(tr, 'After fees', node('span', effective || '—', 'dashboard-effective-value'),
     ...(effectiveNote && effectiveNote !== sharedBasis ? [node('small', effectiveNote)] : []));
   const fairSaved = row.display.fair_odds && (row.fair_is_saved || saved || row.last_seen || interruptedReference(row));
@@ -963,14 +981,15 @@ function offerRow(row, expanded, sharedBasis) {
   quoted.dataset.sign = unavailable || value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
   const fee = row.savedSnapshot && row.savedLiquidity?.fee_mode && value !== 'EV unavailable'
     ? [node('small', row.savedLiquidity.fee_mode.enabled ? 'Fees included' : 'Fees excluded')] : [];
+  const recheckShown = row.observed_board && Date.parse(productionAuthority(row)?.book_valid_until) <= dashboardClock.now();
   const valuationNote = !unavailable && !row.savedSnapshot &&
-    (row.reference_status === 'last_known' ? lastKnownSportsbookEV : executionIssue);
+    (row.reference_status === 'last_known' ? lastKnownSportsbookEV : !recheckShown && executionIssue);
   const reason = unavailable && !saved && (executionIssue ||
     calculationReason(row.calculation?.reason || row.eligibility_reason));
   if (row.referenceIssue || reason || executionIssue) quoted.title = row.referenceIssue || reason || executionIssue;
   cell(tr, row.savedSnapshot ? 'Saved EV' : row.observed_board ? 'Recorded EV' : 'EV', history || quoted,
     ...(valuationNote ? [node('small', valuationNote)] : []), ...fee);
-  cell(tr, row.savedSnapshot ? 'Book status' : row.observed_board ? 'Observed size' : 'Executable size', bookCue(row));
+  cell(tr, row.savedSnapshot ? 'Book status' : row.observed_board || productionAuthority(row) ? 'Observed size' : 'Executable size', bookCue(row));
   cell(tr, 'Quote age', ...(showQuoteAge(row) ? [quoteAge(row)] : []));
   return tr;
 }
@@ -1079,6 +1098,18 @@ function amountSummary(modeled) {
 }
 
 function nativeDecision(section, native, row, modeled, archived, quoteUpdates, displayed) {
+  // A withdrawal's export describes the new head. Keep the archived
+  // comparison on the price the owner opened, including its sizing basis.
+  if (archived && row.price_is_saved && row.venue === 'novig' && row.saved_price?.fee_basis) {
+    const basis = historicalFeeBasis(row);
+    const last = row.last_calculation;
+    const matches = last?.revision === row.saved_price.revision && last?.id === row.id &&
+      number(last?.basis_usd) === number(basis?.intended_stake_usd) && basis?.fee_mode?.enabled === true;
+    showOddsComparison(row, {saved: true, recorded: true, value: matches ? percent(last.net_ev_percent) : 'Unavailable'});
+    section.replaceChildren(facts([['Price status', 'Saved price'], ['Fees', depthFeeAssumption(basis || {})],
+      ['Size at requested budget', 'Current size unavailable']]));
+    return;
+  }
   const depth = modeled.liquidity || {};
   const now = dashboardClock.now();
   const until = modeled.preview_offer?.eligible_until || depth.valid_until || row.kickoff;
@@ -1087,6 +1118,18 @@ function nativeDecision(section, native, row, modeled, archived, quoteUpdates, d
   const offered = venuePrice(preview || original) || 'Unavailable';
   const priceInterrupted = !archived && interruptedPrice(preview || row);
   const referenceInterrupted = !archived && interruptedReference(preview || row);
+  // A Novig target-profit response also carries the exact Dashboard
+  // comparison. Never substitute a different stake, its EV, or its deadline.
+  if (quoteUpdates && preview && productionAuthority(preview) && preview.book_status === 'fresh' &&
+      !priceInterrupted && !modeled.amount_read_failed && !archived &&
+      Date.parse(preview.observed_until || preview.eligible_until) > now) {
+    const stale = referenceInterrupted || referenceExpired(preview.quote_authority, now) ||
+      preview.reference_status === 'last_known';
+    const comparison = {reference: preview.reference, depth: preview.liquidity,
+      fairSaved: stale, recorded: stale, value: ev(preview)};
+    showOddsComparison(preview, comparison);
+    return {quote: preview, comparison};
+  }
   const usable = !archived && !priceInterrupted && (!quoteUpdates || Boolean(preview)) && !modeled.liquidity_book_inactive &&
     Date.parse(until) > now && offered !== 'Unavailable';
   const observed = !usable && !archived && !priceInterrupted && !modeled.amount_read_failed && offered !== 'Unavailable' &&
@@ -1227,8 +1270,10 @@ function renderEvidence(row, evidence, signal, archived, quoteUpdates, initialAn
       const preview = modeled.preview_offer;
       const issue = interruptedEstimate(preview || row);
       output.replaceChildren(...(issue ? [issue] : targetProfitSummary(modeled)));
-      if (preview?.revision && !issue && !modeled.liquidity_book_inactive && !modeled.amount_read_failed && !modeled.target_pending) {
-        content.dataset.currentExact = exactKey(preview);
+      if (preview?.revision && !issue && !modeled.amount_read_failed && !modeled.target_pending &&
+          (!modeled.liquidity_book_inactive || displayed?.quote === preview)) {
+        if (modeled.liquidity_book_inactive) delete content.dataset.currentExact;
+        else content.dataset.currentExact = exactKey(preview);
         // Replace the next Verify target only when this exact quote is displayed.
         // A completed or pending check retains the selection captured at click.
         if (selectedQuote.verification && displayed?.quote === preview) {
@@ -1639,7 +1684,7 @@ function dashboardState(packet, hasRows) {
     if (!counts.priced && counts.execution_recheck) return 'No offers have current venue confirmation.';
     if (!counts.priced) return 'No fresh priced books match these filters.';
     if (!counts.in_odds_range) return 'Posted prices fall outside the applied odds range.';
-    if (!counts.at_price_minimum) return 'Fresh books do not show the required executable amount at posted odds or better.';
+    if (!counts.at_price_minimum) return 'Observed books do not show the required amount at posted odds or better.';
     if (!counts.current_reference) return 'Offers at the required size lack a current sportsbook reference for the exact line.';
     return 'No offers qualify for EV ranking. Open an offer to see its pricing and EV details.';
   }
@@ -1913,7 +1958,7 @@ function renderVenueBooks(venues = []) {
       const item = node('li');
       item.dataset.venue = venue;
       const state = node('span', count === undefined ? 'Checking stored price count'
-        : `${count.toLocaleString()} ${count === 1 ? 'market' : 'markets'} with a stored price`, 'dashboard-venue-price-count');
+        : `${count.toLocaleString()} ${count === 1 ? 'market' : 'markets'} with a ${venue === 'novig' ? 'confirmed' : 'stored'} price`, 'dashboard-venue-price-count');
       if (authoritative && count !== undefined) state.dataset.confirmedCount = count;
       const open = node('button', bookName(venue));
       open.type = 'button';

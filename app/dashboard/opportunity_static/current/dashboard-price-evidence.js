@@ -13,7 +13,7 @@ const reasons = {
   execution_book_unverified: 'No exact venue confirmation',
   fee_rounding_ambiguous: 'Venue fee rounding is ambiguous',
   fee_schedule_unverified: 'Venue fee schedule could not be verified',
-  native_book_confirmation_expired: 'Saved venue confirmation window ended',
+  native_book_confirmation_expired: 'Recheck before execution',
   native_book_confirmation_unavailable: 'No exact venue confirmation',
   native_book_gap: 'Venue feed interrupted',
   native_market_withdrawn: 'Quote withdrawn',
@@ -56,9 +56,13 @@ export function quoteExecutionReason(authority, now) {
   return calculationReason(quoteDeadlineReason(authority, now));
 }
 
+export function referenceExpired(authority, now) {
+  return Date.parse(authority?.reference_valid_until) <= now;
+}
+
 export function quoteDeadlineReason(authority, now) {
   if (Date.parse(authority?.book_valid_until) <= now) return 'native_book_confirmation_expired';
-  if (Date.parse(authority?.reference_valid_until) <= now) return 'reference_stale';
+  if (referenceExpired(authority, now)) return 'reference_stale';
   return null;
 }
 
@@ -76,6 +80,20 @@ export function afterFeeOdds(depth) {
   } catch {
     return null;
   }
+}
+
+// A carried price may predate the head and its last EV. Only the saved
+// ask that actually supplies the displayed price can supply its fee.
+export function savedNovigFeeBasis(row) {
+  const ask = row.saved_price;
+  if (row.venue !== 'novig' || ask?.venue !== row.venue || !ask.revision || ask.id !== row.id ||
+      !ask.posted || ask.odds !== row.display.posted_odds || !(number(ask.fee_basis?.intended_stake_usd) > 0)) return null;
+  // During a feed interruption the original ask may still be on screen.
+  // Equal rounded American odds alone do not identify the price.
+  if (ask.posted !== row.posted && (ask.revision !== row.revision ||
+      !ask.posted.native_price_probability ||
+      ask.posted.native_price_probability !== row.posted?.native_price_probability)) return null;
+  return ask.fee_basis;
 }
 
 export function referenceComparisons(reference) {

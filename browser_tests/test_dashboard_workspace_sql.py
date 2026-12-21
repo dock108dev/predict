@@ -412,8 +412,9 @@ class DashboardUpcoming(PregameFixture):
             await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text(
                 "Pinnacle"
             )
+            # The partial $10 discovery fill cannot supply a $25 comparison.
             await expect(thin.locator('td[data-label="Recorded EV"]')).to_contain_text(
-                "0.00%"
+                "EV unavailable"
             )
             thin_depth = thin.locator('td[data-label="Observed size"]')
             await expect(thin_depth).to_contain_text("$10.00")
@@ -434,7 +435,8 @@ class DashboardUpcoming(PregameFixture):
             self.assertTrue(outside["upcoming_unranked"])
             self.assertEqual(outside["display"]["fair_odds"], "+400")
             self.assertEqual(outside["reference_book"], "pinnacle")
-            self.assertEqual(outside["calculation"]["net_ev_percent"], "-20")
+            self.assertEqual(outside["eligibility_reason"], "odds_outside_range")
+            self.assertIsNone(outside["calculation"]["net_ev_percent"])
             self.assertNotIn("dashboard_depth", outside)
             filtered = await tab.request.get(
                 str(
@@ -523,7 +525,7 @@ class DashboardUpcoming(PregameFixture):
                 offers.locator('td[data-label="Recorded EV"]').filter(
                     has_text="EV unavailable"
                 )
-            ).to_have_count(2)
+            ).to_have_count(3)
             nfl_at = datetime.now(timezone.utc)
             kickoff = nfl_at + timedelta(hours=1)
             event = native_event(
@@ -1481,7 +1483,11 @@ class DashboardCommittedBooks(LatestBoardFixture):
                         venue_books.locator(
                             f'[data-venue="{venue}"] .dashboard-venue-price-count'
                         )
-                    ).to_have_text("1 market with a stored price")
+                    ).to_have_text(
+                        "1 market with a confirmed price"
+                        if venue == "novig"
+                        else "1 market with a stored price"
+                    )
                     await expect(
                         row.locator(
                             '[data-label="Book status"] [data-book-state="fresh"]'

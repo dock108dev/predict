@@ -65,20 +65,20 @@ function dashboardResult(result, now) {
   const validUntil = bookEndsFirst ? depth.valid_until : offerUntil || depth?.valid_until;
   const deadline = Date.parse(validUntil);
   const closed = deadline <= now;
-  // A reference can expire before the book. Keep the observed quote, but
-  // independently retire the ask at its venue confirmation deadline.
-  // As in Markets, an unverified observation has no Production confirmation
-  // to expire. Its sizing deadline still applies independently above.
+  // The fixed-profit estimate and the observed comparison in the same
+  // response have different deadlines. Losing one never renews the other.
   const authority = result.preview_offer?.quote_authority;
   const bookValidUntil = authority && authority.environment !== 'production' ? undefined :
     depth?.book_valid_until || authority?.book_valid_until;
   const bookDeadline = Date.parse(bookValidUntil);
   const confirmationExpired = bookDeadline <= now || Date.parse(result.preview_offer?.execution_valid_until) <= now;
   const observationDeadline = Date.parse(result.preview_offer?.observed_until);
-  const observed = observationDeadline > now && !(bookDeadline <= now);
-  const inactive = closed || inactiveBooks.has(depth?.reason);
+  const referenceDeadline = Date.parse(authority?.reference_valid_until);
+  const observed = observationDeadline > now;
+  const inactive = closed || inactiveBooks.has(depth?.reason) || (fixedProfit && confirmationExpired);
   if (inactive) {
-    const nextDeadline = bookDeadline < observationDeadline ? bookDeadline : observationDeadline;
+    const nextDeadline = Math.min(observationDeadline,
+      referenceDeadline > now ? referenceDeadline : Infinity, bookDeadline > now ? bookDeadline : Infinity);
     return {deadline: observed ? nextDeadline : Infinity, inactive, observed, model: {
       ...result,
       preview_offer: observed || depth?.reason === 'native_book_gap' || confirmationExpired ? result.preview_offer : null,
@@ -86,6 +86,7 @@ function dashboardResult(result, now) {
       liquidity: {
         status: 'unknown', size_status: 'unknown',
         reason: depth?.reason || (confirmationExpired ? 'native_book_confirmation_expired'
+          : referenceDeadline <= now ? 'reference_stale'
           : fixedProfit && (bookEndsFirst || result.preview_offer?.eligible_until_reason === 'market_lifecycle')
           ? 'native_market_halted' : 'native_game_started'),
         intended_stake_usd: depth?.intended_stake_usd,
@@ -296,7 +297,8 @@ export function amountResearch(kind,snapshot,renderResult,
     const {deadline, inactive, observed, model} = dashboardResult(result, now);
     const archivedState = model.liquidity?.reason === 'native_observation_superseded' ? 'superseded' : '';
     const archivedLabel = 'Earlier size estimate'+(archivedState ? ` (${archivedState})` : '');
-    const state = inactive ? (observed ? 'observed:' : 'inactive:')+archivedState : 'current';
+    const referenceStale = Date.parse(model.preview_offer?.quote_authority?.reference_valid_until) <= now;
+    const state = inactive ? [observed, referenceStale, model.liquidity.reason, archivedState].join(':') : 'current';
     if (force || state !== displayed) {
       let presentation = model;
       if (readFailure) presentation = {
@@ -373,7 +375,10 @@ export function amountResearch(kind,snapshot,renderResult,
     if (unavailableRevisions.size > 32) unavailableRevisions.delete(unavailableRevisions.keys().next().value);
     if (reason && result.preview_offer?.revision === previousRevision) {
       if (['reference_withdrawn', 'reference_revision_changed'].includes(reason)) {
-        result = {...result, preview_offer: {...result.preview_offer, reference: null}, liquidity: {
+        const previous = result.preview_offer;
+        result = {...result, preview_offer: {...previous, reference: null, reference_status: 'unavailable',
+          calculation: {status: 'unavailable', reason}, display: {...previous.display, fair_odds: null, net_ev: null}},
+          liquidity: {
           ...result.liquidity, reason, reference_reason: reason, reference_valid_until: null,
           modeled_net_ev: null, modeled_expected_profit_usd: null,
         }};

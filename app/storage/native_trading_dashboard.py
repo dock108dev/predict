@@ -1850,6 +1850,8 @@ def _venue_book_facts(db, *, at, until, sport, family, include_known, observed=F
     rows = db.execute(
         f"""SELECT o.venue,o.native_event_id,o.native_market_id, {priced} AS priced,legacy.levels,
             LEAST(o.lifecycle_until,o.starts_at,
+                CASE WHEN o.venue='novig' AND o.receipt_source='{NOVIG_PRODUCTION_SOURCE}'
+                     THEN (novig.book->>'valid_until')::timestamptz END,
                 COALESCE(source_event.scheduled_start::timestamptz,o.sgo_start)) AS expires_at
             {saved}
         FROM public.native_trading_book_summary o
@@ -1872,7 +1874,9 @@ def _venue_book_facts(db, *, at, until, sport, family, include_known, observed=F
         if include_known:
             known[row['venue']].add(key[1:])
         priced = row['priced'] or (row['priced'] is None and any(_priced_level(level) for level in row['levels'] or ()))
-        if priced:
+        # These buckets count confirmed markets, separately from the
+        # population of observed prices eligible for comparison.
+        if priced and row['expires_at'] > at:
             markets[key] = max(markets.get(key, at), row['expires_at'])
         if (priced or row.get('saved_priced')) and (received_at := row.get('received_at')):
             try:

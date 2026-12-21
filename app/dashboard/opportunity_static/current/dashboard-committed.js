@@ -32,7 +32,10 @@ export function withLiveRanking(rows, offers) {
 }
 
 export function mergeCommittedOffers(snapshot, packet, {pins, snapshotPins, reconciliation, displayedRows, now, resolvePinned}) {
-  const emptyVenues = new Set(packet.confirmed_venue_books?.venues.filter(row => row.confirmed_priced_markets === 0)
+  // Novig counts confirmations. Only an actual removal or invalidated
+  // observation can withdraw its comparison, even when every check elapsed.
+  const emptyVenues = new Set(packet.confirmed_venue_books?.venues.filter(row =>
+    row.venue !== 'novig' && row.confirmed_priced_markets === 0)
     .map(row => row.venue));
   const matching = new Map(packet.tracked_offers.map(row => [venueOfferKey(row), row]));
   const prior = new Map(displayedRows.flatMap(row => [row, ...row.other_quotes])

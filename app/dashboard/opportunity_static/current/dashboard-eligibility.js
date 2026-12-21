@@ -1,6 +1,6 @@
 // Apply published quote evidence at an explicit display time. A readable price,
 // a ranked offer and an executable quote have different authority.
-import {calculationReason, quoteDeadlineReason} from './dashboard-price-evidence.js';
+import {calculationReason, quoteDeadlineReason, referenceExpired} from './dashboard-price-evidence.js';
 import {number, percent} from './workspace-format.js';
 import {quoteWasInterrupted} from './workspace-quote-lanes.js';
 
@@ -15,12 +15,13 @@ export const current = (row, now) => marketDeadline(row) > now &&
   !['withdrawn', 'unobserved'].includes(row.book_status);
 export const ev = row => percent(row.calculation.net_ev_percent) || row.display.net_ev || 'EV unavailable';
 
-function withinQuoteDeadline(row, now) {
-  return marketDeadline(row) > now && !quoteDeadlineReason(productionAuthority(row), now);
+function withinComparisonWindow(row, now) {
+  return marketDeadline(row) > now && !referenceExpired(productionAuthority(row), now);
 }
 
 export function currentArrival(row, now, lanes) {
-  return withinQuoteDeadline(row, now) && !interruptedPrice(row, lanes) && !interruptedReference(row, lanes);
+  return !row.last_seen && !row.eligibility_reason && (!row.book_status || row.book_status === 'fresh') &&
+    withinComparisonWindow(row, now) && !interruptedPrice(row, lanes) && !interruptedReference(row, lanes);
 }
 
 export function quoteAgeClock(row) {
@@ -59,7 +60,7 @@ export function retainedCalculation(row, prior) {
 
 function rankedQuote(row, now) {
   if (row.last_seen) return Date.parse(row.last_seen.expires_at) > now ? row : null;
-  return withinQuoteDeadline(row, now) ? row : null;
+  return withinComparisonWindow(row, now) ? row : null;
 }
 
 function readableUpcoming(row, now, prior) {
@@ -84,23 +85,22 @@ function readableUpcoming(row, now, prior) {
       fair_odds: currentFair || savedFair || null}};
 }
 
-function expireQuote(row, now) {
+function applyDeadlines(row, now) {
   const authority = productionAuthority(row);
-  if (Date.parse(authority?.reference_valid_until) <= now) {
-    row = {...row, fair_is_saved: true, reference_status: 'last_known',
-      saved_reference: row.saved_reference && {...row.saved_reference, valid_until: null}};
-  }
+  const actionReason = quoteDeadlineReason(authority, now);
+  if (!actionReason) return row;
+  // A delayed response or a 304 can outlive the original execution check.
+  // Revoke that permission locally without changing the observed price.
+  row = {...row, quote_authority: {...authority, eligible: false, reason: actionReason}};
+  if (!referenceExpired(authority, now)) return row;
+  row.fair_is_saved = true;
+  row.reference_status = 'last_known';
+  if (row.saved_reference) row.saved_reference = {...row.saved_reference, valid_until: null};
   if (row.last_seen || ['withdrawn', 'needs_recheck'].includes(row.book_status)) return row;
-  const reason = quoteDeadlineReason(authority, now);
-  if (!reason) return row;
-  const bookExpired = reason === 'native_book_confirmation_expired';
-  const savedPrice = row.saved_price || (row.display.posted_odds && {
-    posted: row.posted, odds: row.display.posted_odds, as_of: quoteAgeClock(row),
-  });
-  return {...row, book_status: bookExpired ? 'expired' : row.book_status, upcoming_unranked: true,
-    eligibility_reason: reason, saved_price: savedPrice,
+  const reason = 'reference_stale';
+  return {...row, upcoming_unranked: true, eligibility_reason: reason,
     ranked_until: undefined, dashboard_depth: undefined,
-    liquidity: bookExpired ? unknownLiquidity(row.liquidity, reason) : row.liquidity,
+    liquidity: {...row.liquidity, modeled_net_ev: null, eligible: false, supported_eligible: false},
     display: {...row.display, net_ev: null},
     calculation: {...row.calculation, status: 'unavailable', reason, net_ev_ratio: null, net_ev_percent: null}};
 }
@@ -112,7 +112,7 @@ export function visibleQuote(row, now, view) {
       posted: saved.posted || {}, display: saved.display || {}, calculation: saved.calculation || {},
       times: saved.times, savedLiquidity: saved.liquidity};
   }
-  row = expireQuote(retainedCalculation(row), now);
+  row = applyDeadlines(retainedCalculation(row), now);
   if (!view && row.upcoming) {
     if (!(gameStart(row) > now)) return null;
     const quote = !row.upcoming_unranked && marketDeadline(row) > now ? row : readableUpcoming(row, now, row);
@@ -129,7 +129,7 @@ export function savedLiveRow(row) {
 
 export function hasLiveEV(row, now, lanes) {
   return !row.savedSnapshot && !row.last_seen && !row.upcoming_unranked && !row.eligibility_reason &&
-    !quoteDeadlineReason(productionAuthority(row), now) &&
+    withinComparisonWindow(row, now) &&
     !interruptedPrice(row, lanes) && !interruptedReference(row, lanes) &&
     !savedLiveRow(row) && ['positive', 'negative', 'zero'].includes(row.calculation.status) &&
     (!row.book_status || row.book_status === 'fresh') && ev(row) !== 'EV unavailable';
@@ -148,7 +148,7 @@ export function resolvePinned(prior, matching, now, checked, view) {
   if (matching?.outside_odds_filter) return null;
   if (!view && prior.upcoming) {
     if (!(gameStart(matching || prior) > now)) return null;
-    const updated = matching && {...matching, upcoming: true};
+    const updated = matching && applyDeadlines({...matching, upcoming: true}, now);
     if (updated && !updated.eligibility_reason) return retainedCalculation(visibleQuote(updated, now, view), prior);
     // An exact pin that was requested and is missing cannot establish a live book.
     const source = updated || (checked ? {...prior, book_status: 'unobserved'} : prior);

@@ -118,6 +118,14 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
         pull_id="native:" + saved_price_revision,
         odds="-186",
         posted=dict(native_price_probability="0.65"),
+        fee_basis=dict(
+            fee_mode=dict(enabled=True),
+            full_size_supported=True,
+            intended_stake_usd="25",
+            modeled_fee_usd="0.25976",
+            modeled_stake_usd="24.99876",
+            modeled_win_profit_usd="13.06124",
+        ),
         observed_purchase_usd="39",
         as_of=at.isoformat(),
     )
@@ -246,6 +254,7 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
         expect(first.locator(".market-posted")).to_contain_text("1.82x (-122)")
         expect(first).to_contain_text("Saved EV")
         expect(third.locator(".market-posted")).to_contain_text("1.54x (-186)")
+        expect(third.locator(".dashboard-effective-value")).to_have_text("-191")
         expect(third).to_contain_text("$39.00")
         assert checks == []
         dialog = page.get_by_role("dialog")
@@ -314,6 +323,11 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
 
         dialog.get_by_role("button", name="Close", exact=True).click()
         select_quote(third, "Withdrawn Ask")
+        comparison = page.locator("#dashboard-odds-comparison")
+        expect(comparison).to_contain_text("Saved after fees")
+        expect(comparison).to_contain_text("-191")
+        expect(comparison).not_to_contain_text("-8.00%")
+        expect(page.locator("#dashboard-pricing-evidence")).to_contain_text("$0.26")
         expect(page.locator("#dashboard-verification-status")).to_contain_text(
             "Exact quote evidence is unavailable. The displayed revision is outside retention."
         )
@@ -563,7 +577,30 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
 
     book_seconds = 8 if pending else 12
     main = quote("a", "Expiring book", book_seconds, reference_seconds)
-    main["liquidity"] = dict(fee_mode=dict(enabled=True))
+    main["display"].update(posted_odds="+108", net_ev="+2.57%")
+    main["calculation"].update(
+        net_ev_ratio="32081/1249919", net_ev_percent="3208100/1249919"
+    )
+    main["posted"] = dict(native_price_probability="0.48")
+    main["liquidity"] = dict(
+        fee_mode=dict(enabled=True),
+        full_size_supported=True,
+        intended_stake_usd="25",
+        modeled_fee_usd="0.38398",
+        modeled_stake_usd="24.99838",
+        modeled_win_profit_usd="26.28162",
+        best_level_purchase_usd="51",
+    )
+    main["saved_price"] = dict(
+        id=main["id"],
+        venue="novig",
+        revision=main["revision"],
+        posted=main["posted"],
+        odds="+108",
+        as_of=clock(0),
+        fee_basis=main["liquidity"],
+        observed_quantity="10625",
+    )
     valid_until = clock(min(book_seconds, reference_seconds))
     alternate = quote("b", "Alternate comparison", 30, 17, alternate=True)
     interrupted = quote("c", "Interrupted book", 30, 15)
@@ -654,7 +691,13 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
         main_row = tab.get_by_role("row").filter(has_text="Expiring book")
         alternate_row = tab.get_by_role("row").filter(has_text="Alternate comparison")
         interrupted_row = tab.get_by_role("row").filter(has_text="Interrupted book")
-        expect(main_row.locator(".dashboard-quoted-ev")).to_have_text("+12.50%")
+        expect(main_row.locator(".dashboard-quoted-ev")).to_have_text("+2.57%")
+        after_fees = main_row.locator('td[data-label="After fees"]')
+        expect(after_fees.locator(".dashboard-effective-value")).to_have_text("+105")
+        expect(after_fees).not_to_contain_text("Saved")
+        expect(interrupted_row.locator('td[data-label="After fees"]')).to_contain_text(
+            "Unavailable"
+        )
         expect(interrupted_row).to_contain_text("Saved price")
         expect(interrupted_row).not_to_contain_text("Saved fair")
         arrivals = tab.get_by_role("region", name="New +EV")
@@ -662,7 +705,11 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
             arrivals.get_by_role("button", name=re.compile("Expiring book"))
         ).to_be_visible()
 
-        # The venue book expires long before observation retention ends.
+        # The fixed-profit preview requires execution confirmation. The strip
+        # above it always describes the posted-price $25 comparison.
+        expect(main_row).to_contain_text("10,625 contracts at 48¢")
+        expect(main_row).to_contain_text("$51.00")
+        initial_age = main_row.locator(".relative-age").all_text_contents()
         held = []
         if pending:
             tab.route(f"**/api/research/{pending}*", lambda route: held.append(route))
@@ -692,9 +739,11 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
             if pending:
                 tab.clock.run_for(2_500)
                 expect(odds.locator("dt")).to_have_text(
-                    ["Saved ask", "Saved after fees", "Saved fair odds", "Recorded EV"]
+                    ["Venue ask", "After fees", "Saved fair odds", "Recorded EV"]
+                    if reference_seconds == 5
+                    else ["Venue ask", "After fees", "Fair odds", "Net EV"]
                 )
-                expect(odds).to_contain_text("+125")
+                expect(odds).to_contain_text("+108")
                 assert held
                 tab.unroute(f"**/api/research/{pending}*")
                 held[0].fallback()
@@ -702,22 +751,43 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
             else:
                 tab.clock.run_for(6_100)
         assert any(mode == "304" and etag for mode, etag in seen)
-        expect(odds).to_contain_text("Saved ask")
-        expect(odds).to_contain_text("+125")
+        expect(odds).to_contain_text("Venue ask")
+        expect(odds).to_contain_text("+108")
+        expect(odds).to_contain_text("+105")
+        expect(odds).to_contain_text("$25.00 stake")
+        if reference_seconds == 30:
+            expect(odds).to_contain_text("+2.57%")
+            expect(odds).to_contain_text("Net EV")
+        else:
+            expect(odds).to_contain_text("Saved fair odds")
+            expect(odds).to_contain_text("Recorded EV")
         expect(inspector).not_to_contain_text("total displayed")
         assert inspector.get_attribute("data-current-exact") is None
         tab.locator("#dashboard-back").click()
-        expect(main_row).to_contain_text("Saved price")
-        expect(main_row).to_contain_text("Saved EV")
+        expect(main_row).not_to_contain_text("Saved price")
+        expect(main_row).to_contain_text("Recheck before execution")
+        assert initial_age
+        expect(main_row.locator(".relative-age").first).not_to_have_text(initial_age[0])
+        if reference_seconds == 5:
+            expect(main_row).to_contain_text("Saved EV")
+        else:
+            expect(main_row.locator(".dashboard-quoted-ev")).to_have_text("+2.57%")
+            expect(main_row).not_to_contain_text("Saved EV")
+        expect(after_fees.locator(".dashboard-effective-value")).to_have_text("+105")
+        expect(after_fees).not_to_contain_text("Saved")
+        expect(main_row).not_to_contain_text("Current book")
         expect(
             arrivals.get_by_role("button", name=re.compile("Expiring book"))
-        ).to_have_count(0)
+        ).to_have_count(0 if reference_seconds == 5 else 1)
         expect(alternate_row.locator(".dashboard-quoted-ev")).to_have_text("+12.50%")
 
         state = "delayed"
         with tab.expect_response("**/api/research/dashboard?*"):
             refresh.click()
-        expect(main_row).to_contain_text("Saved EV")
+        expect(main_row).to_contain_text(
+            "Saved EV" if reference_seconds == 5 else "+2.57%"
+        )
+        expect(after_fees).to_contain_text("+105")
         expect(alternate_row.locator(".dashboard-quoted-ev")).to_have_text("+12.50%")
         state = "304"
         tab.clock.run_for(6_000)
@@ -825,8 +895,9 @@ def test_games_open_tab_ages_reference_and_book_while_reads_are_unchanged(width)
         expect(quote).to_contain_text("31,000 contracts at 40¢")
         expect(quote).not_to_contain_text("Saved depth")
         tab.clock.run_for(5000)
-        expect(quote).to_contain_text("Saved depth")
-        expect(quote).to_contain_text("Saved price")
+        expect(quote).not_to_contain_text("Saved depth")
+        expect(quote).not_to_contain_text("Saved price")
+        expect(quote).to_contain_text("Recheck before execution")
         assert tab.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
 
@@ -967,21 +1038,21 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         card = page.locator('[data-venue="novig"]')
         count = card.locator(".dashboard-venue-price-count")
         arrivals = page.locator("#dashboard-new-list button")
-        expect(count).to_have_text("1 market with a stored price")
+        expect(count).to_have_text("1 market with a confirmed price")
         expect(page.locator("#dashboard-followed, .dashboard-follow")).to_have_count(0)
         expect(
             page.get_by_role("button", name=re.compile("follow", re.I))
         ).to_have_count(0)
 
         page.clock.run_for(5_000)
-        expect(count).to_have_text("1 market with a stored price")
+        expect(count).to_have_text("1 market with a confirmed price")
         assert count.get_attribute("data-confirmed-count") == "1"
         page.evaluate("updateStream.onmessage({data:'{}'})")
         with page.expect_request("**/api/research/dashboard-live?*"):
             page.clock.run_for(100)
         held(0, "focused").fulfill(json=focused("NBA", 5, 1, 30, [renewed]))
         expect(arrivals).to_have_count(1)
-        expect(count).to_have_text("1 market with a stored price")
+        expect(count).to_have_text("1 market with a confirmed price")
         expect(card).to_contain_text("4 markets tracked")
         expect(card).to_contain_text("Paused")
         expect(card.get_by_text("Last feed response", exact=False)).to_have_attribute(
@@ -1003,28 +1074,28 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
 
         with page.expect_request("**/api/research/dashboard-live?*"):
             delayed.fulfill(json=full("NBA", 6, 0))
-        expect(count).to_have_text("1 market with a stored price")
+        expect(count).to_have_text("1 market with a confirmed price")
         expect(arrivals).to_have_count(1)
         held(3, "focused").fulfill(json=focused("NBA", 8, 0))
-        expect(count).to_have_text("0 markets with a stored price")
+        expect(count).to_have_text("0 markets with a confirmed price")
         expect(arrivals).to_have_count(0)
 
         page.evaluate("updateStream.onmessage({data:'{}'})")
         page.clock.run_for(100)
-        expect(count).to_have_text("0 markets with a stored price")
+        expect(count).to_have_text("0 markets with a confirmed price")
         held(4, "focused").fulfill(json=focused("NBA", 9, 1, 30, [renewed]))
-        expect(count).to_have_text("1 market with a stored price")
+        expect(count).to_have_text("1 market with a confirmed price")
 
         page.locator(".dashboard-more-filters > summary").click()
         page.get_by_role("combobox", name="Sport").select_option("NFL")
-        expect(count).to_have_text("2 markets with a stored price")
+        expect(count).to_have_text("2 markets with a confirmed price")
         send_wrong_scope = True
         page.evaluate("updateStream.onerror()")
         page.clock.run_for(2_000)
         page.evaluate("updateStream.onmessage({data:'{\"ready\":true}'})")
         with page.expect_response("**/api/research/dashboard?*"):
             page.clock.run_for(100)
-        expect(count).to_have_text("2 markets with a stored price")
+        expect(count).to_have_text("2 markets with a confirmed price")
         expect(arrivals).to_have_count(0)
         assert len(nfl_reads) == 2
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
@@ -5420,4 +5491,187 @@ def test_kickoff_rechecks_early_clock_estimate_after_unchanged_page(unchanged):
         expect(label).to_have_text("1–1 of 1 bets", timeout=1000)
         expect(page.locator("#dashboard-rows > tr")).to_have_attribute("data-bet", "50")
         assert len(reads) == 3 and 2000 <= reads[2] <= 2300
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_worktable_orders_all_filtered_bets_before_paging(width):
+    """Pass browser controls through the real selector, compare every visible ID."""
+    from copy import deepcopy
+
+    from playwright.sync_api import expect, sync_playwright
+
+    from app.dashboard.dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    # The final Novig bet is unpriced by the sportsbook. Ties straddle pages.
+    # IDs 31 and 32 are other venue alternatives to bets 5 and 6.
+    facts = {
+        i: (i, "novig", 15 - i // 2 if i < 28 else None, 10 + (7 * i % 29))
+        for i in range(29)
+    }
+    facts.update(
+        {
+            29: (29, "kalshi", 17, 40),
+            30: (30, "kalshi", 7, 5),
+            31: (5, "kalshi", 21, 33),
+            32: (6, "kalshi", 1, 3),
+        }
+    )
+    generation = 0
+
+    def make_board():
+        groups = {}
+        for i, (bet, venue, ev, age) in reversed(facts.items()):
+            revision = f"{i + (100 * generation if i == 27 else 0):064x}"
+            item = dict(
+                offer(),
+                id=f"{i:064x}",
+                bet_id=str(bet),
+                venue=venue,
+                market_id=f"test-{bet}",
+                pull_id="native:" + revision,
+                revision=revision,
+                native_source=dict(provider=venue),
+                upcoming=True,
+                kickoff=clock(3600),
+                times=dict(
+                    state_changed_at=clock(-age),
+                    source_at=clock(-age),
+                    received_at=clock(-age),
+                ),
+                posted=dict(native_price_probability="0.48"),
+                book_status="fresh",
+                calculation=dict(
+                    status="positive" if ev is not None else "unavailable",
+                    net_ev_ratio=f"{ev}/100" if ev is not None else None,
+                    net_ev_percent=ev,
+                    as_of=clock(generation),
+                ),
+                display=dict(
+                    posted_odds="+108", fair_odds="+100" if ev is not None else None
+                ),
+                liquidity=dict(best_level_purchase_usd="51"),
+            )
+            if venue == "novig":
+                item["quote_authority"] = dict(
+                    environment="production",
+                    eligible=False,
+                    reason="native_book_confirmation_expired",
+                    book_valid_until=clock(-age + 1),
+                    reference_valid_until=clock(800) if ev is not None else None,
+                )
+            if bet in groups:
+                groups[bet]["other_quotes"].append(item)
+            else:
+                groups[bet] = dict(item, other_quotes=[])
+        return DashboardSnapshot(
+            dict(read_at=clock(generation), rows=list(groups.values()))
+        )
+
+    board = make_board()
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            query = parse_qs(url.query)
+            options = dict(
+                DEFAULT_VIEW,
+                view=query["view"][0],
+                offset=int(query["offset"][0]),
+                limit=int(query["limit"][0]),
+                sort=query.get("sort", [None])[0],
+            )
+            packet = board.select(None, None, query.get("venue", [None])[0], **options)
+            route.fulfill(
+                json=dict(
+                    deepcopy(packet),
+                    worktable=True,
+                    snapshot_state="ready",
+                    served_at=clock(generation),
+                    snapshot_built_at=clock(generation),
+                    snapshot_version=str(generation),
+                    snapshot_etag=f"{generation}-{url.query}",
+                    snapshot_expires_at=clock(150),
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        tab = browser.new_page(viewport={"width": width, "height": 850})
+        tab.add_init_script(
+            "window.EventSource = class {constructor(){window.stream=this;} close(){}};"
+        )
+        tab.route("**/*", serve)
+        tab.goto("http://predict.fixture/?board_rows=25")
+        rows = tab.locator("#dashboard-rows > tr")
+        label = tab.locator("#dashboard-page")
+        expect(rows).to_have_count(25)
+        tab.locator(".dashboard-more-filters > summary").click()
+
+        def verify(sort, venue, offset):
+            def key(i):
+                _, _, ev, age = facts[i]
+                return (
+                    ev is None,
+                    {"newest": age, "oldest": -age, "": -(ev or 0)}[sort],
+                    i,
+                )
+
+            # Sort original facts, remove duplicate bet identities, then slice.
+            first = {}
+            for i in sorted(facts, key=key):
+                bet, source, _, _ = facts[i]
+                if not venue or source == venue:
+                    first.setdefault(bet, i)
+            end = min(offset + 25, len(first))
+            expect(label).to_have_text(f"{offset + 1}–{end} of {len(first)} bets")
+            expected = [
+                f"{i + (100 * generation if i == 27 else 0):064x}"
+                for i in list(first.values())[offset:end]
+            ]
+            expect(rows.first).to_have_attribute("data-offer-revision", expected[0])
+            assert (
+                rows.evaluate_all("rows => rows.map(row => row.dataset.offerRevision)")
+                == expected
+            )
+
+        for venue in ("", "novig"):
+            if venue:
+                tab.locator("#dashboard-venue").select_option(venue)
+            for sort in ("newest", "oldest", ""):
+                tab.locator("#dashboard-sort").select_option(sort)
+                verify(sort, venue, 0)
+                tab.locator("#dashboard-next").click()
+                verify(sort, venue, 25)
+                if sort == "oldest":
+                    tab.reload()
+                    expect(tab.locator("#dashboard-sort")).to_have_value(sort)
+                    expect(tab.locator("#dashboard-venue")).to_have_value(venue)
+                    verify(sort, venue, 25)
+                    tab.locator(".dashboard-more-filters > summary").click()
+                tab.locator("#dashboard-previous").click()
+                verify(sort, venue, 0)
+        assert rows.filter(has_text="+25.00%").count() == 0
+        generation += 1
+        facts[27] = (27, "novig", 25, facts[27][-1])
+        board = make_board()
+        tab.evaluate(
+            "stream.onmessage({data: JSON.stringify({novig_board_ready:true})})"
+        )
+        verify("", "novig", 0)
+        expect(rows.first).to_contain_text("+25.00%")
+        expect(rows.first).to_contain_text("Recheck before execution")
+        expect(tab.locator("#dashboard-new-list button")).to_have_count(0)
+        assert tab.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
