@@ -559,6 +559,7 @@ class ReadinessArtifactTests(unittest.TestCase):
                         "GITHUB_RUN_ID": "10",
                         "GITHUB_RUN_ATTEMPT": "1",
                         "PR_HEAD_SHA": "pr-head",
+                        "GITHUB_EVENT_NAME": "workflow_dispatch",
                         "GITHUB_STEP_SUMMARY": "summary.md",
                     },
                 ):
@@ -607,7 +608,7 @@ class QualityFirstWorkflowTests(unittest.TestCase):
 
         root = Path(__file__).resolve().parents[1]
         candidate = (root / ".github/workflows/full-validation.yml").read_text()
-        # The manual extended workflow retains all four readiness obligations.
+        # PR and manual runs share all four readiness obligations.
         self.assertEqual(
             load("gate").REQUIRED, ("offline", "quality", "postgres", "browser")
         )
@@ -629,7 +630,13 @@ class QualityFirstWorkflowTests(unittest.TestCase):
         self.assertIn("run: sh scripts/check-ci", candidate)
         self.assertIn("python -m pytest -q browser_tests ", candidate)
         self.assertIn("uses: ./.github/workflows/storage.yml", candidate)
-        self.assertNotIn("scripts/ci/affected.py", candidate)
+        self.assertIn("  pull_request:\n    branches: [main]", candidate)
+        self.assertEqual(candidate.count("scripts/ci/affected.py"), 1)
+        self.assertIn(
+            'affected.py --base "$BASE" --plan > test-results/quality/affected.json',
+            candidate,
+        )
+        self.assertIn("run: python scripts/ci/pr_sql.py", candidate)
 
     def test_readiness_reports_quality_failure_skip_and_manual_override_without_bypass(
         self,

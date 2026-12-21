@@ -1,5 +1,9 @@
 name: Prepare personal check tools
 description: Install locked tools for the focused validation and release job
+inputs:
+  deployment-only:
+    description: Install the proxy runtime without the focused test validators
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -15,17 +19,20 @@ runs:
           pyproject.toml
     - name: Install locked Python tools and runtime
       shell: bash
+      env:
+        DEPLOYMENT_ONLY: ${{ inputs.deployment-only }}
       run: |
         uv pip install --system --python "$(command -v python)" --require-hashes -r requirements-ci.txt
-        python scripts/ci/validate_lock.py
+        if [[ "$DEPLOYMENT_ONLY" != true ]]; then python scripts/ci/validate_lock.py; fi
         uv pip install --system --python "$(command -v python)" --no-deps --no-build-isolation -e '.[stream]'
         uv pip check --system --python "$(command -v python)"
     - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       id: validators
+      if: inputs.deployment-only != 'true'
       with:
         path: .local/ci-tools
         key: predict-validators-caddy-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/install_tools.py') }}
     - name: Install checksum-pinned workflow and secret validators
-      if: steps.validators.outputs.cache-hit != 'true'
+      if: inputs.deployment-only != 'true' && steps.validators.outputs.cache-hit != 'true'
       shell: bash
       run: python scripts/ci/install_tools.py

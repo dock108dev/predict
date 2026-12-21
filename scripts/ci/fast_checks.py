@@ -840,11 +840,11 @@ def stopped_before_release(prefix, run):
         )
     ):
         return False
-    candidate = [
-        job
-        for job in jobs
-        if job["name"] == "Select release checks and run affected browser tests"
-    ]
+    candidate_names = {
+        "Select release checks and run affected browser tests",
+        "Verify PR validation or run focused release checks",
+    }
+    candidate = [job for job in jobs if job["name"] in candidate_names]
     release_results = (
         {"skipped", "cancelled"} if conclusion == "cancelled" else {"skipped"}
     )
@@ -860,7 +860,7 @@ def stopped_before_release(prefix, run):
             and len(names) == len(jobs)
             and names
             <= {
-                "Select release checks and run affected browser tests",
+                *candidate_names,
                 "Prepare checked personal release",
                 "Personal beta checks and deploy",
                 "Exact release image advisories",

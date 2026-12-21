@@ -1,4 +1,4 @@
-"""Cached image verification and personal deployment after focused checks pass."""
+"""Cached image verification and personal deployment after candidate validation."""
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -143,6 +143,20 @@ class Release:
         ).stdout
         return dict(line.split() for line in output.splitlines())
 
+    def check_pr_proof(self, proof):
+        tree = self.run(["git", "rev-parse", "HEAD^{tree}"], name="release-tree").stdout.strip()
+        if (
+            os.environ.get("GITHUB_EVENT_NAME") != "push"
+            or os.environ.get("GITHUB_REF") != "refs/heads/main"
+            or os.environ.get("RELEASE_SELECTION")
+            or proof.get("sha") != self.sha
+            or proof.get("tree") != tree
+            or not all(REVISION.fullmatch(proof.get(key, "")) for key in ("tree", "base", "head", "tested"))
+            or not all(type(proof.get(key)) is int and proof[key] > 0 for key in ("run", "attempt", "number"))
+        ):
+            raise ValueError("Full validation proof differs from this main checkout")
+        self.result["pr_validation"] = proof
+
     def checks(self):
         return self.run(["python", "scripts/ci/fast_checks.py"], name="focused-checks")
 
@@ -250,6 +264,8 @@ class Release:
         if self.publish_only and self.schema_maintenance:
             raise ValueError("Publish-only and schema maintenance cannot run together")
         self.verify_checkout()
+        if raw := os.environ.get("RELEASE_PR_PROOF"):
+            self.check_pr_proof(json.loads(raw))
         if not self.publish_only and not self.current():
             self.result.update(status="SKIPPED", reason="Main advanced before build")
             return
@@ -269,7 +285,9 @@ class Release:
         )
         inputs = self.inputs()
         with ThreadPoolExecutor(max_workers=5) as pool:
-            checks = pool.submit(self.phase, "checks", self.checks)
+            checks = None
+            if "pr_validation" not in self.result:
+                checks = pool.submit(self.phase, "checks", self.checks)
             proxy = pool.submit(self.phase, "proxy", self.proxy)
             images = self.phase(
                 "build",
@@ -278,7 +296,8 @@ class Release:
                 ),
             )
             images = self.phase("publish", lambda: list(pool.map(self.publish, images)))
-            checks.result()
+            if checks is not None:
+                checks.result()
             proxy.result()
         self.result["images"] = images
         if not self.schema_maintenance:
@@ -293,6 +312,8 @@ class Release:
 
     def handoff(self, prepared):
         self.verify_checkout()
+        if "pr_validation" in prepared:
+            self.check_pr_proof(prepared["pr_validation"])
         images = prepared.get("images", [])
         if (
             prepared.get("sha") != self.sha

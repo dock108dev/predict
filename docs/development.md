@@ -218,7 +218,7 @@ the same Chromium case in a fresh Compose project. See [CI and release](CI.md).
 
 ## Extended checks
 
-The manual Full validation workflow uses Ubuntu 24.04, Python 3.14, Node 24,
+The PR and manual Full validation workflow uses Ubuntu 24.04, Python 3.14, Node 24,
 Poppler, Chromium and PostgreSQL 16. Run the descriptor-relative security
 regression on Linux. It skips on macOS. Use fresh output directories to preserve
 results from earlier attempts.

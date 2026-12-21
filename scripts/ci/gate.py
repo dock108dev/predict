@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+from pr_validation import pr_identity
 from reporting import behavior_table, run_reference, safe, step_status
 from required_evidence import evaluate as evaluate_evidence
 
@@ -80,6 +81,10 @@ def main():
         overall="PASS" if passed else "FAIL",
         timestamp=datetime.now(timezone.utc).isoformat(),
         tested_sha=os.environ.get("GITHUB_SHA"),
+        run_id=os.environ.get("GITHUB_RUN_ID"),
+        pr=pr_identity()
+        if os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+        else None,
         pr_head_sha=os.environ.get("PR_HEAD_SHA"),
         merge_queue_sha=os.environ.get("MERGE_QUEUE_SHA"),
         event=os.environ.get("GITHUB_EVENT_NAME"),
@@ -127,7 +132,7 @@ def main():
         else "Behavior lanes wait for the source, security and package job to succeed. "
     )
     text += (
-        "This manual check runs every registered behavior lane. Its result cannot authorize "
+        "Full validation runs every registered behavior lane. Its result cannot authorize "
         "a deployment. Required failure, cancellation, "
         "missing work or a skipped lane keeps readiness failed. "
         "A quality failure can intentionally prevent behavior execution; that skip "
