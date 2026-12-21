@@ -2,7 +2,7 @@
 
 from fractions import Fraction as F
 
-from .native_trading_quote import assess_quote, expiry_reason
+from .native_trading_quote import assess_quote
 
 
 BOOK_GAP = "native_book_gap"
@@ -16,6 +16,8 @@ def current_reference_reason(row):
         return reason
     if row["reference_changed"]:
         return "reference_revision_changed"
+    if reason := row.get("comparison_reference_gap"):
+        return reason
     if row.get("reference_expired"):
         return "reference_stale"
     return None
@@ -51,6 +53,7 @@ def classify_head(found, *, observed, paper, at, mode, reference_interrupted, fi
     )
     item.update(fresh=fresh, valuation_gap=gap, net_ev=net_ev, execution_expired=execution_expired, observed=observed)
     if found["venue"] == "novig":
+        item["reference_interrupted"] = reference_interrupted
         item["quote_authority"] = assess_quote(item, at=at, mode=mode,
                                                reference_interrupted=reference_interrupted)
     if filter_odds:
@@ -60,22 +63,30 @@ def classify_head(found, *, observed, paper, at, mode, reference_interrupted, fi
 
 
 def apply_market_deadlines(current, tracked, *, at):
-    """Revoke direct and focused Markets authority on the shared heads in place.
+    """Assess comparison inputs independently of the execution verdict.
 
-    Games and Verify keep observations. Worktable pages apply the same
-    production deadlines at read time, since one publication outlives a quote.
+    In particular a short book deadline must neither demote an observation
+    nor mask an expired reference. The action verdict stays on quote_authority.
     """
     for row in {row['id']: row for row in (*current, *tracked.values())}.values():
         authority = row.get('quote_authority') or {}
         if authority.get('environment') != 'production' or not row['fresh']:
             continue
-        reason = expiry_reason(at=at, book_valid_until=authority['book_valid_until'],
-                               reference_valid_until=authority['reference_valid_until'])
-        if reason == BOOK_CONFIRMATION_EXPIRED:
-            row.update(fresh=False, execution_expired=True, book_reason=reason,
-                       dashboard_evidence_expired=reason, net_ev=None)
-        elif reason:
-            row.update(reference_expired=True, valuation_gap=reason, dashboard_evidence_expired=reason, net_ev=None)
+        deadline = authority['book_valid_until']
+        row['execution_recheck'] = bool(deadline and deadline <= at)
+        reference = authority['reference_valid_until']
+        if not row['reference_valid_until'] or current_reference_reason(row):
+            continue
+        if row.get('reference_interrupted'):
+            reason = 'reference_source_interrupted'
+        elif not reference:
+            reason = 'reference_confirmation_unavailable'
+        elif reference <= at:
+            reason = 'reference_stale'
+        else:
+            continue
+        row.update(comparison_reference_gap=reason, valuation_gap=reason,
+                   dashboard_evidence_expired=reason, net_ev=None)
 
 
 def _price_rejection(row, *, stake, shortest, longest, legacy=False, coverage=None):
@@ -125,7 +136,7 @@ def depth_candidates(rows, *, stake, shortest, longest):
         old_deadline = row.get("execution_valid_until")
         legacy = (row.get("observed") and not row["committed_depth"] and old_deadline
                   and old_deadline <= row["published_at"])
-        if row.get('dashboard_evidence_expired') == BOOK_CONFIRMATION_EXPIRED and price:
+        if row.get('execution_recheck') and price:
             coverage["execution_recheck"] = coverage.get("execution_recheck", 0) + 1
         reason = _price_rejection(row, stake=stake, shortest=shortest, longest=longest,
                                   legacy=legacy, coverage=coverage)

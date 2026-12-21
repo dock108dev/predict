@@ -76,6 +76,7 @@ def dashboard_row(row, found):
             **(found["dashboard_last_known"] or {}),
             **_saved_dashboard_values(row, _reference_as_of(found["legacy_reference"]),
                                       book_reason=found["snapshot_book_reason"],
+                                      dashboard_depth=found.get("dashboard_depth") or found.get("venue_depth", found.get("committed_depth")),
                                       observed_quantity=found.get("observed_quantity")),
         }
         for state in values.values():
@@ -116,7 +117,17 @@ def dashboard_row(row, found):
         row["display"]["net_ev"] = decimal_display(ev * 100) + "%"
         row["calculation"].update(found.get("published_calculation") or dashboard_calculation(depth))
         row["dashboard_depth"] = depth
-        row["liquidity"] = depth
+        row["liquidity"] = dict(depth)
+    elif 'venue_depth' in found:
+        # Only this exact price and stake can supply the fee. Discard the
+        # discovery calculation even if its multi-level fill was profitable.
+        venue_depth = found['venue_depth']
+        if venue_depth:
+            row["liquidity"] = dict(venue_depth, modeled_net_ev=None, eligible=False, supported_eligible=False)
+        else:
+            row["liquidity"] = {k: v for k, v in row["liquidity"].items()
+                                if not k.startswith("modeled_")}
+            row["liquidity"].update(full_size_supported=False, eligible=False, supported_eligible=False)
     if last_seen := found.get("last_seen"):
         row.update(
             book_status="last_seen",
@@ -159,7 +170,7 @@ def dashboard_row(row, found):
     if not (fresh or gap) or current_reference_reason(found):
         row["display"]["fair_odds"] = None
     if (not fresh or found["valuation_gap"] or found.get("execution_expired")
-            or found.get("upcoming_unranked") and not found.get("observed")):
+            or found.get("upcoming_unranked") and (not found.get("observed") or 'venue_depth' in found)):
         reason = (found.get("eligibility_reason") or found["valuation_gap"]
                   or row["liquidity"].get("reason") or row["calculation"].get("reason"))
         row["display"]["net_ev"] = None

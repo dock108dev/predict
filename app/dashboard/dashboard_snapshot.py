@@ -33,7 +33,9 @@ def _bet(row):
 def _closes_at(row, kickoff, member):
     # Either the native member or its linked game can end pregame eligibility.
     source = stamp(row['source_start']) if row.get('source_start') else None
-    return min(filter(None, (kickoff, member, source)), default=None)
+    lifecycle = (stamp(row['eligible_until']) if row.get('eligible_until_reason') == 'market_lifecycle'
+                 and row.get('eligible_until') else None)
+    return min(filter(None, (kickoff, member, source, lifecycle)), default=None)
 
 
 class _Block:
@@ -52,8 +54,7 @@ class _Block:
                 kickoffs.add(row['_closes_at'])
             if book:
                 expiries.add(book)
-            if reference and (not book or reference < book or row.get('display', {}).get('fair_odds')
-                              or row.get('saved_reference')):
+            if reference:
                 expiries.add(reference)
         self.expiries, self.kickoffs = sorted(expiries), sorted(kickoffs)
         self.patch = self.cache = None
@@ -299,8 +300,8 @@ class DashboardSnapshot:
         rows = []
         for group in options[offset:offset + limit]:
             first, *others = [
-                _display(_apply_deadlines(row, at) if expired else row, view, ev, outside)
-                for row, _, ev, outside, expired, _ in group]
+                _display(row, view, ev, outside)
+                for row, _, ev, outside, _, _ in group]
             rows.append(dict(first, other_quotes=others))
 
         venue_books = []
@@ -359,23 +360,21 @@ class DashboardSnapshot:
                     continue
                 if novig and _unconfirmed_novig(row, novig):
                     row, ev = _unconfirm_novig(row), None
-                # Rank and count against the request clock. Materialize the
-                # full expired-book evidence only for the visible page.
+                # Execution can expire while both comparison inputs stand.
+                # Recheck the independent reference even after book expiry.
                 expired = bool(book and book <= at and not row.get('last_seen')
                                and row.get('book_status') not in ('withdrawn', 'needs_recheck'))
-                if expired:
-                    ev = None
-                elif reference and reference <= at:
-                    updated = _apply_deadlines(row, at)
-                    if updated is not row:
-                        row, ev = updated, None
-                fresh = not expired and row.get('book_status') == 'fresh'
+                if expired or reference and reference <= at:
+                    row = _apply_deadlines(row, at)
+                    if row.get('upcoming_unranked'):
+                        ev = None
+                fresh = row.get('book_status') == 'fresh'
                 if market_key := row.get('_market_key'):
                     known_markets[row['venue']].add(market_key)
                     authority = row.get('quote_authority') or {}
                     deadline = (authority.get('book_valid_until') if authority.get('environment') == 'production'
                                 else None) or row.get('eligible_until')
-                    if fresh and price and deadline:
+                    if fresh and price and deadline and not expired:
                         books = book_markets[row['venue']]
                         books[market_key] = max(books.get(market_key, ''), deadline)
                     saved = row.get('saved_price') or {}
@@ -388,7 +387,7 @@ class DashboardSnapshot:
                 if schedule:
                     represented.add(row['_member'])
                 visible_offers += 1
-                unavailable += expired or bool(row.get('_valuation_unavailable'))
+                unavailable += bool(row.get('_valuation_unavailable'))
                 in_band = in_odds_range(price, earliest, latest)
                 has_ask = bool(fresh and price)
                 priced += has_ask
@@ -430,7 +429,7 @@ def _order(item, view, sort):
         return kickoff, row.get('line_role') != 'main', row['id']
     return (ev is None, -ev if ev is not None else 0, kickoff,
             row.get('line_role') != 'main' if ev is None else False,
-            (expired or row.get('book_status') != 'fresh') if ev is None else False, row['id'])
+            row.get('book_status') != 'fresh' if ev is None else False, row['id'])
 
 
 def _display(row, view, ev, outside):
@@ -516,8 +515,13 @@ def _apply_deadlines(row, at):
     book, reference = authority.get('book_valid_until'), authority.get('reference_valid_until')
     if not (reason := expiry_reason(at=at, book_valid_until=book, reference_valid_until=reference)):
         return row
-    if (reference and stamp(reference) <= at and
-            (row.get('display', {}).get('fair_odds') or row.get('saved_reference'))):
+    if not row.get('last_seen') and row.get('book_status') not in ('withdrawn', 'needs_recheck'):
+        if authority.get('eligible') or authority.get('reason') != reason:
+            row = dict(row, quote_authority=dict(authority, eligible=False, reason=reason))
+    if not reference or stamp(reference) > at:
+        return row
+    reason = 'reference_stale'
+    if row.get('display', {}).get('fair_odds') or row.get('saved_reference'):
         row = dict(row, fair_is_saved=True, reference_status='last_known')
         if saved := row.get('saved_reference'):
             row['saved_reference'] = dict(saved, valid_until=None)
@@ -528,7 +532,6 @@ def _apply_deadlines(row, at):
     # Keep the exact price/calculation evidence and remove its authority to rank.
     display, calculation = row.get('display', {}), row['calculation']
     value = dict(row, eligibility_reason=reason, upcoming_unranked=True, _valuation_unavailable=True,
-                 quote_authority=dict(authority, eligible=False, reason=reason),
                  display=dict(display, net_ev=None),
                  calculation=dict(calculation, status='unavailable', reason=reason, net_ev_ratio=None,
                                   net_ev_percent=None))
@@ -541,11 +544,8 @@ def _apply_deadlines(row, at):
             net_ev_percent=str(Fraction(net) * 100), calculated_at=calculation.get('as_of'),
             basis_usd=calculation.get('basis_usd'), posted_odds=display.get('posted_odds'), evidence_available=True,
         )
-    if reason == BOOK_EXPIRED:
-        value.update(book_status='expired', liquidity=unknown(BOOK_EXPIRED))
-    else:
-        value['liquidity'] = dict(row.get('liquidity') or {}, modeled_net_ev=None, eligible=False,
-                                  supported_eligible=False, reason=reason)
+    value['liquidity'] = dict(row.get('liquidity') or {}, modeled_net_ev=None, eligible=False,
+                              supported_eligible=False, reason=reason)
     return value
 
 
@@ -566,7 +566,8 @@ def apply_saved_deadlines(packet, at):
                          other_quotes=[_display(item, 'upcoming', None if item.get('upcoming_unranked') else True, False)
                                        for item in quotes[1:]]))
     rows.sort(key=lambda row: bool(row.get('upcoming_unranked')))
-    positives = [row for row in packet.get('positive_offers', ()) if upcoming(row) and _apply_deadlines(row, at) is row]
+    positives = [updated for row in packet.get('positive_offers', ()) if upcoming(row)
+                 and not (updated := _apply_deadlines(row, at)).get('upcoming_unranked')]
     earliest = packet.get('quote_recheck_at')
     legacy_frame = 'quote_recheck_at' not in packet
     if legacy_frame or (earliest and stamp(earliest) <= at):

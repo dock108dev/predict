@@ -186,6 +186,7 @@ def plan(root, paths, *, full=False):
             unit.update(
                 portable
                 & {
+                    "tests/test_f13_pricing.py",
                     "tests/test_native_trading.py",
                     "tests/test_native_trading_prophetx.py",
                     "tests/test_native_observation.py",

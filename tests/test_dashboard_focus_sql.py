@@ -88,20 +88,24 @@ class DashboardFocusSQL(PregameFixture):
             before = native_trading.dashboard(db, at=at, focused=True, **scope)
             self.assertEqual({row['id'] for row in before['positive_offers']}, set(offers.values()))
             after = native_trading.dashboard(db, at=deadline, focused=True, **scope)
-            self.assertEqual([row['id'] for row in after['positive_offers']], [offers['alternate']])
-            self.assertEqual([row['id'] for row in after['ranked_offers']], [offers['alternate']])
+            eligible = {offers['alternate'], offers['book-first']}
+            self.assertEqual({row['id'] for row in after['positive_offers']}, eligible)
+            self.assertEqual([row['id'] for row in after['ranked_offers']], [min(eligible)])
             tracked = {row['id']: row for row in after['tracked_offers']}
-            self.assertEqual(tracked[offers['book-first']]['eligibility_reason'], 'native_book_confirmation_expired')
-            self.assertEqual(tracked[offers['book-first']]['book_status'], 'expired')
+            observed = tracked[offers['book-first']]
+            self.assertEqual(observed['quote_authority']['reason'], 'native_book_confirmation_expired')
+            self.assertFalse(observed['quote_authority']['eligible'])
+            self.assertEqual(observed['book_status'], 'fresh')
+            self.assertNotIn('eligibility_reason', observed)
             self.assertEqual(tracked[offers['reference-first']]['eligibility_reason'], 'reference_stale')
             self.assertEqual(tracked[offers['reference-first']]['book_status'], 'fresh')
             self.assertEqual(tracked[offers['alternate']]['quote_authority']['reason'], 'alternate_line')
-            self.assertEqual(tracked[offers['book-first']]['last_calculation']['revision'],
-                             tracked[offers['book-first']]['revision'])
+            self.assertEqual(observed['calculation']['status'], 'positive')
             page_after = native_trading.dashboard(db, at=deadline, **scope)
-            self.assertEqual(page_after['valuation_coverage']['modeled'], 1)
-            self.assertEqual(page_after['valuation_coverage']['priced'], 2)
-            self.assertEqual(page_after['valuation_coverage']['current_reference'], 1)
+            self.assertEqual(page_after['valuation_coverage']['modeled'], 2)
+            self.assertEqual(page_after['valuation_coverage']['priced'], 3)
+            self.assertEqual(page_after['valuation_coverage']['execution_recheck'], 1)
+            self.assertEqual(page_after['valuation_coverage']['current_reference'], 2)
             self.assertEqual(page_after['positive_offers'], after['positive_offers'])
 
     async def test_publication_tracks_committed_books_during_unrelated_study(self):

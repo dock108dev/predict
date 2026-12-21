@@ -630,6 +630,7 @@
       "tests/test_novig_experiment_depth.py",
       "tests/test_native_experiment_depth.py",
       "tests/test_native_observation.py",
+      "tests/test_f13_pricing.py",
       "tests/test_native_trading.py",
       "tests/test_pregame_occurrence.py",
       "tests/test_native_trading_prophetx.py",

@@ -46,6 +46,9 @@ DASHBOARD_LIVE_MAX_BYTES = 512 * 1024
 DASHBOARD_PAGE_SIZE = 50
 DASHBOARD_WORKTABLE_HEAD_BATCH = 512
 NOVIG_HEAD_BATCH = 128
+# One wide-board refresh cycle separates new publication work from
+# catch-up work. This is never a validity window for a market observation.
+DASHBOARD_REFRESH_SECONDS = 5
 NOVIG_BOARD_RECENT = timedelta(seconds=30)
 # Repay three old pairs even on a busy turn. Larger unseen expired tails
 # must not delay a fresh pair or occupy the next wake for a full read.
@@ -266,14 +269,32 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
     candidates, coverage = depth_candidates(rows, stake=stake, shortest=shortest, longest=longest)
     # The writer publishes the default basis together with each offer. A
     # user-selected amount can still be previewed against that same image.
-    by_id = _dashboard_inputs(db, [row for row, legacy in candidates
-                                   if legacy or stake != F(DASHBOARD_MIN_DEPTH_USD)])
+    default = stake == F(DASHBOARD_MIN_DEPTH_USD)
+    # Unranked Novig observations still need the posted-price basis. Never
+    # substitute the discovery projection (a different size and price scope).
+    # Older heads without a pair predate publication of venue-only depth.
+    price_only = []
+    for row in rows:
+        if not (row.get("observed") and row.get("venue") == "novig" and row["fresh"]):
+            continue
+        row["venue_depth"] = None
+        if row["fee_mode"] != mode or not row["posted_probability"] or not supports_stake(
+                row["best_level_purchase_usd"], stake):
+            continue
+        if default and row["committed_depth"]:
+            row["venue_depth"] = row["committed_depth"]
+        elif not row["reference_valid_until"] or row["valuation_gap"]:
+            price_only.append(row)
+    by_id = _dashboard_inputs(db, price_only + [row for row, legacy in candidates if legacy or not default])
+    for row in price_only:
+        evidence = by_id[row["snapshot_id"]]
+        row["venue_depth"] = _dashboard_depth(row, dict(evidence, reference=None), at=at, stake=stake, mode=mode)
     qualified = []
     for row, _ in candidates:
         evidence = by_id.get(row["snapshot_id"])
         depth = (_dashboard_depth(row, evidence, at=at, stake=stake, mode=mode)
                  if evidence else row["committed_depth"])
-        if depth:
+        if depth and depth.get("modeled_net_ev") is not None:
             if not evidence:
                 row["published_calculation"] = row["committed_calculation"]
             row["net_ev"] = F(depth["modeled_net_ev"])
@@ -796,12 +817,11 @@ def _current_market_heads(
             _wire_ratio_bound(price, "<=", "shortest"),
             _wire_ratio_bound(price, ">=", "longest"),
         ))
-        # Expired observations must not crowd fresh candidates out of the
-        # focused read cap. The joined confirmation check below can still
-        # remove a reference that expired or changed inside these bounds.
+        # Cap the same comparison population as the wide board. Only
+        # the reference clock, never the action deadline, limits EV here.
         reference_age = int(REFERENCE_CONFIRMATION_AGE.total_seconds())
         qualifies += f""" AND CASE WHEN o.venue='novig' AND o.receipt_source='{NOVIG_PRODUCTION_SOURCE}'
-            THEN ({execution_until})>%(at)s AND o.reference_valid_until>%(at)s
+            THEN o.reference_valid_until>%(at)s
                 AND (snap."row"->>'reference_checked_at')::timestamptz
                     + interval '{reference_age} seconds'>%(at)s
             ELSE true END"""
@@ -1084,6 +1104,8 @@ def current_offers(
     )
     if exact:
         rows = list(tracked.values())
+    if observed and not paper:
+        apply_market_deadlines(rows, tracked, at=at)
     stake, shortest, longest = F(DASHBOARD_MIN_DEPTH_USD), F(1), F(0)
     _rank_dashboard_depth(db, rows, at=at, mode=mode, stake=stake, shortest=shortest, longest=longest)
     if by_member:
@@ -1099,7 +1121,6 @@ def current_offers(
     offers = []
     for row in sorted(rows, key=lambda item: item["id"]):
         saved = displayed[row["snapshot_id"]]
-        reason = current_reference_reason(row)
         authority = row.get("quote_authority")
         if not row.get("dashboard_depth"):
             row["eligibility_reason"] = dashboard_exclusion(row, stake=stake, shortest=shortest, longest=longest)
@@ -1107,6 +1128,9 @@ def current_offers(
             **row, **saved, "show_witnesses": True, "reference_interrupted": interrupted,
             "upcoming_unranked": "eligibility_reason" in row,
         })
+        if row.get("eligibility_reason"):
+            quote["eligibility_reason"] = row["eligibility_reason"]
+        reason = current_reference_reason(row)
         link = row["game_link"]
         offers.append(dict(
             snapshot_id=row["snapshot_id"], published_at=row["published_at"], game_link=link, quote=quote,
@@ -1126,10 +1150,8 @@ def current_offers(
 
 
 def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted, continuation=None):
-    from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
-
-    # Read scalar clocks before any snapshot JSON. Current books take priority
-    # over reference-only replay and recently withdrawn or expired heads.
+    # Read scalar clocks before any snapshot JSON. Prioritize visible
+    # selections and recently published changes, including reference replay.
     # Republished references can change a row whose last native receipt is
     # old or lacks Production authority. Hydrate it without renewing its book.
     # The summary trigger runs on every offer write, including withdrawal
@@ -1142,11 +1164,11 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted, 
                    candidate.recent_book AND head.starts_at>%s AND head.starts_at<=%s AS current_book,
                    head.offer_id=ANY(%s::text[]) AS visible,
                    COALESCE(head.active AND head.reason IS NULL AND head.receipt_source=%s
-                            AND clock.received<=%s, false) AS old_receipt
+                            AND head.published_at<=%s, false) AS background
             FROM public.native_trading_book_summary head
             CROSS JOIN LATERAL (SELECT head.received_at::timestamptz received) clock
             CROSS JOIN LATERAL (SELECT COALESCE(head.active AND head.reason IS NULL AND head.priced
-                AND head.receipt_source=%s AND clock.received>%s,false) recent_book) candidate
+                AND head.receipt_source=%s AND head.published_at>%s,false) recent_book) candidate
             WHERE head.venue='novig' AND head.published_at<=%s
               AND ((head.receipt_source=%s AND clock.received>=%s) OR head.published_at>=%s
                    OR head.offer_id=ANY(%s::text[]))
@@ -1162,8 +1184,8 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted, 
         LEFT JOIN public.current_event schedule ON schedule.provider='sportsgameodds'
             AND schedule.native_event_id=recent.sgo_event_id
         ORDER BY visible DESC, current_book DESC, offer_id
-    """, (at, until, list(view_ids), NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS),
-          NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS), at,
+    """, (at, until, list(view_ids), NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=DASHBOARD_REFRESH_SECONDS),
+          NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=DASHBOARD_REFRESH_SECONDS), at,
           NOVIG_PRODUCTION_SOURCE, at - NOVIG_BOARD_RECENT, at - NOVIG_BOARD_RECENT,
           list(view_ids), *(continuation or (False, '')), DASHBOARD_LIVE_MAX_HEADS + 1)).fetchall()
     heads, generations, older = [], {}, set()
@@ -1177,7 +1199,7 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted, 
         if previous.get(identity) == generation and not row['visible']:
             continue
         heads.append(identity)
-        if row['visible'] or not row['old_receipt']:
+        if row['visible'] or not row['background']:
             urgent |= seen.get(identity) != generation
         elif identity not in seen:
             older.add(identity)
@@ -1293,8 +1315,7 @@ def dashboard(
     )
     if recent_novig:
         hydrated_at = datetime.now(timezone.utc).isoformat()
-    if not worktable:
-        apply_market_deadlines(current, tracked, at=at)
+    apply_market_deadlines(current, tracked, at=at)
     start = monotonic()
     price_available = any(
         row["fresh"] and row["posted_odds"] is not None for row in current
@@ -1330,7 +1351,6 @@ def dashboard(
             row
             for row in current
             if row["posted_odds"] is not None and row["net_ev"] is None
-            and row.get('dashboard_evidence_expired') != BOOK_CONFIRMATION_EXPIRED
         ]
     timings["current_valuation"] = (monotonic() - start) * 1000
     if focused:
@@ -1401,14 +1421,14 @@ def dashboard(
             group.sort(key=lambda row: (-(row["saved_received_clock"] or 0), row["id"]))
     if sort in ("newest", "oldest"):
         direction = -1 if sort == "newest" else 1
-        groups.sort(
-            key=lambda group: (
-                bool(group[0].get("upcoming_unranked")),
-                bool(group[0].get("last_seen")),
-                group[0]["quote_clock"] is None,
-                (group[0]["quote_clock"] or 0) * direction,
-            )
-        )
+        def observation_order(row):
+            return (bool(row.get("upcoming_unranked")), bool(row.get("last_seen")),
+                    row["quote_clock"] is None, (row["quote_clock"] or 0) * direction, row["id"])
+
+        if not parameters["show_all"]:
+            for group in groups:
+                group.sort(key=observation_order)
+        groups.sort(key=lambda group: observation_order(group[0]))
     page = groups if worktable else groups[offset : offset + limit]
     timings["pagination"] = (monotonic() - start) * 1000
     start = monotonic()
@@ -1565,7 +1585,6 @@ def _novig_target_preview(output, current, value, target, at):
     if not book_until or book_until <= at:
         deadline = (book_until or at).isoformat()
         depth = dict(posted_profit_unknown(target, authority["reason"]), valid_until=deadline)
-        quote.update(eligible_until=deadline, eligible_until_reason="market_lifecycle")
         return dict(output, liquidity=depth, preview_offer=quote)
     book, ref = value["book"], current["reference"]
     depth = evaluate_current_net_win(
@@ -1579,7 +1598,6 @@ def _novig_target_preview(output, current, value, target, at):
                  published_at=current["published_at"].isoformat(), valid_until=deadline,
                  book_valid_until=book_until.isoformat(),
                  reference_valid_until=reference_until.isoformat() if reference_until else None)
-    quote.update(eligible_until=deadline, eligible_until_reason="market_lifecycle")
     return dict(output, liquidity=depth, liquidity_evidence=book, preview_offer=quote)
 
 
@@ -1749,6 +1767,7 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
             **{field: updated[field] for field in ("venue", "native_source", "posted", "display", "calculation", "times",
                                                  "reference_checked_at", "reference_as_of")},
             book_status="fresh",
+            quote_authority=current["quote"].get("quote_authority"),
             eligible_until=valid_until,
             eligible_until_reason=limit_reason,
             reference=ref,

@@ -472,6 +472,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         deferred_reason = None
         prior_sql = """SELECT o.*, snap.book_evidence->>'admitted_at' evidence_admitted_at,
                 snap.dashboard_last_known, snap.fee_mode,
+                CASE WHEN o.venue='novig' THEN snap.dashboard_depth END dashboard_depth,
                 CASE WHEN saved.reference_as_of IS NULL THEN snap.reference
                      ELSE jsonb_build_object('probability',snap.reference->'probability',
                           'main_line_evidence',snap.reference->'main_line_evidence') END reference,
@@ -486,7 +487,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
             LEFT JOIN LATERAL jsonb_to_record(s.payload)
                 snap("row" jsonb, book_evidence jsonb, dashboard_last_known jsonb, fee_mode jsonb,
-                     reference jsonb) ON true
+                     reference jsonb, dashboard_depth jsonb) ON true
             LEFT JOIN LATERAL jsonb_to_record(snap."row")
                 saved(market_id text,pull_id text,bet_id text,kickoff text,times jsonb,display jsonb,
                       posted jsonb,eligible_until text,reference_as_of text,liquidity jsonb) ON true
@@ -745,9 +746,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         **(prior["dashboard_last_known"] or {}),
                         **_saved_dashboard_values(previous_row, _reference_as_of(prior["reference"]),
                                                   book_reason=prior["book"].get("reason"),
+                                                  dashboard_depth=prior["dashboard_depth"],
                                                   observed_quantity=previous_levels[0].get("quantity") if previous_levels else None),
                     }
-                    if not current_calculation:
+                    if not payload["dashboard_calculation"]:
                         prior_calculation = _default_dashboard_calculation(previous_row, dict(
                             book=prior["book"], record=prior["record"], reference=prior["reference"],
                             fee_mode=prior["fee_mode"], book_valid_until=previous_row.get("eligible_until"),

@@ -1,4 +1,4 @@
-"""Portable deadline-lane and reference invalidation contracts."""
+"""Portable exact-book and reference invalidation contracts."""
 
 import asyncio
 import json
@@ -107,9 +107,8 @@ def test_due_quote_does_not_join_ordinary_writer_or_paid_admission(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_expiry_during_exact_projection_rolls_back_without_diagnostic_timing(monkeypatch):
+def test_execution_expiry_during_exact_projection_keeps_observation_and_original_deadline(monkeypatch):
     from contextlib import contextmanager
-    from app.collection.native_trading import QuotePublicationExpired
     from app.storage import native_trading
 
     at = stamp(AT)
@@ -152,9 +151,9 @@ def test_expiry_during_exact_projection_rolls_back_without_diagnostic_timing(mon
         return dict(state='ready', published=1)
 
     monkeypatch.setattr(native_trading, 'publish', project)
-    with pytest.raises(QuotePublicationExpired, match='native_book_confirmation_expired'):
-        worker.write({'exact': book}, exact_quote=True)
-    assert db.rolled_back and not db.committed
+    assert worker.write({'exact': book}, exact_quote=True)['published'] == 1
+    assert db.committed and not db.rolled_back
+    assert stamp(book['valid_until']) == at + timedelta(seconds=5) < now[0]
 
 
 @pytest.mark.parametrize('gap', ['missing', 'expired', 'pending'])
@@ -209,10 +208,10 @@ def test_reciprocal_rejection_has_one_receipt_item_and_both_exact_destinations(m
     common = dict(venue='novig', event_id='event', market_id='market', sequence=1652,
                   receipts=[dict(receipt_id='novig:one', source='novig_public_v3')])
     pair = {side: dict(common, outcome_id=side) for side in ('home', 'away')}
-    worker._record_quote_rejection(pair, 'native_book_confirmation_expired')
+    worker._record_quote_rejection(pair, 'native_publication_lock_timeout')
     assert len(recorded) == 1
     assert {row['outcome_id'] for row in recorded[0]['destinations']} == {'home', 'away'}
-    assert recorded[0]['reason'] == 'native_book_confirmation_expired'
+    assert recorded[0]['reason'] == 'native_publication_lock_timeout'
 
 
 @pytest.mark.parametrize('patch, reason, funnel', [
