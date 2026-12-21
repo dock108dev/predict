@@ -39,6 +39,14 @@ from the PR readiness archive. The tested Git commit must have the previous
 main revision and PR head as parents. Its tree must match the pushed checkout.
 This allows squash commits while rejecting a changed base or merge resolution.
 
+A verified PR supplies a proof and skips focused planning. GitHub can still
+expand the environment of a skipped step. Use the planner's scalar step
+outputs for conditional setup and receipt flags. Decoding the absent plan
+there prevents even a verified merge from reaching image preparation.
+Focused preflight still compares the complete selection and its plan ID to
+the commands regenerated from the checkout. Preparation requires exactly one
+of the PR proof and the focused selection before registry login.
+
 Missing, failed, cancelled, expired or mismatched PR evidence stops deployment.
 Refresh the branch before merging if main advances. For an already merged
 revision, rerun the push job after a valid PR run completes or manually
@@ -60,6 +68,12 @@ ordered inventory and revision, and combines the raw branch data before
 generating coverage JSON and XML. CI readiness checks the combined JUnit
 files, client logs and counts against the full catalog. On a partial rerun,
 only successful parts retained by GitHub for the same run can carry over.
+GitHub can assign a new job ID and attempt to a retained execution. When
+the job finished before its new record was created, follow the same job
+through prior attempts and match the run, head, runner, execution times,
+steps and success. Missing or ambiguous history cannot authorize reuse.
+The offline combiner, readiness gate and advisory report share this lookup.
+A fresh execution still requires its own report.
 Use the first part's start through the combined job's completion to measure
 hosted elapsed time. The parts run concurrently and consume more total setup
 time than one runner.

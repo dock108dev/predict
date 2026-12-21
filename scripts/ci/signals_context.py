@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from urllib.parse import urlencode
+
 
 from health import analyze
+from retained_jobs import actions, execution_jobs
 from signals_evidence import git, read_json
 
 
@@ -78,16 +79,6 @@ def load_base(root, repo, sha):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-
-
-def actions(repo, endpoint, **kwargs):
-    path = f"repos/{repo}/actions/{endpoint}"
-    if kwargs:
-        path += "?" + urlencode(kwargs)
-    result = subprocess.check_output(
-        ["gh", "api", path], timeout=10, stderr=subprocess.DEVNULL
-    )
-    return json.loads(result)
 
 
 def baseline(repo, sha, destination):
@@ -219,7 +210,9 @@ def collect(root, sha, run, destination):
     now = datetime.now(timezone.utc)
     if str(run).isdigit():
         try:
-            data = actions(repo, f"runs/{run}/jobs", filter="latest", per_page=100)
+            data = execution_jobs(
+                repo, run, os.environ.get("GITHUB_RUN_ATTEMPT", "1"), actions
+            )
             context["inherited_attempts"] = inherited_artifact_attempts(
                 data, run, os.environ.get("GITHUB_RUN_ATTEMPT", "1")
             )

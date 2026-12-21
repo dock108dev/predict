@@ -1360,6 +1360,12 @@ def main(argv=None):
         }
         contract = release_contract(comparison, selected)
         if args.ci_input:
+            # Only the focused path has a plan. Export its scalar flags for
+            # Actions while keeping the complete contract for revalidation.
+            if output_path := os.environ.get("GITHUB_OUTPUT"):
+                with Path(output_path).open("a") as stream:
+                    for lane in ("browser", "system_replay", "postgres", "portable"):
+                        print(f"{lane}={json.dumps(contract[lane])}", file=stream)
             print(json.dumps(comparison | contract))
             return 0
         if any(

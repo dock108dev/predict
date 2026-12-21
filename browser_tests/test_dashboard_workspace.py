@@ -3877,9 +3877,16 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
 
     now = datetime.now(timezone.utc)
     reads = []
+    pending_nav = []
 
     def serve(route):
         url = urlparse(route.request.url)
+        if url.path.endswith("/workspace-nav.js") and urlparse(page.url).path in (
+            "/games",
+            "/admin",
+        ):
+            pending_nav.append(route)
+            return
         if url.path in ("/", "/admin", "/data", "/games"):
             asset = "dashboard.html" if url.path in ("/", "/admin") else "data.html"
             route.fulfill(path=ASSETS / asset, content_type="text/html")
@@ -3958,15 +3965,31 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
 
         page.get_by_role("button", name="Next", exact=True).click()
         expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
-        page.get_by_role("link", name="Games", exact=True).click()
-        page.get_by_role("link", name="Markets", exact=True).click()
+        # The static page can paint while its navigation module is still
+        # loading. No clickable link may discard the saved scan in that gap.
+        with page.expect_request("**/workspace-nav.js"):
+            page.get_by_role("link", name="Games", exact=True).click(no_wait_after=True)
+        page.wait_for_url("**/games", wait_until="commit")
+
+        def restore_markets_link():
+            nav = page.get_by_role("navigation", name="Main")
+            expect(nav).to_be_visible()
+            markets = nav.get_by_role("link", name="Markets", exact=True)
+            assert not markets.count()
+            pending_nav.pop().fulfill(path=ASSETS / "workspace-nav.js")
+            expect(markets).to_have_attribute("href", re.compile(r"board_offset=50"))
+            return markets
+
+        restore_markets_link().click()
         expect(table).to_be_visible()
         expect(page.get_by_label("Game time", exact=True)).to_have_value("3")
         expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
         assert reads[-1]["horizon_hours"] == "3" and reads[-1]["sort"] == "oldest"
         expect(page.get_by_label("Show", exact=True)).to_have_value("fresh")
 
-        page.goto(market_coverage_url(page.url))
+        with page.expect_request("**/workspace-nav.js"):
+            page.goto(market_coverage_url(page.url), wait_until="commit")
+        restore_markets_link()
         page.get_by_role("button", name="Show posted Novig prices").click()
         expect(page.get_by_label("Venue", exact=True)).to_have_value("novig")
         expect(table).to_be_visible()

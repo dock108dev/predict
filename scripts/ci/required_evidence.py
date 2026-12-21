@@ -16,7 +16,8 @@ from lane_targets import (
 )
 from postgres import shard_targets
 from selection import mixed_nodes
-from signals_context import actions, inherited_artifact_attempts
+from retained_jobs import actions, execution_jobs
+from signals_context import inherited_artifact_attempts
 from signals_evidence import artifacts
 
 # These are the established CI lanes, independently of any local test selector.
@@ -78,16 +79,7 @@ def inherited(repo, run, attempt):
         return {}
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("Repository identity unavailable for rerun evidence")
-    data = actions(repo, f"runs/{run}/jobs", filter="latest", per_page=100)
-    if not isinstance(data, dict):
-        raise ValueError("Rerun job inventory is malformed")
-    jobs = data.get("jobs")
-    if (
-        not isinstance(jobs, list)
-        or data.get("total_count") != len(jobs)
-        or any(not isinstance(job, dict) for job in jobs)
-    ):
-        raise ValueError("Rerun job inventory missing or truncated")
+    data = execution_jobs(repo, run, attempt, actions)
     return inherited_artifact_attempts(data, run, attempt)
 
 
@@ -363,9 +355,12 @@ def evaluate(root, sha, run, attempt, repo, fetch_inherited=inherited):
     # A current report, even malformed, must never be hidden by older success
     # (including when the API inventory lags artifact publication).
     reuse = dict(reuse)
-    for lane, shard in EXPECTED:
-        name = f"{lane}-{run}-{attempt}" + (f"-{shard}" if shard else "")
-        if (root / name).exists():
+    for (lane, shard), version in list(reuse.items()):
+        suffix = f"-{shard}" if shard else ""
+        if any(
+            (root / f"{lane}-{run}-{newer}{suffix}").exists()
+            for newer in range(version + 1, int(attempt) + 1)
+        ):
             reuse.pop((lane, shard), None)
     selected = artifacts(root, sha, run, attempt, reuse)
     if set(selected) != set(EXPECTED):

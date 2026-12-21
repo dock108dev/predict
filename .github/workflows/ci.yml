@@ -56,6 +56,8 @@ jobs:
         if: steps.validation.outputs.proof == ''
         with:
           python-version: '3.14'
+      # A validated merge skips planning. Actions can still expand skipped
+      # step env, so read scalar flags instead of parsing a missing selection.
       - name: Compare the candidate with the installed release
         id: plan
         if: steps.validation.outputs.proof == ''
@@ -70,22 +72,22 @@ jobs:
         if: steps.validation.outputs.proof == ''
         with:
           python: '3.14'
-          browser: ${{ fromJSON(steps.plan.outputs.selection).browser && 'true' || 'false' }}
+          browser: ${{ steps.plan.outputs.browser }}
       - name: Install the focused browser engine
-        if: steps.validation.outputs.proof == '' && fromJSON(steps.plan.outputs.selection).browser
+        if: steps.validation.outputs.proof == '' && steps.plan.outputs.browser == 'true'
         run: python -m playwright install --with-deps chromium
       - uses: ./.github/actions/replay-proxy
-        if: steps.validation.outputs.proof == '' && fromJSON(steps.plan.outputs.selection).system_replay
+        if: steps.validation.outputs.proof == '' && steps.plan.outputs.system_replay == 'true'
       - name: Run selected browser, PostgreSQL and portable tests
         id: preflight
         if: steps.validation.outputs.proof == ''
         env:
           PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
           RELEASE_SELECTION: ${{ steps.plan.outputs.selection }}
-          POSTGRES_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).postgres }}
-          BROWSER_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).browser }}
-          PORTABLE_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).portable }}
-          SYSTEM_REPLAY_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).system_replay }}
+          POSTGRES_PREFLIGHT: ${{ steps.plan.outputs.postgres }}
+          BROWSER_PREFLIGHT: ${{ steps.plan.outputs.browser }}
+          PORTABLE_PREFLIGHT: ${{ steps.plan.outputs.portable }}
+          SYSTEM_REPLAY_PREFLIGHT: ${{ steps.plan.outputs.system_replay }}
         run: |
           python scripts/ci/fast_checks.py --preflight
           if [[ "$POSTGRES_PREFLIGHT" == 'true' ]]; then
