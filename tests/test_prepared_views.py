@@ -21,6 +21,38 @@ async def wait_for_default(worktable, at):
             await asyncio.sleep(.001)
 
 
+def test_restart_does_not_restore_a_withdrawn_novig_quote_from_the_saved_page(tmp_path):
+    prepared = PreparedViews(tmp_path)
+    selection = dict(sport=None, family=None, venue=None)
+    def quote(identity, venue):
+        return dict(id=identity, revision=identity, venue=venue, book_status='fresh',
+                    calculation=dict(net_ev_ratio='1/10'), liquidity={}, display={},
+                    quote_authority=dict(environment='production', eligible=True,
+                                         book_valid_until=(NOW + timedelta(seconds=5)).isoformat()))
+
+    # The last wide read preceded the withdrawals. Their narrow overlay
+    # was only in memory. A healthy venue alone cannot confirm either side.
+    primary, alternate, peer = quote('home', 'novig'), quote('away', 'novig'), quote('peer', 'kalshi')
+    saved = dict(worktable=True, snapshot_version='a' * 32, snapshot_built_at=NOW.isoformat(),
+                 read_at=NOW.isoformat(), quote_recheck_at=primary['quote_authority']['book_valid_until'],
+                 rows=[dict(primary, other_quotes=[peer]), alternate], total=2,
+                 positive_offers=[primary, alternate, peer],
+                 confirmed_venue_books=dict(venues=[dict(venue='novig', confirmed_priced_markets=2)]))
+    with prepared.producer_lock('dashboard'):
+        prepared.publish('dashboard', saved, at=NOW)
+    board = DashboardWorktable(prepared, None)
+    board.novig = {'health': {'state': 'running'}}
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW + timedelta(seconds=1)):
+        body = json.loads(board.response(None, None, None, selection, DEFAULT_VIEW).body)
+    assert body['snapshot_state'] == 'refreshing'
+    assert [row['id'] for row in body['rows']] == ['peer']
+    assert not body['rows'][0]['other_quotes']
+    assert [row['id'] for row in body['positive_offers']] == ['peer']
+    assert body['live_total'] == body['total'] == 1
+    assert not body['confirmed_venue_books'].get('venues')
+    assert prepared.frame('dashboard', at=NOW)['rows'][0]['id'] == 'home'
+
+
 def test_wide_save_cannot_block_narrow_delivery_or_expose_partial_board(tmp_path):
     from threading import Event
 
