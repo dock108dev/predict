@@ -63,6 +63,12 @@ class ComparisonClock(PregameFixture):
                 if when >= deadline:
                     self.assertEqual(paper.rejections, {'native_book_confirmation_expired': 1})
 
+                for focused in (True, False):
+                    counts = native_trading.dashboard_books(db, at=when, sport=None, family=None,
+                                                            focused=focused, timings={})
+                    venue, = [v for v in counts['confirmed_venue_books']['venues'] if v['venue'] == 'novig']
+                    self.assertEqual(venue['confirmed_priced_markets'], int(when < deadline))
+
                 # Probe the unpinned SQL filter separately. A watched id bypasses that filter.
                 for name, packet in (
                     ('direct', read(db, when, live_projection=True, pins=[initial['id']])),

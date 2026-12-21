@@ -176,10 +176,10 @@ class DataGameSnapshot(PregameFixture):
                 spread = page.locator('[data-upcoming-anchor="spread"]')
                 main = spread.locator(":scope > ul")
                 await expect(main.locator(".data-main-line")).to_have_count(2)
-                await expect(main).to_contain_text(
-                    "Saved venue confirmation window ended"
-                )
-                await expect(main).to_contain_text("Recorded EV")
+                await expect(main).to_contain_text("Recheck before execution")
+                await expect(main).not_to_contain_text("Recorded EV")
+                await expect(main).to_contain_text("% EV")
+                await expect(main).not_to_contain_text("Saved depth")
                 await spread.get_by_text("Other main lines", exact=True).click()
                 other = spread.locator('[data-upcoming-disclosure="spread:other-main"]')
                 await expect(other).to_contain_text("3.33x")

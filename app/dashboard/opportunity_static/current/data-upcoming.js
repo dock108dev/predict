@@ -129,7 +129,7 @@ function quoteState(offer) {
     production && Date.parse(authority.reference_valid_until) <= now ||
     referenceChecked && quoteWasInterrupted('sportsgameodds', referenceChecked);
   const priceLastKnown = offer.last_observed || quoteWasInterrupted(offer.quote_lane, offer.confirmed_at) ||
-    production && !(Date.parse(authority.book_valid_until) > now) || offer.reference && referenceLastKnown;
+    offer.reference && referenceLastKnown;
   return {priceLastKnown, referenceLastKnown, executionIssue:quoteExecutionReason(authority, now)};
 }
 
@@ -155,10 +155,11 @@ function lineSummary(offer, family, compact = false) {
   if (compact) {
     const saved = priceLastKnown || referenceLastKnown;
     const meta = node('small', [venue(offer.book), source, priceLastKnown && 'Saved price'].filter(Boolean).join(' · '));
-    if (ev !== null) meta.append(' · ', node('span', (saved || executionIssue ? 'Recorded EV ' : 'EV ') + percent(ev * 100),
-      !saved && !executionIssue && ev > 0 ? 'data-positive-ev' : ''));
+    if (ev !== null) meta.append(' · ', node('span', (saved ? 'Recorded EV ' : 'EV ') + percent(ev * 100),
+      !saved && ev > 0 ? 'data-positive-ev' : ''));
     else if (!offer.reference) meta.append(' · EV unavailable');
     item.append(meta);
+    if (!priceLastKnown && executionIssue) item.append(node('small', executionIssue));
     if (offer.fair_odds) item.append(node('small', [
       (referenceLastKnown ? 'Saved fair' : 'Fair') + ' ' + odds(offer.fair_odds),
       offer.reference_book && venue(offer.reference_book),
@@ -171,7 +172,7 @@ function lineSummary(offer, family, compact = false) {
     offer.fair_odds && (referenceLastKnown ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds),
     offer.reference_book && venue(offer.reference_book)].filter(Boolean).join(' · '));
   if (ev !== null) {
-    if (priceLastKnown || referenceLastKnown || executionIssue) meta.append(' · Recorded EV ' + percent(ev * 100));
+    if (priceLastKnown || referenceLastKnown) meta.append(' · Recorded EV ' + percent(ev * 100));
     else meta.append(' · ', node('span', percent(ev * 100) + ' EV', ev > 0 ? 'data-positive-ev' : ''));
   }
   else if (offer.last_observed) {

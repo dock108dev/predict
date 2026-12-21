@@ -933,9 +933,15 @@ class SGODashboardDelivery(PregameFixture):
                 ),
                 self.service.states,
             )
-            last_known = "EV using last-known sportsbook odds"
-            await expect(ev).to_contain_text(last_known)
-            await expect(inspector).to_contain_text(last_known)
+            # The exact price survives the source interruption, while
+            # previously calculated EV is dated evidence only.
+            last_known = "Sportsbook feed interrupted"
+            await expect(ev).to_contain_text("Saved EV")
+            await expect(fair).to_contain_text(last_known)
+            await expect(inspector).to_contain_text("EV unavailable.")
+            await expect(
+                inspector.locator(".dashboard-amount-summary")
+            ).not_to_contain_text("%")
             await expect(evidence).to_have_attribute("data-exact-quote", exact(changed))
             await expect(inspector).to_have_attribute(
                 "data-current-exact", exact(changed)
@@ -1279,9 +1285,13 @@ class SGODashboardDelivery(PregameFixture):
             )
             await expect(
                 row.locator(".market-size .dashboard-book-cue")
-            ).to_contain_text("Saved depth")
+            ).to_contain_text("Recheck before execution")
+            await expect(ev).to_contain_text(published_ev)
             await expect(details.locator("#dashboard-odds-comparison")).to_contain_text(
-                "Saved ask"
+                "Venue ask"
+            )
+            await expect(details.locator("#dashboard-odds-comparison")).to_contain_text(
+                published_ev
             )
             await expect(inspector).not_to_have_attribute(
                 "data-current-exact", re.compile(".+")
@@ -1291,7 +1301,8 @@ class SGODashboardDelivery(PregameFixture):
             await expect(evidence).to_have_attribute("data-exact-quote", exact(short))
             await expect(
                 row.locator(".market-size .dashboard-book-cue")
-            ).to_contain_text("Saved depth")
+            ).to_contain_text("Recheck before execution")
+            await expect(ev).to_contain_text(published_ev)
             history = await browser.new_page(viewport={"width": 1113, "height": 844})
             await history.goto(origin + history_url(short))
             await history.get_by_text("Source records", exact=True).click()

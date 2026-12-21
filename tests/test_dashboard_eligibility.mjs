@@ -1,5 +1,7 @@
 // No document, timers or mutable controller state are required to select a page.
 import assert from 'node:assert/strict';
+import {mergeCommittedOffers} from '../app/dashboard/opportunity_static/current/dashboard-committed.js';
+import {afterFeeOdds, savedNovigFeeBasis} from '../app/dashboard/opportunity_static/current/dashboard-price-evidence.js';
 import {
   currentArrival, hasLiveEV, resolvePinned, visibleQuote,
 } from '../app/dashboard/opportunity_static/current/dashboard-eligibility.js';
@@ -55,9 +57,28 @@ assert.equal(referenceLost.display.net_ev, null);
 assert.equal(referenceLost.book_status, 'fresh');
 assert.equal(referenceLost.last_calculation.revision, 'rev1');
 const expired = visibleQuote(row, now + 2000, '');
-assert.equal(expired.book_status, 'expired');
-assert.equal(expired.price_is_saved, true);
-assert.equal(expired.liquidity.status, 'unknown');
+assert.equal(expired.book_status, 'fresh');
+assert.equal(expired.eligibility_reason, 'reference_stale');
+assert.equal(expired.quote_authority.eligible, false);
+assert.equal(expired.price_is_saved, false);
+assert.equal(expired.liquidity.best_level_purchase_usd, '30');
+const basis = {fee_mode: {enabled: true}, full_size_supported: true, intended_stake_usd: '25',
+  modeled_fee_usd: '0.36945', modeled_stake_usd: '24.99945', modeled_win_profit_usd: '24.26055'};
+const ask = {id: row.id, venue: 'novig', revision: 'older', odds: '+100',
+  posted: {native_price_probability: '0.5'}, fee_basis: basis};
+const carried = visibleQuote({...row, book_status: 'withdrawn', upcoming_unranked: true, saved_price: ask}, now + 2000, '');
+assert.equal(afterFeeOdds(savedNovigFeeBasis(carried)), '-103');
+assert.equal(hasLiveEV(carried, now + 2000, {}), false);
+const interrupted = {...carried, posted: {...ask.posted}};
+assert.equal(savedNovigFeeBasis(interrupted), null);
+assert.equal(savedNovigFeeBasis({...interrupted, revision: ask.revision}), basis);
+assert.equal(savedNovigFeeBasis({...interrupted, revision: ask.revision,
+  posted: {native_price_probability: '0.4999'}}), null);
+assert.equal(savedNovigFeeBasis({...carried, id: 'another'}), null);
+assert.equal(savedNovigFeeBasis({...carried, saved_price: {...ask, fee_basis: undefined}}), null);
+assert.equal(afterFeeOdds({...basis, fee_mode: {enabled: false}}), null);
+assert.equal(afterFeeOdds({...basis, full_size_supported: false}), null);
+assert.equal(afterFeeOdds({...basis, modeled_fee_usd: null}), null);
 assert.equal(visibleQuote(row, now + 2000, 'ranked'), null);
 assert.equal(visibleQuote(row, now + 30000, ''), null);
 assert.equal(hasLiveEV(visibleQuote(row, now + 30000, 'all'), now, {}), false);
@@ -75,7 +96,21 @@ assert.equal(best.id, 'peer');
 assert.equal(best.other_quotes[0].eligibility_reason, 'reference_stale');
 assert.equal(rest.length, 0);
 const focused = {...packet, worktable: false, rows: [], ranked_offers: [peer, extra]};
-assert.deepEqual(selectPage(focused, options).map(r => r.id), ['peer']);
+assert.deepEqual(selectPage(focused, options).map(r => r.id), ['extra']);
 assert.deepEqual(selectPage(focused, {...options, offset: 1}), []);
+const quiet = {...observed, other_quotes: [], native_source: {provider: 'novig'}};
+const refreshed = mergeCommittedOffers({...packet, rows: [quiet]}, {
+  confirmed_venue_books: {venues: [{venue: 'novig', confirmed_priced_markets: 0}]},
+  tracked_offers: [quiet], positive_offers: [quiet],
+}, {pins: new Set([quiet.id]), snapshotPins: new Set(), displayedRows: [quiet],
+  now: now + 201, resolvePinned: (prior, matching, time, checked) => resolvePinned(prior, matching, time, checked, '')});
+assert.equal(hasLiveEV(refreshed.snapshot.rows[0], now + 201, {}), true);
+assert.equal(currentArrival({...observed, book_status: 'withdrawn'}, now + 201, {}), false);
+assert.equal(currentArrival(observed, now + 24000, {}), true);
+assert.equal(currentArrival(observed, now + 25000, {}), false);
+const larger = {...peer, id: 'z', bet_id: 'large', calculation: {...peer.calculation, net_ev_ratio: '50000000000000001/1000000000000000000'}};
+const tied = {...peer, id: 'a', bet_id: 'tie'};
+const exactPage = selectPage({...packet, worktable: false, rows: [peer, tied, larger]}, {...options, limit: 3});
+assert.deepEqual(exactPage.map(item => item.id), ['z', 'a', 'peer']);
 assert.deepEqual(row, original);
 console.log('PASS Dashboard eligibility, quote expiry, pins and page selection');

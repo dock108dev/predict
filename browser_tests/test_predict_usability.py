@@ -479,7 +479,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         ).to_be_visible()
         expect(page.get_by_role("table", name="Market coverage")).to_have_count(0)
         native_books = page.get_by_role("region", name="Venue markets")
-        expect(native_books).to_contain_text("1 market with a stored price")
+        expect(native_books).to_contain_text("1 market with a confirmed price")
         banner = page.locator("[data-reference-collection]")
         expect(banner).to_contain_text("Sportsbook references blocked (SportsGameOdds)")
         expect(banner).to_contain_text(
@@ -499,7 +499,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         collection.click()
         expect(banner).to_contain_text("Sportsbook references ready (SportsGameOdds)")
         expect(reference_issue).to_be_hidden()
-        expect(native_books).to_contain_text("1 market with a stored price")
+        expect(native_books).to_contain_text("1 market with a confirmed price")
 
         page.get_by_role("link", name="Experiments", exact=True).click()
         expect(banner).to_have_count(0)
@@ -615,8 +615,12 @@ def test_games_independent_deadlines_and_missed_ready_notice():
             with page.expect_response(lambda r: r.status == 304):
                 reload.click()
             page.clock.fast_forward(2100)
-            expect(line).to_contain_text("Saved depth · 20,500 contracts at 36¢")
-            expect(line).to_contain_text("Saved price")
+            expect(line).to_contain_text("20,500 contracts at 36¢")
+            expect(line).not_to_contain_text("Saved price")
+            expect(line).not_to_contain_text("Saved depth")
+            expect(page.locator(".data-game-offers")).to_contain_text(
+                "Recheck before execution"
+            )
             moved = dict(
                 quote,
                 revision="c" * 64,
