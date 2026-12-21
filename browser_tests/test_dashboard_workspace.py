@@ -3881,9 +3881,9 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
 
     def serve(route):
         url = urlparse(route.request.url)
-        if (
-            url.path.endswith("/workspace-nav.js")
-            and urlparse(page.url).path == "/games"
+        if url.path.endswith("/workspace-nav.js") and urlparse(page.url).path in (
+            "/games",
+            "/admin",
         ):
             pending_nav.append(route)
             return
@@ -3970,20 +3970,26 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
         with page.expect_request("**/workspace-nav.js"):
             page.get_by_role("link", name="Games", exact=True).click(no_wait_after=True)
         page.wait_for_url("**/games", wait_until="commit")
-        nav = page.get_by_role("navigation", name="Main")
-        expect(nav).to_be_visible()
-        markets = nav.get_by_role("link", name="Markets", exact=True)
-        assert not markets.count()
-        pending_nav[0].fulfill(path=ASSETS / "workspace-nav.js")
-        expect(markets).to_have_attribute("href", re.compile(r"board_offset=50"))
-        markets.click()
+
+        def restore_markets_link():
+            nav = page.get_by_role("navigation", name="Main")
+            expect(nav).to_be_visible()
+            markets = nav.get_by_role("link", name="Markets", exact=True)
+            assert not markets.count()
+            pending_nav.pop().fulfill(path=ASSETS / "workspace-nav.js")
+            expect(markets).to_have_attribute("href", re.compile(r"board_offset=50"))
+            return markets
+
+        restore_markets_link().click()
         expect(table).to_be_visible()
         expect(page.get_by_label("Game time", exact=True)).to_have_value("3")
         expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
         assert reads[-1]["horizon_hours"] == "3" and reads[-1]["sort"] == "oldest"
         expect(page.get_by_label("Show", exact=True)).to_have_value("fresh")
 
-        page.goto(market_coverage_url(page.url))
+        with page.expect_request("**/workspace-nav.js"):
+            page.goto(market_coverage_url(page.url), wait_until="commit")
+        restore_markets_link()
         page.get_by_role("button", name="Show posted Novig prices").click()
         expect(page.get_by_label("Venue", exact=True)).to_have_value("novig")
         expect(table).to_be_visible()
