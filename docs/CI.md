@@ -14,10 +14,15 @@ multiple users, onboarding, marketing or an enterprise release process.
 | [Full validation](../.github/workflows/full-validation.yml) manual dispatch | Dispatched SHA and run attempt, no path selection | Manual regression readiness requires quality, offline, browser and four SQL shards. No deployment authority. |
 | [Assurance](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Storage, audits and operational diagnostics. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
 
-The December 20, 2026 GitHub branch and effective-rules queries returned
-`protected=false` and no rules on main. There was no required PR status or
-merge queue. CodeQL results are separate from release preflight. No PR job
-receives deployment credentials or qualifies an installed revision.
+On December 20, 2026, the effective [main ruleset](https://github.com/dock108dev/predict/rules/27599510)
+required one approving review and the GitHub Actions status `CI readiness`.
+New pushes dismiss stale approvals. The automatic PR workflow and CodeQL
+do not publish this status. Dispatch Full validation on the PR branch with
+`gh workflow run full-validation.yml --ref <branch>` and verify the run SHA
+against the latest PR head before relying on the result. A PR author cannot
+supply the approving review. Check `gh api repos/dock108dev/predict/rules/branches/main`
+for current requirements, including checks that have not reported yet.
+No PR job receives deployment credentials or qualifies an installed revision.
 
 ## Selection and omissions
 
