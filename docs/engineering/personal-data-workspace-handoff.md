@@ -1,5 +1,8 @@
 # Personal data workspace implementation handoff
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
 ## Assignment
 
 Coordinate and complete the simplification of Predict into a personal data workbench. The owner needs to navigate data, inspect calculations, compare captured observations and evaluate experiments with less cognitive noise. Implement the agreed structure: **Data**, **Experiments**, and a small **Settings** utility. Finish implementation, integration, deployment and engineer-led verification in one assignment before asking for owner review.
@@ -8,11 +11,11 @@ This is authorization to implement that direction. Use existing components and s
 
 ## Baseline and working rules
 
-Repository: /Users/michaelfuscoletti/Desktop/prediction-arb
+Repository: Predict project root
 Known application baseline: main at b449e792ad0ac9d951a93a10af9c6f0df5a1e5ec.
 Site: https://predict.dock108.dev
 
-Read AGENTS.md, the current completion/assignment record at docs/engineering/phase2-20261122/queue.md, docs/CI.md, docs/ev-checkpoint-experiment.md and docs/monitor-live.md. Verify actual HEAD and dirty state first; preserve later work and these handoff documents. Work in this single checkout on main. Do not create a worktree or successor app.
+Read the current completion/assignment record at docs/engineering/phase2-20261122/queue.md, docs/CI.md, docs/ev-checkpoint-experiment.md and docs/monitor-live.md. Verify actual HEAD and dirty state first; preserve later work and these handoff documents. Work in this single checkout on main. Do not create a worktree or successor app.
 
 Phase 2 engineering is completed history. The NCAAB models/game-log/accuracy plan in docs/engineering/ncaab-model-research-backlog.md remains deferred. This assignment is the usable interface to existing capabilities, not new model ingestion or a new backtest engine.
 

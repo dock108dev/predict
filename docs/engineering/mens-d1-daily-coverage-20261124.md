@@ -1,5 +1,8 @@
 # Men’s D1 daily coverage and November 23–24 verification
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
 Status: active follow-on implementation assignment, prepared November 24, 2026. See the implementation and verification record below for the result at this milestone.
 
 ## Outcome
@@ -10,9 +13,9 @@ This assignment covers game inventory, sporting results, scope correction and co
 
 ## Baseline and preservation
 
-- Work in `/Users/michaelfuscoletti/Desktop/prediction-arb`, on `main`, in this one working copy. Starting revision: `4cc9f745c193b3ef03a2fac1a589f510f1a4a566`; verify HEAD and preserve any later work. Existing CI: https://github.com/dock108dev/predict/actions/runs/45422813178/attempts/2.
+- Work in the project checkout, on `main`, in this one working copy. Starting revision: `4cc9f745c193b3ef03a2fac1a589f510f1a4a566`; verify HEAD and preserve any later work. Existing CI: https://github.com/dock108dev/predict/actions/runs/45422813178/attempts/2.
 - Production: https://predict.dock108.dev. Research is the landing page; use the existing Research, Data and Settings structure.
-- Read `AGENTS.md`, `docs/CI.md`, `docs/paper-experiments.md`, `docs/ev-checkpoint-experiment.md` and `docs/monitor-live.md`. The older model backlog remains deferred except for the game inventory/result work explicitly assigned here. Historical 128 MiB figures are not current configuration: the code currently allocates 512 MiB under existing SQL/disk guards. Recheck actual headroom.
+- Read `docs/CI.md`, `docs/paper-experiments.md`, `docs/ev-checkpoint-experiment.md` and `docs/monitor-live.md`. The older model backlog remains deferred except for the game inventory/result work explicitly assigned here. Historical 128 MiB figures are not current configuration: the code currently allocates 512 MiB under existing SQL/disk guards. Recheck actual headroom.
 - Preserve evidence, saved runs, credentials, owner authentication, Stop/source pauses, settings, quota/account windows, reservations and unresolved holds. No reset, destructive migration, worktree or new subscription/tier.
 - Preserve the existing four trading venues, reference books, other sports and acquisition guards. The new men’s D1 restriction applies to this CBB research scope; do not disable unrelated collection.
 

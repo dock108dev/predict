@@ -1,5 +1,8 @@
 # Consolidated lead assignment: Workbench beta with Win $10 and Kelly comparison
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
 ## Highest-priority owner outcome: reusable Experiments creation
 
 The owner explicitly says the most important goal is being able to create a
@@ -40,8 +43,8 @@ production before owner review.
 
 ## Baseline and preservation
 
-Use `/Users/michaelfuscoletti/Desktop/prediction-arb`, on `main`, the existing
-single working copy. Read AGENTS.md, the active queue, this assignment and
+Use the project checkout, on `main`, the existing
+single working copy. Read the active queue, this assignment and
 `docs/engineering/predict-first-beta-closeout-20261124.md`.
 Preserve existing documentation edits, credentials, user data, original odds
 and result evidence, source pauses, Stop choices and account/hold state.
@@ -113,8 +116,8 @@ work. Passive UI actions/replays over retained evidence make no provider calls.
 
 ## Approved Workbench presentation
 
-Use the approved reference:
-`/Users/michaelfuscoletti/.codex/visualizations/2026/11/24/01a20b86-adf0-70a2-9a8c-e0378bf8a4fa/research-workbench-trades.html`.
+The approved mockup was a private design reference,
+`research-workbench-trades.html`. The design requirements are recorded below.
 Older carousel choices do not supersede the owner's explicit Workbench decision.
 This is a mockup with a pinned snapshot, not production code/data. Do not ship
 its embedded tickets, hardcoded results, simplified statuses or preview controls.

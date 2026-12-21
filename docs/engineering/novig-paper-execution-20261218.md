@@ -1,5 +1,11 @@
 # Automatic Novig Paper execution for Win $25
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
+Paths under `.local/` and `test-results/` refer to evidence retained in the
+original checkout. These records are optional and private.
+
 December 18, 2026. Owner decision is full size or skip. Engineering starts in the sole `main` checkout at `0bc966716fa9e6868a4c4f68ebed4024ee245d93`, the verified hosted matching release. Recheck the exact served revision, schema, runtime controls and saved experiment expiry before starting.
 
 ## Scope and evidence

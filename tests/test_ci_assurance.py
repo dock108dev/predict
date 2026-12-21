@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -170,11 +171,14 @@ class RequiredGateTests(unittest.TestCase):
             guide = root / "guide.md"
             from unittest.mock import patch
 
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            guide.write_text("[source](missing.py)")
+            subprocess.run(["git", "add", "guide.md"], cwd=root, check=True)
             with patch.object(module, "DOCUMENTS", ("guide.md",)):
-                guide.write_text("[source](missing.py)")
                 with self.assertRaisesRegex(ValueError, "Missing/escaping"):
                     module.validate(root)
                 (root / "missing.py").write_text("")
+                subprocess.run(["git", "add", "missing.py"], cwd=root, check=True)
                 module.validate(root)
                 guide.write_text("[project](.) [source](missing.py)")
                 module.validate(root)
@@ -207,6 +211,8 @@ class RequiredGateTests(unittest.TestCase):
                 guide.write_text(
                     "# Restore\n\n[Restore](#restore) [Backup](reference.md#owners-backup)"
                 )
+                subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                subprocess.run(["git", "add", "."], cwd=root, check=True)
                 module.validate(root)
                 guide.write_text("[Backup](reference.md#example)")
                 with self.assertRaisesRegex(ValueError, "Missing maintained anchor"):
@@ -224,7 +230,7 @@ class RequiredGateTests(unittest.TestCase):
             (root / artifact).write_text("{}\n")
             (root / "guide.md").write_text(f"[Diagnostics]({artifact})\n")
             run(["git", "init", "-q"], cwd=root, check=True)
-            run(["git", "add", "-f", "--", artifact], cwd=root, check=True)
+            run(["git", "add", "-f", "--", artifact, "guide.md"], cwd=root, check=True)
 
             with patch.object(module, "DOCUMENTS", ("guide.md",)):
                 module.validate(root)
@@ -821,3 +827,90 @@ class ExecutionCostTests(unittest.TestCase):
             "Prior attempts not measured: 2",
             module.render_summary(dict(metrics, status="PASS")),
         )
+
+
+def test_discovered_guide_tracks_encoded_files_renames_and_real_fragments(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    docs = load("docs")
+    monkeypatch.setattr(docs, "DOCUMENTS", ("guide.md",))
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "guide.md").write_text("# Main\n")
+    folder = tmp_path / "docs/engineering"
+    folder.mkdir(parents=True)
+    guide = folder / "new.MD"
+    reference = folder / "two words.md"
+    reference.write_text("First\n=====\n\n# First\n\n<a id='saved'></a>\n")
+    (folder / "code.py").write_text("a\nb\n")
+    guide.write_text(
+        "[jump][ref] [named](two%20words.md#saved) [lines](code.py#L1-L2)\n\n"
+        "[ref]: two%20words.md?plain=1#first%2D1\n\n"
+        "```md\n[example](missing.md)\n```\n"
+    )
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    docs.validate(tmp_path)
+    subprocess.run(["git", "mv", "two words.md", "renamed.md"], cwd=folder, check=True)
+    with pytest.raises(ValueError, match="new.MD: two%20words.md"):
+        docs.validate(tmp_path)
+    for target in (
+        "code.py#L3",
+        "code.py#L2-L1",
+        "renamed.md#absent",
+        "%2Ftmp/foo",
+        "file:///tmp/foo",
+        "new.png",
+    ):
+        guide.write_text(f"![broken]({target})")
+        with pytest.raises(ValueError) as error:
+            docs.validate(tmp_path)
+        assert f"docs/engineering/new.MD: {target}" in str(error.value)
+    subprocess.run(
+        ["git", "rm", "--cached", "-q", "guide.md"], cwd=tmp_path, check=True
+    )
+    with pytest.raises(ValueError, match="Missing maintained document: guide.md"):
+        docs.validate(tmp_path)
+
+
+def test_private_evidence_requires_a_labeled_history_and_checks_its_other_links(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    docs = load("docs")
+    monkeypatch.setattr(docs, "DOCUMENTS", ())
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    history = tmp_path / "docs/engineering/phase2-20261122/queue.md"
+    history.parent.mkdir(parents=True)
+    private = "[receipt](../../../.local/receipt.json)"
+    history.write_text(private)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    with pytest.raises(ValueError, match="queue.md: .*receipt.json"):
+        docs.validate(tmp_path)
+    labeled = f"# History\n\n{docs.EVIDENCE_NOTICE}\n\n{private}\n\n"
+    for hidden in (
+        f"<!-- {docs.EVIDENCE_NOTICE} -->",
+        f"```\n{docs.EVIDENCE_NOTICE}\n```",
+        f"## Later section\n\n{docs.EVIDENCE_NOTICE}",
+    ):
+        history.write_text(f"{hidden}\n\n{private}")
+        with pytest.raises(ValueError, match="queue.md: .*receipt.json"):
+            docs.validate(tmp_path)
+    history.write_text(labeled)
+    docs.validate(tmp_path)
+    for target in (
+        "needed.md",
+        "../../../.local/../needed.md",
+        "../../../notes.txt",
+        "#typo",
+    ):
+        history.write_text(labeled + f"[required]({target})")
+        with pytest.raises(ValueError) as error:
+            docs.validate(tmp_path)
+        assert f"queue.md: {target}" in str(error.value)
+    history.write_text(labeled)
+    history.with_name("new.md").write_text(labeled)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    with pytest.raises(ValueError, match="new.md: .*receipt.json"):
+        docs.validate(tmp_path)

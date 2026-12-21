@@ -7,3 +7,4 @@ pytest-cov==7.1.0
 ruff==0.17.0
 build==1.6.1
 pip-audit==2.9.0
+markdown-it-py==4.2.0

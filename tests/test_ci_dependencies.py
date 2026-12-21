@@ -226,3 +226,13 @@ def test_a_resolved_consumer_cannot_hide_an_unowned_cycle(tmp_path):
     )
     assert consumers == {"tests/test_price.py"}
     assert any("tests/first.py" in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    "path", ["app/dashboard/workspace_routes.py", "docs/engineering/new.md"]
+)
+def test_guide_validation_follows_either_end_of_a_link(path):
+    local = load("affected").plan(ROOT, [path])
+    focused = load("fast_checks").plan(ROOT, [path])
+    assert [c[1:] for c in local["commands"]].count(["scripts/ci/docs.py"]) == 1
+    assert dict(focused["commands"])["docs"][1:] == ["scripts/ci/docs.py"]

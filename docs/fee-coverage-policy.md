@@ -9,7 +9,7 @@ coverage within the configured ordinary scope.
 
 Dashboard and quote comparison use the fee engine and `public_fee_schedule`
 registry. Calculation uses posted prices, the selected modeled amount,
-documented quantity grids and rounding. In **Settings → Calculations**, use
+documented quantity grids and rounding. In `/admin?section=calculations`, use
 **Include fees** to change the assumption for the current board. Supported
 native quotes also show the stake and available size for selected net-win
 targets. [Dashboard sizing](personal-data-workspace.md#dashboard)

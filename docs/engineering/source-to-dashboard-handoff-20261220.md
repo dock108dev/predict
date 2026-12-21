@@ -1,5 +1,11 @@
 # Predict quote delivery audit and engineering assignment
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
+Paths under `.local/` and `test-results/` refer to evidence retained in the
+original checkout. These records are optional and private.
+
 ## Goal
 
 Make a received SportsGameOdds reference or Novig Production book reach its
@@ -13,7 +19,7 @@ the same acquisition and publication owners.
 
 The latest verified hosted baseline is `474ddbb191a129f0b5a64c2941c83674b70a99b5`,
 schema 158, on healthy web, collector, and archive roles. Work on `main` in
-`/Users/michaelfuscoletti/Desktop/prediction-arb`. Recheck the installed
+the project checkout. Recheck the installed
 revision and source controls at the start. The existing queue has owner work
 in it. Preserve that work and add the closeout to the same queue.
 

@@ -1,5 +1,8 @@
 # Predict main market snapshot implementation plan
 
+Historical assignment. For current scope and installed state, follow the
+[engineering handoff](../development.md#engineering-handoff).
+
 Final handoff for the lead engineer, November 23, 2026.
 
 Implement a Data workspace centered on market comparisons. The owner must be able to scan a game’s moneyline, spread and total separately, identify the exact offer behind the best stored EV, and open its supporting calculation directly. Every current comparison must use one identifiable acquisition pull. Detailed evidence and historical comparisons remain accessible underneath that experience.
@@ -13,7 +16,7 @@ This is the next implementation assignment. This planning request does not execu
 - Preserve the current probability methodology, trusted-book requirements, exact-contract rules, fee implementations and budgets. Fees remain OFF. Record the actual fee mode with each calculation and checkpoint.
 - Keep the actual discovery, initial-capture, T−10 and outcome workflow. Do not add recurring full-slate scans or saved-game polling to satisfy the UI.
 - Preserve financial/account guards, unresolved holds, journal records, Stop choices, source pauses, settings, remembered login and retained evidence. Do not wipe or reimport the fresh dataset for this implementation.
-- Work in `/Users/michaelfuscoletti/Desktop/prediction-arb` on `main`, following `AGENTS.md`. Inspect actual HEAD and dirty state first and preserve subsequent/uncommitted work. Do not create another checkout or successor application.
+- Work in the project checkout on `main`. Inspect actual HEAD and dirty state first and preserve subsequent/uncommitted work. Do not create another checkout or successor application.
 - NCAAB model, game-log and accuracy implementation remains deferred. No new feed, trading execution or backtest engine is included.
 
 The November 23 owner review supplies displayed examples, not established backend causes. In particular, differing source timestamps do not prove cross-pull mixing. The Jazz +630 moneyline at +6.59% and Jazz +13.5 spread at +109/+2.24% illustrate the required independent rows; those exact prices need not recur for acceptance.

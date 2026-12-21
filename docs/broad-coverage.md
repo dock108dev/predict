@@ -70,8 +70,9 @@ evidence.
 
 ## Diagnose a gap
 
-In **Settings**, open **Sources** for source health, **Diagnostics → Collection
-schedule and scope** for timing, and **Credits & holds** for account constraints. In
+In **Admin → Investigation tools → Collection diagnostics**, open **Sources
+and publication** for health, **Collection schedule and scope** for timing,
+and **API usage and holds** for account constraints. In
 **Data → Market history**, open the exact game and line. Check its **Odds pulls**
 for the received evidence and the quote for matching, reference, settlement
 and fees. A missing price and a missing calculation are separate outcomes.

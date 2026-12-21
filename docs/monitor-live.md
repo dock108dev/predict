@@ -1,10 +1,10 @@
 # Discovery and saved-game collection
 
 The background data process collects SportsGameOdds (SGO) prices before
-kickoff. Open **Collection → Collection controls** in the top bar to reach
-Settings. Under **Diagnostics → Collection schedule and scope**, find the
-next discovery and its interval. **Sources** shows provider state, and
-**Credits & holds** shows reported usage and unresolved exposure.
+kickoff. Open **Admin → Investigation tools → Collection diagnostics**.
+Under **Collection schedule and scope**, find the next discovery and its
+interval. **Sources and publication** shows provider state, and
+**API usage and holds** shows reported usage and unresolved exposure.
 Data shows received odds and their evidence. Experiments shows frozen
 checkpoints and paper results. [Workspace guide](personal-data-workspace.md)
 

@@ -79,7 +79,7 @@ checkpoints and protected late reservations. The 4 GiB SQL guard,
 1 GiB free-disk floor, legacy observation sublimit and individual response
 bounds still apply. The 512-game admission limit counts games with pending
 captures or a remaining result window for their current schedule. Retained
-games without remaining work stay available in Data and Experiments. Settings
+games without remaining work stay available in Data and Experiments. Admin
 shows the retained total, games with remaining work and recorded refusals.
 This finite allocation establishes no guaranteed collection period.
 
@@ -106,7 +106,7 @@ again before the paid dispatch. The captured packet and market publication
 still require exact-size admission. An unusually large response can exceed
 the estimate. Ordinary requests set aside the parser-bounded space required
 for paid response membership and release it when the page is retained or the
-in-flight lease ends. Settings reports protected reservations, estimated
+in-flight lease ends. Admin reports protected reservations, estimated
 top-ups from shared space, separate SQL and disk guards, and refusals.
 
 The first deployed full-surface run measured 11.33 MB of shared-JSON evidence
