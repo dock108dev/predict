@@ -30,17 +30,24 @@ def even_reference():
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class NovigPaperResetFlowSQL(WaveFixture):
-    def _handoff(self):
+    def _handoff(self, *, replacement=False):
         venue = PaperVenue(self.enterContext(TemporaryDirectory()))
         with self.connect() as db:
             setup_campaign(db, utc())
             with patch.dict('os.environ', venue.env):
                 control = automation.change_control(db, 'activate')
-            seed(self, db, venue, label='before-reset')
+            campaign = control['campaign_id']
+            if replacement:
+                fresh = paper_campaigns.restart_novig_week(db, campaign)
+                campaign = fresh['id']
+                seed(self, db, venue, label='candidate-search', production_fee=True,
+                     target=stamp(fresh['activation_at']) + timedelta(milliseconds=2))
+            else:
+                seed(self, db, venue, label='before-reset')
             self.assertGreater(paper_board.publish(db), 0)
-            decision, = committed_rows(db, control['campaign_id'])
+            decision, = committed_rows(db, campaign)
             ticket, = decision['payload']['tickets']
-        return venue, control['campaign_id'], ticket['id']
+        return venue, campaign, ticket['id']
 
     def _check_unsent_reset(self, venue, campaign, ticket, *, queued):
         with self.connect() as db:
@@ -64,6 +71,8 @@ class NovigPaperResetFlowSQL(WaveFixture):
                 self.assertEqual(active['signed_paper']['handoffs'], 0)
                 row, = paper_ledger.read_paper_trades(db, campaign)['rows']
                 detail = automation.read_result(db, campaign, ticket)
+                self.assertEqual(detail['paper_evidence'], intent['paper_evidence'])
+                self.assertEqual(detail['events'], intent['events'])
                 for view in (detail, row['paper_executions'][ticket]):
                     self.assertEqual((view['status'], view['reason']), ('skipped', 'paper_campaign_retired'))
                     self.assertEqual(view['intent_id'], intent['intent_id'])
@@ -81,6 +90,22 @@ class NovigPaperResetFlowSQL(WaveFixture):
         with patch.object(execution_framework, 'dispatch', side_effect=SystemExit), self.assertRaises(SystemExit):
             automation.tick(self.connect, adapter_factory=venue.adapter)
         self._check_unsent_reset(venue, campaign, ticket, queued=True)
+
+    def test_retiring_a_replacement_ends_its_interrupted_candidate_search(self):
+        venue, campaign, ticket = self._handoff(replacement=True)
+        with patch.object(execution_framework, 'dispatch', side_effect=SystemExit), self.assertRaises(SystemExit):
+            automation.tick(self.connect, adapter_factory=venue.adapter)
+        with self.connect() as db:
+            pending = automation.read_result(db, campaign, ticket)
+            candidate, = pending['attempts']
+            self.assertEqual(candidate['status'], 'qualified')
+            self.assertEqual(candidate['intent_id'], pending['intent_id'])
+        self._check_unsent_reset(venue, campaign, ticket, queued=True)
+        with self.connect() as db:
+            ended = automation.read_result(db, campaign, ticket)
+            self.assertIsNone(ended['selected_candidate'])
+            self.assertEqual(ended['candidate_terminal_reason'], 'paper_campaign_retired')
+            self.assertEqual(ended['attempts'], [dict(candidate, status='skipped', reason='paper_campaign_retired')])
 
     def _check_cutoff(self, db, campaign, ticket, cutoff, reason):
         before = cutoff - timedelta(microseconds=1)

@@ -132,6 +132,22 @@ def test_candidate_search_advances_only_after_eligible_no_send(first_reason, exp
     assert persisted.get('selected_ticket_id') == ('2' if terminal is None else None)
 
 
+@pytest.mark.parametrize('status', ['filled', 'rejected_unfilled', 'awaiting_reconciliation'])
+def test_selected_order_ends_the_search_even_before_selection_is_saved(status):
+    first, other = [dict(rank=rank, ticket_id=str(rank), revision='saved', production_ev='0.1') for rank in (1, 2)]
+    search = dict(candidates=[first, other], terminal_reason=None)
+    source = dict(candidate_search=search, candidate=first,
+                  preflights=[dict(candidate=first, reason=None, intent_id='order')])
+    for recorded in (False, True):
+        if recorded:
+            search['selected_ticket_id'] = first['ticket_id']
+        summary = auto._attempt_summary(source, status, None, 'order', True)
+        selected, untried = summary['attempts']
+        assert selected == summary['selected_candidate']
+        assert selected['status'] == status and selected['intent_id'] == 'order'
+        assert untried['status'] == 'not_reached' and untried['intent_id'] is None
+
+
 def test_guarded_candidate_fallback_requires_known_no_send():
     db = MagicMock()
     order = dict(id='fixture-intent', venue_order_id=None, dispatched_at=True, state='rejected')

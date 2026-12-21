@@ -27,8 +27,9 @@ from app.storage.store import connect, hashed, now, stamp
 from . import execution_framework as execution, result_scope
 from .novig_paper_execution import NovigPaper, PAPER_ENVIRONMENT
 from .paper_audit_storage import hydrate
-from .paper_report_stats import RESOLVED
+from .paper_campaigns import novig_end_reason
 from .paper_price_audit import EXECUTION_AUDIT_VERSION, _book_observation, _quote_identity
+from .paper_report_stats import RESOLVED
 
 CAMPAIGN = '2a43aff6ce9bd211f49e94174809a0860a7dacd081c9dbb3f506b8df4617c218'
 POLICY = 'novig-final-ten-minutes-1'
@@ -581,8 +582,8 @@ def _authority(db, item, *, evidence=None, sequence_floor=None):
         raise Skip('paper_outside_activation')
     if _reprices(item) and campaign['payload'].get('candidate_policy') != CANDIDATE_POLICY:
         raise Skip('paper_candidate_policy_unavailable')
-    if at >= _cutoff(campaign):
-        raise Skip('paper_campaign_expired')
+    if reason := novig_end_reason(stamp(campaign['payload']['expires_at']), campaign['cutoff_at'], at):
+        raise Skip(reason)
     if decision.get('version') != EXECUTION_AUDIT_VERSION or decision['quote_environment'] != 'production':
         raise Skip('paper_quote_authority_unpinned')
     source_id, source_start = decision['source_event_id'], stamp(decision['source_start_at'])
@@ -860,6 +861,7 @@ def _reconcile(connector, intent_id, adapter):
 
 _OCCURRENCE_STOPS = frozenset({
     'stopped', 'paper_stopped', 'paper_worker_stopping', 'paper_outside_activation', 'paper_campaign_expired',
+    'paper_campaign_retired',
     'paper_occurrence_rescheduled', 'paper_outside_decision_window', 'paper_collection_stopped',
     'paper_cutoff_elapsed', 'paper_execution_settings_changed', 'paper_execution_settings_unavailable',
     'paper_reconciliation_hold', 'paper_candidate_policy_unavailable',
@@ -1015,6 +1017,7 @@ def _attempt_summary(source, status, reason, intent_id, dispatched):
         return {}
     checked = {(step.get('candidate') or {}).get('ticket_id'): step
                for step in source.get('preflights', ())}
+    terminal = search['terminal_reason'] or (reason if status == 'skipped' else None)
     selected_id = search.get('selected_ticket_id')
     if selected_id is None and dispatched and status != 'skipped':
         selected_id = (source.get('candidate') or {}).get('ticket_id')
@@ -1027,7 +1030,7 @@ def _attempt_summary(source, status, reason, intent_id, dispatched):
     for candidate in search['candidates']:
         step = checked.get(candidate['ticket_id'])
         view = dict(candidate, decision_revision=candidate['revision'], paper_ev=None, intent_id=None,
-                    reason=search['terminal_reason'], status='not_reached' if search['terminal_reason'] else 'pending')
+                    reason=terminal, status='not_reached' if terminal or selected_id else 'pending')
         if step is not None:
             recheck = step.get('send_recheck') or {}
             if candidate['ticket_id'] == (source.get('candidate') or {}).get('ticket_id'):
@@ -1038,12 +1041,14 @@ def _attempt_summary(source, status, reason, intent_id, dispatched):
                         production_ev=production.get('modeled_net_ev') or view['production_ev'],
                         paper_ev=sizing.get('paper_ev'), intent_id=step.get('intent_id'),
                         reason=step['reason'], status='skipped' if step['reason'] else 'qualified')
+        if terminal and step and not step['reason'] and step.get('intent_id') == intent_id:
+            view.update(status='skipped', reason=terminal)
         if candidate['ticket_id'] == selected_id:
             view.update(status=status, reason=reason, intent_id=intent_id)
             selected = view
         attempts.append(view)
     return dict(attempts=sorted(attempts, key=lambda attempt: attempt['rank']), selected_candidate=selected,
-                candidate_terminal_reason=search['terminal_reason'])
+                candidate_terminal_reason=terminal)
 
 
 def results(db, campaign_id, tickets, *, audit=False):
@@ -1051,16 +1056,26 @@ def results(db, campaign_id, tickets, *, audit=False):
     if not tickets:
         return {}
     rows = db.execute('''SELECT w.ticket_id,w.intent_id,w.skip_reason,w.paper_evidence,
+            (c.payload->>'expires_at')::timestamptz campaign_expiry,r.cutoff_at,
             i.market_id,i.outcome_id,i.limit_price,i.native_quantity,i.maximum_cash,i.time_in_force,
             i.dispatched_at,i.venue_order_id,i.filled_quantity,i.actual_cost,i.actual_fee,i.state,
             latest.evidence latest
-        FROM public.novig_paper_work w LEFT JOIN public.execution_order_intent i ON i.id=w.intent_id
+        FROM public.novig_paper_work w
+        JOIN public.paper_campaign c ON c.id=w.campaign_id
+        LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=w.campaign_id
+        LEFT JOIN public.execution_order_intent i ON i.id=w.intent_id
         LEFT JOIN LATERAL (SELECT evidence FROM public.execution_order_event e WHERE e.intent_id=i.id
             AND e.kind IN ('rejected','order_snapshot','needs_reconciliation')
             ORDER BY e.recorded_at DESC,e.event_key DESC LIMIT 1) latest ON true
         WHERE w.campaign_id=%s AND w.ticket_id=ANY(%s)''', (campaign_id, tickets)).fetchall()
     found = {}
+    at = _clock()
     for row in rows:
+        expiry, cutoff = row.pop('campaign_expiry'), row.pop('cutoff_at')
+        # A durable claim can precede a lost acknowledgement. Reconcile it
+        # on the original run even when the campaign has since ended.
+        if not row['skip_reason'] and not row['dispatched_at'] and row['state'] in (None, 'queued'):
+            row['skip_reason'] = novig_end_reason(expiry, cutoff, at)
         reason = row['skip_reason']
         latest = row.pop('latest') or {}
         source = row.pop('paper_evidence')
