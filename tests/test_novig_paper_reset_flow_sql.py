@@ -9,13 +9,13 @@ from unittest.mock import patch
 
 from app.collection.native_trading_identity import expected, record
 from app.comparison.sgo_native_binding import settlement_profile
-from app.research import novig_paper_automation as automation
-from app.research import paper_board, paper_campaigns
+from app.research import execution_framework, novig_paper_automation as automation
+from app.research import novig_week_report, paper_board, paper_campaigns, paper_ledger
 from app.research.experiment import utc
 from app.storage import native_trading
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
-from tests.novig_paper_fixture import PaperVenue, production_receipt, seed, setup_campaign
+from tests.novig_paper_fixture import PaperVenue, fingerprint, production_receipt, seed, setup_campaign
 from tests.pregame_fixture import page
 from tests.test_paper_first_decision_wave_sql import WaveFixture, committed_rows
 
@@ -30,6 +30,112 @@ def even_reference():
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class NovigPaperResetFlowSQL(WaveFixture):
+    def _handoff(self):
+        venue = PaperVenue(self.enterContext(TemporaryDirectory()))
+        with self.connect() as db:
+            setup_campaign(db, utc())
+            with patch.dict('os.environ', venue.env):
+                control = automation.change_control(db, 'activate')
+            seed(self, db, venue, label='before-reset')
+            self.assertGreater(paper_board.publish(db), 0)
+            decision, = committed_rows(db, control['campaign_id'])
+            ticket, = decision['payload']['tickets']
+        return venue, control['campaign_id'], ticket['id']
+
+    def _check_unsent_reset(self, venue, campaign, ticket, *, queued):
+        with self.connect() as db:
+            saved = fingerprint(db)
+            before = novig_week_report.read(db, campaign_id=campaign, export=True)
+            self.assertEqual(before['signed_paper']['waiting'], 1)
+            intent = automation.read_result(db, campaign, ticket)
+            self.assertEqual(intent['status'], 'pending')
+            self.assertEqual(bool(intent['intent_id']), queued)
+            replacement = paper_campaigns.restart_novig_week(db, campaign)['id']
+            self.assertEqual(paper_campaigns.restart_novig_week(db, campaign)['id'], replacement)
+        for _ in range(2):
+            with self.connect() as db:
+                old = novig_week_report.read(db, campaign_id=campaign, export=True)
+                self.assertEqual(old['state'], 'stopped')
+                self.assertEqual(old['signed_paper'], dict(handoffs=1, waiting=0, skipped=1,
+                    sent=0, filled=0, reconciliation_pending=0))
+                self.assertEqual(old['evidence']['selected'], before['evidence']['selected'])
+                active = novig_week_report.read(db)
+                self.assertEqual(active['campaign_id'], replacement)
+                self.assertEqual(active['signed_paper']['handoffs'], 0)
+                row, = paper_ledger.read_paper_trades(db, campaign)['rows']
+                detail = automation.read_result(db, campaign, ticket)
+                for view in (detail, row['paper_executions'][ticket]):
+                    self.assertEqual((view['status'], view['reason']), ('skipped', 'paper_campaign_retired'))
+                    self.assertEqual(view['intent_id'], intent['intent_id'])
+                    self.assertIsNone(view['dispatched_at'])
+                    self.assertIsNone(view['venue_status'])
+                self.assertEqual(fingerprint(db), saved)
+            automation.tick(self.connect, adapter_factory=venue.adapter)
+        self.assertEqual(venue.posts, [])
+
+    def test_reset_before_first_poll_retires_only_the_old_handoff(self):
+        self._check_unsent_reset(*self._handoff(), queued=False)
+
+    def test_reset_before_dispatch_preserves_the_queued_intent_as_unsent(self):
+        venue, campaign, ticket = self._handoff()
+        with patch.object(execution_framework, 'dispatch', side_effect=SystemExit), self.assertRaises(SystemExit):
+            automation.tick(self.connect, adapter_factory=venue.adapter)
+        self._check_unsent_reset(venue, campaign, ticket, queued=True)
+
+    def _check_cutoff(self, db, campaign, ticket, cutoff, reason):
+        before = cutoff - timedelta(microseconds=1)
+        for at, status, expected_reason, waiting, skipped in (
+            (before, 'pending', None, 1, 0),
+            (cutoff, 'skipped', reason, 0, 1),
+        ):
+            with patch.object(automation, '_clock', return_value=at):
+                detail = automation.read_result(db, campaign, ticket)
+            self.assertEqual((detail['status'], detail['reason']), (status, expected_reason))
+            report = novig_week_report.read(db, campaign_id=campaign, at=at)
+            self.assertEqual(report['signed_paper'], dict(handoffs=1, waiting=waiting, skipped=skipped,
+                sent=0, filled=0, reconciliation_pending=0))
+
+    def test_future_retirement_takes_effect_only_at_the_cutoff(self):
+        _, campaign, ticket = self._handoff()
+        with self.connect() as db:
+            cutoff = utc() + timedelta(minutes=2)
+            paper_campaigns.retire(db, campaign, dict(cutoff_at=cutoff.isoformat()))
+            self._check_cutoff(db, campaign, ticket, cutoff, 'paper_campaign_retired')
+
+    def test_unpolled_handoff_expires_with_its_campaign(self):
+        _, campaign, ticket = self._handoff()
+        with self.connect() as db:
+            expiry = stamp(automation.control(db)['cutoff_at'])
+            self._check_cutoff(db, campaign, ticket, expiry, 'paper_campaign_expired')
+
+    def test_lost_response_reconciles_on_the_retired_run_without_resubmitting(self):
+        venue, campaign, ticket = self._handoff()
+        venue.mode, venue.readable = 'lost', False
+        automation.tick(self.connect, adapter_factory=venue.adapter)
+        with self.connect() as db:
+            first = automation.read_result(db, campaign, ticket)
+            self.assertIsNotNone(first['dispatched_at'])
+            saved = fingerprint(db)
+            replacement = paper_campaigns.restart_novig_week(db, campaign)['id']
+        automation.tick(self.connect, adapter_factory=venue.adapter)
+        with self.connect() as db:
+            self.assertEqual(automation.read_result(db, campaign, ticket)['status'], 'awaiting_reconciliation')
+            self.assertEqual(novig_week_report.read(db, campaign_id=campaign)['signed_paper'],
+                             dict(handoffs=1, waiting=0, skipped=0, sent=0, filled=0, reconciliation_pending=1))
+        venue.readable = True
+        for _ in range(2):
+            automation.tick(self.connect, adapter_factory=venue.adapter)
+            with self.connect() as db:
+                result = automation.read_result(db, campaign, ticket)
+                self.assertEqual(result['intent_id'], first['intent_id'])
+                self.assertEqual(result['status'], 'filled')
+                self.assertEqual(sum(e['kind'] == 'fill' for e in result['events']), 1)
+                self.assertEqual(novig_week_report.read(db, campaign_id=campaign)['signed_paper'],
+                                 dict(handoffs=1, waiting=0, skipped=0, sent=1, filled=1, reconciliation_pending=0))
+                self.assertEqual(novig_week_report.read(db, campaign_id=replacement)['signed_paper']['handoffs'], 0)
+                self.assertEqual(fingerprint(db), saved)
+        self.assertEqual(len(venue.posts), 1)
+
     def test_restart_checks_next_selection_and_accepts_a_qualified_reprice_once(self):
         with TemporaryDirectory() as root:
             venue = PaperVenue(root)
