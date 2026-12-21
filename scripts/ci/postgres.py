@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from lane_targets import DASHBOARD_FOCUS_SQL, RECEIPT_AUDIT_SQL
+from lane_targets import DA_SEPARATION_SQL, REGISTERED_SQL
 
 
 def postgres_tools(pg_config, allow_other=False):
@@ -215,120 +215,13 @@ def main(argv=None):
             # The application connects only to its checkout-specific socket. Redirect
             # that root inside this test process, never alter application configuration.
             tests = (
-                [
-                    "tests/test_da_separation_sql.py",
-                    "tests/test_latest_board_sql.py",
-                    "tests/test_latest_board_capacity_sql.py",
-                    "tests/test_current_publication_repair.py",
-                    "tests/test_multisport_pipeline_sql.py",
-                    "tests/test_source_local_observations_sql.py",
-                    "tests/test_consistent_slate_reads_sql.py",
-                    "tests/test_selected_input_latency_sql.py",
-                    "tests/test_selected_input_guards_sql.py",
-                    "tests/test_alternate_admission_sql.py",
-                    "tests/test_financial_worker_sql.py",
-                    "tests/test_storage_maintenance_sql.py",
-                    "tests/test_result_dependencies_sql.py",
-                    "tests/test_pipeline_storage_report_sql.py",
-                    "tests/test_grid_packet_store_sql.py",
-                    "tests/test_schedule_reconciliation_sql.py",
-                    "tests/test_broad_native_matrix_sql.py",
-                    "tests/test_broad_coverage_sql.py",
-                    "tests/test_shared_current_comparisons_sql.py",
-                ]
+                DA_SEPARATION_SQL
                 if args.da_separation
                 else [
                     "tests/test_sc03_sql.py::TicketSQL::test_authored_ready_http_timing_with_actual_disposable_sql_capture"
                 ]
                 if args.sc03_ticket_timing
-                else [
-                    "integration_tests",
-                    "tests/test_sql_fixture_template.py",
-                    "tests/test_database_roles_sql.py",
-                    "tests/test_market_board_sql.py",
-                    "tests/test_market_snapshot_arbs_sql.py",
-                    "tests/test_research_catalog_sql.py",
-                    "tests/test_research_coverage_sql.py",
-                    "tests/test_research_records_sql.py",
-                    "tests/test_data_workspace_sql.py",
-                    "tests/test_fee_mode_sql.py",
-                    "tests/test_mens_d1_coverage_sql.py",
-                    "tests/test_mens_d1_coverage_api.py::MensD1CoverageSQL",
-                    "tests/test_paper_campaigns_sql.py",
-                    "tests/test_paper_experiments_sql.py",
-                    "tests/test_paper_first_decision_wave_sql.py",
-                    "tests/test_paper_price_audit_sql.py",
-                    "tests/test_paper_audit_capacity_sql.py",
-                    "tests/test_novig_independent_publication_sql.py",
-                    "tests/test_novig_paper_reset_flow_sql.py",
-                    "tests/test_execution_framework.py::ExecutionSQL",
-                    "tests/test_novig_paper_automation.py::AutomationSQL",
-                    "tests/test_paper_result_queue_sql.py",
-                    "tests/test_result_scope_sql.py",
-                    "tests/test_market_census.py",
-                    "tests/test_sc09_bulk_sql.py",
-                    "tests/test_raw_prices_sql.py",
-                    "tests/test_admin_database_sql.py",
-                    "tests/test_sc09_ingress_sql.py",
-                    "tests/test_d03_current_rows.py",
-                    "tests/test_native_admission_sql.py",
-                    "tests/test_current_row_financial_roundtrip.py",
-                    "tests/test_current_row_occurrence_roundtrip.py",
-                    "tests/test_multisport_pipeline_sql.py",
-                    "tests/test_source_local_observations_sql.py",
-                    "tests/test_consistent_slate_reads_sql.py",
-                    "tests/test_selected_input_latency_sql.py",
-                    "tests/test_selected_input_guards_sql.py",
-                    "tests/test_alternate_admission_sql.py",
-                    "tests/test_financial_worker_sql.py",
-                    "tests/test_storage_maintenance_sql.py",
-                    "tests/test_result_dependencies_sql.py",
-                    "tests/test_pipeline_storage_report_sql.py",
-                    "tests/test_grid_packet_store_sql.py",
-                    "tests/test_schedule_reconciliation_sql.py",
-                    "tests/test_broad_native_matrix_sql.py",
-                    "tests/test_broad_coverage_sql.py",
-                    "tests/test_shared_current_comparisons_sql.py",
-                    "tests/test_sc01_readiness_sql.py",
-                    "tests/test_sc02_sql.py",
-                    "tests/test_sc03_sql.py",
-                    "tests/test_sc06_performance_sql.py",
-                    # Positive current-publication/API and restart reuse coverage
-                    # complements legacy archive and unpublished-read regressions.
-                    "tests/test_latest_board_sql.py::LatestBoardSQL::test_sql_only_publication_affected_reuse_restart_and_authoritative_economics",
-                    "tests/test_latest_board_sql.py::LatestBoardSQL::test_actual_http_page_filter_poll_and_selected_amount_use_database_only",
-                    "tests/test_dashboard_results_sql.py",
-                    "tests/test_comparison_snapshot_sql.py",
-                    "tests/test_ordinary_publication_sql.py",
-                    "tests/test_current_pregame_sql.py",
-                    "tests/test_pregame_cohorts_sql.py",
-                    "tests/test_activity_mode_sql.py",
-                    "tests/test_sgo_line_presence_sql.py",
-                    "tests/test_pregame_board_views_sql.py",
-                    "tests/test_bet_journal_monitor_sql.py",
-                    "tests/test_fee_pricing_sql.py",
-                    "tests/test_slate_lifecycle.py",
-                    "tests/test_odds_archive_sql.py",
-                    "tests/test_capture_price_sql.py",
-                    "tests/test_novig_current_admission.py",
-                    "tests/test_sgo_current_rows_sql.py",
-                    "tests/test_sgo_delivery_sql.py",
-                    "tests/test_sgo_last_seen_sql.py",
-                    "tests/test_sgo_monitor_admission_sql.py",
-                    "tests/test_sgo_native_catalog_sql.py",
-                    "tests/test_pregame_occurrence_sql.py",
-                    "tests/test_sportsgameodds_ingress_sql.py",
-                    "tests/test_sportsgameodds_reference_sql.py",
-                    "tests/test_ev_experiment_sql.py",
-                    "tests/test_experiment_acquisition_sql.py",
-                    "tests/test_experiment_depth_sql.py",
-                    "tests/test_native_experiment_depth.py::NativeReplacementSQL",
-                    "tests/test_native_trading_sql.py",
-                    RECEIPT_AUDIT_SQL,
-                    "tests/test_dashboard_pmus_stream_sql.py",
-                    "tests/test_dashboard_pair_sql.py",
-                    DASHBOARD_FOCUS_SQL,
-                ]
+                else REGISTERED_SQL
             )
             if args.tests:
                 tests = args.tests

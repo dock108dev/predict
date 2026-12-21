@@ -586,19 +586,45 @@ def test_games_independent_deadlines_and_missed_ready_notice():
         return (at + timedelta(seconds=seconds)).isoformat()
 
     quote = dict(
-        book="novig", side="away", label="Army", line="16.5", american=178,
-        posted_probability="9/25", observed_quantity="20500", observed_purchase_usd="73.80",
-        offer_id="a" * 64, market_id="market", pull_id="pull", revision="b" * 64,
-        fair_odds="+150", ev="1/10", reference_checked_at=clock(0),
-        quote_authority=dict(environment="production", eligible=True,
-                             book_valid_until=clock(4), reference_valid_until=clock(2)),
+        book="novig",
+        side="away",
+        label="Army",
+        line="16.5",
+        american=178,
+        posted_probability="9/25",
+        observed_quantity="20500",
+        observed_purchase_usd="73.80",
+        offer_id="a" * 64,
+        market_id="market",
+        pull_id="pull",
+        revision="b" * 64,
+        fair_odds="+150",
+        ev="1/10",
+        reference_checked_at=clock(0),
+        quote_authority=dict(
+            environment="production",
+            eligible=True,
+            book_valid_until=clock(4),
+            reference_valid_until=clock(2),
+        ),
     )
 
     def frame(seconds, *main):
         return dict(
-            rows=[dict(id="fixture", title="Army at Rutgers", sport="NCAAB", starts_at=clock(3600),
-                       markets=dict(spread=dict(main=main, alternates=[], references=[])))],
-            read_at=clock(seconds), total=1, offset=0, page_size=25, next_offset=None,
+            rows=[
+                dict(
+                    id="fixture",
+                    title="Army at Rutgers",
+                    sport="NCAAB",
+                    starts_at=clock(3600),
+                    markets=dict(spread=dict(main=main, alternates=[], references=[])),
+                )
+            ],
+            read_at=clock(seconds),
+            total=1,
+            offset=0,
+            page_size=25,
+            next_offset=None,
             operation_id=f"{seconds:032x}",
         )
 
@@ -639,10 +665,20 @@ def test_games_independent_deadlines_and_missed_ready_notice():
             expect(line).to_contain_text("Saved depth · 20,500 contracts at 36¢")
             expect(line).to_contain_text("Saved price")
             moved = dict(
-                quote, revision="c" * 64, posted_probability=".35", american=186,
-                observed_quantity="16000", observed_purchase_usd="56", fair_odds=None, ev=None,
-                quote_authority=dict(environment="production", eligible=False,
-                                     reason="reference_unavailable", book_valid_until=clock(14)),
+                quote,
+                revision="c" * 64,
+                posted_probability=".35",
+                american=186,
+                observed_quantity="16000",
+                observed_purchase_usd="56",
+                fair_odds=None,
+                ev=None,
+                quote_authority=dict(
+                    environment="production",
+                    eligible=False,
+                    reason="reference_unavailable",
+                    book_valid_until=clock(14),
+                ),
             )
             packet = frame(8, moved)
             page.clock.fast_forward(4000)

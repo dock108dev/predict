@@ -196,6 +196,13 @@ def plan(root, paths, *, full=False):
             continue
         matched_browser = workspace_browser(path)
         browser.update(matched_browser)
+        if path in FOCUSED_BACKEND_TESTS:
+            owning_unit, owning_sql = FOCUSED_BACKEND_TESTS[path]
+            unit.update(owning_unit)
+            sql.update(owning_sql)
+            reasons.append(
+                f"Focused backend behavior and its retained evidence: {path}"
+            )
         if not (root / path).is_file():
             broad = True
             reasons.append(f"Deleted/renamed input {path}: dependency reach uncertain")
@@ -232,13 +239,6 @@ def plan(root, paths, *, full=False):
         elif path in SELECTABLE_SQL:
             sql.add(path)
             reasons.append(f"Changed SQL test {path}")
-        elif path in FOCUSED_BACKEND_TESTS:
-            owning_unit, owning_sql = FOCUSED_BACKEND_TESTS[path]
-            unit.update(owning_unit)
-            sql.update(owning_sql)
-            reasons.append(
-                f"Focused backend behavior and its retained evidence: {path}"
-            )
         elif receipt_audit_backend_path(path):
             unit.update({RECEIPT_AUDIT_API, DATA_FLOW_AUDIT_TEST})
             sql.add(RECEIPT_AUDIT_SQL)
@@ -313,7 +313,7 @@ def plan(root, paths, *, full=False):
             reasons.append(
                 f"Original archive recovery and acquisition evidence: {path}"
             )
-        else:
+        elif path not in FOCUSED_BACKEND_TESTS:
             broad = True
             reasons.append(
                 f"Unmodeled source/helper/configuration {path}: all behavior lanes"
