@@ -124,6 +124,11 @@ preflight even when the test command exits zero. The
 cases and their skip reasons, including optional WebKit checks in the Chromium
 lane. The retained preflight metrics record report validation time separately.
 
+The source-to-screen replay starts without study capture workers. It compares
+committed price and depth revisions with visible Markets rows and open offer
+details, exercises withdrawal and expiry, and checks original export and web
+restart. Study timing and retained outcomes have separate fixture coverage.
+
 The focused contracts cover exact reference/EV/cashflow arithmetic, collection
 budget and Stop guards, checkpoint timing and persistence, lossless export, and
 the deployment paths affected by the change. Storage/migration changes add a

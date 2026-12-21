@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 import json
 from unittest.mock import patch
 
+import pytest
+
 from app.collection.original_receipts import writable
 from app.dashboard.data_flow_audit import Scope, _foreground, _original_index, _research_section
 
@@ -20,15 +22,16 @@ def test_original_audit_handles_mixed_missing_and_retained_receipt_ids(tmp_path)
     assert report['available']
 
 
-def test_foreground_audit_joins_only_retained_review_fields(tmp_path):
+@pytest.mark.parametrize('surface', ['inspector', 'follow'])
+def test_foreground_audit_joins_only_retained_review_fields(tmp_path, surface):
     start = datetime(2026, 12, 10, 15, tzinfo=timezone.utc)
     end = start + timedelta(minutes=5)
     path = tmp_path / 'foreground.json'
-    path.write_text(json.dumps([dict(name='predict-follow-visible', detail=dict(operation_id='b' * 32,
+    path.write_text(json.dumps([dict(name=f'predict-{surface}-visible', detail=dict(operation_id='b' * 32,
         observed_at=start.isoformat(), revisions=['c' * 64], response_to_visible_ms=24.125,
         unrelated='redacted marker'))]))
     report = _foreground(Scope(start, end), path)
-    assert report == dict(state='observed', rows=[dict(operation_id='b' * 32, surface='follow',
+    assert report == dict(state='observed', rows=[dict(operation_id='b' * 32, surface=surface,
         disposition='visible', publication_id=None, revisions=['c' * 64], observed_at=start,
         response_to_visible_ms=24.125)])
 

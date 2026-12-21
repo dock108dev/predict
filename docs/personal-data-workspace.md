@@ -21,7 +21,7 @@ cashflow and saved source evidence. Use Diagnostics for Men’s D1 coverage and
 job details.
 
 The open Dashboard listens for update notices for the selected sport and bet
-type. The board polls the published worktable. An open quote or Follow can
+type. The board polls the published worktable. An open quote can
 refresh its exact stored evidence as notices arrive. If the stream drops, the
 board keeps polling and reconnects. The saved pull and native book clocks remain
 available in the quote inspector during reconnect. These reads incur no provider
@@ -50,9 +50,10 @@ that source occurrence. Quote inspectors retain contextual price history,
 Broad **Game scores** and **Market history** browsing are retired. Sporting
 results, grades and their source evidence remain reachable from an experiment
 ticket. Old exact links keep the saved offer, pull, revision and game context.
-**Watchlist** and its Save actions are retired; `/watchlist` opens Markets and
-existing entries in browser storage remain intact. **Follow offer** remains
-available in Markets.
+Open **Markets → offer details → Verify** to inspect a quote, adjust sizing
+and export its original evidence. Closing details ends quote-specific refresh.
+The board continues updating. Old Watchlist bookmarks open Markets. Legacy
+saved selections stay in browser storage and cannot start tracking.
 
 These pages and their exports read stored evidence. If the SQL quote archive
 fails verification, the exact market and odds pull still show the available
@@ -70,7 +71,8 @@ bet type, venue, odds, time and pagination select rows from that same version.
 Changing the modeled stake can require a new publication. A delayed
 publication keeps the last completed board and its time visible for up to
 150 seconds from publication. Once that board expires, Dashboard waits for an
-updated board. Follow checks the selected quote when updates arrive.
+updated board. Study schedules have no effect on ranking, valuation or refresh.
+Experiments owns the early and T−10 observations and their diagnostics.
 
 ## Data-flow audit
 

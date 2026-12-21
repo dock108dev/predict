@@ -97,7 +97,7 @@ worst observed case is identified by revision. Published SQL time and HTTP
 response time represent different stages.
 
 For observed sessions, save the browser's bounded `predict-dashboard-*` and
-`predict-follow-*` performance marks to a local JSON array and pass
+`predict-inspector-*` performance marks to a local JSON array and pass
 `--foreground-evidence path.json`. Each observed operation carries an ID,
 returned board publication ID, adopted offer revisions, and browser-local
 response-to-visible duration. A superseded operation has no visible frame.

@@ -16,7 +16,7 @@ Three activities share the request and object budget.
 | --- | --- | --- |
 | League discovery | By default at :20 and :50 each hour, with a 24-hour pregame horizon | Pages of event and market evidence. One configured league and start cutoff applies across a cursor traversal. |
 | Working-price refresh | An admitted upcoming event becomes due 15 minutes after the latest receipt, poll or considered attempt | An exact event-ID check for current sportsbook references. Within two hours of kickoff, requests include alternates one game at a time. Farther out, a turn can batch up to three main-line events. |
-| Frozen research captures | Once early for a newly eligible game and again at its scheduled T−10 checkpoint | Independent research snapshots with their own cutoff and receipt evidence. Pending T−10 work takes priority over working refreshes. |
+| Frozen research captures | Once early for a newly eligible game and again at its scheduled T−10 checkpoint | Independent research snapshots with their own cutoff and receipt evidence. The study uses the shared request slot when available. |
 
 The 15-minute interval is a due rule. A due request can be delayed by budget,
 account pacing, request limits or other scheduled work. An overdue check does
@@ -30,8 +30,9 @@ not start provider requests.
 A restart can claim a recent discovery slot once. Older missed startup slots
 are skipped. An overrun or budget delay can coalesce overdue slots before the
 worker returns to the fixed schedule. Incomplete traversal stays partial.
-Unknown charges retain their exposure. Pending T−10 work retains shared
-request and object headroom.
+Unknown charges retain their exposure. Working requests run in due order. Actual in-flight requests,
+ledger charges, holds and source controls govern dispatch. Scheduled research
+alone cannot delay ordinary refresh or recovery.
 
 The installed app exposes read-only status at `GET /api/workspace/collection`,
 `GET /api/admin/status`, and the compatibility

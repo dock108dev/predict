@@ -25,7 +25,7 @@ retains its own provider provenance.
 | Calculation settings, inputs, and results | `comparison_policy_revision` has one active settings revision. `comparison_snapshot` and `comparison_snapshot_result` preserve original inputs and exact result bytes. New results also bind the settings revision with a foreign key. Ordinary results hold EV values and the default $100 modeled arbitrage payoff, with its fee evidence identity. | Live and manual comparisons, replay, and pinned Details. |
 | Display and inspection | `comparison_publication` holds live and manual heads, current components, Coverage, and Scanner. `comparison_result_reference` holds ordered members, review pins, and leases. The compact read projection is on the exact result row. | Historical/research comparisons, modeled Arbitrage, Coverage, Raw Odds, and Scanner. |
 | Current Opportunities | `current_pregame_calculation` holds complete per-offer values. `current_pregame_work` retains accepted affected-event work, and `current_pregame_revision` supplies a cheap read cursor. | Opportunities, Browse, Open Game, comparison and Trading Fees examples. |
-| Current market offers | The collector updates `native_trading_offer`, `native_trading_book_summary`, and the exact `native_trading_snapshot` in one transaction. The shared reader binds the published quote, exact revision, valuation basis, book and reference status at one database read time. | Dashboard, Follow, Data Upcoming and game detail, and the live T−10 paper worker. |
+| Current market offers | The collector updates `native_trading_offer`, `native_trading_book_summary`, and the exact `native_trading_snapshot` in one transaction. The shared reader binds the published quote, exact revision, valuation basis, book and reference status at one database read time. | Markets, offer details, Data Upcoming and game detail, and the live T−10 paper worker. |
 | Saved market captures | `market_pull` and `market_pull_scope` retain captured offers and inputs. `sgo_last_seen` preserves the last accepted observation for history. | Market history, First seen, Last seen, T−10 captures, and exact evidence. |
 | Exact saved market bodies | `market_pull_evidence` stores the recent immutable body. `market_evidence_archive` resolves the same pull ID and body digest after verified reclaim. Scope rows, attempts, receipt membership and audit links remain in SQL. | Saved market detail, quote evidence, arbitrage replay and exact market export. |
 | Personal decisions and quote history | The separate private SQLite journal owns original decision snapshots, append-only corrections and observed closes. Source PostgreSQL remains read-only to the journal sampler. | [My Bets, opportunity logging, consistent exports and backup](bet-journal.md). |
@@ -122,9 +122,9 @@ research allocation, and conditional history is accounted for in
 `conditional_calculation_bytes`.
 
 Dashboard initial load, refresh and notification-driven updates read the
-same working offers as Follow and Data Upcoming. Notifications signal a
+same working offers as quote details and Data Upcoming. Notifications signal a
 committed change. Each read applies its own grouping and filters over the
-published values. Dashboard and Follow preserve the exact selection during
+published values. Markets and offer details preserve the exact selection during
 updates. Data Upcoming sorts by next start and groups the best eligible main
 line per family. It labels a sportsbook-only reference when a family has
 no eligible venue line. These reads use PostgreSQL without provider requests

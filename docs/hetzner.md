@@ -408,7 +408,7 @@ container. Verify the designated `predict_*` login, absence of superuser,
 migrator ownership of the application objects and no write privilege for web on
 the protected accounting, source evidence, receipt tables, decisions or grades.
 Compare the saved migration ledger and control settings. Use authenticated
-Dashboard and Follow reads, a Novig stream reconnect, a Data history read and
+Markets and open quote reads, a Novig stream reconnect, a Data history read and
 export, and the Experiments ledger and reopened evidence. Verify an authorized
 collection command and collector acknowledgment while preserving Stop and
 source pauses. Check the next normally scheduled collector receipt, archive

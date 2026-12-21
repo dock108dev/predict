@@ -1,7 +1,7 @@
 # Predict
 
 The [personal server](https://predict.dock108.dev/) requires the existing owner
-login. Open **Markets** for current prices, **Follow** for a selected quote,
+login. Open **Markets** for current prices, offer details and **Verify**,
 **Games** for upcoming games and market comparisons, or **Experiments** for
 paper tickets, sporting results and grades. **Admin** opens operations, sources
 and storage, event mapping and the read-only database browser. [Workspace guide](docs/personal-data-workspace.md)
