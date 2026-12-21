@@ -32,6 +32,9 @@ from .runtime_status import clock
 DISCOVERY_SECONDS = 45
 READ_SECONDS = 6
 BOOKS_PER_TURN = {"novig": 3, "kalshi": 16, "polymarket_us": 6, "prophetx": 12}
+# Keep market retries within the former half-second lock wait. No SQL
+# session or local publication slot is held between attempts.
+NOVIG_MARKET_BACKOFF = (.025, .05, .1, .125, .2)
 MAX_BINDINGS = 32768
 WRITE_BATCH = 24
 IDENTITY_RECHECK_LEAD = timedelta(seconds=18)
@@ -294,7 +297,7 @@ class NativeTrading:
         with self.connector() as db:
             # Take the session locks before the snapshot so waiters see the
             # preceding native commit and the latest runtime authority.
-            # The dedicated connection releases both locks when it closes.
+            # The dedicated connection releases all locks when it closes.
             lock_started = monotonic()
             if timing is not None:
                 timing["connection_ms"] = round((lock_started - connection_started) * 1000, 3)
@@ -324,11 +327,14 @@ class NativeTrading:
                         timing.update(quote_fence_ms=round((monotonic() - lock_started) * 1000, 3),
                                       lock_stage='exact_market')
                     market_started = monotonic()
-                    db.execute('SELECT pg_advisory_lock(%s,hashtext(%s))',
-                               (EXACT_MARKET_LOCK, event + '|' + market))
+                    held = db.execute('SELECT pg_try_advisory_lock(%s,hashtext(%s)) AS held',
+                                      (EXACT_MARKET_LOCK, event + '|' + market)).fetchone()['held']
                     if timing is not None:
-                        timing.update(market_fence_ms=round((monotonic() - market_started) * 1000, 3),
-                                      lock_stage='authority')
+                        timing['market_fence_ms'] = round((monotonic() - market_started) * 1000, 3)
+                    if not held:
+                        return dict(deferred('native_publication_lock_timeout'), retry_market=True)
+                    if timing is not None:
+                        timing['lock_stage'] = 'authority'
                 else:
                     db.execute("SELECT pg_advisory_lock(%s)", (PUBLICATION_LOCK,))
                 if timing is not None:
@@ -816,8 +822,9 @@ class NativeTrading:
             entries = values[start : start + WRITE_BATCH]
             submitted = self.now().isoformat()
             batch_started = monotonic()
-            monitor_wait = publication_turn_wait = 0.0
+            monitor_wait = publication_turn_wait = market_wait = 0.0
             retried = False
+            market_retries = 0
             sample = {} if timing is not None or any(book.get("_record") for _, book in entries) else None
             while True:
                 if not self.enabled():
@@ -874,6 +881,32 @@ class NativeTrading:
                     sample.pop('notice_witnesses', None)
                     sample.pop('exact_outcomes', None)
                 reason = result.get('reason')
+                if independent and result.pop('retry_market', False):
+                    # Only this market was busy. Retain the original ticket
+                    # while peers take their turn. Every retry must recheck
+                    # ownership, runtime authority and the receipt deadline.
+                    deadline = min(stamp(b['valid_until']) for b in batch.values())
+                    remaining = (deadline - self.now()).total_seconds()
+                    if remaining <= 0:
+                        result['reason'] = sample['disposition'] = 'native_book_confirmation_expired'
+                        break
+                    if market_retries == len(NOVIG_MARKET_BACKOFF):
+                        break
+                    delay = min(remaining, NOVIG_MARKET_BACKOFF[market_retries])
+                    market_retries += 1
+                    timing['market_retries'] = market_retries
+                    waiting = monotonic()
+                    await asyncio.sleep(delay)
+                    market_wait += monotonic() - waiting
+                    timing['market_retry_wait_ms'] = round(market_wait * 1000, 3)
+                    if not self.enabled('novig'):
+                        timing['disposition'] = 'native_source_paused' if self.enabled() else 'stopped'
+                        return False
+                    if deadline <= self.now():
+                        result['reason'] = sample['disposition'] = 'native_book_confirmation_expired'
+                        break
+                    sample.clear()
+                    continue
                 if not wait_for_sgo_turn and reason == SGO_MONITOR_ADMISSION_PENDING:
                     break
                 if not retried and reason == 'native_publication_serialization_conflict':
@@ -1578,12 +1611,25 @@ class NativeTrading:
         # catalog and lifecycle work outside the deadline-bearing quote lane.
         catalog_batches = asyncio.PriorityQueue(maxsize=2 * BOOKS_PER_TURN["novig"] + 1)
         quote_batches = asyncio.PriorityQueue(maxsize=BOOKS_PER_TURN['novig'] + 1)
+        quote_pick = asyncio.Lock()
         orders = count()
         publications = []
 
+        async def next_batch(queue):
+            if queue is catalog_batches:
+                return await queue.get()
+            # Keep one picker. Leave arrivals in deadline order until the
+            # current SQL attempt finishes, including a busy-market refusal.
+            async with quote_pick:
+                async with self.exact_publication_turn:
+                    if not queue.empty():
+                        return queue.get_nowait()
+                # Never hold the writer while waiting for another HTTP read.
+                return await queue.get()
+
         async def publish_batches(queue):
             while True:
-                priority, order, pending, remaining, timing, enqueued = await queue.get()
+                priority, order, pending, remaining, timing, enqueued = await next_batch(queue)
                 if pending is None:
                     return
                 # Metadata renewal can return hundreds of unrelated sides.
@@ -1624,7 +1670,10 @@ class NativeTrading:
         async def run_turn(tasks):
             queued = False
             tasks.create_task(publish_batches(catalog_batches))
-            tasks.create_task(publish_batches(quote_batches))
+            # Each planned pair can yield its slot on a busy market without
+            # blocking another pair. The exact writer itself remains serial.
+            for _ in range(BOOKS_PER_TURN['novig']):
+                tasks.create_task(publish_batches(quote_batches))
             async with aclosing(self._novig_batches(novig, plan, cutoff)) as received:
                 async for urgent, batch, timing in received:
                     if timing is not None:
@@ -1657,7 +1706,8 @@ class NativeTrading:
                                        len(batch), timing, monotonic()))
                     queued = True
             await catalog_batches.put((3, next(orders), None, 0, None, None))
-            await quote_batches.put((3, next(orders), None, 0, None, None))
+            for _ in range(BOOKS_PER_TURN['novig']):
+                await quote_batches.put((3, next(orders), None, 0, None, None))
             return queued
 
         try:
