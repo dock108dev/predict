@@ -411,8 +411,16 @@ class _StakePath:
     def budget(self, amount):
         if self.total_ticks < self.minimum_ticks:
             return None
-        solved = under_budget(lambda ticks: (self.order(ticks)[0][0], ticks),
-                              amount, self.minimum_ticks, self.total_ticks)
+
+        def commitment(ticks):
+            # NovigFill.detail uses the same prefix sums and rounding. Only
+            # the winning size needs a per-leg trace and wire formatting.
+            if self.novig:
+                purchase, fee = self.novig.amounts(ticks)
+                return purchase + fee, ticks
+            return self.order(ticks)[0][0], ticks
+
+        solved = under_budget(commitment, amount, self.minimum_ticks, self.total_ticks)
         if solved is None:
             return None
         ticks, _ = solved
