@@ -30,6 +30,12 @@ def _bet(row):
     return row.get('ranked_bet_id') or row.get('bet_id') or row['id']
 
 
+def _closes_at(row, kickoff, member):
+    # Either the native member or its linked game can end pregame eligibility.
+    source = stamp(row['source_start']) if row.get('source_start') else None
+    return min(filter(None, (kickoff, member, source)), default=None)
+
+
 class _Block:
     """Retain a single filtered result for a bounded set of complete bets."""
 
@@ -42,6 +48,8 @@ class _Block:
             self.offers.add(row['id'])
             if kickoff:
                 kickoffs.add(kickoff)
+            if row['_closes_at']:
+                kickoffs.add(row['_closes_at'])
             if book:
                 expiries.add(book)
             if reference and (not book or reference < book or row.get('display', {}).get('fair_odds')
@@ -103,13 +111,15 @@ class DashboardSnapshot:
         # The publisher groups by bet and occurrence. Saved projections can
         # have split groups. Normalize those once when merging live quotes.
         self._overlay_blocks = None
-        self.quote_expiries = self._quote_expiries()
         self.schedule = [(stamp(game['kickoff']), game) for game in packet.pop('scheduled_games', ())]
+        self._index_times()
         for key in ('positive_offers', 'schedule_only', 'tracked_offers', 'ranked_offers'):
             packet.pop(key, None)
 
-    def _quote_expiries(self):
-        return sorted({deadline for block in self.blocks for deadline in block.expiries})
+    def _index_times(self):
+        self.kickoffs = sorted({start for block in self.blocks for start in block.kickoffs}
+                               | {start for start, _ in self.schedule})
+        self.quote_expiries = sorted({deadline for block in self.blocks for deadline in block.expiries})
 
     def _quotes(self):
         return chain.from_iterable(self.groups)
@@ -145,7 +155,7 @@ class DashboardSnapshot:
         self.groups = self._group_quotes(chain(self._quotes(), retained))
         self.blocks = _blocks(self.groups)
         self._overlay_blocks = None
-        self.quote_expiries = self._quote_expiries()
+        self._index_times()
 
     def with_novig(self, novig):
         """Apply complete or incremental Novig snapshots before ranking and counting."""
@@ -176,7 +186,7 @@ class DashboardSnapshot:
         value._overlay_blocks = None
         value.blocks.extend(_blocks(list(pending.values())))
         value.groups = list(chain.from_iterable(block.groups for block in value.blocks))
-        value.quote_expiries = value._quote_expiries()
+        value._index_times()
         return value
 
     @staticmethod
@@ -200,6 +210,7 @@ class DashboardSnapshot:
         native_id = native.get('native_event_id')
         event = row.get('source_event_id') or row.get('canonical_game_id')
         member = stamp(row['member_start']) if row.get('member_start') else kickoff
+        row['_closes_at'] = _closes_at(row, kickoff, member)
         row['_member'] = (f"{row['venue']}:{native_id}" if native_id else event, member)
         if market := native.get('native_market_id'):
             row['_market_key'] = (native_id, market)
@@ -213,17 +224,35 @@ class DashboardSnapshot:
     def quote_expiry_revision(self, at):
         return bisect_right(self.quote_expiries, at)
 
+    def eligibility_revision(self, at, horizon):
+        # The same publication can lose started games and gain distant games.
+        return bisect_right(self.kickoffs, at), bisect_right(self.kickoffs, at + horizon)
+
+    def _next_eligibility(self, at, horizon):
+        left, right = self.eligibility_revision(at, horizon)
+        if left == len(self.kickoffs):
+            return None
+        boundary = self.kickoffs[left]
+        if right < len(self.kickoffs):
+            boundary = min(boundary, self.kickoffs[right] - horizon)
+        return boundary.isoformat()
+
     def select(self, sport, family, venue, *, view, offset, limit, horizon, search, sort,
                odds_min, odds_max, filter_odds, novig=None, at=None, current_book_first=False, pending_heads=None):
         view = 'ranked' if view in (None, '') else view
         upcoming = view == 'upcoming'
         ranked = view in ('upcoming', 'ranked')
-        at = self.at if at is None else at
+        # "Latest saved snapshot" describes this publication as read. A
+        # pending commit or a subsequent health change is not part of it.
+        if view == 'all':
+            at, novig, pending_heads = self.at, None, None
+        elif at is None:
+            at = self.at
         earliest, latest = dashboard_price(odds_max), dashboard_price(odds_min)
-        until = self.at + horizon
+        until = at + horizon
         term = (search or '').casefold()
         schedule = [game for kickoff, game in self.schedule
-                    if upcoming and kickoff <= until and (not sport or sport == game['league'])
+                    if upcoming and at < kickoff <= until and (not sport or sport == game['league'])
                     and schedule_matches(game, search)]
         matching_members = {(member["event_id"], stamp(member["kickoff"]))
                             for game in schedule for member in game.get("members", ())}
@@ -243,7 +272,8 @@ class DashboardSnapshot:
             # affected revisions, including alternatives, before ranking.
             pending = (frozenset((cid, pending_heads[cid]) for cid in block.offers.intersection(pending_heads))
                        if pending_heads else frozenset())
-            selection = key, pending, bisect_right(block.expiries, at), bisect_right(block.kickoffs, until)
+            selection = (key, pending, bisect_right(block.expiries, at),
+                         bisect_right(block.kickoffs, at), bisect_right(block.kickoffs, until))
             if block.cache is None or block.cache[0] != selection:
                 result = self._match(block.groups, sport, family, venue, view, term, sort, earliest, latest,
                                      filter_odds, schedule, matching_members, novig, at, until, ranked, pending_heads)
@@ -298,6 +328,7 @@ class DashboardSnapshot:
             availability=dict(price_available=bool(totals['priced']), inputs_unavailable=bool(totals['unavailable']),
                               pull_incomplete=False),
             scheduled_games=schedule, schedule_only=schedule_only,
+            next_eligibility_at=None if view == 'all' else self._next_eligibility(at, horizon),
             positive_offers=[_display(row, view, True, False) for row in candidates],
             venue_books=venue_books,
             confirmed_venue_books=dict(scope=dict(sport=sport, family=family,
@@ -316,6 +347,8 @@ class DashboardSnapshot:
             kept = []
             for row, kickoff, price, ev, book, reference in group:
                 if pending_heads and row['id'] in pending_heads and pending_heads[row['id']] != row.get('revision'):
+                    continue
+                if row['_closes_at'] and row['_closes_at'] <= at:
                     continue
                 if (kickoff and kickoff > until or sport and row.get('league') != sport
                         or family and row.get('family') != family):
@@ -463,6 +496,7 @@ def apply_saved_availability(packet):
     # The saved page has no membership beyond the landing page. Do not
     # report its full-slate counts while the first current read is pending.
     return dict(packet, rows=rows, total=len(rows),
+                stored_offers=sum(1 + len(row['other_quotes']) for row in rows),
                 live_total=sum(not row.get('upcoming_unranked') for row in rows),
                 valuation_coverage=None, confirmed_venue_books={},
                 venue_books=[row for row in packet.get('venue_books', ()) if row['venue'] != 'novig'],
@@ -511,15 +545,22 @@ def _apply_deadlines(row, at):
 
 def apply_saved_deadlines(packet, at):
     """Expire the prepared landing page while an in-memory worktable builds."""
+    def upcoming(row):
+        start = _closes_at(row, stamp(row['kickoff']) if row.get('kickoff') else None,
+                           stamp(row['member_start']) if row.get('member_start') else None)
+        return start is None or at < start
+
     rows = []
     for row in packet['rows']:
-        quotes = [_apply_deadlines(item, at) for item in (row, *row.get('other_quotes', ()))]
+        quotes = [_apply_deadlines(item, at) for item in (row, *row.get('other_quotes', ())) if upcoming(item)]
+        if not quotes:
+            continue
         quotes.sort(key=lambda item: bool(item.get('upcoming_unranked')))
         rows.append(dict(_display(quotes[0], 'upcoming', None if quotes[0].get('upcoming_unranked') else True, False),
                          other_quotes=[_display(item, 'upcoming', None if item.get('upcoming_unranked') else True, False)
                                        for item in quotes[1:]]))
     rows.sort(key=lambda row: bool(row.get('upcoming_unranked')))
-    positives = [row for row in packet.get('positive_offers', ()) if _apply_deadlines(row, at) is row]
+    positives = [row for row in packet.get('positive_offers', ()) if upcoming(row) and _apply_deadlines(row, at) is row]
     earliest = packet.get('quote_recheck_at')
     legacy_frame = 'quote_recheck_at' not in packet
     if legacy_frame or (earliest and stamp(earliest) <= at):
@@ -530,6 +571,8 @@ def apply_saved_deadlines(packet, at):
         # Older venue buckets used kickoff instead of the book deadline.
         packet = dict(packet, venue_books=[])
     return dict(packet, rows=rows, positive_offers=positives,
+                scheduled_games=[game for game in packet.get('scheduled_games', ()) if upcoming(game)],
+                schedule_only=[game for game in packet.get('schedule_only', ()) if upcoming(game)],
                 live_total=sum(not row.get('upcoming_unranked') for row in rows))
 
 

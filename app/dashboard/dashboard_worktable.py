@@ -279,8 +279,9 @@ class DashboardWorktable:
             state = 'refreshing'
         else:
             state = 'ready'
-        pending_heads = page.pending_heads
-        if snapshot is not None and page.reconcile_after:
+        historical = options['view'] == 'all'
+        pending_heads = {} if historical else page.pending_heads
+        if not historical and snapshot is not None and page.reconcile_after:
             # Restore each Novig side as soon as it has a post-overflow SQL
             # read. Other venues remain available during reconciliation.
             if not novig_only and page.snapshot.at > page.reconcile_after:
@@ -296,10 +297,12 @@ class DashboardWorktable:
                             continue
                     pending_heads[row['id']] = ''  # No revision can match a lost hint.
         version = packet['snapshot_version']
-        availability_revision = hashed(self.novig)
+        availability_revision = hashed(None if historical else self.novig)
+        live = snapshot is not None and not historical
+        eligibility = snapshot.eligibility_revision(at, options['horizon']) if live else None
         etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()},
-                                   'availability': availability_revision, 'pending': pending_heads,
-                                   'quote_expiry': snapshot.quote_expiry_revision(at) if snapshot is not None else 0})
+                                   'availability': availability_revision, 'pending': pending_heads, 'eligibility': eligibility,
+                                   'quote_expiry': snapshot.quote_expiry_revision(at) if live else 0})
         headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': f'worktable;dur={(monotonic() - started) * 1000:.3f}'}
         if state == 'ready' and known_version == headers['ETag']:
             return web.Response(status=304, headers=headers)
@@ -313,7 +316,13 @@ class DashboardWorktable:
                               venue_books=[{name: value for name, value in entry.items() if name != 'known_markets'}
                                            for entry in packet['venue_books'] if entry['venue'] == 'novig'])
         else:
-            packet = apply_saved_availability(apply_saved_deadlines(packet, at))
+            landing = apply_saved_availability(apply_saved_deadlines(packet, at))
+            # Only the first page survives a restart. If it now needs a
+            # replacement from page two, don't claim an incomplete total.
+            if packet.get('total', 0) > len(packet['rows']) > len(landing['rows']):
+                state = 'unavailable' if delayed else 'preparing'
+                return web.json_response(dict(worktable=True, snapshot_state=state), headers=HEADERS)
+            packet = landing
         selected = monotonic()
         if trace_after is not None:
             turns = list(page.turns)
