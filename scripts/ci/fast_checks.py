@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from io import BytesIO
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,19 @@ import time
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 
+from selection import (
+    client_consumers,
+    client_input,
+    CLIENT_WRAPPERS,
+    is_test_module,
+    helper_consumers,
+    mixed_nodes,
+    portable_exclusions,
+    sql_module,
+    TEST_ROOTS,
+)
 from lane_targets import (
+    system_replay_support_path,
     CURRENT_MARKET_SOURCES,
     CURRENT_MARKET_SQL,
     DATA_FLOW_AUDIT_TEST,
@@ -37,7 +50,9 @@ from lane_targets import (
     required_browser_targets,
     workspace_browser,
 )
-from required_evidence import system_replay_evidence, validate_focused_junit
+from reporting import behavior_table, safe
+from clients import inventory, validate_results
+from required_evidence import system_replay_evidence, verify_selected_report
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = {
@@ -91,14 +106,6 @@ NOVIG_BINDING = {
     "tests/test_native_trading.py::test_five_minute_difference_needs_both_roles_and_exact_event_link_and_keeps_paper_clock",
 }
 HYBRID_REPLAY = "tests/test_paper_campaigns_sql.py::CampaignSQL::test_all_sports_replays_original_books_then_collects_at_the_future_cutoff"
-MIXED_SQL = {
-    "tests/test_execution_framework.py": ("ExecutionSQL",),
-    "tests/test_novig_paper_automation.py": ("AutomationSQL",),
-    "tests/test_market_census.py": ("MarketCensusSQL",),
-    "tests/test_mens_d1_coverage_api.py": ("MensD1CoverageSQL",),
-    "tests/test_native_experiment_depth.py": ("NativeReplacementSQL",),
-    "tests/test_t10_recovery.py": ("DatedD1RecoverySQL", "RecoverySQL"),
-}
 DASHBOARD_PAIR_SQL = "tests/test_dashboard_pair_sql.py"
 BASELINE_BROWSER = (
     {
@@ -164,18 +171,71 @@ DOMAINS = {
 
 def plan(root, paths, *, broad=False):
     pure, sql, scopes, notes = set(CORE), set(), set(), []
-    browser = set(BASELINE_BROWSER) if broad else set()
+    browser = set()
     policy = json.loads((root / "scripts/ci/python-policy.json").read_text())
     contracted_portable = {
         test
         for suite in json.loads((root / "scripts/ci/suites.json").read_text())
         for test in suite["tests"]
     } | set(policy["quality"])
-    archived = policy["deferred"]
+    archived = policy["deferred"] | policy.get("sql", {})
     # A missing base runs each focused application selector. The historical Full
     # suite remains separately registered with its own execution contract.
-    inputs = set(paths)
+    consumers, uncertainties = helper_consumers(root, paths)
+    consumers.update(client_consumers(paths))
+    clients = any(client_input(path) for path in set(paths) | consumers)
+    inputs = set(paths) | consumers
+    if consumers:
+        notes.append("Transitive consumers: " + ", ".join(sorted(consumers)))
+    for path in paths:
+        candidate = Path(path)
+        if candidate.is_absolute() or ".." in candidate.parts or not path:
+            raise ValueError("Changed paths must remain inside the checkout")
+        if path.startswith("docs/") or (
+            len(candidate.parts) == 1 and candidate.suffix == ".md"
+        ):
+            continue
+        if not (root / path).is_file():
+            uncertainties.append("Deleted or renamed input: " + path)
+        elif client_input(path) or path in CLIENT_WRAPPERS:
+            continue
+        elif path.startswith(TEST_ROOTS):
+            if not (path.endswith(".py") or system_replay_support_path(path)):
+                uncertainties.append("Unmodeled fixture or client: " + path)
+        elif not path.startswith(
+            (
+                "app/collection/",
+                "app/dashboard/",
+                "app/storage/",
+                "app/comparison/",
+                "app/research/",
+                "app/fees/",
+                ".github/",
+                "deploy/",
+                "scripts/ci/",
+                "offline/paper/",
+            )
+        ) and path not in {
+            "Dockerfile",
+            ".dockerignore",
+            ".env.example",
+            ".nvmrc",
+            "requirements-browser.txt",
+            "requirements-browser.in",
+        }:
+            uncertainties.append("Unmodeled source or configuration: " + path)
+    if uncertainties:
+        broad = True
+        notes.extend(uncertainties)
+        notes.append("Uncertain impact: all focused application rules")
+    if broad or any(
+        p.startswith(("scripts/ci/", ".github/workflows/", "tests/ci_support"))
+        for p in paths
+    ):
+        pure.update(policy["quality"])
+        notes.append("CI policy and workflow regressions")
     if broad:
+        browser.update(BASELINE_BROWSER)
         inputs.update(
             git_paths(
                 root, "ls-files", "-z", "--", "app", "deploy", ".github", "scripts/ci"
@@ -204,22 +264,16 @@ def plan(root, paths, *, broad=False):
             sql.add(
                 "tests/test_ordinary_publication_sql.py::OrdinarySQL::test_reused_root_fragments_equal_full_member_composition"
             )
-        if (
-            path.startswith(("tests/test_", "browser_tests/test_"))
-            and candidate.suffix == ".py"
-            and (root / path).is_file()
-        ):
+        if is_test_module(path) and (root / path).is_file():
             if path.startswith("browser_tests/"):
                 browser.add(path)
-            elif path in MIXED_SQL:
-                pure.add(path)
-                sql.update(path + "::" + node for node in MIXED_SQL[path])
-            elif archived.get(path, "").startswith("Required") or (
+            elif sql_module(path) or (
                 path.endswith("_sql.py") and path not in archived
             ):
                 sql.add(path)
             elif path in contracted_portable or path not in archived:
                 pure.add(path)
+                sql.update(mixed_nodes([path]))
             else:
                 notes.append(
                     "Changed test remains optional under the suite manifest: " + path
@@ -671,6 +725,9 @@ def plan(root, paths, *, broad=False):
             )
     for scope in scopes:
         pure.update(DOMAINS[scope])
+    if scopes:
+        notes.append("Application and deployment domains: " + ", ".join(sorted(scopes)))
+    notes.append("Always include the portable data, pricing and checkpoint baseline.")
     pure = {
         node for node in pure if "::" not in node or node.split("::", 1)[0] not in pure
     }
@@ -682,17 +739,6 @@ def plan(root, paths, *, broad=False):
         raise ValueError(
             "Missing fast-check contract files: " + ", ".join(sorted(missing))
         )
-    portable_modules = {path.split("::", 1)[0] for path in pure}
-    deselected = {
-        path + "::" + node
-        for path in portable_modules & MIXED_SQL.keys()
-        for node in MIXED_SQL[path]
-    }
-    deselected.update(
-        node
-        for node in policy["archival_nodes"]
-        if node.split("::", 1)[0] in portable_modules
-    )
     commands = [
         (
             "lint",
@@ -716,11 +762,14 @@ def plan(root, paths, *, broad=False):
                 "pytest",
                 "-q",
                 "--maxfail=1",
-                *("--deselect=" + node for node in sorted(deselected)),
+                *portable_exclusions(pure, policy),
                 *sorted(pure),
             ],
         ),
     ]
+    if broad or clients:
+        notes.append("Check generated assets and all registered Node clients")
+        commands.append(("clients", [sys.executable, "scripts/ci/clients.py"]))
     if sql:
         commands.append(
             (
@@ -738,6 +787,7 @@ def plan(root, paths, *, broad=False):
         )
     return dict(
         paths=paths,
+        fallback=broad,
         browser=sorted(browser),
         scopes=sorted(scopes),
         commands=commands,
@@ -753,7 +803,10 @@ def git_paths(root, *args):
 
 def changed_paths(root):
     return sorted(
-        git_paths(root, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--")
+        git_paths(
+            root, "diff", "--name-only", "--no-renames", "-z", "--cached", "HEAD", "--"
+        )
+        | git_paths(root, "diff", "--name-only", "--no-renames", "-z", "--")
         | git_paths(root, "ls-files", "--others", "--exclude-standard", "-z")
     )
 
@@ -975,7 +1028,7 @@ def run_checks(commands, *, root=ROOT):
     its sibling: both results and elapsed times are collected before returning.
     """
     checks = []
-    validation_names = {"secrets", "portable", "postgres", "browser"}
+    validation_names = {"secrets", "portable", "postgres", "browser", "clients"}
 
     def measured(item):
         name, command = item
@@ -1017,6 +1070,16 @@ def run_checks(commands, *, root=ROOT):
 def preflight_evidence(commands, optional_skips, *, tested_sha=None):
     evidence = []
     for name, command in validation_jobs(commands):
+        if name == "clients":
+            report = Path(command[-1]) / "clients.json"
+            result = dict(name=name, report=str(report), status="PASS")
+            try:
+                validate_results(report)
+                result["tests"] = dict(tests=len(inventory()), skipped=0)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                result.update(status="FAIL", error=str(exc))
+            evidence.append(result)
+            continue
         if name == "portable":
             report = Path(command[-1])
             targets = [arg for arg in command[:-2] if arg.startswith("tests/")]
@@ -1036,7 +1099,7 @@ def preflight_evidence(commands, optional_skips, *, tested_sha=None):
             required = (
                 required_browser_targets(targets) if name == "browser" else targets
             )
-            result["tests"] = validate_focused_junit(report, required, optional_skips)
+            result["tests"] = verify_selected_report(report, required, optional_skips)
             if SYSTEM_REPLAY_CASE in required:
                 result["system_replay"] = system_replay_evidence(
                     report.parent, tested_sha
@@ -1072,10 +1135,36 @@ def preflight_checks(selected, output, *, include_sql, include_portable=False):
                 commands.append((name, command))
     if include_portable:
         commands.extend(
-            (name, [*command, "--junitxml", str(output / "portable.xml")])
+            (name, [*command, "--output", str(output / "clients")])
+            for name, command in selected["commands"]
+            if name == "clients"
+        )
+        commands.extend(
+            (
+                name,
+                [
+                    *command,
+                    "-p",
+                    "scripts.ci.selected_nodes",
+                    "--junitxml",
+                    str(output / "portable.xml"),
+                ],
+            )
             for name, command in selected["commands"]
             if name == "portable"
         )
+    if not commands:
+        if include_portable:
+            raise ValueError("Required preflight selected no commands")
+        print("No browser targets selected. No tests executed.")
+        return 0
+    if include_portable and not any(
+        name == "portable" and any(arg.startswith("tests/") for arg in cmd)
+        for name, cmd in commands
+    ):
+        raise ValueError("Missing portable preflight targets")
+    if output.exists() and any(output.iterdir()):
+        raise ValueError("Use an empty preflight report directory")
     output.mkdir(parents=True, exist_ok=True)
     tested_sha = os.environ.get("GITHUB_SHA")
     if SYSTEM_REPLAY_BROWSER in selected["browser"]:
@@ -1104,6 +1193,7 @@ def preflight_checks(selected, output, *, include_sql, include_portable=False):
                 overall="FAIL" if code else "PASS",
                 checks=checks,
                 evidence=evidence,
+                selection=selected,
                 evidence_seconds=seconds,
             ),
             indent=2,
@@ -1125,7 +1215,95 @@ def preflight_checks(selected, output, *, include_sql, include_portable=False):
                     stream.write(f"\n{record}\n")
     if evidence:
         print(f"Selected test evidence checked in {seconds}s")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        rows = []
+        proof = {entry["name"]: entry for entry in evidence}
+        for check in checks:
+            entry = proof.get(check["name"], {})
+            tests = entry.get("tests", {})
+            status = entry.get(
+                "status", "FAIL" if check["returncode"] else "UNVERIFIED"
+            )
+            rows.append(
+                (
+                    check["name"],
+                    status,
+                    "Selected release regressions",
+                    f"{tests.get('tests', 'unknown')} cases, {tests.get('skipped', 'unknown')} skipped, {check['seconds']}s",
+                )
+            )
+        with Path(summary).open("a") as stream:
+            stream.write(
+                behavior_table(
+                    rows,
+                    "Fixture evidence only. A failed sibling prevents qualification. Unselected lanes and installation remain unverified.",
+                )
+            )
+            stream.write(
+                "### Why these tests ran\n\nFresh candidate execution. See the preflight artifact for commands, paths and case identities.\n\n"
+            )
+            for note in selected.get("notes", []):
+                stream.write("- " + safe(note) + "\n")
     return code
+
+
+def checkout_sha():
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+
+
+def validate_comparison(decision, head):
+    if (
+        not isinstance(decision, dict)
+        or not re.fullmatch(r"[a-f0-9]{40}", head)
+        or decision.get("head") != head
+    ):
+        raise ValueError("Release validation must match the planned candidate revision")
+    paths = decision.get("paths")
+    if (
+        type(decision.get("broad")) is not bool
+        or not isinstance(paths, list)
+        or any(not isinstance(path, str) or not path or "\0" in path for path in paths)
+        or sorted(set(paths)) != paths
+    ):
+        raise ValueError("Malformed release selection")
+    if not {"base", "base_run"} <= decision.keys():
+        raise ValueError("Missing release comparison")
+    base, run = decision["base"], decision["base_run"]
+    if decision["broad"]:
+        if (
+            base is not None
+            or run is not None
+            or not isinstance(decision.get("reason"), str)
+            or not decision["reason"].strip()
+        ):
+            raise ValueError("Unexplained broad release selection")
+    elif (
+        not isinstance(base, str)
+        or not re.fullmatch(r"[a-f0-9]{40}", base)
+        or type(run) is not int
+        or run <= 0
+        or bool(paths) != (base != head)
+    ):
+        raise ValueError("Invalid installed comparison or empty change set")
+
+
+def release_contract(decision, selected):
+    # Regenerate on each checkout. Bind the complete comparison and commands,
+    # excluding the absolute interpreter path which varies between jobs.
+    commands = {name: command[1:] for name, command in selected["commands"]}
+    if not CORE <= set(commands.get("portable", [])):
+        raise ValueError("Missing required portable baseline")
+    payload = [decision, commands, selected["browser"]]
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return dict(
+        browser=bool(selected["browser"]),
+        system_replay=SYSTEM_REPLAY_BROWSER in selected["browser"],
+        postgres="postgres" in commands,
+        portable=True,
+        plan_id=digest,
+    )
 
 
 def main(argv=None):
@@ -1138,9 +1316,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     decision = None
     if args.ci_input:
-        head = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-        ).strip()
+        head = checkout_sha()
         if head != os.environ["GITHUB_SHA"]:
             raise ValueError("Release planning must use the exact candidate revision")
         decision = release_input(
@@ -1151,14 +1327,14 @@ def main(argv=None):
         )
     elif raw := os.environ.get("RELEASE_SELECTION"):
         decision = json.loads(raw)
-        if decision["head"] != os.environ["GITHUB_SHA"]:
-            raise ValueError(
-                "Release validation must match the planned candidate revision"
-            )
+        if checkout_sha() != os.environ["GITHUB_SHA"]:
+            raise ValueError("Release checkout differs from candidate revision")
     elif os.environ.get("GITHUB_EVENT_PATH") and args.paths is None:
         raise ValueError(
             "GitHub release validation requires its prepared candidate selection"
         )
+    if args.ci_input or os.environ.get("RELEASE_SELECTION"):
+        validate_comparison(decision, os.environ["GITHUB_SHA"])
     paths = (
         decision["paths"]
         if decision
@@ -1177,23 +1353,21 @@ def main(argv=None):
             selected["notes"].append(
                 f"Installed release comparison: {decision['base']} (CI run {decision['base_run']}) through {decision['head']}"
             )
-    if args.ci_input:
-        print(
-            json.dumps(
-                decision
-                | {
-                    "browser": bool(selected["browser"]),
-                    "system_replay": SYSTEM_REPLAY_BROWSER in selected["browser"],
-                    "postgres": any(
-                        name == "postgres" for name, _ in selected["commands"]
-                    ),
-                    "portable": any(
-                        name == "portable" for name, _ in selected["commands"]
-                    ),
-                }
-            )
-        )
-        return 0
+        comparison = {
+            key: decision[key]
+            for key in ("head", "base", "base_run", "paths", "broad", "reason")
+            if key in decision
+        }
+        contract = release_contract(comparison, selected)
+        if args.ci_input:
+            print(json.dumps(comparison | contract))
+            return 0
+        if any(
+            type(decision.get(key)) is not type(value) or decision[key] != value
+            for key, value in contract.items()
+        ):
+            raise ValueError("Release plan differs from required lane selection")
+        selected["plan_id"] = contract["plan_id"]
     if args.plan:
         print(json.dumps(selected, indent=2))
         return 0
@@ -1211,11 +1385,7 @@ def main(argv=None):
     ):
         verified_sha = os.environ.get(variable)
         if not verified_sha:
-            if (
-                decision
-                and os.environ.get("GITHUB_ACTIONS") == "true"
-                and any(check == name for check, _ in selected["commands"])
-            ):
+            if decision and any(check == name for check, _ in selected["commands"]):
                 raise ValueError(f"Required {label} candidate preflight is missing")
             continue
         if (
@@ -1227,14 +1397,22 @@ def main(argv=None):
                 f"{label} preflight must match the planned candidate revision"
             )
         selected["commands"] = [
-            item for item in selected["commands"] if item[0] != name
+            item
+            for item in selected["commands"]
+            if item[0] != name and not (name == "portable" and item[0] == "clients")
         ]
         selected["notes"].append(
             f"Required candidate preflight passed {label} checks for {verified_sha}"
         )
+    if (
+        decision
+        and selected["browser"]
+        and os.environ.get("RELEASE_BROWSER_VERIFIED_SHA") != decision["head"]
+    ):
+        raise ValueError("Browser preflight must match the planned candidate revision")
     if decision and SYSTEM_REPLAY_BROWSER in selected["browser"]:
         verified_sha = os.environ.get("RELEASE_SYSTEM_REPLAY_VERIFIED_SHA")
-        if not verified_sha and os.environ.get("GITHUB_ACTIONS") == "true":
+        if not verified_sha:
             raise ValueError("Required system replay candidate preflight is missing")
         if verified_sha and (
             not re.fullmatch(r"[a-f0-9]{40}", verified_sha)
@@ -1253,13 +1431,38 @@ def main(argv=None):
     )
     reports.mkdir(parents=True)
     for name, command in selected["commands"]:
-        if name == "secrets":
+        if name == "portable":
+            command.extend(
+                (
+                    "-p",
+                    "scripts.ci.selected_nodes",
+                    "--junitxml",
+                    str(reports / "portable.xml"),
+                )
+            )
+        elif name == "clients":
+            command.extend(("--output", str(reports / "clients")))
+        elif name == "secrets":
             command.extend(("--output", str(reports / "secrets")))
         elif name == "postgres":
             command[command.index("--report-dir") + 1] = str(reports / "postgres")
     started = time.monotonic()
     checks, code = run_checks(selected["commands"], root=ROOT)
+    evidence = []
+    local_jobs = [
+        (name, command)
+        for name, command in selected["commands"]
+        if name in {"portable", "postgres", "clients"}
+    ]
+    if not code and local_jobs:
+        policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
+        evidence = preflight_evidence(local_jobs, policy["preflight_optional_skips"])
+        for row in evidence:
+            if row["status"] == "FAIL":
+                print(f"{row['name']} evidence: FAIL ({row['error']})", file=sys.stderr)
+                code = 1
     metrics = dict(
+        evidence=evidence,
         schema=1,
         execution="serial_baseline_then_joined_parallel_portable_postgres",
         overall="PASS" if code == 0 else "FAIL",
@@ -1284,10 +1487,12 @@ def main(argv=None):
     text += "\n".join(
         f"- {row['name']}: {row['status']} ({row['seconds']}s)" for row in checks
     )
+    if selected["browser"] and not decision:
+        text += "\n\nBrowser targets were planned but not run. Use --preflight to include them."
     text += "\n\nAfter lint and workflow checks, secrets, portable tests and PostgreSQL fixtures run concurrently. Every selected validation process is joined."
     text += f"\n\nFocused checks took {metrics['seconds']}s. Setup, build, deployment and runner queue are measured separately.\n"
     if selected["notes"]:
-        text += "\n" + "\n".join(selected["notes"]) + "\n"
+        text += "\n" + "\n".join(map(safe, selected["notes"])) + "\n"
     (output / "summary.md").write_text(text)
     (reports / "summary.md").write_text(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):

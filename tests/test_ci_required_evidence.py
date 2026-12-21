@@ -161,6 +161,76 @@ class RequiredEvidenceTests(unittest.TestCase):
                 module.evaluate(root, "a" * 40, "10", "2", "owner/repo", fetch)[0]
             )
 
+    def test_green_jobs_still_require_the_collected_cases_in_the_correct_lane(self):
+        from xml.etree import ElementTree
+
+        module = load("required_evidence")
+        for defect, message in (
+            ("missing-collection", "collection unavailable"),
+            ("wrong-shard-targets", "SQL shard targets"),
+            ("quality-skip", "Required case skipped"),
+            ("ordinary-browser-skip", "Required case skipped"),
+            ("sql-skip", "Required case skipped"),
+            ("wrong-offline-case", "differs from pytest collection"),
+            ("duplicate-sql-case", "Duplicate JUnit case"),
+        ):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                paths = readiness_evidence(root)
+                quality = paths[("ci-quality", None)] / "quality"
+                sql = paths[("storage", "1")]
+                if defect == "missing-collection":
+                    (quality / "collected.txt").unlink()
+                elif defect == "wrong-shard-targets":
+                    (sql / "targets.json").write_text(
+                        (paths[("storage", "2")] / "targets.json").read_text()
+                    )
+                else:
+                    path = {
+                        "quality-skip": quality / "junit.xml",
+                        "ordinary-browser-skip": paths[("ci-browser", None)]
+                        / "junit.xml",
+                        "wrong-offline-case": next(
+                            paths[("ci-offline", None)].glob("*.xml")
+                        ),
+                    }.get(defect, sql / "junit.xml")
+                    tree = ElementTree.parse(path)
+                    suite = tree.getroot()
+                    if defect.endswith("-skip"):
+                        ElementTree.SubElement(
+                            suite[0], "skipped", message="unavailable"
+                        )
+                        suite.set("skipped", "1")
+                    elif defect == "duplicate-sql-case":
+                        suite.append(suite[0])
+                        suite.set("tests", str(len(suite)))
+                    else:
+                        suite[0].set("name", "test_other")
+                    tree.write(path)
+                errors, _ = module.evaluate(root, "a" * 40, "10", "1", "owner/repo")
+                self.assertTrue(any(message in error for error in errors), errors)
+
+    def test_parameterized_execution_requires_each_collected_id_once(self):
+        module = load("required_evidence")
+        target = "integration_tests/test_storage.py::Storage::test_write"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "junit.xml"
+            # Pytest can include successful subtests in its declared total. They
+            # cannot replace a collected parameter ID absent from the case rows.
+            path.write_text(
+                '<testsuite tests="2" errors="0" failures="0" skipped="0">'
+                '<testcase classname="integration_tests.test_storage.Storage" '
+                'name="test_write[one]"/></testsuite>'
+            )
+            one, two = target + "[one]", target + "[two]"
+            result = module.validate_focused_junit(path, [target], {}, collected=[one])
+            self.assertEqual(result["tests"], 1)
+            for expected in ([one, two], [one, one], [], [None]):
+                with self.subTest(expected=expected), self.assertRaises(ValueError):
+                    module.validate_focused_junit(
+                        path, [target], {}, collected=expected
+                    )
+
     def test_each_novig_browser_case_is_required_for_both_reports(self):
         from xml.etree import ElementTree
 

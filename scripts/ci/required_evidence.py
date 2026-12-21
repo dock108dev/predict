@@ -1,13 +1,21 @@
 """Fail-closed readiness evidence, bound to the run, candidate and job attempt."""
 
+from collections import defaultdict
 import json
 from pathlib import Path
 import re
 import subprocess
 from xml.etree.ElementTree import ParseError
 
-from reporting import case_status, junit
-from lane_targets import SQL_BROWSER, SYSTEM_REPLAY_CASE, required_browser_targets
+from reporting import case_status, junit, require_client_report
+from lane_targets import (
+    REGISTERED_SQL,
+    SQL_BROWSER,
+    SYSTEM_REPLAY_CASE,
+    required_browser_targets,
+)
+from postgres import shard_targets
+from selection import mixed_nodes
 from signals_context import actions, inherited_artifact_attempts
 from signals_evidence import artifacts
 
@@ -31,24 +39,34 @@ QUALITY_CHECKS = {
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def offline_inventory():
+def offline_modules():
     groups = json.loads((ROOT / "scripts/ci/suites.json").read_text())
+    return {
+        group["name"] + "__" + Path(source).stem: source
+        for group in groups
+        for source in group["tests"]
+    }
+
+
+def offline_clients():
+    policy = json.loads((ROOT / "scripts/ci/browser-suites.json").read_text())
+    return {Path(name).stem for name in policy["required"]}
+
+
+def offline_inventory():
     browser = json.loads((ROOT / "scripts/ci/browser-suites.json").read_text())
     policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
     required = {"suite-contract", "compile", "coverage-json", "coverage-xml"}
-    required.update(
-        group["name"] + "__" + Path(source).stem
-        for group in groups
-        for source in group["tests"]
-    )
+    required.update(offline_modules())
     required.update(
         "syntax-" + path.relative_to(ROOT).as_posix().replace("/", "-")
         for path in (ROOT / "app/dashboard").rglob("*.js")
     )
-    required.update(Path(name).stem for name in browser["required"])
+    required.update(offline_clients())
     optional = (
         set(browser["deferred"])
         | set(policy["deferred"])
+        | set(policy["sql"])
         | set(policy["archival_nodes"])
     )
     return required, optional
@@ -73,33 +91,77 @@ def inherited(repo, run, attempt):
     return inherited_artifact_attempts(data, run, attempt)
 
 
-def passing_junit(path):
-    _, counts, _ = junit(path)
-    if counts["tests"] <= 0 or counts["failed"] or counts["skipped"] == counts["tests"]:
-        raise ValueError("JUnit has failed or no executed cases")
-    return counts
+def collected_nodes(path):
+    """Read a complete, unfiltered pytest --collect-only -q report."""
+    lines = path.read_text().splitlines()
+    total = re.fullmatch(
+        r"(\d+) tests? collected(?:, \d+ warnings?)? in .+", lines[-1] if lines else ""
+    )
+    nodes = [line for line in lines if re.match(r"^[^\s:]+\.py::.+", line)]
+    if (
+        not total
+        or not nodes
+        or int(total[1]) != len(nodes)
+        or len(set(nodes)) != len(nodes)
+    ):
+        raise ValueError("Incomplete, duplicate or empty pytest collection")
+    return nodes
 
 
-def validate_focused_junit(path, targets, optional_skips):
+def validate_focused_junit(path, targets, optional_skips, *, collected=None):
     """Only executed required cases evidence a selected module or node."""
     cases, counts, declared = junit(path)
     if set(declared) != {"tests", "failures", "errors", "skipped"}:
         raise ValueError("JUnit report is missing suite totals")
     if counts["failed"] or counts["skipped"] == counts["tests"]:
         raise ValueError("JUnit has failed or no executed cases")
+    if declared["tests"] < counts["tests"]:
+        raise ValueError("JUnit declares fewer tests than test cases")
     targets = set(targets)
+    if collected is not None:
+        if not isinstance(collected, (list, tuple)) or not all(
+            isinstance(node, str) for node in collected
+        ):
+            raise ValueError("Malformed pytest collection")
+        expected = set(collected)
+        modules = {
+            node.partition("::")[0].removesuffix(".py").replace("/", ".")
+            for node in expected
+        }
     required_passes = set()
+    observed = set()
     for case in cases:
         classname, name = case.get("classname"), case.get("name")
         if not classname or not name:
             raise ValueError("JUnit has an unidentified test case")
         package, separator, leaf = classname.partition(".")
-        if not separator or package not in {"tests", "browser_tests"}:
+        if not separator or package not in {
+            "tests",
+            "browser_tests",
+            "integration_tests",
+        }:
             raise ValueError(f"JUnit has an invalid test class: {classname}")
+        if any(
+            child.tag not in {"properties", "skipped", "system-out", "system-err"}
+            for child in case
+        ):
+            raise ValueError("JUnit has an invalid test case element")
         module, *classes = leaf.split(".")
-        parts = [f"{package}/{module}.py", *classes, name.split("[", 1)[0]]
+        while (
+            collected is not None and classes and f"{package}.{module}" not in modules
+        ):
+            module += "." + classes.pop(0)
+        parts = [
+            f"{package}/{module.replace('.', '/')}.py",
+            *classes,
+            name.split("[", 1)[0],
+        ]
         exact = "::".join((*parts[:-1], name))
+        if exact in observed:
+            raise ValueError(f"Duplicate JUnit case: {exact}")
+        observed.add(exact)
         covered = targets & {
+            package,
             exact,
             *("::".join(parts[:index]) for index in range(1, len(parts) + 1)),
         }
@@ -116,7 +178,20 @@ def validate_focused_junit(path, targets, optional_skips):
         raise ValueError(
             "No executed required cases for: " + ", ".join(sorted(missing))
         )
+    if collected is not None:
+        if len(expected) != len(collected) or expected != observed:
+            raise ValueError(
+                f"JUnit differs from pytest collection: missing={sorted(expected - observed)[:5]}, "
+                f"unexpected={sorted(observed - expected)[:5]}, duplicates={len(collected) - len(expected)}"
+            )
     return counts
+
+
+def verify_selected_report(report, targets, optional_skips):
+    collected = json.loads(report.with_suffix(".nodes.json").read_text())
+    if not isinstance(collected, list) or not collected:
+        raise ValueError("Missing or malformed selected node inventory")
+    return validate_focused_junit(report, targets, optional_skips, collected=collected)
 
 
 def system_replay_evidence(directory, candidate):
@@ -155,7 +230,19 @@ def system_replay_evidence(directory, candidate):
     )
 
 
-def validate(artifact, lane, shard):
+def validate(artifact, lane, shard, collection):
+    policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
+    optional_skips = policy["preflight_optional_skips"]
+
+    def verify(path, targets, *, skips=None, exclude=()):
+        nodes = [
+            node
+            for target in targets
+            for node in collection[target]
+            if node not in exclude
+        ]
+        return validate_focused_junit(path, targets, skips or {}, collected=nodes)
+
     report, path = artifact["report"], artifact["path"]
     if (
         type(report.get("schema")) is not int
@@ -188,23 +275,28 @@ def validate(artifact, lane, shard):
     if lane == "ci-quality":
         if set(names) != QUALITY_CHECKS:
             raise ValueError("Quality check inventory changed or incomplete")
-        passing_junit(path / "quality/junit.xml")
+        verify(path / "quality/junit.xml", policy["quality"])
     elif lane in {"ci-browser", "storage"}:
         if names != ["browser" if lane == "ci-browser" else "postgres"]:
             raise ValueError("Behavior report check inventory is incomplete")
-        passing_junit(path / "junit.xml")
         if lane == "ci-browser":
+            ordinary = {
+                source.relative_to(ROOT).as_posix()
+                for pattern in ("test_*.py", "*_test.py")
+                for source in (ROOT / "browser_tests").rglob(pattern)
+            } - SQL_BROWSER
+            verify(path / "junit.xml", ordinary, skips=optional_skips)
             sql = path / "workspace-sql"
             targets = json.loads((sql / "targets.json").read_text())
             if targets != sorted(SQL_BROWSER):
                 raise ValueError(
                     "Disposable browser targets differ from the registered lane"
                 )
-            policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
             validate_focused_junit(
                 sql / "junit.xml",
                 required_browser_targets(targets),
-                policy["preflight_optional_skips"],
+                optional_skips,
+                collected=[node for target in targets for node in collection[target]],
             )
             system_replay_evidence(sql, report.get("tested_sha"))
         else:
@@ -215,7 +307,17 @@ def validate(artifact, lane, shard):
                 toolchain.get("suite"),
             ) != (int(shard), 4, "registered-sql"):
                 raise ValueError("SQL shard identity or registered suite differs")
+            targets = shard_targets(REGISTERED_SQL, int(shard), 4)
+            if json.loads((path / "targets.json").read_text()) != targets:
+                raise ValueError("SQL shard targets differ from the registered lane")
+            verify(path / "junit.xml", targets, skips=optional_skips)
     else:
+        modules = offline_modules()
+        clients = offline_clients()
+        # Full validation installs Poppler and runs the Linux descriptor tests.
+        # The corresponding local preflight exceptions do not apply here.
+        exclusions = policy["archival_nodes"].keys() | mixed_nodes(modules.values())
+        excluded = {node for target in exclusions for node in collection[target]}
         measured = 0
         for check in checks:
             if check.get("required", True) is False:
@@ -223,11 +325,17 @@ def validate(artifact, lane, shard):
             name = check["name"]
             if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
                 raise ValueError("Unsafe offline check name")
-            if "__" in name:
-                counts = passing_junit(path / (name + ".xml"))
+            if name in clients:
+                if type(check.get("exit_code")) is not int or check["exit_code"] != 0:
+                    raise ValueError("Missing successful client exit status: " + name)
+                require_client_report(path / (name + ".log"))
+            if name in modules:
+                counts = verify(
+                    path / (name + ".xml"), [modules[name]], exclude=excluded
+                )
                 reported = check.get("tests")
                 if not isinstance(reported, dict) or any(
-                    reported.get(key) != counts[key]
+                    type(reported.get(key)) is not int or reported[key] != counts[key]
                     for key in ("tests", "failed", "skipped")
                 ):
                     raise ValueError("Offline counts differ from JUnit")
@@ -262,11 +370,25 @@ def evaluate(root, sha, run, attempt, repo, fetch_inherited=inherited):
     selected = artifacts(root, sha, run, attempt, reuse)
     if set(selected) != set(EXPECTED):
         errors.append("Required artifact/shard inventory is missing or unexpected")
+    collection = defaultdict(list)
+    try:
+        quality = selected[("ci-quality", None)]["path"]
+        for node in collected_nodes(quality / "quality/collected.txt"):
+            module, *parts = node.partition("[")[0].split("::")
+            collection[module.partition("/")[0]].append(node)
+            collection[module].append(node)
+            for part in parts:
+                module += "::" + part
+                collection[module].append(node)
+            if node != module:
+                collection[node].append(node)
+    except (OSError, ValueError, KeyError) as error:
+        return [*errors, f"Required default collection unavailable: {error}"], {}
     validity = {}
     for key, artifact in selected.items():
         validity[key] = "PASS"
         try:
-            validate(artifact, *key)
+            validate(artifact, *key, collection)
         except (OSError, ValueError, KeyError, TypeError, ParseError) as error:
             validity[key] = "FAIL"
             errors.append(f"{artifact['path'].name}: {error}")

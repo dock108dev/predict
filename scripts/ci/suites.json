@@ -776,6 +776,7 @@
       "tests/test_market_workspace_client.py",
       "tests/test_receipt_audit_api.py",
       "tests/test_result_scope.py",
+      "tests/test_visible_offers.py",
       "tests/test_workspace_bookmarks.py",
       "tests/test_workspace_capture_client.py",
       "tests/test_workspace_fee_mode_api.py",

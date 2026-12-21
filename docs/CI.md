@@ -1,17 +1,71 @@
 # Private beta CI and deployment
 
-Predict has one owner and one active working copy on `main`. Normal CI protects
+Predict has one owner and one active working copy. Releases come from `main`. Normal CI protects
 data, calculations and the personal server. It does not qualify a public launch,
 multiple users, onboarding, marketing or an enterprise release process.
 
-## Required checks
+## Check authority
 
-[Pull request checks](../.github/workflows/pull-request.yml) give pre-merge
-feedback on the proposed merge revision. The job checks source, docs, generated
-assets, default test collection and the local selector. It uses read-only
-repository permissions and fixture tests. It is advisory under the current
-GitHub branch settings. The main-branch deployment gate
-continues to own affected runtime and release checks.
+| Checkpoint | Candidate and comparison | What the result establishes |
+| --- | --- | --- |
+| Local `affected.py` | Index, worktree and untracked paths plus optional merge base | Selected local behavior. `--plan` only previews commands. |
+| [Pull request checks](../.github/workflows/pull-request.yml) to main | GitHub test merge, both parents verified against the PR base and head | Advisory lint, documentation, format, generated assets, collection and selector/evidence regressions. The artifact's affected commands are a preview. |
+| [CI](../.github/workflows/ci.yml) on main push or manual main dispatch | Checked-out SHA against a confirmed installed ancestor | Candidate preflight and preparation govern release. Only a positive host receipt confirms deployment. Image advisories run separately. |
+| [Full validation](../.github/workflows/full-validation.yml) manual dispatch | Dispatched SHA and run attempt, no path selection | Manual regression readiness requires quality, offline, browser and four SQL shards. No deployment authority. |
+| [Assurance](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Storage, audits and operational diagnostics. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
+
+On December 20, 2026, the effective [main ruleset](https://github.com/dock108dev/predict/rules/27599510)
+required one approving review and the GitHub Actions status `CI readiness`.
+New pushes dismiss stale approvals. The automatic PR workflow and CodeQL
+do not publish this status. Dispatch Full validation on the PR branch with
+`gh workflow run full-validation.yml --ref <branch>` and verify the run SHA
+against the latest PR head before relying on the result. A PR author cannot
+supply the approving review. Check `gh api repos/dock108dev/predict/rules/branches/main`
+for current requirements, including checks that have not reported yet.
+No PR job receives deployment credentials or qualifies an installed revision.
+
+## Selection and omissions
+
+[Shared routing](../scripts/ci/selection.py) follows imports in reverse from
+changed Python tests or helpers, including relative imports, re-exporting
+test modules and cycles. It also records subprocess consumers that imports
+cannot describe. For example, changing `tests/novig_paper_fixture.py` reaches
+nine direct consumers and 22 test modules in total. The portable automation
+module excludes `AutomationSQL`, which runs in a disposable cluster. The
+browser and SQL consumers also include the signed-in system replay.
+
+[Lane targets](../scripts/ci/lane_targets.py) define the PostgreSQL and
+browser runtime requirements. A focused publication rule adds to applicable
+Dashboard, paper and SGO obligations. [Portable suites](../scripts/ci/suites.json),
+[Python policy](../scripts/ci/python-policy.json) and the
+[Node catalog](../scripts/ci/browser-suites.json) classify test files and
+record exclusions. The policy separates SQL-only modules from optional
+historical modules. Six [retained-input replays](development.md#historical-replay-with-retained-inputs)
+are outside ordinary discovery. DA separation has additional cases beyond
+the four registered shards. Its optional Chromium walkthrough requires
+`postgres.py --da-separation --da-browser` with a fresh report directory.
+
+Local unknown or deleted inputs expand to registered behavior lanes. Local
+prose edits run docs. Focused release always retains source and data/math
+checks, even for an unchanged installed SHA. Unresolved paths or an ambiguous
+base expand to all focused application rules, CI regressions and client checks.
+These are curated application rules, not an exhaustive runtime dependency graph.
+For dynamic imports and subprocesses, add a named consumer or retain fallback.
+Changes to frontend assets, generated inputs and client helpers exercise
+generated drift and the registered Node clients. Changed Python wrappers
+run under pytest. The two selectors share ownership but have different scopes.
+Plans retain paths, commands and fallback reasons. No test results are cached.
+
+The [contract runner](../scripts/ci/check_contracts.py) compares default
+pytest collection with the catalog and reconciles the PR regression JUnit
+report with collected IDs. Missing modules, unowned SQL classes, stale selected
+cases and unexplained omissions fail. Full validation reconciles each lane
+against the quality job's collection and exact shard targets. Node suites
+require successful exits and a completion line. Failed, cancelled or
+unexpectedly skipped dependencies cannot produce readiness. A cancelled run
+with no final result provides no evidence.
+
+## Release qualification
 
 [CI](../.github/workflows/ci.yml) runs on pushes to `main` and manual dispatch.
 A required candidate job selects tests and runs the affected Playwright,
@@ -29,13 +83,19 @@ handoff, the deployment job waits for the
 host's health checks and any rollback under the host's existing Compose wait limits.
 
 The candidate job runs browser, SQL and portable checks concurrently. Larger
-SQL selections use two isolated clusters with separate reports. The release
-job verifies the portable and SQL evidence for its candidate SHA and runs lint,
+SQL selections use two isolated clusters with separate reports. The preparation
+job verifies the portable, browser, system replay and SQL proofs selected for its SHA and runs lint,
 workflow and publishable source checks before SSH handoff. Local focused
 validation runs SQL alongside portable checks.
 
 The candidate job checks the test reports before it emits its verified SHA.
-Each selected module or node must have executed a required case. A missing
+The planner, preflight and preparation recompute a common identifier over
+the comparison, commands and browser targets. A stale checkout, invalid
+comparison, inconsistent lane flags or missing mandatory baseline fails.
+Each selected module or node must have executed a required case. Each
+pytest process records its selected IDs before execution. Its report must
+contain each ID once, including all parameters. Client checks share the
+portable preflight proof when selected. A missing
 report or SQL shard, a malformed report, or a skipped required case fails
 preflight even when the test command exits zero. The
 [test policy](../scripts/ci/python-policy.json) records the exact optional
@@ -69,7 +129,7 @@ rollback, manually dispatch CI with `broaden_validation=true` to qualify the
 candidate without relying on an older deployment receipt.
 
 The candidate job records the comparison and passes the same selection and
-successful portable and PostgreSQL preflight revisions to the release job. Changed Python tests run in their owning portable, disposable
+successful selected preflight revisions to the release job. Changed Python tests run in their owning portable, disposable
 PostgreSQL or Playwright lane. Browser fixtures that need PostgreSQL use a
 disposable cluster in the browser job. Selected checks must pass before release.
 The run summary and `test-results/fast` retain the paths, commands and durations.
@@ -83,7 +143,7 @@ revision. The case duration is reported separately from the 110-second release
 preparation budget.
 
 The fast path does not run public-user journeys, broad browser matrices,
-legacy-removal assertions, the historical test-catalog gate or every SQL shard.
+legacy-removal assertions, every historical test or every SQL shard.
 It does not assert complete regression coverage, calibrated probabilities, live
 fills or profitable trading. Do not add a test solely to prove an old feature or
 workflow was removed.
@@ -150,13 +210,22 @@ product acceptance requirements.
 Use the existing [development environment](development.md#install-tools).
 
 ```sh
+.venv/bin/python scripts/ci/check_contracts.py
+.venv/bin/python scripts/ci/affected.py --base origin/main --plan
 .venv/bin/python scripts/ci/fast_checks.py --plan
+.venv/bin/python scripts/ci/fast_checks.py --preflight --paths tests/novig_paper_fixture.py
 .venv/bin/python scripts/ci/fast_checks.py
 .venv/bin/python scripts/ci/fast_checks.py --paths app/research/experiment.py
 .venv/bin/python scripts/ci/fast_checks.py --browser --paths browser_tests/dashboard_workspace_support.py
 ```
 
-The plan prints the precise selected commands and browser targets. Local
+The plan prints the precise selected commands and browser targets.
+Use `--preflight` to run the selected browser, SQL, client and portable
+checks together. The default local fast command leaves browser execution
+to `--browser` or `--preflight`. Use the Caddy setup for
+[system replay](development.md#sportsgameodds-system-replay) and keep the
+revision fixed throughout execution. The focused artifact contains
+`metrics.json`, selected node inventories, JUnit and replay results. Local
 execution uses disposable fixtures. Set `PG_CONFIG` to PostgreSQL 16's
 `pg_config` for selected SQL and browser checks. The browser checks use the
 locked Playwright environment and Chromium from the Full validation setup.
@@ -175,6 +244,28 @@ available when a named investigation needs them; they are not the routine releas
 checkpoint. Keep unchanged historical tests out of a new repair's completion gate.
 
 ## Evidence and timing
+
+A paired Apple Silicon Python 3.14.5 replay used the same three changed
+paths at [cb7ca5ce](https://github.com/dock108dev/predict/commit/cb7ca5ce51dc02fc8455b54c5cf9faa50abfabc9)
+against `903d78f2`. One fresh pytest process per arm measured portable
+application checks only. The 19 selected targets passed 190 cases in
+4.31 seconds wall time and 3.24 CPU seconds. All focused application
+rules selected 87 targets and passed 1,366 cases in 52.33 seconds wall
+time and 26.50 CPU seconds. The measured selection overhead was 2.29
+seconds versus 0.02 seconds. This supports retaining selection with broad
+fallback. This one pair excludes CI tooling tests, SQL, browser execution,
+runner setup and queue time. It cannot establish hosted savings.
+
+A separate 20-run main CI sample on December 20, 2026 from
+[16:12 UTC](https://github.com/dock108dev/predict/actions/runs/50648664354)
+through [23:30 UTC](https://github.com/dock108dev/predict/actions/runs/50695015623)
+contained 13 successes, three failures and four cancellations. Among the
+16 non-cancelled runs the medians were 3 seconds to first job start,
+390 seconds from creation to last job completion, 438 summed job seconds
+and 219.5 seconds for selected test execution. These mixed changes describe
+runner work and feedback time separately. A [successful superseded run](https://github.com/dock108dev/predict/actions/runs/50681616600)
+skipped deployment. The [next deployment](https://github.com/dock108dev/predict/actions/runs/50682094632)
+retained all seven paths since the prior verified installation.
 
 The run summary distinguishes focused validation, image cache/build, proxy
 check, publication and installed deployment. A green focused result describes its

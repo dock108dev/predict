@@ -26,3 +26,19 @@ def isolated_acquisition_authority(tmp_path, monkeypatch):
     # Background personal tracking must never write fixture observations into
     # the workstation owner's durable My Bets journal.
     monkeypatch.setenv('PREDICT_BET_JOURNAL_PATH', str(tmp_path / 'personal-bets.sqlite3'))
+
+
+@pytest.fixture(autouse=True)
+def isolate_workflow_outputs(monkeypatch):
+    # Synthetic reports must never append their simulated failures, passes
+    # or release outputs to the workflow that is testing them.
+    for key in (
+        "GITHUB_STEP_SUMMARY",
+        "GITHUB_OUTPUT",
+        "RELEASE_SELECTION",
+        "RELEASE_BROWSER_VERIFIED_SHA",
+        "RELEASE_PORTABLE_VERIFIED_SHA",
+        "RELEASE_POSTGRES_VERIFIED_SHA",
+        "RELEASE_SYSTEM_REPLAY_VERIFIED_SHA",
+    ):
+        monkeypatch.delenv(key, raising=False)

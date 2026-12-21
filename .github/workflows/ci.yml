@@ -36,12 +36,16 @@ jobs:
     outputs:
       selection: ${{ steps.plan.outputs.selection }}
       verified_sha: ${{ steps.preflight.outputs.verified_sha }}
+      browser_verified_sha: ${{ steps.preflight.outputs.browser_verified_sha }}
       portable_verified_sha: ${{ steps.preflight.outputs.portable_verified_sha }}
       system_replay_verified_sha: ${{ steps.preflight.outputs.system_replay_verified_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.14'
       - name: Compare the candidate with the installed release
         id: plan
         env:
@@ -50,9 +54,8 @@ jobs:
         run: |
           selection=$(python3 scripts/ci/fast_checks.py --ci-input)
           printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
-          printf 'Release test selection\n\n```json\n%s\n```\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Release selection (execution pending)\n\n    %s\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.github/actions/setup
-        if: fromJSON(steps.plan.outputs.selection).browser || fromJSON(steps.plan.outputs.selection).postgres || fromJSON(steps.plan.outputs.selection).portable
         with:
           python: '3.14'
           browser: ${{ fromJSON(steps.plan.outputs.selection).browser && 'true' || 'false' }}
@@ -63,17 +66,20 @@ jobs:
         if: fromJSON(steps.plan.outputs.selection).system_replay
       - name: Run selected browser, PostgreSQL and portable tests
         id: preflight
-        if: fromJSON(steps.plan.outputs.selection).browser || fromJSON(steps.plan.outputs.selection).postgres || fromJSON(steps.plan.outputs.selection).portable
         env:
           PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
           RELEASE_SELECTION: ${{ steps.plan.outputs.selection }}
           POSTGRES_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).postgres }}
+          BROWSER_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).browser }}
           PORTABLE_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).portable }}
           SYSTEM_REPLAY_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).system_replay }}
         run: |
           python scripts/ci/fast_checks.py --preflight
           if [[ "$POSTGRES_PREFLIGHT" == 'true' ]]; then
             printf 'verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$BROWSER_PREFLIGHT" == 'true' ]]; then
+            printf 'browser_verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           fi
           if [[ "$PORTABLE_PREFLIGHT" == 'true' ]]; then
             printf 'portable_verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
@@ -82,12 +88,12 @@ jobs:
             printf 'system_replay_verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           fi
       - name: Keep focused preflight evidence
-        if: always() && steps.plan.outcome == 'success' && (fromJSON(steps.plan.outputs.selection).browser || fromJSON(steps.plan.outputs.selection).postgres || fromJSON(steps.plan.outputs.selection).portable)
+        if: always() && steps.plan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: personal-browser-${{ github.run_id }}-${{ github.run_attempt }}
           path: test-results/fast-browser/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
   prepare:
     name: Prepare checked personal release
@@ -116,6 +122,7 @@ jobs:
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
           RELEASE_POSTGRES_VERIFIED_SHA: ${{ needs.candidate.outputs.verified_sha }}
+          RELEASE_BROWSER_VERIFIED_SHA: ${{ needs.candidate.outputs.browser_verified_sha }}
           RELEASE_PORTABLE_VERIFIED_SHA: ${{ needs.candidate.outputs.portable_verified_sha }}
           RELEASE_SYSTEM_REPLAY_VERIFIED_SHA: ${{ needs.candidate.outputs.system_replay_verified_sha }}
           GH_TOKEN: ${{ github.token }}

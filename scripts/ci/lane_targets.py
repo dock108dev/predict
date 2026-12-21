@@ -117,6 +117,11 @@ RAW_FAILURE_SOURCES = {
     "app/storage/storage_maintenance.py",
 }
 FOCUSED_BACKEND_TESTS = {
+    "app/dashboard/visible_offers.py": ({"tests/test_visible_offers.py"}, set()),
+    "app/storage/native_trading_views.py": (
+        {"tests/test_visible_offers.py", "tests/test_sgo_reference_turns.py"},
+        {SGO_DASHBOARD_DELIVERY_SQL},
+    ),
     "app/research/novig_stream_shadow.py": (
         {"tests/test_novig_stream_shadow.py", "tests/test_novig_v3_stream.py"},
         set(),
@@ -140,7 +145,10 @@ FOCUSED_BACKEND_TESTS = {
             "app/storage/native_trading_dashboard.py",
             "app/storage/native_trading_sgo_publication.py",
         },
-        ({"tests/test_novig_independent_publication.py"}, {"tests/test_novig_independent_publication_sql.py"}),
+        (
+            {"tests/test_novig_independent_publication.py"},
+            {"tests/test_novig_independent_publication_sql.py"},
+        ),
     ),
     NOVIG_STREAM_SOURCE: (NOVIG_STREAM_TESTS, {NOVIG_SIGNED_INGRESS_SQL}),
     ORDINARY_PUBLICATION_SOURCE: (
@@ -150,9 +158,16 @@ FOCUSED_BACKEND_TESTS = {
     **dict.fromkeys(
         PAPER_CONNECTION_SOURCES,
         (
-            {"tests/test_execution_framework.py", "tests/test_novig_paper_automation.py", "tests/test_novig_verify_api.py",
-             "tests/test_paper_exact_fence.py"},
-            {"tests/test_execution_framework.py::ExecutionSQL", "tests/test_novig_paper_automation.py::AutomationSQL"},
+            {
+                "tests/test_execution_framework.py",
+                "tests/test_novig_paper_automation.py",
+                "tests/test_novig_verify_api.py",
+                "tests/test_paper_exact_fence.py",
+            },
+            {
+                "tests/test_execution_framework.py::ExecutionSQL",
+                "tests/test_novig_paper_automation.py::AutomationSQL",
+            },
         ),
     ),
     **dict.fromkeys(
@@ -371,3 +386,127 @@ def workspace_browser(path):
     }:
         targets.update(DASHBOARD_WORKSPACE_JOURNEYS)
     return targets
+
+
+# Preserve shard order. Full-module targets belong to the disposable lane,
+# including modules used only in the data/app separation run. Class targets
+# in otherwise portable modules must execute here instead of skipping offline.
+DA_SEPARATION_SQL = [
+    "tests/test_da_separation_sql.py",
+    "tests/test_latest_board_sql.py",
+    "tests/test_latest_board_capacity_sql.py",
+    "tests/test_current_publication_repair.py",
+    "tests/test_multisport_pipeline_sql.py",
+    "tests/test_source_local_observations_sql.py",
+    "tests/test_consistent_slate_reads_sql.py",
+    "tests/test_selected_input_latency_sql.py",
+    "tests/test_selected_input_guards_sql.py",
+    "tests/test_alternate_admission_sql.py",
+    "tests/test_financial_worker_sql.py",
+    "tests/test_storage_maintenance_sql.py",
+    "tests/test_result_dependencies_sql.py",
+    "tests/test_pipeline_storage_report_sql.py",
+    "tests/test_grid_packet_store_sql.py",
+    "tests/test_schedule_reconciliation_sql.py",
+    "tests/test_broad_native_matrix_sql.py",
+    "tests/test_broad_coverage_sql.py",
+    "tests/test_shared_current_comparisons_sql.py",
+]
+REGISTERED_SQL = [
+    "integration_tests",
+    "tests/test_sql_fixture_template.py",
+    "tests/test_database_roles_sql.py",
+    "tests/test_market_board_sql.py",
+    "tests/test_market_snapshot_arbs_sql.py",
+    "tests/test_research_catalog_sql.py",
+    "tests/test_research_coverage_sql.py",
+    "tests/test_research_records_sql.py",
+    "tests/test_data_workspace_sql.py",
+    "tests/test_fee_mode_sql.py",
+    "tests/test_mens_d1_coverage_sql.py",
+    "tests/test_mens_d1_coverage_api.py::MensD1CoverageSQL",
+    "tests/test_paper_campaigns_sql.py",
+    "tests/test_paper_experiments_sql.py",
+    "tests/test_paper_first_decision_wave_sql.py",
+    "tests/test_paper_price_audit_sql.py",
+    "tests/test_paper_audit_capacity_sql.py",
+    "tests/test_novig_independent_publication_sql.py",
+    "tests/test_novig_paper_reset_flow_sql.py",
+    "tests/test_execution_framework.py::ExecutionSQL",
+    "tests/test_novig_paper_automation.py::AutomationSQL",
+    "tests/test_paper_result_queue_sql.py",
+    "tests/test_result_scope_sql.py",
+    "tests/test_market_census.py::MarketCensusSQL",
+    "tests/test_sc09_bulk_sql.py",
+    "tests/test_raw_prices_sql.py",
+    "tests/test_admin_database_sql.py",
+    "tests/test_sc09_ingress_sql.py",
+    "tests/test_d03_current_rows.py",
+    "tests/test_native_admission_sql.py",
+    "tests/test_current_row_financial_roundtrip.py",
+    "tests/test_current_row_occurrence_roundtrip.py",
+    "tests/test_multisport_pipeline_sql.py",
+    "tests/test_source_local_observations_sql.py",
+    "tests/test_consistent_slate_reads_sql.py",
+    "tests/test_selected_input_latency_sql.py",
+    "tests/test_selected_input_guards_sql.py",
+    "tests/test_alternate_admission_sql.py",
+    "tests/test_financial_worker_sql.py",
+    "tests/test_storage_maintenance_sql.py",
+    "tests/test_result_dependencies_sql.py",
+    "tests/test_pipeline_storage_report_sql.py",
+    "tests/test_grid_packet_store_sql.py",
+    "tests/test_schedule_reconciliation_sql.py",
+    "tests/test_broad_native_matrix_sql.py",
+    "tests/test_broad_coverage_sql.py",
+    "tests/test_shared_current_comparisons_sql.py",
+    "tests/test_sc01_readiness_sql.py",
+    "tests/test_sc02_sql.py",
+    "tests/test_sc03_sql.py",
+    "tests/test_sc06_performance_sql.py",
+    # Positive current-publication/API and restart reuse coverage
+    # complements legacy archive and unpublished-read regressions.
+    "tests/test_latest_board_sql.py::LatestBoardSQL::test_sql_only_publication_affected_reuse_restart_and_authoritative_economics",
+    "tests/test_latest_board_sql.py::LatestBoardSQL::test_actual_http_page_filter_poll_and_selected_amount_use_database_only",
+    "tests/test_dashboard_results_sql.py",
+    "tests/test_comparison_snapshot_sql.py",
+    "tests/test_ordinary_publication_sql.py",
+    "tests/test_current_pregame_sql.py",
+    "tests/test_pregame_cohorts_sql.py",
+    "tests/test_activity_mode_sql.py",
+    "tests/test_sgo_line_presence_sql.py",
+    "tests/test_pregame_board_views_sql.py",
+    "tests/test_bet_journal_monitor_sql.py",
+    "tests/test_fee_pricing_sql.py",
+    "tests/test_slate_lifecycle.py",
+    "tests/test_odds_archive_sql.py",
+    "tests/test_capture_price_sql.py",
+    "tests/test_novig_current_admission.py",
+    "tests/test_sgo_current_rows_sql.py",
+    "tests/test_sgo_delivery_sql.py",
+    "tests/test_sgo_last_seen_sql.py",
+    "tests/test_sgo_monitor_admission_sql.py",
+    "tests/test_sgo_native_catalog_sql.py",
+    "tests/test_pregame_occurrence_sql.py",
+    "tests/test_sportsgameodds_ingress_sql.py",
+    "tests/test_sportsgameodds_reference_sql.py",
+    "tests/test_ev_experiment_sql.py",
+    "tests/test_experiment_acquisition_sql.py",
+    "tests/test_experiment_depth_sql.py",
+    "tests/test_native_experiment_depth.py::NativeReplacementSQL",
+    "tests/test_native_trading_sql.py",
+    RECEIPT_AUDIT_SQL,
+    "tests/test_dashboard_pmus_stream_sql.py",
+    "tests/test_dashboard_pair_sql.py",
+    DASHBOARD_FOCUS_SQL,
+    "tests/test_t10_recovery.py::DatedD1RecoverySQL",
+    "tests/test_t10_recovery.py::RecoverySQL",
+]
+SQL_MODULES = {
+    target for target in REGISTERED_SQL + DA_SEPARATION_SQL if target.endswith(".py")
+}
+MIXED_SQL = {}
+for _target in REGISTERED_SQL:
+    _module, _sep, _node = _target.partition("::")
+    if _sep and _module not in SQL_MODULES:
+        MIXED_SQL[_module] = (*MIXED_SQL.get(_module, ()), _node)

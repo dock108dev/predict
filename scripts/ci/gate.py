@@ -97,7 +97,7 @@ def main():
         errors=errors,
         evidence=evidence,
         baseline=None,
-        execution_policy="full behavior lanes after quality; no test omission on passing candidates",
+        execution_policy="Full validation checks registered lanes against the same run's default collection",
         full_diagnostics=full_diagnostics,
     )
     (output / "metrics.json").write_text(json.dumps(value, indent=2) + "\n")
@@ -113,7 +113,7 @@ def main():
             )
             for name in REQUIRED
         ],
-        "Passing job conclusions require matching candidate/run reports, executed JUnit cases and all four SQL shards. Partial reruns reuse older artifacts only for retained successful jobs verified through Actions. Browser and database tests use synthetic inputs. Provider coverage, installed performance and release acceptance require separate evidence.",
+        "Full validation requires matching candidate and run reports, every registered JUnit case from quality/collected.txt and the exact targets for all four SQL shards. Partial reruns reuse older artifacts only for retained successful jobs verified through Actions. Browser and database tests use synthetic inputs. Provider coverage, installed performance and release acceptance require separate evidence.",
     )
     text += (
         f"Tested SHA `{safe(value['tested_sha'])}`. PR head `{safe(value['pr_head_sha'])}`. "
@@ -127,8 +127,8 @@ def main():
         else "Behavior lanes wait for the source, security and package job to succeed. "
     )
     text += (
-        "Passing candidates still run every registered behavior lane; no changed-file "
-        "selection or cached test result is used. Required failure, cancellation, "
+        "This manual check runs every registered behavior lane. Its result cannot authorize "
+        "a deployment. Required failure, cancellation, "
         "missing work or a skipped lane keeps readiness failed. "
         "A quality failure can intentionally prevent behavior execution; that skip "
         "is not a behavior pass. The manual override never bypasses readiness.\n"

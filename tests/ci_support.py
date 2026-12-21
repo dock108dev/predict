@@ -23,7 +23,43 @@ def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
     from xml.etree.ElementTree import Element, SubElement, tostring
 
     module = load("required_evidence")
-    junit = '<testsuite tests="1"><testcase name="authored" time="0.01"/></testsuite>'
+    collected = []
+    modules = module.offline_modules()
+    policy = json.loads((module.ROOT / "scripts/ci/python-policy.json").read_text())
+    ordinary = sorted(
+        {
+            src.relative_to(module.ROOT).as_posix()
+            for pattern in ("test_*.py", "*_test.py")
+            for src in (module.ROOT / "browser_tests").rglob(pattern)
+        }
+        - module.SQL_BROWSER
+    )
+
+    def write_cases(path, targets):
+        cases = []
+        for target in targets:
+            if any(other.startswith(target + "::") for other in targets):
+                continue
+            if target == "integration_tests":
+                target = "integration_tests/test_storage.py"
+            if "::" not in target or not target.rpartition("::")[2].startswith("test_"):
+                target += "::test_authored"
+            cases.append(target)
+        report = Element(
+            "testsuite", tests=str(len(cases)), failures="0", errors="0", skipped="0"
+        )
+        for case in cases:
+            source, *parts = case.split("::")
+            name = parts.pop()
+            module_name = source.removesuffix(".py").replace("/", ".")
+            SubElement(
+                report, "testcase", classname=".".join([module_name, *parts]), name=name
+            )
+        if path.parent.name == "workspace-sql":
+            path.with_suffix(".nodes.json").write_text(json.dumps(cases))
+        path.write_bytes(tostring(report))
+        collected.extend(cases)
+
     paths = {}
     for lane, shard in module.EXPECTED:
         name = f"{lane}-{run}-{attempt}" + (f"-{shard}" if shard else "")
@@ -39,49 +75,33 @@ def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
             )
         checks = [dict(name=name, status="PASS") for name in names]
         if lane == "ci-offline":
+            clients = module.offline_clients()
             for check in checks:
-                if "__" in check["name"]:
+                if check["name"] in clients:
+                    check["exit_code"] = 0
+                    (path / (check["name"] + ".log")).write_text("PASS authored case")
+                if check["name"] in modules:
                     check["tests"] = dict(tests=1, failed=0, skipped=0)
-                    (path / (check["name"] + ".xml")).write_text(junit)
-        else:
-            junit_path = path / (
-                "quality/junit.xml" if lane == "ci-quality" else "junit.xml"
-            )
-            junit_path.parent.mkdir(exist_ok=True)
-            junit_path.write_text(junit)
-        if lane == "ci-browser":
+                    write_cases(
+                        path / (check["name"] + ".xml"), [modules[check["name"]]]
+                    )
+        elif lane == "ci-quality":
+            (path / "quality").mkdir()
+            write_cases(path / "quality/junit.xml", policy["quality"])
+        elif lane == "ci-browser":
+            write_cases(path / "junit.xml", ordinary)
             sql = path / "workspace-sql"
             sql.mkdir()
             targets = sorted(module.SQL_BROWSER)
             (sql / "targets.json").write_text(json.dumps(targets))
-            required = module.required_browser_targets(targets)
-            cases = [
-                target
-                for target in required
-                if not any(other.startswith(target + "::") for other in required)
-            ]
-            report = Element(
-                "testsuite",
-                tests=str(len(cases)),
-                failures="0",
-                errors="0",
-                skipped="0",
-            )
-            for target in cases:
-                source, *parts = target.split("::")
-                name = parts.pop() if parts else "test_authored"
-                module_name = source.removesuffix(".py").replace("/", ".")
-                SubElement(
-                    report,
-                    "testcase",
-                    classname=".".join([module_name, *parts]),
-                    name=name,
-                )
-            (sql / "junit.xml").write_bytes(tostring(report))
+            write_cases(sql / "junit.xml", module.required_browser_targets(targets))
             (sql / "system-replay.json").write_text(
                 json.dumps(dict(schema="system-replay-1", revision=sha, status="PASS"))
             )
         if shard:
+            targets = module.REGISTERED_SQL[int(shard) - 1 :: 4]
+            (path / "targets.json").write_text(json.dumps(targets))
+            write_cases(path / "junit.xml", targets)
             (path / "toolchain.json").write_text(
                 json.dumps(
                     dict(shard_index=int(shard), shard_count=4, suite="registered-sql")
@@ -103,4 +123,7 @@ def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
             )
         )
         paths[(lane, shard)] = path
+    (paths[("ci-quality", None)] / "quality/collected.txt").write_text(
+        "\n".join([*collected, "", f"{len(collected)} tests collected in 0.12s", ""])
+    )
     return paths

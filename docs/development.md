@@ -344,8 +344,9 @@ Keep database queries in `current_pregame_read.py` separate from calculation and
 recovery writes in `current_pregame.py`. The public read facade preserves the
 clock and route resolver. Local-selector tests live in `tests/test_ci_affected.py`;
 CI environment guards and reporting tests have separate modules.
-`test_ci_required_evidence.py` owns artifact/shard qualification and rerun
-evidence; it remains in the existing quality-only collection. Journal browser
+`test_ci_required_evidence.py` covers artifact and shard qualification
+and rerun evidence. Run `.venv/bin/python scripts/ci/check_contracts.py`
+to reproduce PR discovery, both selectors and evidence rejection. Journal browser
 flows use `browser_tests/journal_fixture.py`, with manual edits/settlements in
 `test_bet_journal.py` and observed-log/lazy-close flows in
 `test_journal_opportunity_log.py`. Local journal selection includes both files.
