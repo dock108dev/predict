@@ -39,6 +39,14 @@ from the PR readiness archive. The tested Git commit must have the previous
 main revision and PR head as parents. Its tree must match the pushed checkout.
 This allows squash commits while rejecting a changed base or merge resolution.
 
+A verified PR supplies a proof and skips focused planning. GitHub can still
+expand the environment of a skipped step. Use the planner's scalar step
+outputs for conditional setup and receipt flags. Decoding the absent plan
+there prevents even a verified merge from reaching image preparation.
+Focused preflight still compares the complete selection and its plan ID to
+the commands regenerated from the checkout. Preparation requires exactly one
+of the PR proof and the focused selection before registry login.
+
 Missing, failed, cancelled, expired or mismatched PR evidence stops deployment.
 Refresh the branch before merging if main advances. For an already merged
 revision, rerun the push job after a valid PR run completes or manually

@@ -20,6 +20,7 @@ REPOSITORY = module["REPOSITORY"]
 def release(tmp_path, monkeypatch):
     for key, value in dict(
         RELEASE_SHA=SHA,
+        RELEASE_SELECTION=json.dumps({"head": SHA}),
         GITHUB_REPOSITORY="dock108dev/predict",
         GITHUB_ACTOR="fixture",
         GH_TOKEN="fixture-token",
@@ -76,6 +77,14 @@ def release(tmp_path, monkeypatch):
             return dict(image, digest=REPOSITORY + "@sha256:" + "c" * 64)
 
     return Fixture()
+
+
+def test_missing_validation_stops_before_registry_login(release, monkeypatch):
+    monkeypatch.delenv("RELEASE_SELECTION")
+    monkeypatch.delenv("RELEASE_PR_PROOF", raising=False)
+    with pytest.raises(ValueError, match="PR proof or a focused selection"):
+        release.execute()
+    assert release.commands == [["git", "rev-parse", "HEAD"]]
 
 
 def test_checked_revision_must_match_checkout_before_any_release(release):

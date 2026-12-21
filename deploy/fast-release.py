@@ -266,6 +266,8 @@ class Release:
         self.verify_checkout()
         if raw := os.environ.get("RELEASE_PR_PROOF"):
             self.check_pr_proof(json.loads(raw))
+        elif not os.environ.get("RELEASE_SELECTION"):
+            raise ValueError("Release requires PR proof or a focused selection")
         if not self.publish_only and not self.current():
             self.result.update(status="SKIPPED", reason="Main advanced before build")
             return

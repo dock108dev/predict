@@ -140,14 +140,15 @@ curl -sS -D - -o /dev/null https://predict.dock108.dev/api/bet-journal
 
 ## Releases
 
-Push to `main` to run **CI**. The candidate job selects and verifies the
-affected portable, PostgreSQL, and Chromium cases. The release job checks
+Push to `main` to run **CI**. For merged PRs the candidate job verifies
+Full validation on the identical tree. Direct pushes and manual recovery
+select and verify the affected portable, PostgreSQL, and Chromium cases. The release job checks
 the exact candidate evidence, exercises the private proxy, builds or reuses
 role images, publishes pinned digests, and deploys through restricted SSH.
 The ordinary release has 110 seconds to prepare the handoff. Candidate
 validation, GitHub queue time and host rollout are measured separately.
 Failed checks stop the release, and main is rechecked before build and server
-handoff. Full validation is manual.
+handoff. Manual Full validation cannot substitute for the PR run.
 [CI contract](CI.md)
 
 For manual rescue, select **Run workflow** on **CI**, choosing `main`, or use
