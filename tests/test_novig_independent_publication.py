@@ -212,3 +212,42 @@ def test_reciprocal_rejection_has_one_receipt_item_and_both_exact_destinations(m
     assert len(recorded) == 1
     assert {row['outcome_id'] for row in recorded[0]['destinations']} == {'home', 'away'}
     assert recorded[0]['reason'] == 'native_book_confirmation_expired'
+
+
+@pytest.mark.parametrize('patch, reason, funnel', [
+    ({}, None, (1, 1, 1, 1, 1)),
+    (dict(posted_probability='3/4'), None, (1, 1, 1, 1, 1)),
+    (dict(fresh=False, book_reason='native_book_gap'), 'native_book_gap', (0, 0, 0, 0, 0)),
+    (dict(posted_probability=None), 'confirmed_empty', (0, 0, 0, 0, 0)),
+    (dict(posted_probability=None, book_observed=False), 'book_unobserved', (0, 0, 0, 0, 0)),
+    (dict(execution_expired=True, posted_probability='4/5'), 'native_book_confirmation_expired', (1, 0, 0, 0, 0)),
+    (dict(posted_probability='4/5', best_level_purchase_usd='0'), 'odds_outside_range', (1, 0, 0, 0, 0)),
+    (dict(best_level_purchase_usd='24.999'), 'below_minimum_size', (1, 1, 0, 0, 0)),
+    (dict(reference_changed=True, valuation_gap='reference_revision_changed'),
+     'reference_revision_changed', (1, 1, 1, 0, 0)),
+    (dict(valuation_gap='fees_unknown'), 'fees_unknown', (1, 1, 1, 1, 0)),
+])
+def test_committed_depth_ranking_and_exact_pin_explanation(patch, reason, funnel):
+    """The same head feeds ranked results, coverage counts and a previously pinned quote."""
+    from fractions import Fraction
+
+    db, at = EmptySQL(), stamp(AT)
+    row = dict(snapshot_id='revision-1', game_closed=False, outside_window=False, active=True,
+               fresh=True, book_observed=True, posted_probability='1/4', best_level_purchase_usd='25',
+               reference_valid_until=at + timedelta(seconds=1), reference_current=True,
+               reference_changed=False, valuation_gap=None, committed_depth={'modeled_net_ev': '-1/8'},
+               committed_calculation={'status': 'negative'})
+    row.update(patch)
+    bounds = dict(stake=Fraction(25), longest=Fraction(1, 4), shortest=Fraction(3, 4))
+    offers, coverage = board._rank_dashboard_depth(db, [row], at=at, mode=None, **bounds)
+    assert db.calls == []  # Committed default depth must not reread a snapshot.
+    assert tuple(coverage[key] for key in (
+        'priced', 'in_odds_range', 'at_price_minimum', 'current_reference', 'modeled',
+    )) == funnel
+    assert coverage.get('execution_recheck', 0) == int(bool(patch.get('execution_expired')))
+    if reason:
+        assert not offers and 'dashboard_depth' not in row
+        assert board._dashboard_exclusion(row, **bounds) == reason
+    else:
+        assert offers == [row] and row['net_ev'] == Fraction(-1, 8)
+        assert row['published_calculation'] == {'status': 'negative'}
