@@ -33,6 +33,22 @@ assert.equal(currentArrival(row, now + 1000, {}), false);
 assert.equal(hasLiveEV(row, now, {sportsgameodds: {state: 'paused'}}), false);
 assert.equal(currentArrival(row, now, {novig: {interrupted_through: at(0)}}), false);
 
+// A cached receipt can have just 200 ms left when first displayed.
+// Its observed comparison survives, while the separate action clock stops.
+const observed = {...row, quote_authority: {...row.quote_authority, eligible: true,
+  book_valid_until: at(200), reference_valid_until: at(25000)}};
+for (const elapsed of [0, 199, 200, 201, 6000, 24000]) {
+  const quote = visibleQuote(observed, now + elapsed, '');
+  assert.equal(hasLiveEV(quote, now + elapsed, {}), true, `comparison at +${elapsed}ms`);
+  assert.equal(quote.calculation.net_ev_ratio, '1/20');
+  assert.equal(quote.liquidity.best_level_purchase_usd, '30');
+  assert.equal(quote.quote_authority.eligible, elapsed < 200);
+  assert.equal(quote.quote_authority.book_valid_until, at(200));
+  assert.equal(visibleQuote(observed, now + elapsed, 'ranked').id, row.id);
+}
+assert.equal(visibleQuote(observed, now + 25000, 'ranked'), null);
+assert.equal(observed.quote_authority.eligible, true);
+
 const referenceLost = visibleQuote(row, now + 1000, '');
 assert.equal(referenceLost.eligibility_reason, 'reference_stale');
 assert.equal(referenceLost.display.net_ev, null);
