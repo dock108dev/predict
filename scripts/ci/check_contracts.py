@@ -13,6 +13,7 @@ CONTRACT_TESTS = (
     "tests/test_ci_discovery.py",
     "tests/test_ci_fast_checks.py",
     "tests/test_ci_required_evidence.py",
+    "tests/test_ci_pr_validation.py",
     "tests/test_ci_dependencies.py",
 )
 

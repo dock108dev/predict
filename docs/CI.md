@@ -9,20 +9,43 @@ multiple users, onboarding, marketing or an enterprise release process.
 | Checkpoint | Candidate and comparison | What the result establishes |
 | --- | --- | --- |
 | Local `affected.py` | Index, worktree and untracked paths plus optional merge base | Selected local behavior. `--plan` only previews commands. |
-| [Pull request checks](../.github/workflows/pull-request.yml) to main | GitHub test merge, both parents verified against the PR base and head | Advisory lint, documentation, format, generated assets, collection and selector/evidence regressions. The artifact's affected commands are a preview. |
-| [CI](../.github/workflows/ci.yml) on main push or manual main dispatch | Checked-out SHA against a confirmed installed ancestor | Candidate preflight and preparation govern release. Only a positive host receipt confirms deployment. Image advisories run separately. |
-| [Full validation](../.github/workflows/full-validation.yml) manual dispatch | Dispatched SHA and run attempt, no path selection | Manual regression readiness requires quality, offline, browser and four SQL shards. No deployment authority. |
+| [Full validation](../.github/workflows/full-validation.yml) on PRs to main | GitHub test merge with both parents verified | Source, discovery, security, package, clients, offline, Chromium, system replay and four PostgreSQL shards. `CI readiness` binds successful execution to the PR and tested tree. |
+| [CI](../.github/workflows/ci.yml) on main push | Merged PR and identical tested Git tree, or a direct push with its own preflight | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
+| Manual Full validation | Dispatched SHA and run attempt | The same registered suites plus optional diagnostics. Cannot substitute for a PR run. |
+| Manual CI on main | Current main against a confirmed installed ancestor | Fresh focused preflight for recovery, publication or guarded schema maintenance. |
 | [Assurance](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Storage, audits and operational diagnostics. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
 
-On December 20, 2026, the effective [main ruleset](https://github.com/dock108dev/predict/rules/27599510)
-required one approving review and the GitHub Actions status `CI readiness`.
-New pushes dismiss stale approvals. The automatic PR workflow and CodeQL
-do not publish this status. Dispatch Full validation on the PR branch with
-`gh workflow run full-validation.yml --ref <branch>` and verify the run SHA
-against the latest PR head before relying on the result. A PR author cannot
-supply the approving review. Check `gh api repos/dock108dev/predict/rules/branches/main`
-for current requirements, including checks that have not reported yet.
-No PR job receives deployment credentials or qualifies an installed revision.
+On December 20, 2026 the [main ruleset](https://github.com/dock108dev/predict/rules/27599510)
+required one approving review and dismissed stale approvals. GitHub did not
+require a status check at merge. Check `gh api repos/dock108dev/predict/rules/branches/main`
+for current rules. Release qualification is enforced in the workflow.
+PR jobs have read-only permissions and no deployment credentials.
+
+## PR to deployment
+
+Full validation replaces the separate PR discovery workflow. New commits cancel
+superseded PR runs. The quality artifact includes the default collection and
+`affected.json`, a preview of local commands. The four registered SQL shards
+always run after quality succeeds. When an edit requires additional focused SQL
+targets outside those shards, [PR SQL](../scripts/ci/pr_sql.py) runs them in a
+disposable cluster and checks their JUnit identities against the collection.
+
+On a merge, the read-only [verifier](../scripts/ci/pr_validation.py) locates the
+merged PR and the newest Full validation run for its head. If the run is still
+in progress, the candidate job waits within its 60-minute timeout. It requires
+the same repository, PR event, successful workflow and readiness job, matching
+run and attempt, and passing evidence in every lane. Only JSON data is read
+from the PR readiness archive. The tested Git commit must have the previous
+main revision and PR head as parents. Its tree must match the pushed checkout.
+This allows squash commits while rejecting a changed base or merge resolution.
+
+Missing, failed, cancelled, expired or mismatched PR evidence stops deployment.
+Refresh the branch before merging if main advances. For an already merged
+revision, rerun the push job after a valid PR run completes or manually
+dispatch CI on main for a fresh focused recovery check. A direct push with
+no associated PR runs focused validation. Neither path reuses a manual Full
+run. Image preparation and host handoff recheck the merged revision and
+tree, and retain the original PR run in the release receipt.
 
 ## Selection and omissions
 
@@ -56,8 +79,8 @@ generated drift and the registered Node clients. Changed Python wrappers
 run under pytest. The two selectors share ownership but have different scopes.
 Plans retain paths, commands and fallback reasons. No test results are cached.
 
-The [contract runner](../scripts/ci/check_contracts.py) compares default
-pytest collection with the catalog and reconciles the PR regression JUnit
+The local [contract runner](../scripts/ci/check_contracts.py) compares default
+pytest collection with the catalog and reconciles the focused regression JUnit
 report with collected IDs. Missing modules, unowned SQL classes, stale selected
 cases and unexplained omissions fail. Full validation reconciles each lane
 against the quality job's collection and exact shard targets. Node suites
@@ -65,9 +88,8 @@ require successful exits and a completion line. Failed, cancelled or
 unexpectedly skipped dependencies cannot produce readiness. A cancelled run
 with no final result provides no evidence.
 
-## Release qualification
+## Focused qualification for direct pushes and manual recovery
 
-[CI](../.github/workflows/ci.yml) runs on pushes to `main` and manual dispatch.
 A required candidate job selects tests and runs the affected Playwright,
 PostgreSQL and portable checks against the exact candidate revision. The
 preparation job has 110 seconds for setup, source validation, image verification
@@ -185,8 +207,8 @@ and authorization.
 ## Optional extended checks
 
 [Full validation](../.github/workflows/full-validation.yml) preserves broader
-regression, browser, package/security and four-shard PostgreSQL checks for an
-explicit investigation. It is manual-only. Its optional `compose_rehearsal`
+regression, browser, package/security and four-shard PostgreSQL checks on PRs
+and manual dispatch. Its optional manual `compose_rehearsal`
 input boots disposable storage and all role images, checks the role cutover
 and rollback, and runs the same signed-in system replay through the built web
 and collector images. It uses disposable fixture credentials. Passing
@@ -285,8 +307,6 @@ deployment gate. The push and guarded runs for `93905417` selected the same
 22 paths against the same installed base. They spent 54 and 69 seconds on
 selected preflight, and their release checks took 4.6 and 5.2 seconds. The push
 passed preflight but stopped at the host's pending-schema guard. The guarded
-run independently verified and deployed the candidate. Both modes continue to
-run their own checks. A cross-run reuse contract would need exact candidate,
-policy, installed comparison, target coverage, and successful report identities.
+run independently verified and deployed the candidate. These timings predate automatic PR validation and reuse.
 [Push run](https://github.com/dock108dev/predict/actions/runs/47262045757) ·
 [Guarded run](https://github.com/dock108dev/predict/actions/runs/47262044745)

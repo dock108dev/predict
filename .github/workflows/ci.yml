@@ -27,13 +27,16 @@ env:
 
 jobs:
   candidate:
-    name: Select release checks and run affected browser tests
+    name: Verify PR validation or run focused release checks
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
+      pull-requests: read
       actions: read
       contents: read
     outputs:
+      proof: ${{ steps.validation.outputs.proof }}
       selection: ${{ steps.plan.outputs.selection }}
       verified_sha: ${{ steps.preflight.outputs.verified_sha }}
       browser_verified_sha: ${{ steps.preflight.outputs.browser_verified_sha }}
@@ -43,11 +46,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Match Full validation to the pushed tree
+        id: validation
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/pr_validation.py
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: steps.validation.outputs.proof == ''
         with:
           python-version: '3.14'
       - name: Compare the candidate with the installed release
         id: plan
+        if: steps.validation.outputs.proof == ''
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_BROADEN_VALIDATION: ${{ inputs.broaden_validation || false }}
@@ -56,16 +67,18 @@ jobs:
           printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
           printf 'Release selection (execution pending)\n\n    %s\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.github/actions/setup
+        if: steps.validation.outputs.proof == ''
         with:
           python: '3.14'
           browser: ${{ fromJSON(steps.plan.outputs.selection).browser && 'true' || 'false' }}
       - name: Install the focused browser engine
-        if: fromJSON(steps.plan.outputs.selection).browser
+        if: steps.validation.outputs.proof == '' && fromJSON(steps.plan.outputs.selection).browser
         run: python -m playwright install --with-deps chromium
       - uses: ./.github/actions/replay-proxy
-        if: fromJSON(steps.plan.outputs.selection).system_replay
+        if: steps.validation.outputs.proof == '' && fromJSON(steps.plan.outputs.selection).system_replay
       - name: Run selected browser, PostgreSQL and portable tests
         id: preflight
+        if: steps.validation.outputs.proof == ''
         env:
           PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
           RELEASE_SELECTION: ${{ steps.plan.outputs.selection }}
@@ -113,6 +126,8 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - uses: ./.github/actions/fast-checks
+        with:
+          deployment-only: ${{ needs.candidate.outputs.proof != '' }}
       - uses: ./.github/actions/personal-release
         id: prepare
         with:
@@ -120,6 +135,7 @@ jobs:
           schema-maintenance: ${{ inputs.schema_maintenance || false }}
         env:
           RELEASE_SHA: ${{ github.sha }}
+          RELEASE_PR_PROOF: ${{ needs.candidate.outputs.proof }}
           RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
           RELEASE_POSTGRES_VERIFIED_SHA: ${{ needs.candidate.outputs.verified_sha }}
           RELEASE_BROWSER_VERIFIED_SHA: ${{ needs.candidate.outputs.browser_verified_sha }}

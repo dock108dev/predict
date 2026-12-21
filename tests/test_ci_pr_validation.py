@@ -1,0 +1,232 @@
+"""Full PR validation may qualify an identical main tree without rerunning pytest."""
+
+from io import BytesIO
+import json
+from pathlib import Path
+from runpy import run_path
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import pytest
+
+from tests.ci_support import load
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "owner/predict"
+SHA, BASE, HEAD, TESTED, TREE = (x * 40 for x in "abcde")
+
+
+@pytest.fixture
+def candidate(monkeypatch):
+    tool = load("pr_validation")
+    repo = dict(full_name=REPO)
+    pr = dict(
+        number=31,
+        merged_at="today",
+        merge_commit_sha=SHA,
+        base=dict(ref="main", repo=repo, sha=BASE),
+        head=dict(repo=repo, sha=HEAD),
+    )
+    run = dict(
+        id=105,
+        run_attempt=2,
+        run_number=11,
+        head_sha=HEAD,
+        repository=repo,
+        head_repository=repo,
+        event="pull_request",
+        path=tool.WORKFLOW,
+        status="completed",
+        conclusion="success",
+    )
+    gate = dict(
+        name="CI readiness",
+        run_id=105,
+        run_attempt=2,
+        head_sha=HEAD,
+        conclusion="success",
+    )
+    artifact = dict(
+        id=22,
+        name="ci-readiness-105-2",
+        expired=False,
+        workflow_run=dict(id=105),
+        size_in_bytes=4096,
+    )
+    report = dict(
+        schema=1,
+        run_id="105",
+        run_attempt="2",
+        event="pull_request",
+        overall="PASS",
+        errors=[],
+        tested_sha=TESTED,
+        pr_head_sha=HEAD,
+        pr=dict(number=31, base=BASE, head=HEAD, tree=TREE),
+        check_status=dict.fromkeys(tool.LANES, "PASS"),
+        evidence_status=dict.fromkeys(tool.LANES, "PASS"),
+    )
+    merge = dict(
+        sha=TESTED, tree=dict(sha=TREE), parents=[dict(sha=BASE), dict(sha=HEAD)]
+    )
+    runs = [run, dict(run, id=104, run_number=10)]
+    responses = {
+        f"commits/{SHA}/pulls": [pr],
+        f"actions/workflows/full-validation.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100": dict(
+            workflow_runs=runs, total_count=2
+        ),
+        "actions/runs/105/attempts/2/jobs?per_page=100": dict(
+            jobs=[gate], total_count=1
+        ),
+        "actions/runs/105/artifacts?name=ci-readiness-105-2": dict(
+            artifacts=[artifact], total_count=1
+        ),
+        f"git/commits/{TESTED}": merge,
+    }
+
+    def fetch(url):
+        path = url.removeprefix(f"repos/{REPO}/")
+        if path == "actions/artifacts/22/zip":
+            stream = BytesIO()
+            with ZipFile(stream, "w") as archive:
+                archive.writestr("metrics.json", json.dumps(report))
+            return stream.getvalue()
+        return json.dumps(responses[path]).encode()
+
+    monkeypatch.setattr(tool, "fetch", fetch)
+    return SimpleNamespace(
+        tool=tool,
+        run=run,
+        pr=pr,
+        report=report,
+        gate=gate,
+        artifact=artifact,
+        merge=merge,
+        responses=responses,
+    )
+
+
+def test_pr_records_real_parents_and_tree(candidate, monkeypatch, tmp_path):
+    event = tmp_path / "event"
+    event.write_text(json.dumps(dict(number=31, pull_request=candidate.pr)))
+    monkeypatch.setenv("GITHUB_SHA", TESTED)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    refs = {"HEAD": TESTED, "HEAD^1": BASE, "HEAD^2": HEAD, "HEAD^{tree}": TREE}
+    monkeypatch.setattr(candidate.tool, "git", refs.__getitem__)
+    assert candidate.tool.pr_identity() == candidate.report["pr"]
+    refs["HEAD^1"] = SHA
+    with pytest.raises(ValueError):
+        candidate.tool.pr_identity()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("run.status", "in_progress"),
+        ("run.conclusion", "failure"),
+        ("run.conclusion", "cancelled"),
+        ("run.event", "workflow_dispatch"),
+        ("run.path", ".github/workflows/advisory.yml"),
+        ("run.head_repository", dict(full_name="other/repo")),
+        ("run.head_sha", BASE),
+        ("gate.conclusion", "skipped"),
+        ("gate.run_attempt", 1),
+        ("artifact.expired", True),
+        ("artifact.name", "ci-readiness-105-1"),
+        ("pr.merge_commit_sha", HEAD),
+        ("report.run_id", "104"),
+        ("report.run_attempt", "1"),
+        ("report.pr_head_sha", TESTED),
+        ("report.event", "workflow_dispatch"),
+        ("report.overall", "FAIL"),
+        ("report.errors", ["missing"]),
+        ("report.evidence_status", {"quality": "PASS"}),
+        ("report.check_status", {}),
+        ("report.pr", dict(number=30, base=BASE, head=HEAD, tree=TREE)),
+        ("merge.tree", dict(sha=HEAD)),
+        ("merge.parents", [dict(sha=BASE), dict(sha=SHA)]),
+    ],
+)
+def test_never_substitute_older_or_unrelated_success(candidate, field, value):
+    owner, key = field.split(".")
+    getattr(candidate, owner)[key] = value
+    with pytest.raises(ValueError):
+        candidate.tool.verify(REPO, SHA, BASE, TREE)
+
+
+def test_early_merge_waits_and_direct_push_has_no_proof(candidate, monkeypatch):
+    candidate.run.update(status="in_progress", conclusion=None)
+    monkeypatch.setattr(
+        candidate.tool.time,
+        "sleep",
+        lambda _: candidate.run.update(status="completed", conclusion="success"),
+    )
+    proof = candidate.tool.verify(REPO, SHA, BASE, TREE, wait=True)
+    assert proof["run"] == 105
+    candidate.responses[f"commits/{SHA}/pulls"] = []
+    assert candidate.tool.verify(REPO, SHA, BASE, TREE) is None
+
+
+def test_squash_reuses_validation_and_still_checks_proxy_and_images(
+    candidate, tmp_path, monkeypatch
+):
+    proof = candidate.tool.verify(REPO, SHA, BASE, TREE)
+    assert proof == dict(
+        sha=SHA,
+        base=BASE,
+        head=HEAD,
+        tree=TREE,
+        number=31,
+        tested=TESTED,
+        run=105,
+        attempt=2,
+    )
+    release = run_path(str(ROOT / "deploy/fast-release.py"))
+    for key, val in dict(
+        RELEASE_SHA=SHA,
+        RELEASE_PR_PROOF=json.dumps(proof),
+        GITHUB_REF="refs/heads/main",
+        GITHUB_EVENT_NAME="push",
+        GITHUB_ACTOR="owner",
+        GITHUB_REPOSITORY=REPO,
+        GH_TOKEN="fixture",
+    ).items():
+        monkeypatch.setenv(key, val)
+    r = release["Release"](tmp_path)
+    calls = []
+
+    def run(command, *, name, **kwargs):
+        calls.append(name)
+        return SimpleNamespace(
+            stdout={
+                "checkout": SHA,
+                "release-tree": TREE,
+                "main-tip": SHA,
+                "registry-login": "",
+            }[name]
+        )
+
+    monkeypatch.setattr(r, "run", run)
+    monkeypatch.setattr(r, "inputs", lambda: dict.fromkeys(release["ROLES"], "inputs"))
+    monkeypatch.setattr(r, "proxy", lambda: calls.append("proxy"))
+    monkeypatch.setattr(r, "build", lambda role, _: role)
+    monkeypatch.setattr(r, "publish", lambda image: image)
+    r.execute()
+    assert r.result["pr_validation"] == proof
+    assert r.result["images"] == list(release["ROLES"])
+    assert "proxy" in calls and "focused-checks" not in calls
+    for defect in [dict(tree=BASE), dict(sha=TESTED), dict(attempt=0)]:
+        with pytest.raises(ValueError):
+            r.check_pr_proof(proof | defect)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    with pytest.raises(ValueError):
+        r.check_pr_proof(proof)
+
+
+def test_pr_preserves_focused_sql_outside_the_four_shards():
+    extra = load("pr_sql")
+    lanes = load("lane_targets")
+    changes = sorted(set(lanes.DA_SEPARATION_SQL) - set(lanes.REGISTERED_SQL))
+    assert extra.supplemental_sql(extra.plan(ROOT, changes)["commands"]) == changes
+    assert extra.supplemental_sql(extra.plan(ROOT, [], broad=True)["commands"]) == []
+    assert extra.supplemental_sql(extra.plan(ROOT, ["docs/CI.md"])["commands"]) == []
