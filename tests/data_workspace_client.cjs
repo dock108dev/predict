@@ -125,10 +125,17 @@ const scenarios={
   assert.doesNotMatch(text(),/Saved price|Saved depth/);
   h.$('data-upcoming-refresh').onclick();
   h.advance(2000);
-  assert.match(text(),/Saved price/);
-  assert.match(text(),/Saved depth · 20,500 contracts at 36¢/);
+  // Both deadlines have passed. Only the sportsbook comparison is historical.
+  const observed=()=>{
+    assert.match(text(),/Recheck before execution/);
+    assert.match(text(),/20,500 contracts at 36¢ · \$73.80/);
+    assert.match(text(),/Saved fair \+150/);
+    assert.match(text(),/Recorded EV \+10\.00%/);
+    assert.doesNotMatch(text(),/Saved price|Saved depth/);
+  };
+  observed();
   await h.reply(endpoint,null,304);
-  assert.match(text(),/Saved depth/);
+  observed();
   // Lost wake. Reconcile and accept a price even with no fair reference.
   h.advance(5000);
   const moved={...quote,revision:'B',pull_id:'pull2',posted_probability:'.35',observed_quantity:'16000',
@@ -144,10 +151,36 @@ const scenarios={
   h.$('data-upcoming-refresh').onclick();
   h.advance(6000);
   await h.reply(endpoint,frame(10000,{...moved,revision:'C',observed_quantity:'8000',observed_purchase_usd:'28'}));
-  assert.match(text(),/Saved depth · 8,000 contracts at 35¢/);
+  assert.match(text(),/8,000 contracts at 35¢/);
+  assert.match(text(),/EV unavailable/);
+  assert.doesNotMatch(text(),/Saved price|Saved depth/);
   h.$('data-upcoming-refresh').onclick();
-  await h.reply(endpoint,frame(15000));
+  // A new quote can lose action authority before the exact pair goes stale.
+  const next={...quote,revision:'D',pull_id:'pull4',reference_checked_at:clock(15000),
+    quote_authority:{...quote.quote_authority,book_valid_until:clock(16000),reference_valid_until:clock(30000)}};
+  await h.reply(endpoint,frame(15000,next));
+  assert.doesNotMatch(text(),/Recheck before execution/);
+  h.advance(1000);
+  assert.match(text(),/Recheck before execution/);
+  assert.match(text(),/Fair \+150/);
+  assert.match(text(),/EV \+10\.00%/);
+  assert.doesNotMatch(text(),/Saved|Recorded EV/);
+  h.$('data-upcoming-refresh').onclick();
+  await h.reply(endpoint,frame(17000));
   assert.doesNotMatch(text(),/contracts/);
+  // A genuinely interrupted venue moves to the game detail's historical list.
+  const detail=harness('?sport=NBA&upcoming_game=fixture');
+  const past=frame(17000);
+  past.rows[0].markets.spread={main:[],references:[],alternates:[],last_observed:[{
+    ...next,last_observed:true,ev:null,recorded_ev:'10',reference_status:'last_known',
+    quote_authority:{...next.quote_authority,eligible:false,reason:'native_book_gap'},
+  }]};
+  await detail.reply(endpoint,past);
+  const history=detail.$('data-upcoming-results').textContent;
+  assert.match(history,/Last observed venue offers/);
+  assert.match(history,/Saved price/);
+  assert.match(history,/Saved depth · 20,500 contracts at 36¢/);
+  assert.match(history,/Recorded EV \+10\.00%/);
  },
  async prepared_loading_lifecycle(){
   const h=harness('?view=captures',{mobile:true}), endpoint='/api/research/markets';
