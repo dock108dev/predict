@@ -1,6 +1,7 @@
 """Fast releases refuse stale, misidentified and over-budget server handoffs."""
 
 from pathlib import Path
+from hashlib import sha256
 from runpy import run_path
 from types import SimpleNamespace
 import json
@@ -47,7 +48,7 @@ def release(tmp_path, monkeypatch):
             if command[0] == "ssh":
                 request = kwargs["stdin"].splitlines()
                 self.requests.append(kwargs["stdin"])
-                digests = " ".join(line.split()[0] for line in request[4:])
+                digests = " ".join(line.split()[0] for line in request[4:7])
                 (self.directory / "server-release.log").write_text(
                     f"PREDICT_RELEASE_DEPLOYED {request[1]} {digests}\n"
                 )
@@ -176,7 +177,85 @@ def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(release
             image["digest"] + " " + image["inputs"]
             for image in release.result["images"]
         ),
+        "predict-guard-v1 " + guard_binding(release),
     ]
+
+
+def guard_binding(release):
+    handler = Path(__file__).resolve().parents[1] / "deploy/release.sh"
+    return " ".join(
+        [
+            SHA,
+            sha256(handler.read_bytes()).hexdigest(),
+            *(i["digest"] for i in release.result["images"]),
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "success",
+        "stale",
+        "wrong-sha",
+        "wrong-image",
+        "missing-refusal",
+        "mixed",
+        "disconnect",
+        "second-failure",
+    ],
+)
+def test_handoff_restarts_only_after_bound_guard_receipt(release, outcome):
+    release.execute()
+    prepared = dict(release.result)
+    release.result.update(status="FAIL", deployed=False)
+    release.tips.append("e" * 40 if outcome == "stale" else SHA)
+    original_run = release.run
+    receipt = "PREDICT_DATABASE_GUARD_INSTALLED " + guard_binding(release)
+    guard_log = release.directory / "server-guard.log"
+
+    def run(command, **kwargs):
+        result = original_run(command, **kwargs)
+        if command[0] != "ssh":
+            return result
+        if len(release.requests) > 1:
+            assert kwargs.get("check", True)
+            if outcome == "second-failure":
+                raise RuntimeError("failed after guard")
+            return result
+        assert not kwargs["check"]
+        line = receipt
+        if outcome == "wrong-sha":
+            line = receipt.replace(SHA, "b" * 40)
+        if outcome == "wrong-image":
+            line = receipt[:-1] + "d"
+        if outcome == "mixed":
+            line = "PREDICT_RELEASE_DEPLOYED another-release\n" + line
+        if outcome != "missing-refusal":
+            line += "\nManaged host configuration validation failed; no services or installed configuration changed."
+        (release.directory / "server-release.log").write_text(line + "\n")
+        return SimpleNamespace(returncode=255 if outcome == "disconnect" else 1)
+
+    release.run = run
+    if outcome in ("success", "stale"):
+        release.handoff(prepared)
+        assert release.result["status"] == (
+            "PASS" if outcome == "success" else "SKIPPED"
+        )
+        assert release.result["installed_database_guard"] in receipt
+        assert receipt in guard_log.read_text()
+    else:
+        with pytest.raises(RuntimeError, match="failed"):
+            release.handoff(prepared)
+    assert release.result["deployed"] == (outcome == "success")
+    if outcome in ("success", "second-failure"):
+        assert len(release.requests) == 2
+        assert (
+            release.requests[0]
+            == release.requests[1] + f"predict-guard-v1 {guard_binding(release)}\n"
+        )
+    else:
+        assert len(release.requests) == 1
 
 
 @pytest.mark.parametrize("change", ["sha", "inputs", "digest", "role"])

@@ -1535,3 +1535,41 @@ def test_subprocess_launch_failure_is_recorded_and_sibling_is_joined(monkeypatch
     assert checks[0]["status"] == "FAIL"
     assert checks[0]["error"] == "fixture could not start validation"
     assert checks[1]["status"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "source, additions",
+    [
+        (
+            "app/storage/native_trading_dashboard.py",
+            ["native_trading_eligibility.py", "native_trading_projection.py"],
+        ),
+        (
+            "app/dashboard/opportunity_static/current/dashboard.js",
+            ["dashboard-eligibility.js", "dashboard-page.js"],
+        ),
+    ],
+)
+def test_dashboard_extractions_retain_read_and_delivery_checks(source, additions):
+    affected = load("affected")
+    original = selected(source)
+    local = affected.plan(ROOT, [source])
+    for name in additions:
+        path = str(Path(source).with_name(name))
+        release = selected(path)
+        assert set(original["browser"]) <= set(release["browser"])
+        for lane in ("portable", "postgres"):
+            assert set(command(original, lane)) <= set(command(release, lane))
+        plan = affected.plan(ROOT, [path])
+        assert not plan["fallback"]
+        assert {
+            arg
+            for args in local["commands"]
+            for arg in args
+            if arg.startswith(("tests/", "browser_tests/"))
+        } <= {
+            arg
+            for args in plan["commands"]
+            for arg in args
+            if arg.startswith(("tests/", "browser_tests/"))
+        }

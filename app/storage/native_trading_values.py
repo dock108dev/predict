@@ -12,6 +12,7 @@ from app.comparison.pregame_valuation import american, decimal_display
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, eligibility_window
 from .current_pregame_depth import _present
 from .current_rows import contract_id
+from .native_trading_eligibility import in_odds_range, supports_stake
 from .store import hashed, stamp
 
 
@@ -328,8 +329,9 @@ def _default_dashboard_inputs(row, *, check_odds=True):
     if not (captured and book_until and reference_until and price and size):
         return None
     at, book_until, reference_until = stamp(captured), stamp(book_until), stamp(reference_until)
-    if (at >= min(book_until, reference_until) or F(size) < F(DASHBOARD_MIN_DEPTH_USD)
-            or check_odds and not dashboard_price(DASHBOARD_ODDS_MAX) <= F(price) <= dashboard_price(DASHBOARD_ODDS_MIN)):
+    if (at >= min(book_until, reference_until) or not supports_stake(size, F(DASHBOARD_MIN_DEPTH_USD))
+            or check_odds and not in_odds_range(
+                F(price), dashboard_price(DASHBOARD_ODDS_MAX), dashboard_price(DASHBOARD_ODDS_MIN))):
         return None
     return dict(at=at, book_valid_until=book_until, reference_valid_until=reference_until, posted_probability=price)
 

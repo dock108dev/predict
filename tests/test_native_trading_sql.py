@@ -2124,6 +2124,7 @@ class NativeTradingSQL(PregameFixture):
     async def test_native_publication_has_capacity_during_protected_late_checkpoint(self):
         from app.collection import current_storage_policy as storage
         from app.research import records
+        from app.storage import receipt_audit
 
         at = stamp(AT)
         due = at
@@ -2145,11 +2146,19 @@ class NativeTradingSQL(PregameFixture):
             db.execute("""INSERT INTO public.ev_experiment_task(game_id,checkpoint,schedule_id,target_at,deadline_at)
                 VALUES('native-lock-game','late','native-lock-schedule',%s,%s)""",
                 (due, due + timedelta(minutes=1)))
+            # An empty audit table allocates its first pages on this write.
+            # Allocate the gap counter before measuring the full shared store.
+            gap_query = """SELECT occurrences FROM public.receipt_audit_gap
+                           WHERE source='novig' AND boundary='publication' AND reason='storage_capacity'"""
+            receipt_audit.gap(db, 'novig', 'publication', 'storage_capacity', 1)
+            gaps = db.execute(gap_query).fetchone()['occurrences']
             shared_before = storage.sql_usage(db)
             board_before = storage.board_sql_usage(db)
             with db.transaction():
                 db.execute('SELECT pg_advisory_xact_lock(%s)', (records.LOCK,))
-                with patch.object(storage, 'SQL_BYTE_CAP', shared_before):
+                with patch.object(storage, 'SQL_BYTE_CAP', shared_before), patch.object(
+                    receipt_audit, 'SQL_BYTE_CAP', shared_before
+                ):
                     self.assertTrue(await trader.save({"book": book}))
         self.assertIsNone(trader.progress["reason"])
         with self.connect() as db:
@@ -2159,6 +2168,7 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(db.execute("SELECT count(*) AS n FROM public.native_trading_offer").fetchone()["n"], 1)
             self.assertGreater(storage.board_sql_usage(db), board_before)
             self.assertEqual(storage.sql_usage(db), shared_before)
+            self.assertEqual(db.execute(gap_query).fetchone()['occurrences'], gaps + 1)
 
     async def test_storage_pressure_rotates_only_aged_superseded_evidence(self):
         at = stamp(AT)

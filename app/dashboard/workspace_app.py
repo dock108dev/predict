@@ -31,7 +31,8 @@ WORKSPACE_ASSETS = frozenset("""
     admin-database.css admin-database.js admin-database-page.js barlow-semi-condensed-600.ttf
     administration.css administration.js
     board-client.js board-contract.js board-elements.js board-read.js board-values.js
-    comparison-board.js dashboard-committed.js dashboard-delivery.js dashboard-pairs.js dashboard-position.js
+    comparison-board.js dashboard-committed.js dashboard-delivery.js dashboard-eligibility.js
+    dashboard-page.js dashboard-pairs.js dashboard-position.js
     dashboard-price-evidence.js dashboard-verification.js dashboard-win-target.js
     dashboard.css dashboard.js data-browser.css data-captures.js
     data-evidence.js data-market.js data-sessions.js data-upcoming.js data-workbench.js data.js decision-workspace.css

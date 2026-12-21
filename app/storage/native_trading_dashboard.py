@@ -1,6 +1,6 @@
 """Passive current-board, exact-offer and coverage reads from committed native storage."""
 
-from collections import Counter, defaultdict
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction as F
@@ -14,11 +14,17 @@ from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import evaluate_current_net_win, posted_profit_unknown
 from app.comparison.native_evidence import native_book
 from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES, quote_lane
-from app.comparison.pregame_valuation import decimal_display
 from app.comparison.snapshot_fee_outcome import VENUES
 from .current_pregame_depth import unknown
+from .native_trading_eligibility import (
+    BOOK_CONFIRMATION_EXPIRED, BOOK_GAP, apply_market_deadlines, classify_head, current_reference_reason, dashboard_exclusion,
+    depth_candidates, in_odds_range, supports_stake,
+)
+from .native_trading_projection import (
+    annotate_quote_lane, dashboard_bet_key, dashboard_live_packet, dashboard_row, reference_status,
+)
 from .native_trading_quote import (
-    NOVIG_PRODUCTION_SOURCE, REFERENCE_CONFIRMATION_AGE, assess_quote, expiry_reason, legacy_main_books_sql,
+    NOVIG_PRODUCTION_SOURCE, REFERENCE_CONFIRMATION_AGE, legacy_main_books_sql,
     line_role_sql,
 )
 from .native_trading_schedule import occurrence_groups, schedule_display, schedule_matches
@@ -28,7 +34,7 @@ from .native_trading_values import (
     DASHBOARD_EVIDENCE_AGE, DASHBOARD_LAST_SEEN, DASHBOARD_MIN_DEPTH_USD,
     DASHBOARD_ODDS_MAX, DASHBOARD_ODDS_MIN, HORIZON, PRIORITY_WINDOW,
     _dashboard_depth, _default_dashboard_calculation, _default_dashboard_inputs,
-    _reference_as_of, _saved_dashboard_values, dashboard_calculation, dashboard_price,
+    dashboard_calculation, dashboard_price,
     projection, verified_main_line,
 )
 
@@ -44,10 +50,6 @@ NOVIG_BOARD_RECENT = timedelta(seconds=30)
 # Repay three old pairs even on a busy turn. Larger unseen expired tails
 # must not delay a fresh pair or occupy the next wake for a full read.
 NOVIG_BACKGROUND_HEADS = 6
-
-
-BOOK_GAP = "native_book_gap"
-BOOK_CONFIRMATION_EXPIRED = "native_book_confirmation_expired"
 
 
 def _reference_publication_reason(game_link='o.game_link', reference_delivery_revision="s.payload->>'reference_delivery_revision'"):
@@ -215,14 +217,6 @@ def _reference_interrupted(db, at):
     ) interrupted""", (at - timedelta(seconds=HEARTBEAT_SECONDS),)).fetchone()["interrupted"]
 
 
-def _reference_status(row, *, interrupted, checked=None, invalid=False):
-    row["reference_status"] = ("unavailable" if invalid or not row.get("reference_as_of")
-                               else "last_known" if interrupted else "current")
-    if checked and not invalid:
-        row["reference_checked_at"] = checked.astimezone(timezone.utc).isoformat()
-    return row
-
-
 def _source_event(game_link=None):
     event_key = f"{game_link}->>'sgo_event_id'" if game_link else "o.sgo_event_id"
     return (
@@ -252,172 +246,6 @@ SOURCE_EVENT = _source_event("(s.payload->'game_link')")
 GAME_CLOSED = _game_closed("(s.payload->'game_link')")
 
 
-def _current_reference(row):
-    if not row["reference_current"]:
-        return "reference_withdrawn"
-    if reason := row.get("reference_publication_reason"):
-        return reason
-    if row["reference_changed"]:
-        return "reference_revision_changed"
-    if row.get("reference_expired"):
-        return "reference_stale"
-    return None
-
-
-def _annotate_quote_lane(row, receipt_source, has_http_book):
-    if lane := quote_lane(dict(venue=row['venue'], receipts=[dict(
-        source=receipt_source, status=200 if has_http_book else None,
-    )])):
-        row['times']['quote_lane'] = lane
-
-
-def _wire_quote_authority(authority):
-    return {
-        key: value.isoformat() if value is not None and key in (
-            "book_valid_until", "reference_valid_until", "reference_checked_at"
-        ) else value
-        for key, value in authority.items()
-    }
-
-
-def _dashboard_row(row, found):
-    if authority := found.get("quote_authority"):
-        row["quote_authority"] = _wire_quote_authority(authority)
-        role = found["line_role"]
-        row.update(line_role=role, main_line_verified=role == "main")
-        if "main_line" not in row:
-            row["main_line"] = dict(
-                role=role,
-                source="sportsgameodds" if role != found["head_line_role"] else "novig" if role != "unknown" else None,
-                main_books=found.get("legacy_main_books") or [],
-            )
-    if 'quote_lane' not in row['times']:
-        _annotate_quote_lane(row, found.get('receipt_source'), found.get('has_http_book'))
-    if found.get("member_start"):
-        row["member_start"] = found["member_start"].isoformat()
-    if event_id := found.get('source_event_id'):
-        row['source_event_id'] = event_id
-        if (source_start := (found.get('game_link') or {}).get('sgo_start')):
-            row['source_start'] = source_start
-    if book := found.get('reference_book'):
-        row['reference_book'] = book
-    if (until := found.get('execution_valid_until')) and not found.get('observed'):
-        row['execution_valid_until'] = until.astimezone(timezone.utc).isoformat()
-    if found.get("show_upcoming") or found.get("show_witnesses"):
-        values = {
-            **(found["dashboard_last_known"] or {}),
-            **_saved_dashboard_values(row, _reference_as_of(found["legacy_reference"]),
-                                      book_reason=found["snapshot_book_reason"],
-                                      observed_quantity=found.get("observed_quantity")),
-        }
-        for state in values.values():
-            state["evidence_available"] = (state["revision"] == row["revision"]
-                                           or state["revision"] in found["available_dashboard_witnesses"])
-        if saved_reference := values.get("saved_reference"):
-            if saved_reference['revision'] == row['revision'] and found.get('reference_book'):
-                saved_reference['book'] = found['reference_book']
-            saved_reference["valid_until"] = (
-                found["ranked_until"].isoformat()
-                if saved_reference["revision"] == row["revision"] and not _current_reference(found) else None
-            )
-        if found.get("dashboard_depth"):
-            values.pop("last_calculation", None)
-        elif row['venue'] == 'novig' and (found['book_reason'] == BOOK_GAP or found.get('dashboard_evidence_expired')):
-            if recorded := _stored_calculation(row, found.get('committed_depth'), found.get('committed_calculation')):
-                values['last_calculation'] = recorded
-        row.update(values)
-        if "reference_keys" in found:
-            row.update(book_sequence=found.get("observed_sequence"), reference_keys=found["reference_keys"])
-    if found.get("show_saved"):
-        row["saved_quote"] = {
-            key: deepcopy(row[key])
-            for key in (
-                "posted",
-                "display",
-                "calculation",
-                "times",
-                "eligible_until",
-                "liquidity",
-            )
-        }
-    if found.get("show_upcoming"):
-        row["upcoming"] = True
-        row["upcoming_unranked"] = found.get("upcoming_unranked", False)
-    if depth := found.get("dashboard_depth"):
-        ev = found["net_ev"]
-        row["display"]["net_ev"] = decimal_display(ev * 100) + "%"
-        row["calculation"].update(found.get("published_calculation") or dashboard_calculation(depth))
-        row["dashboard_depth"] = depth
-        row["liquidity"] = depth
-    if last_seen := found.get("last_seen"):
-        row.update(
-            book_status="last_seen",
-            last_seen=last_seen,
-            ranked_until=last_seen["stopped_at"],
-            liquidity=unknown("last_seen", stake=depth["intended_stake_usd"]),
-        )
-        row.pop("dashboard_depth")
-        return row
-    fresh = found["fresh"]
-    gap = found["active"] and found["book_reason"] == BOOK_GAP
-    lifecycle_until = found["ranked_until"].isoformat()
-    row["eligible_until"] = lifecycle_until
-    row["eligible_until_reason"] = (
-        "market_lifecycle" if found["lifecycle_until"] == found["ranked_until"] else "kickoff"
-    )
-    if not found["active"]:
-        row["book_status"] = "withdrawn"
-    elif fresh:
-        row["book_status"] = "fresh"
-    elif gap:
-        row["book_status"] = "needs_recheck"
-    elif found.get('dashboard_evidence_expired') == BOOK_CONFIRMATION_EXPIRED:
-        row["book_status"] = "expired"
-    else:
-        row["book_status"] = "unobserved"
-    if not fresh and not gap:
-        row["posted"].update(value=None, native_price_probability=None)
-        row["display"]["posted_odds"] = None
-    if not fresh:
-        row["liquidity"] = unknown(found["book_reason"] or "book_unobserved")
-    else:
-        execution = None if found.get("observed") else found.get("execution_valid_until")
-        book_until = min(found["ranked_until"], execution).isoformat() if execution else lifecycle_until
-        row["liquidity"].update(valid_until=book_until, book_valid_until=book_until,
-                                reference_valid_until=lifecycle_until if not _current_reference(found) and
-                                found["reference_valid_until"] else None)
-        if found.get("execution_expired"):
-            row["liquidity"] = unknown(BOOK_CONFIRMATION_EXPIRED)
-    if not (fresh or gap) or _current_reference(found):
-        row["display"]["fair_odds"] = None
-    if (not fresh or found["valuation_gap"] or found.get("execution_expired")
-            or found.get("upcoming_unranked") and not found.get("observed")):
-        reason = (found.get("eligibility_reason") or found["valuation_gap"]
-                  or row["liquidity"].get("reason") or row["calculation"].get("reason"))
-        row["display"]["net_ev"] = None
-        row["calculation"].update(
-            status="unavailable", net_ev_ratio=None, net_ev_percent=None, reason=reason,
-        )
-        row["liquidity"].update(
-            modeled_net_ev=None,
-            eligible=False,
-            supported_eligible=False,
-            reason=(found["valuation_gap"] if fresh else None) or row["liquidity"].get("reason"),
-        )
-    return _reference_status(row, interrupted=found.get("reference_interrupted"),
-                             checked=found.get("reference_checked_at"), invalid=_current_reference(found))
-
-
-def _stored_calculation(row, depth, calculation):
-    if not depth or not calculation or depth.get('modeled_net_ev') is None:
-        return None
-    return dict({key: row[key] for key in ('id', 'market_id', 'pull_id', 'revision', 'venue')},
-                net_ev_percent=wire(F(depth['modeled_net_ev']) * 100),
-                calculated_at=calculation.get('as_of') or depth.get('published_at') or row['times']['calculated_at'],
-                evidence_available=True,
-                basis_usd=wire(F(DASHBOARD_MIN_DEPTH_USD)), posted_odds=row['display']['posted_odds'])
-
-
 def _dashboard_inputs(db, rows):
     if not rows:
         return {}
@@ -435,35 +263,7 @@ def _dashboard_inputs(db, rows):
 
 
 def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
-    candidates = []
-    coverage = dict(
-        priced=0, in_odds_range=0, at_price_minimum=0, current_reference=0, modeled=0
-    )
-    for row in rows:
-        price = row["posted_probability"]
-        capacity = row["best_level_purchase_usd"]
-        old_deadline = row.get("execution_valid_until")
-        legacy = (row.get("observed") and not row["committed_depth"] and old_deadline
-                  and old_deadline <= row["published_at"])
-        if row.get('dashboard_evidence_expired') == BOOK_CONFIRMATION_EXPIRED and price:
-            coverage["execution_recheck"] = coverage.get("execution_recheck", 0) + 1
-        if not row["fresh"] or not price:
-            continue
-        coverage["priced"] += 1
-        if row.get("execution_expired"):
-            coverage["execution_recheck"] = coverage.get("execution_recheck", 0) + 1
-            continue
-        if not longest <= F(price) <= shortest:
-            continue
-        coverage["in_odds_range"] += 1
-        if (not capacity or F(capacity) < stake) and not legacy:
-            continue
-        coverage["at_price_minimum"] += 1
-        if not row["reference_valid_until"] or _current_reference(row):
-            continue
-        coverage["current_reference"] += 1
-        if not row["valuation_gap"]:
-            candidates.append((row, legacy))
+    candidates, coverage = depth_candidates(rows, stake=stake, shortest=shortest, longest=longest)
     # The writer publishes the default basis together with each offer. A
     # user-selected amount can still be previewed against that same image.
     by_id = _dashboard_inputs(db, [row for row, legacy in candidates
@@ -481,28 +281,6 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
             qualified.append(row)
     coverage["modeled"] = len(qualified)
     return qualified, coverage
-
-
-def _dashboard_bet_key(row):
-    return row["bet_id"], row["occurrence_start"].astimezone(timezone.utc).isoformat()
-
-
-def _dashboard_exclusion(row, *, stake, shortest, longest):
-    if row["game_closed"] or row["outside_window"]:
-        return "native_game_started"
-    if not row["active"]:
-        return "native_market_withdrawn"
-    if not row["fresh"]:
-        return row["book_reason"] or "book_unobserved"
-    if not row["posted_probability"]:
-        return "confirmed_empty" if row["book_observed"] else "book_unobserved"
-    if row.get("execution_expired"):
-        return BOOK_CONFIRMATION_EXPIRED
-    if not longest <= F(row["posted_probability"]) <= shortest:
-        return "odds_outside_range"
-    if F(row["best_level_purchase_usd"] or 0) < stake:
-        return "below_minimum_size"
-    return row["valuation_gap"] or row.get("valuation_reason") or "valuation_unavailable"
 
 
 def _retained_dashboard_depth(
@@ -613,11 +391,11 @@ def _retained_dashboard_depth(
     older = []
     for row in rows:
         if (
-            not longest <= F(row["posted_probability"]) <= shortest
-            or F(row["best_level_purchase_usd"]) < stake
+            not in_odds_range(F(row["posted_probability"]), longest, shortest)
+            or not supports_stake(row["best_level_purchase_usd"], stake)
         ):
             continue
-        key = row["id"], _dashboard_bet_key(row)
+        key = row["id"], dashboard_bet_key(row)
         if key in newest:
             older.append((key, row))
         else:
@@ -831,7 +609,7 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
         params,
     ).fetchall()
     for row in snapshots:
-        _annotate_quote_lane(row['view'], row['receipt_source'], row['has_http_book'])
+        annotate_quote_lane(row['view'], row['receipt_source'], row['has_http_book'])
         row["view"]["main_line_verified"] = verified_main_line(
             row["view"].get("line_role"), {"main_line_evidence": row["reference_main_line"]})
         row["view"]["sportsbook_line_role"] = row["sportsbook_line_role"]
@@ -913,54 +691,6 @@ def _head_reference_checks(db, rows, *, at, hydrated):
             for row in batch[check["ordinal"] - 1][2]:
                 row["reference_checked_at"] = check["checked"]
 
-
-def _dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted, *, ranked=()):
-    def current_offer(row, *, show_witnesses):
-        saved = displayed[row["snapshot_id"]]
-        offer = _dashboard_row(
-            deepcopy(saved["view"]),
-            {**row, **saved, "upcoming_unranked": "eligibility_reason" in row, "show_witnesses": show_witnesses,
-             "reference_interrupted": reference_interrupted},
-        )
-        bet_key = _dashboard_bet_key(row)
-        offer["ranked_bet_id"] = hashed(bet_key)
-        if row.get('outside_odds_filter'):
-            offer['outside_odds_filter'] = True
-        if row.get("dashboard_depth"):
-            offer["ranked_until"] = row["ranked_until"].isoformat()
-        else:
-            offer["eligibility_reason"] = row["eligibility_reason"]
-            if previous := last_calculations.get((row["id"], bet_key)):
-                offer["last_calculation"] = previous
-        return offer
-    keys = ("id", "market_id", "pull_id", "revision", "venue", "game", "league", "kickoff",
-            "family", "period", "selection_label", "line", "side", "native_source", "posted", "times")
-    arrivals = []
-    for row in positive:
-        saved = displayed[row["snapshot_id"]]
-        offer = _reference_status(dict(saved["view"]), interrupted=reference_interrupted,
-                                  checked=saved["reference_checked_at"])
-        ev = row["net_ev"]
-        arrivals.append(dict(
-            {key: offer[key] for key in keys},
-            **({'source_event_id': saved['source_event_id']} if saved.get('source_event_id') else {}),
-            ranked_bet_id=hashed(_dashboard_bet_key(row)),
-            ranked_until=row["ranked_until"].isoformat(),
-            eligible_until=row["ranked_until"].isoformat(),
-            eligible_until_reason=("market_lifecycle" if row["lifecycle_until"]
-                                   and row["ranked_until"] == row["lifecycle_until"] else "kickoff"),
-            reference_as_of=offer.get("reference_as_of"),
-            reference_checked_at=offer.get("reference_checked_at"),
-            reference_status=offer["reference_status"],
-            reference_book=saved['reference_book'],
-            display=dict(offer["display"], net_ev=decimal_display(ev * 100) + "%"),
-            calculation=row.get("published_calculation") or dashboard_calculation(row["dashboard_depth"]),
-            **(dict(quote_authority=_wire_quote_authority(row["quote_authority"]))
-               if row.get("quote_authority") else {}),
-        ))
-    return dict(tracked_offers=[current_offer(row, show_witnesses=True) for row in tracked.values()],
-                positive_offers=arrivals,
-                ranked_offers=[current_offer(row, show_witnesses=False) for row in ranked])
 
 def _current_market_heads(
     db, *, parameters, at, timings, event=None, games=None, members=None, ids=None, pins=(),
@@ -1320,32 +1050,9 @@ def _current_market_heads(
     for found in rows:
         if found["bet_id"] is None:
             continue
-        fresh = bool(
-            found["active"]
-            and not found["game_closed"]
-            and not found["outside_window"]
-            and found["book_eligible"]
-        )
-        found["reference_expired"] = (not observed and found["reference_valid_until"] is not None
-                                      and found["reference_valid_until"] <= at)
-        gap = _current_reference(found) or (
-            "fee_mode_changed" if found["fee_mode"] != mode else None
-        )
-        expiry = found['execution_valid_until']
-        execution_expired = not observed and expiry is not None and expiry <= at
-        net_ev = (
-            F(found["net_ev_ratio"])
-            if not paper and fresh and not gap and not execution_expired and found["net_ev_ratio"] is not None
-            else None
-        )
-        item = dict(found, fresh=fresh, valuation_gap=gap, net_ev=net_ev,
-                    execution_expired=execution_expired, observed=observed)
-        if found["venue"] == "novig":
-            item["quote_authority"] = assess_quote(item, at=at, mode=mode,
-                                                   reference_interrupted=reference_interrupted)
-        if qualified and filter_odds:
-            probability = item['posted_probability']
-            item['outside_odds_filter'] = not probability or not longest <= F(probability) <= shortest
+        item = classify_head(found, observed=observed, paper=paper, at=at, mode=mode,
+                             reference_interrupted=reference_interrupted, filter_odds=qualified and filter_odds,
+                             longest=longest, shortest=shortest)
         if found["id"] in pinned_ids:
             tracked[found["id"]] = item
         if not (found["game_closed"] or found["outside_window"] or observed and found["schedule_changed"]):
@@ -1392,11 +1099,11 @@ def current_offers(
     offers = []
     for row in sorted(rows, key=lambda item: item["id"]):
         saved = displayed[row["snapshot_id"]]
-        reason = _current_reference(row)
+        reason = current_reference_reason(row)
         authority = row.get("quote_authority")
         if not row.get("dashboard_depth"):
-            row["eligibility_reason"] = _dashboard_exclusion(row, stake=stake, shortest=shortest, longest=longest)
-        quote = _dashboard_row(saved["view"], {
+            row["eligibility_reason"] = dashboard_exclusion(row, stake=stake, shortest=shortest, longest=longest)
+        quote = dashboard_row(saved["view"], {
             **row, **saved, "show_witnesses": True, "reference_interrupted": interrupted,
             "upcoming_unranked": "eligibility_reason" in row,
         })
@@ -1587,19 +1294,7 @@ def dashboard(
     if recent_novig:
         hydrated_at = datetime.now(timezone.utc).isoformat()
     if not worktable:
-        # The direct and focused endpoints also serve ranked Markets data.
-        # Games and Verify still need the observed quote after its deadlines.
-        for row in {row['id']: row for row in (*current, *tracked.values())}.values():
-            authority = row.get('quote_authority') or {}
-            if authority.get('environment') != 'production' or not row['fresh']:
-                continue
-            reason = expiry_reason(at=at, book_valid_until=authority['book_valid_until'],
-                                   reference_valid_until=authority['reference_valid_until'])
-            if reason == BOOK_CONFIRMATION_EXPIRED:
-                row.update(fresh=False, execution_expired=True, book_reason=reason,
-                           dashboard_evidence_expired=reason, net_ev=None)
-            elif reason:
-                row.update(reference_expired=True, valuation_gap=reason, dashboard_evidence_expired=reason, net_ev=None)
+        apply_market_deadlines(current, tracked, at=at)
     start = monotonic()
     price_available = any(
         row["fresh"] and row["posted_odds"] is not None for row in current
@@ -1623,7 +1318,7 @@ def dashboard(
         )
         for item in tracked.values():
             if not item.get("dashboard_depth"):
-                item["eligibility_reason"] = _dashboard_exclusion(
+                item["eligibility_reason"] = dashboard_exclusion(
                     item, stake=stake, shortest=shortest, longest=longest,
                 )
     elif view == "fresh":
@@ -1647,12 +1342,12 @@ def dashboard(
         positive = [row for row in in_scope if row["net_ev"] > 0]
         best = {}
         for row in in_scope:
-            best.setdefault(_dashboard_bet_key(row), row)
+            best.setdefault(dashboard_bet_key(row), row)
         ranked = list(best.values())[:DASHBOARD_PAGE_SIZE]
         ids = {row["snapshot_id"] for row in (*tracked.values(), *positive, *ranked)}
         displayed = _dashboard_displayed(db, ids, show_witnesses=True,
                                          witness_ids={row["snapshot_id"] for row in tracked.values()})
-        packet = _dashboard_live_packet(tracked, positive, displayed, {},
+        packet = dashboard_live_packet(tracked, positive, displayed, {},
                                         bool(displayed) and _reference_interrupted(db, at), ranked=ranked)
         timings["presentation"] = (monotonic() - start) * 1000
         return dict(packet,
@@ -1680,7 +1375,7 @@ def dashboard(
             )
         )
     for row in current:
-        key = _dashboard_bet_key(row) if parameters["qualified"] else row["bet_id"]
+        key = dashboard_bet_key(row) if parameters["qualified"] else row["bet_id"]
         grouped.setdefault(key, []).append(row)
     live_total = len(grouped)
     timings["grouping"] = (monotonic() - start) * 1000
@@ -1695,8 +1390,8 @@ def dashboard(
         for row in inventory:
             if row["id"] in ranked_ids:
                 continue
-            grouped.setdefault(_dashboard_bet_key(row), []).append(
-                dict(row, upcoming_unranked=True, eligibility_reason=_dashboard_exclusion(
+            grouped.setdefault(dashboard_bet_key(row), []).append(
+                dict(row, upcoming_unranked=True, eligibility_reason=dashboard_exclusion(
                     row, stake=stake, shortest=shortest, longest=longest,
                 ))
             )
@@ -1730,7 +1425,7 @@ def dashboard(
                 stake=stake, shortest=shortest, longest=longest, offer_ids=history_ids,
             )
         for row in retained:
-            last_calculations[row["id"], _dashboard_bet_key(row)] = dict(
+            last_calculations[row["id"], dashboard_bet_key(row)] = dict(
                 id=row["id"], market_id=row["market_id"], venue=row["venue"],
                 pull_id="native:" + row["snapshot_id"], revision=row["snapshot_id"],
                 net_ev_percent=wire(row["net_ev"] * 100), calculated_at=row["created_at"].isoformat(),
@@ -1755,31 +1450,31 @@ def dashboard(
         missing = {row["snapshot_id"]: row for row in (*visible, *tracked.values())
                    if not row.get("dashboard_depth") and (not row["fresh"] or row.get("execution_expired"))
                    and not row["game_closed"] and not row["outside_window"]
-                   and (row["id"], _dashboard_bet_key(row)) not in last_calculations
+                   and (row["id"], dashboard_bet_key(row)) not in last_calculations
                    and _default_dashboard_inputs(displayed[row["snapshot_id"]]["view"])}
         if missing:
             for revision, evidence in _dashboard_inputs(db, missing.values()).items():
                 row = missing[revision]
                 saved = _default_dashboard_calculation(displayed[revision]["view"], evidence)
                 if saved:
-                    last_calculations[row["id"], _dashboard_bet_key(row)] = saved
+                    last_calculations[row["id"], dashboard_bet_key(row)] = saved
     values = []
     for group in page:
         quotes = []
         for row in group:
             saved = displayed[row["snapshot_id"]]
-            quote = _dashboard_row(
+            quote = dashboard_row(
                 saved["view"] if worktable else deepcopy(saved["view"]),
                 {**row, **saved, "show_saved": parameters["show_all"] or worktable, "show_upcoming": upcoming,
                  "reference_interrupted": reference_interrupted},
             )
             if parameters["qualified"]:
-                quote["ranked_bet_id"] = hashed(_dashboard_bet_key(row))
+                quote["ranked_bet_id"] = hashed(dashboard_bet_key(row))
                 if reason := row.get("eligibility_reason"):
                     quote["eligibility_reason"] = reason
                 if not row.get("last_seen") and not row.get("upcoming_unranked"):
                     quote["ranked_until"] = row["ranked_until"].isoformat()
-                if previous := last_calculations.get((row["id"], _dashboard_bet_key(row))):
+                if previous := last_calculations.get((row["id"], dashboard_bet_key(row))):
                     quote["last_calculation"] = previous
             if worktable:
                 quote["_posted_probability"] = row["posted_probability"]
@@ -1824,7 +1519,7 @@ def dashboard(
             if continuation:
                 packet['novig_continuation'] = continuation
     elif live_projection and qualified:
-        packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted))
+        packet.update(dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted))
         packet["fee_mode"] = mode
     if first_page_heads and first_page_heads["offers"] > len(first_page_heads["selected"]):
         packet["landing_sampled"] = True
@@ -1976,7 +1671,7 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
         return unavailable("native_game_started")
     if row["schedule_changed"]:
         return unavailable("native_schedule_changed")
-    invalid = _current_reference(row)
+    invalid = current_reference_reason(row)
     ref = None if invalid else value["reference"]
     reason = invalid or value.get("reference_reason")
     book_until = _book_lifecycle_deadline(book, kickoff)
@@ -2058,7 +1753,7 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
             eligible_until_reason=limit_reason,
             reference=ref,
         )
-        _reference_status(output["preview_offer"], interrupted=_reference_interrupted(db, at),
+        reference_status(output["preview_offer"], interrupted=_reference_interrupted(db, at),
                           checked=row["reference_checked_at"], invalid=invalid)
     else:
         preview = deepcopy(payload["row"]["liquidity"])
@@ -2300,7 +1995,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
             fresh_books.add(book_key)
             if priority:
                 priority_books.add(book_key)
-        reference_gap = _current_reference(row)
+        reference_gap = current_reference_reason(row)
         usable = bool(
             not row["game_closed"]
             and row["reference_valid_until"]

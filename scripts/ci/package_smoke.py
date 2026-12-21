@@ -224,7 +224,7 @@ with (
 ):
     plan = apply_nov23_audit.audit()
     assert plan['date'] == '2026-11-23' and len(plan['run_report_revision']) == 64 and plan['issues']
-import asyncio, aiohttp
+import asyncio, aiohttp, re
 from aiohttp import web
 from types import SimpleNamespace
 async def smoke():
@@ -243,6 +243,9 @@ async def smoke():
         await site.start()
         url='http://127.0.0.1:'+str(site._server.sockets[0].getsockname()[1])
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as client:
+            # Fetch the wheel through the installed allowlist. A packaged
+            # file can still return 404 when requested by its importing page.
+            checked = set()
             for path, script in (
                 ('/', 'dashboard.js'),
                 ('/data', 'data-workbench.js'),
@@ -253,9 +256,17 @@ async def smoke():
                     assert response.status==200,(path,response.status)
                     html = await response.text()
                     assert 'data-workspace-nav' in html and ('/view/current/'+script) in html, path
-                async with client.get(url+'/view/current/'+script) as response:
-                    assert response.status==200,(script,response.status)
-                    assert 'javascript' in response.content_type, script
+                pending = [script, 'workspace-nav.js']
+                while pending:
+                    name = pending.pop()
+                    if name in checked:
+                        continue
+                    checked.add(name)
+                    async with client.get(url+'/view/current/'+name) as response:
+                        assert response.status==200,(name,response.status)
+                        assert 'javascript' in response.content_type, name
+                        source = await response.text()
+                    pending.extend(re.findall(r'''(?:from\\s+|import\\s*)['"]\\./([\\w.-]+\\.js)['"]''', source))
             for path, destination in (
                 ('/research', '/experiments'),
                 ('/research?section=experiments&campaign=exact', '/experiments?campaign=exact'),

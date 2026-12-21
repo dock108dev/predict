@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -92,19 +93,23 @@ class Release:
             with log.open("a") as output:
                 output.write(process.stdout)
         if check and process.returncode:
-            details = log.read_text(errors="replace")[-12000:]
-            print(details)
-            if (
-                name == "server-release"
-                and not self.schema_maintenance
-                and SCHEMA_MAINTENANCE_REQUIRED in details.splitlines()
-            ):
-                raise RuntimeError(
-                    SCHEMA_MAINTENANCE_REQUIRED
-                    + " Run `gh workflow run ci.yml --ref main -f schema_maintenance=true`."
-                )
-            raise RuntimeError(name + " failed with exit " + str(process.returncode))
+            self.failed(name, process.returncode)
         return process
+
+    def failed(self, name, returncode):
+        log = self.directory / (name + ".log")
+        details = log.read_text(errors="replace")[-12000:]
+        print(details)
+        if (
+            name == "server-release"
+            and not self.schema_maintenance
+            and SCHEMA_MAINTENANCE_REQUIRED in details.splitlines()
+        ):
+            raise RuntimeError(
+                SCHEMA_MAINTENANCE_REQUIRED
+                + " Run `gh workflow run ci.yml --ref main -f schema_maintenance=true`."
+            )
+        raise RuntimeError(name + " failed with exit " + str(returncode))
 
     def phase(self, name, fn):
         start = time.monotonic()
@@ -372,34 +377,69 @@ class Release:
             + "\n"
             + manifest
         )
-        self.phase(
-            "deploy",
-            lambda: self.run(
-                [
-                    "ssh",
-                    "-i",
-                    str(key),
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "IdentitiesOnly=yes",
-                    "-o",
-                    "StrictHostKeyChecking=yes",
-                    "-o",
-                    "UserKnownHostsFile=" + str(known),
-                    "-o",
-                    "ConnectTimeout=10",
-                    "predict-deploy@" + host,
-                ],
+        command = [
+            "ssh",
+            "-i",
+            str(key),
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "UserKnownHostsFile=" + str(known),
+            "-o",
+            "ConnectTimeout=10",
+            "predict-deploy@" + host,
+        ]
+        handler = sha256(
+            Path(__file__).with_name("release.sh").read_bytes()
+        ).hexdigest()
+        binding = " ".join([self.sha, handler, *(image["digest"] for image in images)])
+
+        def deploy():
+            response = self.run(
+                command,
                 name="server-release",
-                stdin=request,
-            ),
-        )
+                check=False,
+                stdin=request + f"predict-guard-v1 {binding}\n",
+            )
+            if response.returncode == 0:
+                return
+            # Only the known v2 refusal after a verified guard-only install
+            # can be retried. Never retry an ambiguous or partial deployment.
+            log = self.directory / "server-release.log"
+            lines = log.read_text(errors="replace").splitlines()
+            receipt = f"PREDICT_DATABASE_GUARD_INSTALLED {binding}"
+            refusal = "Managed host configuration validation failed; no services or installed configuration changed."
+            if (
+                response.returncode != 1
+                or lines[-2:] != [receipt, refusal]
+                or any(line.startswith("PREDICT_") for line in lines[:-2])
+            ):
+                self.failed("server-release", response.returncode)
+            log.rename(self.directory / "server-guard.log")
+            self.result["installed_database_guard"] = handler
+            print(
+                "Verified database guard installation. Rechecking main before release.",
+                flush=True,
+            )
+            if not self.current():
+                self.result.update(
+                    status="SKIPPED", reason="Main advanced after guard installation"
+                )
+                return
+            self.run(command, name="server-release", stdin=request)
+
+        self.phase("deploy", deploy)
+        if self.result["status"] == "SKIPPED":
+            return
         log = (self.directory / "server-release.log").read_text().splitlines()
         if f"PREDICT_RELEASE_SUPERSEDED {self.sha}" in log:
             self.result.update(
                 status="SKIPPED",
-                host_unchanged=True,
+                host_unchanged="installed_database_guard" not in self.result,
                 reason="Main advanced after server handoff",
             )
             return
@@ -426,9 +466,10 @@ class Release:
         )
         output = Path("test-results/release")
         output.mkdir(parents=True, exist_ok=True)
-        server_log = self.directory / "server-release.log"
-        if server_log.exists():
-            shutil.copyfile(server_log, output / server_log.name)
+        for name in ("server-release.log", "server-guard.log"):
+            server_log = self.directory / name
+            if server_log.exists():
+                shutil.copyfile(server_log, output / server_log.name)
         (output / "metrics.json").write_text(json.dumps(self.result, indent=2) + "\n")
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
