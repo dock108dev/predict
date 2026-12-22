@@ -10,6 +10,9 @@ const labels={confirmed:'Confirmed',price_moved:'Price moved',insufficient_depth
   reference_interrupted:'Sportsbook interrupted',worker_offline:'Verifier offline',worker_interrupted:'Verifier interrupted',
   rest_interrupted:'REST book requests interrupted',stream_interrupted:'Live stream interrupted',
   rate_limited:'Rate limited',timeout:'Timed out',stale:'Stale evidence',truncated:'Incomplete book',
+  exchange_rate_limited:'Exchange refused request (HTTP 429)',local_cooldown:'Local cooldown',
+  cutoff_passed:'Verification deadline passed',capacity_unavailable:'No request capacity',
+  provider_budget:'Request or data budget exhausted',provider_budget_unavailable:'Request budget unavailable',
   market_terms_changed:'Market terms changed',dispatch_late:'Dispatch too late',owner_stop:'Owner stopped the study',
   initial:'First qualifying quote',price:'New ask',quantity:'Size changed',probability:'Fair value changed',
   economics:'Economics changed',kalshi:'Kalshi',polymarket_us:'Polymarket US',sportsgameodds:'SportsGameOdds',all:'All sources'};
@@ -27,7 +30,7 @@ const clock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'
 const when=value=>value?clock.format(new Date(value)):missing;
 const url=params=>'/experiments?'+new URLSearchParams({view:'availability',...params});
 const tabs=[['results','Results'],['observations','Observations'],['breakdowns','Breakdowns'],['coverage','Coverage'],['rules','Rules']];
-const conditions={price_available:'Same price or better',sufficient_depth:'Enough for $25 net',edge_survives:'EV ≥3% after fees',timely:'Within 5 seconds'};
+const conditions={price_available:'Same price or better',sufficient_depth:'Enough for $25 net',edge_survives:'EV ≥3% after fees',timely:'Result saved within 5 seconds'};
 const timingNames={queue_ms:'Queue to claim',dispatch_ms:'Commit to dispatch',upstream_ms:'Dispatch to response',result_ms:'Commit to result'};
 
 function action(label,call,style) {
@@ -213,6 +216,37 @@ function belowWindow(start,end,format) {
   return `Below 3% from ${format(start)} to ${format(end)}`;
 }
 
+function requestExplanation(row) {
+  if (row.venue!=='polymarket_us') return [];
+  if (row.reason==='rate_limited') {
+    return [node('p','This earlier result used one label for exchange refusals and local waits. The cause of the cooldown was not recorded separately.','experiment-note')];
+  }
+  const endpoints={book:'order book',events:'event listing'};
+  const stage=endpoints[row.stage];
+  const notes=[];
+  if (stage) {
+    const what=row.reason==='local_cooldown'?`Predict did not send the ${stage} request.`:
+      row.reason==='exchange_rate_limited'?`Polymarket US refused the ${stage} request.`:
+      `Last exchange step · ${stage}`;
+    notes.push(node('p',(row.stage==='events'?'The order book arrived. ':'')+what));
+  }
+  if (row.cooldown_until) {
+    const consumers={dashboard:'Dashboard',checkpoint:'Experiment checkpoint',availability:'Availability study'};
+    const source=consumers[row.cooldown_consumer]||missing;
+    const endpoint=endpoints[row.cooldown_endpoint]||missing;
+    const retry=String(row.cooldown_retry_after??'').slice(0,80);
+    notes.push(block('What started the cooldown',pairs({
+      'Request':source+' · '+endpoint,
+      'Response':row.cooldown_status?'HTTP '+row.cooldown_status:missing,
+      'Received':when(row.cooldown_received_at),
+      'Exchange wait (Retry-After)':/^\d+$/.test(retry)?retry+' s':retry||missing,
+      'Minimum local wait':row.cooldown_backoff_seconds==null?missing:row.cooldown_backoff_seconds+' s',
+      'Cooldown until':when(row.cooldown_until),
+    })));
+  }
+  return notes;
+}
+
 async function inspect(button,row) {
   const dialog=node('dialog',undefined,'study-detail');
   dialog.setAttribute('aria-labelledby','study-detail-title');
@@ -225,6 +259,7 @@ async function inspect(button,row) {
   const evidenceLabels=[...new Set([row.disposition,row.reason,...(row.flags||[])].filter(Boolean))];
   dialog.append(heading,node('h3',row.game),node('p',[title(row.venue),title(row.family),selection(row)].join(' · ')),
     node('p',evidenceLabels.map(title).join(' · ')),
+    ...requestExplanation(row),
     pairs(Object.fromEntries(Object.entries(conditions).map(([key,label])=>[label,verdict(row[key])]))),
     terms(row),node('p','Verified prices with the original fair probability · '+pct(row.original_fair_ev)+' EV'),
     node('p','Original required size is modeled at the posted ask. Verified size uses observed eligible levels. Monetary amounts are rounded for display.','experiment-note'),

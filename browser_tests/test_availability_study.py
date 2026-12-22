@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import skipUnless
 from unittest.mock import patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
@@ -176,6 +177,55 @@ def seed(db, run):
     db.execute(
         "UPDATE public.availability_run SET worker_at=clock_timestamp() WHERE id=%s",
         (run,),
+    )
+    return ids
+
+
+def seed_limits(db, original_id):
+    # The second observation received its book, then another consumer's
+    # HTTP 429 prevented the listing request. Keep both clocks distinct.
+    cases = [
+        ("exchange_rate_limited", "book", "availability", "book"),
+        ("local_cooldown", "events", "dashboard", "events"),
+    ]
+    ids = []
+    for index, (reason, stage, consumer, endpoint) in enumerate(cases):
+        at = datetime.now(timezone.utc) + timedelta(seconds=1 + index * 15)
+        cooldown = dict(
+            consumer=consumer,
+            endpoint=endpoint,
+            receipt_id=f"polymarket_us:{index}",
+            status=429,
+            requested_at=at.isoformat(),
+            received_at=(at + timedelta(seconds=1)).isoformat(),
+            until=(at + timedelta(seconds=11)).isoformat(),
+            retry_after="10",
+            backoff_seconds=1,
+        )
+        result = dict(
+            reason=reason, flags=[reason], timely=True, stage=stage, cooldown=cooldown
+        )
+        row = db.execute(
+            """INSERT INTO public.availability_observation
+                (run_id,selection_id,episode,venue,revision,original,change_reason,deadline,
+                 detected_at,sent_at,response_at,persisted_at,disposition,result)
+               SELECT run_id,selection_id,episode,venue,%s,original,'quantity',deadline,
+                      %s,%s,%s,%s,'inconclusive',%s
+               FROM public.availability_observation WHERE id=%s RETURNING id""",
+            (
+                reason,
+                at - timedelta(milliseconds=100),
+                at,
+                at + timedelta(milliseconds=500 if index else 1000),
+                at + timedelta(milliseconds=1200),
+                Jsonb(result),
+                original_id,
+            ),
+        ).fetchone()
+        ids.append(row["id"])
+    db.execute(
+        "UPDATE public.availability_observation SET committed_at=detected_at WHERE id=ANY(%s)",
+        (ids,),
     )
     return ids
 
@@ -463,6 +513,85 @@ class AvailabilityStudy(LatestBoardFixture):
                         page.get_by_text("availability-1", exact=False)
                     ).to_be_visible()
                     await check_layout(page, "rules-" + str(width))
+                with self.connect() as db:
+                    direct, local = seed_limits(db, ids["inconclusive"])
+                data = await read()
+                self.assertEqual(data["total"], 6)
+                self.assertEqual(data["confirmed"], 1)
+                exported = await page.request.get(api + "?export=1")
+                rows = list(csv.DictReader(StringIO(await exported.text())))
+                for record, exported_row in zip(data["rows"], rows, strict=True):
+                    for field in (
+                        "id",
+                        "reason",
+                        "stage",
+                        "cooldown_consumer",
+                        "cooldown_endpoint",
+                        "cooldown_status",
+                        "cooldown_receipt_id",
+                        "cooldown_requested_at",
+                        "cooldown_received_at",
+                        "cooldown_until",
+                        "cooldown_retry_after",
+                        "cooldown_backoff_seconds",
+                    ):
+                        value = record[field]
+                        self.assertEqual(
+                            exported_row[field], "" if value is None else str(value)
+                        )
+                self.assertEqual(rows[0]["reason"], "local_cooldown")
+                self.assertEqual(rows[0]["cooldown_consumer"], "dashboard")
+                until = datetime.fromisoformat(rows[0]["cooldown_until"]).astimezone(
+                    ZoneInfo("America/New_York")
+                )
+                self.assertNotEqual(
+                    rows[0]["response_at"], rows[0]["cooldown_received_at"]
+                )
+                self.assertEqual(rows[1]["reason"], "exchange_rate_limited")
+                self.assertEqual(rows[1]["cooldown_status"], "429")
+                self.assertEqual(rows[3]["reason"], "rate_limited")
+                self.assertEqual(rows[3]["stage"], "")
+                self.assertEqual(rows[3]["cooldown_until"], "")
+                await page.goto(home + "?view=availability&panel=observations")
+                await page.locator(".study-pick > summary").click()
+                for width in (1360, 390, 768, 320):
+                    await page.set_viewport_size(dict(width=width, height=900))
+                    await page.emulate_media(
+                        color_scheme="dark" if width in (390, 768) else "light"
+                    )
+                    for oid, text in (
+                        (local, "Predict did not send the event listing request."),
+                        (direct, "Polymarket US refused the order book request."),
+                        (ids["inconclusive"], "This earlier result used one label"),
+                    ):
+                        button = page.get_by_role(
+                            "button", name=f"Inspect #{oid}", exact=True
+                        )
+                        await button.press("Enter")
+                        await expect(detail).to_contain_text(text)
+                        if oid == local:
+                            await expect(detail).to_contain_text(
+                                "Dashboard · event listing"
+                            )
+                            await expect(detail).to_contain_text(
+                                until.strftime("%-I:%M:%S %p %Z")
+                            )
+                            await expect(detail).to_contain_text("10 s")
+                            await expect(detail).to_contain_text("HTTP 429")
+                            await check_layout(page, "cooldown-" + str(width))
+                        elif oid == direct:
+                            await expect(detail).to_contain_text(
+                                "Availability study · order book"
+                            )
+                        else:
+                            await expect(detail).not_to_contain_text(
+                                "What started the cooldown"
+                            )
+                        self.assertTrue(
+                            await detail.evaluate("d => d.scrollWidth <= d.clientWidth")
+                        )
+                        await page.keyboard.press("Escape")
+                        await expect(button).to_be_focused()
                 await stop.click()
                 await expect(start).to_be_visible()
                 data = await read()

@@ -1,0 +1,107 @@
+"""Coordinate the collector's retail Polymarket US GETs on one event loop."""
+import asyncio
+from collections import Counter, deque
+from contextlib import asynccontextmanager, nullcontext
+from datetime import timedelta
+from email.utils import parsedate_to_datetime
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from app.diagnostics import failure
+from app.storage.store import stamp
+
+# The collector has 10,000 requests per source per hour. Smooth starts across
+# the hour, allowing a catalog turn of three spaced family reads. Never
+# accumulate unused turns for a burst after an outage or a quiet period.
+# This is local pacing, not an estimate of the exchange's enforced threshold.
+# https://docs.polymarket.us/api-reference/rate-limits
+START_INTERVAL = .12
+TURN_SECONDS = 1.01
+SUSTAINED_INTERVAL = 3600 / 10_000
+BOOK_INTERVAL = .5
+
+
+class Dispatch:
+    def __init__(self, path=None):
+        self.path = path
+        self.ordinary = asyncio.Lock()
+        self.start = asyncio.Lock()
+        self.starts = deque(maxlen=3)
+        self.last = self.next_average = float('-inf')
+        self.cooldown = None
+        self.counts = Counter()
+        self.backoff = 0
+        if path is not None:
+            try:
+                saved = json.loads(path.read_text())
+                stamp(saved['until'])
+                self.backoff = min(60, max(1, int(saved['backoff_seconds'])))
+                self.cooldown = saved
+            except FileNotFoundError:
+                pass
+            except (ValueError, TypeError, KeyError, AttributeError, OSError, OverflowError) as error:
+                failure(__name__, 'pmus_load_cooldown', error)
+                self.counts['recovery_failed'] += 1
+
+    @asynccontextmanager
+    async def turn(self, study):
+        # Only one ordinary reader queues at the shared lock. A serial study
+        # reader thus waits behind at most one start, even during catalog bursts.
+        # Neither lock is held while awaiting a provider response.
+        async with nullcontext() if study else self.ordinary:
+            async with self.start:
+                yield
+
+    def next_start(self):
+        # Allow one catalog turn of slack in the sustained budget. The
+        # existing per-source request/byte reservation remains authoritative.
+        due = max(self.last + START_INTERVAL, self.next_average - 2 * SUSTAINED_INTERVAL)
+        if len(self.starts) == self.starts.maxlen:
+            due = max(due, self.starts[0] + TURN_SECONDS)
+        return due
+
+    def sent(self, consumer, endpoint):
+        self.last = asyncio.get_running_loop().time()
+        self.next_average = max(self.next_average, self.last) + SUSTAINED_INTERVAL
+        self.starts.append(self.last)
+        self.counts[f'{consumer}_{endpoint}_sent'] += 1
+
+    def accepted(self, sent):
+        # An earlier, slow success cannot reset backoff for a later refusal.
+        if not self.cooldown or sent >= stamp(self.cooldown['until']):
+            self.backoff = 0
+
+    def refused(self, retry, at, *, sent, consumer, endpoint, receipt_id):
+        self.counts[f'{consumer}_{endpoint}_429'] += 1
+        previous = stamp(self.cooldown['until']) if self.cooldown else None
+        if not previous or sent >= previous:
+            self.backoff = min(60, max(1, self.backoff * 2))
+        floor = at + timedelta(seconds=max(1, self.backoff))
+        try:
+            until = at + timedelta(seconds=int(retry))
+        except (ValueError, TypeError, OverflowError):
+            try:
+                until = parsedate_to_datetime(retry)
+                if until.utcoffset() is None:
+                    until = floor
+            except (ValueError, TypeError, OverflowError):
+                until = floor
+        until = max(until, floor)
+        if previous and previous >= until:
+            return previous
+        self.cooldown = dict(consumer=consumer, endpoint=endpoint, receipt_id=receipt_id,
+            requested_at=sent.isoformat(), received_at=at.isoformat(), status=429,
+            retry_after=retry[:128] if retry else None, until=until.isoformat(),
+            backoff_seconds=self.backoff)
+        if self.path is not None:
+            # One small atomic replacement per extended pause. Never persist
+            # response bodies, account identifiers, URLs or request headers.
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with NamedTemporaryFile(dir=self.path.parent, mode='w', delete=False) as out:
+                    json.dump(self.cooldown, out)
+                Path(out.name).replace(self.path)
+            except OSError as error:
+                failure(__name__, 'pmus_save_cooldown', error)
+        return until

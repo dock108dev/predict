@@ -121,8 +121,27 @@ commit using the shared venue transport, concurrency, budget and throttle
 state. Each venue has one serial study reader. It reserves the other pool
 slots’ share of the hourly request and byte limits for the remaining time
 in the hour. Ordinary collection can use the entire allowance. An exhausted
-study allowance produces an inconclusive result. Polymarket US study reads
-keep their own cadence so continuous catalog updates cannot reset the timer.
+study allowance produces an inconclusive result.
+
+The collector's [Polymarket US scheduler](../app/collection/pmus_dispatch.py)
+shares one start clock across Dashboard catalog, identity, fallback book,
+checkpoint and study GETs. It spaces physical starts by at least 120 ms,
+allows three in 1.01 seconds and smooths sustained demand to 10,000 an hour.
+These are local controls. A server can still return HTTP 429. Ordinary fallback
+books and study reads each retain a separate half-second interval. One
+ordinary caller at a time queues for the next start alongside the study.
+Network responses can overlap. A slow study control check yields its turn
+and must recheck permission if another request intervenes.
+
+A 429 pauses both consumers for the longer of the exchange wait and local
+backoff. The collector keeps the controlling receipt ID, consumer, endpoint,
+timestamps and expiry in its state directory in `pmus-cooldown.json`.
+An unreadable record blocks these Polymarket GETs and reports
+`cooldown_unavailable`. The collector reports physical starts and refusals
+by consumer and endpoint in `dashboard_depth.pmus_requests`. These counters
+restart with the collector. A study refusal stays inconclusive. It never
+triggers an automatic retry of that observation.
+
 A burst of Polymarket US changes for the same selection can share the raw
 responses when all were already committed and claimed before the request.
 Each one checks its own source clock, contract, price limit and current

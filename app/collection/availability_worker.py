@@ -18,7 +18,7 @@ from app.storage.store import connect
 from . import availability_kalshi, availability_poly
 from .bulk_checkpoint import owned_thread
 from .dashboard_pmus import DOCUMENT_BYTES
-from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter
+from .native_experiment_depth import SOURCE_WINDOW_SECONDS, ReadWaiter
 
 READERS = {'kalshi': availability_kalshi.read_book, 'polymarket_us': availability_poly.read_book}
 
@@ -48,36 +48,41 @@ class DirectReads:
         self.job = job
         self.db = db
         self.requests = []
+        self.stage = None
+        self.cooldown = None
+
+    async def _allowed(self):
+        return await owned_thread(jobs.allowed, self.db, self.job, dispatch=True)
+
+    def _blocked(self):
+        if self.job['venue'] == 'polymarket_us':
+            self.cooldown = self.native.pmus.cooldown
+            raise Refused('local_cooldown')
+        raise Refused('rate_limited')
 
     async def get(self, url):
         native, venue = self.native, self.job['venue']
+        pmus = venue == 'polymarket_us'
+        if pmus:
+            self.stage = 'events' if '/events?' in url else 'book'
         until = min(self.job['deadline'], self.job['committed_at'] + WINDOW)
         budget = native.ordinary_budget
         if budget is None:
             raise Refused('provider_budget_unavailable')
-        # The paper checkpoint waits for an idle gap after *any* ordinary
-        # request. Continuous catalog traffic would starve this independent
-        # reader. Pace our own calls while sharing the ordinary limits.
         loop = asyncio.get_running_loop()
-        if venue == 'polymarket_us':
-            delay = native.last_study_dispatch + PMUS_CHECKPOINT_REQUEST_INTERVAL - loop.time()
-            if delay > 0:
-                if delay >= (until-native.now()).total_seconds():
-                    raise Refused('cutoff_passed')
-                await asyncio.sleep(delay)
         waiter = ReadWaiter(asyncio.current_task(), until, False, False, budget)
-        # At most one study read per venue. Ordinary acquisition keeps the
-        # remaining transport slots. Do not consume the tail of its allowance.
-        async with native._slot(venue, [waiter]) as (_, reason, _waiter):
+        async with native._slot(venue, [waiter], study_check=self._allowed if pmus else None) as (_, reason, _):
+            if reason == 'throttled':
+                self._blocked()
             if reason:
-                raise Refused('rate_limited' if reason == 'throttled' else reason)
-            if reason := await owned_thread(jobs.allowed, self.db, self.job, dispatch=True):
+                raise Refused(reason)
+            if not pmus and (reason := await self._allowed()):
                 raise Refused(reason)
             sent = native.now()
             if native.closed or not native.allowed(venue) or not native.allowed('sportsgameodds'):
                 raise Refused('source_paused')
             if native.blocked_until.get(venue, sent) > sent:
-                raise Refused('rate_limited')
+                self._blocked()
             if sent >= until:
                 raise Refused('cutoff_passed')
             limit = DOCUMENT_BYTES if '/events?' in url else 512 * 1024
@@ -87,8 +92,9 @@ class DirectReads:
             window, deferred = native._reserve_dashboard_read(venue, limit, budget)
             if deferred:
                 raise Refused('provider_budget')
-            if venue == 'polymarket_us':
-                native.last_pmus_dispatch = native.last_study_dispatch = loop.time()
+            if pmus:
+                native.pmus.sent('availability', self.stage)
+                native.last_study_dispatch = native.pmus.last
             native.requests[venue] += 1
             client = native.client if native.client is not None else native.clients[venue]
             # Rotation must wait for just this request, not the lifetime
@@ -96,6 +102,8 @@ class DirectReads:
             completion = loop.create_future()
             native.active_reads[client].add(completion)
             evidence = dict(requested_at=sent.isoformat(), url=str(url))
+            if pmus:
+                evidence.update(receipt_id=f'{venue}:{uuid4().hex}', endpoint=self.stage)
             self.requests.append(evidence)
             start, size = monotonic(), 0
             try:
@@ -106,12 +114,20 @@ class DirectReads:
                         if response.status_code == 429:
                             retry = response.headers.get('retry-after')
                             now = native.now()
+                            if pmus:
+                                native._note_throttle(venue, retry, now, sent=sent, consumer='availability',
+                                    endpoint=self.stage, receipt_id=evidence['receipt_id'])
+                                self.cooldown = native.pmus.cooldown
+                                evidence.update(retry_after=retry[:128] if retry else None, received_at=now.isoformat())
+                                raise Refused('exchange_rate_limited')
                             native._note_throttle(venue, retry, now)
                             native.blocked_until[venue] = max(native.blocked_until[venue], now + timedelta(seconds=1))
                             evidence['retry_after'] = retry
                             raise Refused('rate_limited')
                         if response.status_code not in (200, 404):
                             raise Refused('exchange_unavailable')
+                        if pmus and response.status_code == 200:
+                            native.pmus.accepted(sent)
                         chunks = []
                         async for chunk in response.aiter_bytes():
                             size += len(chunk)
@@ -153,6 +169,7 @@ class _PendingReads:
     async def get(self, reads, url):
         if url in self.responses:
             response, proof = self.responses[url]
+            reads.stage = proof['endpoint']
             reads.requests.append(proof)
             return response
         try:
@@ -184,7 +201,13 @@ async def _verify_one(db, native, job, group=None):
         if group is not None:
             options.update(get=lambda url: group.get(reads, url), request_id=group.request_id)
         book = await READERS[job['venue']](job['original']['book'], trigger_at=job['committed_at'], **options)
+        if not book.get('reason'):
+            reads.stage = None
         result = await owned_thread(jobs.compare, db, job, book)
+    except asyncio.CancelledError:
+        if job['venue'] == 'polymarket_us':
+            await owned_thread(jobs.interrupt, db, job, reads.requests, reads.stage)
+        raise
     except Refused as error:
         result = unknown(str(error))
     except (TimeoutError, httpx.TimeoutException):
@@ -194,6 +217,10 @@ async def _verify_one(db, native, job, group=None):
     except Exception as error:
         failure(__name__, 'availability_check', error)
         result = unknown('verification_error')
+    if reads.stage and result['disposition'] == 'inconclusive':
+        result['stage'] = reads.stage
+    if reads.cooldown:
+        result['cooldown'] = reads.cooldown
     await owned_thread(jobs.finish, db, job, result, reads.requests)
 
 

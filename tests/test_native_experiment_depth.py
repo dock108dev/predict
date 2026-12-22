@@ -516,6 +516,157 @@ def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
     asyncio.run(run())
 
 
+def test_polymarket_catalog_fallback_and_verification_share_the_dispatch_clock(monkeypatch):
+    """A synthetic burst cap exercises competition, not a claim about account limits."""
+    from app.collection import availability_worker, dashboard_pmus
+
+    async def run():
+        venue = 'polymarket_us'
+        calls = []
+        first = asyncio.Event()
+        gaps = {}
+        loop = asyncio.get_running_loop()
+
+        async def serve(request):
+            at = loop.time()
+            calls.append((at, request.url))
+            first.set()
+            if len(calls) >= 4 and at - calls[-4][0] < 1:
+                return httpx.Response(429, headers={'Retry-After': '10'})
+            await asyncio.sleep(.05)
+            headers = {'Date': format_datetime(native.now(), usegmt=True)}
+            if request.url.path.endswith('/events'):
+                return httpx.Response(200, headers=headers, json={'events': []})
+            return httpx.Response(200, headers=headers, json={'marketData': dict(
+                marketSlug=request.url.path.split('/')[-2], state='MARKET_STATE_OPEN',
+                transactTime=native.now().isoformat(), bids=[], offers=[])})
+
+        async def check_controls(fn, db, job, *, dispatch):
+            assert fn is availability_worker.jobs.allowed and dispatch
+            await asyncio.sleep(.05)
+
+        monkeypatch.setattr(availability_worker, 'owned_thread', check_controls)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=http) as native:
+            start = native.now()
+            end = start + timedelta(seconds=READ_SECONDS)
+            trader = NativeTrading(None, now=native.now)
+            markets = {k: binding(venue, k, 'Long', 'Short') for k in ('one', 'two')}
+
+            async def ordinary():
+                _, books = await asyncio.gather(
+                    dashboard_pmus.read(native, 'NBA', {}, at=start, cutoff=end, products={},
+                                        discover_window=(start, end), discovery_gaps=gaps),
+                    trader._read_ordinary_rest(native, markets, end))
+                return books
+
+            async def study():
+                await first.wait()
+                job = dict(venue=venue, committed_at=native.now(), deadline=end)
+                reader = availability_worker.DirectReads(native, None, job)
+                for path in ('markets/one/book', 'events'):
+                    await reader.get('https://gateway.polymarket.us/v1/' + path + '?observation=after')
+                assert native.now() <= job['committed_at'] + timedelta(seconds=5)
+                assert len(reader.requests) == 2
+
+            config = dict(requests_per_source=100, source_bytes=128*1024**2)
+            books, _ = await asyncio.gather(native.dashboard_call(ordinary(), config), study())
+            assert not gaps and not native.blocked_until
+            assert all(not book['reason'] for book in books.values())
+            assert len(calls) == native.requests[venue] == 7
+            assert len({url.params['sportsMarketTypes'] for _, url in calls
+                        if 'sportsMarketTypes' in url.params}) == 3
+            assert native.ordinary_budget['usage'][venue]['requests'] == 7
+            assert native.ordinary_budget['usage'][venue]['reserved'] == 0
+
+    asyncio.run(run())
+
+
+def test_polymarket_queued_catalog_rechecks_source_and_cutoff_before_dispatch():
+    async def run():
+        calls = []
+        paused = False
+        expired = asyncio.Event()
+
+        async def serve(request):
+            nonlocal paused
+            calls.append(request.url.path)
+            await expired.wait()
+            paused = True
+            return httpx.Response(200, json={'events': []})
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=http, allowed=lambda _venue: not paused) as native:
+            venue = 'polymarket_us'
+            end = native.now() + timedelta(seconds=2)
+            url = 'https://gateway.polymarket.us/v1/events'
+
+            async def expiring():
+                try:
+                    return await native._read(venue, url, native.now()+timedelta(milliseconds=30),
+                                              params={'offset': 40})
+                finally:
+                    expired.set()
+
+            results = await asyncio.gather(
+                native._read(venue, url, end, params={'offset': 0}),
+                native._read(venue, url, end, params={'offset': 20}), expiring())
+            assert calls == ['/v1/events']
+            assert results[0][2] is None
+            assert results[1][2] == 'source_paused'
+            assert results[2][2] == 'cutoff_passed'
+
+    asyncio.run(run())
+
+
+def test_polymarket_restart_preserves_the_longer_of_overlapping_refusals(tmp_path):
+    async def run():
+        venue = 'polymarket_us'
+        path = tmp_path / 'cooldown.json'
+        url = 'https://gateway.polymarket.us/v1/events'
+        calls = []
+        second = asyncio.Event()
+        at = AT
+        until = AT + timedelta(seconds=10)
+
+        async def serve(request):
+            calls.append(request.url.params['offset'])
+            if len(calls) == 1:
+                # A slow refusal without a wait instruction arrives last.
+                await second.wait()
+                return httpx.Response(429)
+            if len(calls) == 2:
+                second.set()
+                return httpx.Response(429, headers={'Retry-After': format_datetime(until, usegmt=True)})
+            return httpx.Response(200, json={'events': []})
+
+        def reader():
+            http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+            return NativeExperimentDepth(client=http, now=lambda: at, cooldown_path=path)
+
+        async def fetch(native, offset):
+            return await native._read(venue, url, at+timedelta(seconds=3),
+                                      params={'offset': offset, 'private': 'never-persist'})
+
+        async with reader() as first:
+            a, b = await asyncio.gather(fetch(first, 0), fetch(first, 20))
+            assert a[2] == b[2] == 'throttled'
+            cause = first.pmus.cooldown
+            assert cause['receipt_id'] == b[1]['receipt_id']
+            assert stamp(cause['until']) == until
+            assert 'never-persist' not in path.read_text()
+        at = until - timedelta(seconds=1)
+        async with reader() as restarted:
+            assert restarted.pmus.cooldown == cause
+            assert await fetch(restarted, 40) == (None, None, 'throttled')
+            assert calls == ['0', '20']
+            at = until
+            assert (await fetch(restarted, 40))[2] is None
+            assert calls == ['0', '20', '40']
+
+    asyncio.run(run())
+
+
 def test_synchronized_polymarket_uses_only_exact_outcomes_and_original_clocks():
     at, cutoff = AT, AT+timedelta(seconds=2)
     start = (AT+timedelta(minutes=10)).isoformat()

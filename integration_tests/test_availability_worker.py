@@ -38,6 +38,18 @@ def insert(db, run, *, age=0):
     return row['id']
 
 
+def enqueue_pmus(db, run, *, age=0):
+    from tests.test_availability_poly import sample
+
+    identity = insert(db, run, age=age)
+    initial, _, _ = sample()
+    initial['contract']['starts_at'] = (now()+timedelta(hours=2)).isoformat()
+    initial['source_at'] = now().isoformat()
+    db.execute("UPDATE availability_observation SET venue='polymarket_us',original=%s WHERE id=%s",
+               (Jsonb(dict(book=initial)), identity))
+    return identity
+
+
 def response(request, ticker='KXNBATOTAL-TEST-HOME'):
     assert request.method == 'GET' and request.url.host == 'external-api.kalshi.com'
     if request.url.path.endswith('/orderbooks'):
@@ -299,20 +311,15 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                 assert bool(row['sent_at']) == (failure in ('rate_limited', 'timeout'))
 
     async def test_ordinary_429_explains_local_block_without_a_study_request(self):
-        from tests.test_availability_poly import sample
-
         calls = []
+
         def handler(request):
             calls.append(request.url.path)
             return httpx.Response(429, headers={'Retry-After': '10'})
 
         venue = 'polymarket_us'
         with self.connect() as db:
-            identity = insert(db, self.run_id)
-            initial, _, _ = sample()
-            initial['contract']['starts_at'] = (now()+timedelta(hours=2)).isoformat()
-            db.execute("UPDATE availability_observation SET venue=%s,original=%s WHERE id=%s",
-                       (venue, Jsonb(dict(book=initial)), identity))
+            identity = enqueue_pmus(db, self.run_id)
             async with transport(handler) as native:
                 _, proof, reason = await native.dashboard_call(
                     native._read(venue, 'https://gateway.polymarket.us/v1/events', now()+timedelta(seconds=2)),
@@ -330,3 +337,129 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                 assert cause['receipt_id'] == proof['receipt_id']
                 assert cause['status'] == 429 and cause['retry_after'] == '10'
                 assert datetime.fromisoformat(cause['until']) == native.blocked_until[venue]
+
+    async def test_refusal_block_and_later_read_keep_separate_receipts(self):
+        venue = 'polymarket_us'
+        calls = []
+
+        def handler(request):
+            calls.append(request.url)
+            if len(calls) == 1:
+                return httpx.Response(429, headers={'Retry-After': '1'})
+            return httpx.Response(200, json={}, headers={
+                'Date': format_datetime(now(), usegmt=True), 'CF-Cache-Status': 'MISS'})
+
+        with self.connect() as db:
+            first, peer = [enqueue_pmus(db, self.run_id) for _ in range(2)]
+            async with transport(handler) as native:
+                await verify(db, native, jobs.claim(db, venue))
+                refusal, blocked = [lookup(db, i) for i in (first, peer)]
+                cause = refusal['result']['cooldown']
+                request, = refusal['result']['requests']
+                assert request['status'] == 429 and cause['receipt_id'] == request['receipt_id']
+                assert cause['consumer'] == 'availability' and cause['endpoint'] == 'book'
+                assert refusal['result']['reason'] == 'exchange_rate_limited'
+                assert blocked['result']['reason'] == 'local_cooldown'
+                assert blocked['result']['cooldown'] == cause
+                assert not blocked['sent_at'] and len(calls) == 1
+                # Let the real one-second provider wait expire. The later
+                # HTTP success cannot supply either earlier observation.
+                await asyncio.sleep(max(0, (native.blocked_until[venue]-now()).total_seconds()))
+                later = enqueue_pmus(db, self.run_id)
+                await verify(db, native, jobs.claim(db, venue))
+                assert len(set(calls)) == 2
+                assert lookup(db, later)['result']['requests'][0]['status'] == 200
+                assert [lookup(db, i) for i in (first, peer)] == [refusal, blocked]
+
+    async def test_pmus_listing_blocked_after_book_while_rechecking_controls(self):
+        from tests.test_availability_poly import sample
+
+        venue = 'polymarket_us'
+        _, book, _ = sample()
+        calls = []
+
+        async def respond(request):
+            calls.append(request.url.path)
+            book['transactTime'] = now().isoformat()
+            return httpx.Response(200, json=dict(marketData=book),
+                headers={'Date': format_datetime(now(), usegmt=True), 'CF-Cache-Status': 'MISS'})
+
+        with self.connect() as db:
+            identity = enqueue_pmus(db, self.run_id)
+            async with transport(respond) as native:
+                allowed = jobs.allowed
+
+                def check(db, job, **kwargs):
+                    if calls and kwargs.get('dispatch'):
+                        at = now()
+                        native._note_throttle(venue, '10', at, sent=at, endpoint='events',
+                                              consumer='dashboard', receipt_id='catalog-123')
+                    return allowed(db, job, **kwargs)
+
+                with patch.object(jobs, 'allowed', check):
+                    await verify(db, native, jobs.claim(db, venue))
+                row = lookup(db, identity)
+                result = row['result']
+                assert len(calls) == 1 and result['requests'][0]['status'] == 200
+                assert result['stage'] == 'events' and result['reason'] == 'local_cooldown'
+                assert result['cooldown']['receipt_id'] == 'catalog-123'
+                assert result['price_available'] is result['sufficient_depth'] is None
+                assert native.ordinary_budget['usage'][venue]['reserved'] == 0
+
+    async def test_pmus_cancelled_transport_retains_incomplete_attempt(self):
+        entered = asyncio.Event()
+
+        async def handler(request):
+            entered.set()
+            await asyncio.Future()
+
+        venue = 'polymarket_us'
+        with self.connect() as db:
+            identity = enqueue_pmus(db, self.run_id)
+            async with transport(handler) as native:
+                task = asyncio.create_task(verify(db, native, jobs.claim(db, venue)))
+                async with asyncio.timeout(5):
+                    await entered.wait()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                row = lookup(db, identity)
+                assert row['disposition'] == 'interrupted' and row['result'].get('timely') is None
+                assert row['sent_at'] and row['response_at'] is None
+                assert row['result']['requests'][0]['endpoint'] == 'book'
+                assert native.ordinary_budget['usage'][venue]['reserved'] == 0
+                jobs.maintain(db)
+                assert jobs.claim(db, venue) is None
+                assert lookup(db, identity) == row
+
+    async def test_slow_control_read_cannot_hold_ordinary_dispatch_until_sql_returns(self):
+        from threading import Event
+
+        venue = 'polymarket_us'
+        checking, release = Event(), Event()
+        calls = []
+
+        def slow_check(*args, **kwargs):
+            checking.set()
+            assert release.wait(timeout=3)
+
+        def serve(request):
+            calls.append(request.url.path)
+            return httpx.Response(200, json={})
+
+        async with transport(serve) as native:
+            with patch.object(jobs, 'allowed', slow_check):
+                job = dict(venue=venue, committed_at=now(), deadline=now()+timedelta(milliseconds=90))
+                reader = DirectReads(native, None, job)
+                study = asyncio.create_task(reader.get('https://example.invalid/book'))
+                try:
+                    assert await asyncio.to_thread(checking.wait, 1)
+                    _, proof, reason = await native._read(venue, 'https://example.invalid/events',
+                                                          now()+timedelta(seconds=1))
+                    assert not reason and proof['status'] == 200 and not study.done()
+                    assert calls == ['/events']
+                finally:
+                    release.set()
+                    with self.assertRaisesRegex(Refused, 'capacity_unavailable|cutoff_passed'):
+                        await study
+        assert calls == ['/events']

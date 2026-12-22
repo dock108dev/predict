@@ -87,16 +87,30 @@ def compare(db, job, book):
                     reference_sampled_at=at.isoformat())
 
 
+def _attach_requests(db, job, requests):
+    """Stop or maintenance can finish the observation while a GET is in flight."""
+    if requests:
+        db.execute("""UPDATE public.availability_observation
+            SET sent_at=%s,response_at=%s,result=result || %s::jsonb
+            WHERE id=%s AND disposition IN ('stopped','interrupted') AND NOT result ? 'requests'""",
+            (requests[0]['requested_at'], requests[-1].get('received_at'),
+             Jsonb(dict(requests=requests)), job['id']))
+
+
+def interrupt(db, job, requests, stage):
+    """Retain partial transport evidence on orderly collector shutdown."""
+    with db.transaction():
+        db.execute("""UPDATE public.availability_observation SET disposition='interrupted',
+            persisted_at=clock_timestamp(),result=%s WHERE id=%s AND disposition='checking'""",
+            (Jsonb(dict(reason='worker_interrupted', stage=stage)), job['id']))
+        _attach_requests(db, job, requests)
+
+
 def finish(db, job, result, requests):
     with db.transaction():
         reason = allowed(db, job)
         if reason == 'stopped':
-            if requests:
-                db.execute("""UPDATE public.availability_observation
-                    SET sent_at=%s,response_at=%s,result=result || %s::jsonb
-                    WHERE id=%s AND disposition='stopped'""",
-                    (requests[0]['requested_at'], requests[-1].get('received_at'),
-                     Jsonb(dict(requests=requests)), job['id']))
+            _attach_requests(db, job, requests)
             return
         if reason:
             result = dict(availability_result.unknown(reason), prior_result=result)
@@ -104,7 +118,7 @@ def finish(db, job, result, requests):
         sent = requests[0]['requested_at'] if requests else None
         # Sample in the write statement, including queue, transport, calculation
         # and any time waiting to persist. Late proof keeps each separate verdict.
-        db.execute("""WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS at)
+        saved = db.execute("""WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS at)
             UPDATE public.availability_observation o SET persisted_at=s.at,
                 sent_at=COALESCE(%s,sent_at),response_at=%s,
                 disposition=CASE WHEN s.at>committed_at+%s THEN 'late' ELSE %s END,
@@ -112,6 +126,8 @@ def finish(db, job, result, requests):
             FROM sample s WHERE o.id=%s AND o.disposition='checking'""",
             (sent, received, ledger.WINDOW, result['disposition'], Jsonb(dict(result, requests=requests)),
              ledger.WINDOW, job['id']))
+        if not saved.rowcount:
+            _attach_requests(db, job, requests)
 
 
 def maintain(db):
