@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter, defaultdict
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -30,6 +30,7 @@ from app.storage import current_native_desk, experiment_depth, native_market_met
 from app.storage.current_rows import event_id as current_event_id
 from app.storage.store import exact_time, stamp
 from .public_fee_refresh import REVIEW_WINDOW
+from . import pmus_dispatch
 
 
 VENUES = ('kalshi', 'polymarket_us')
@@ -39,7 +40,7 @@ KALSHI_BATCH_BOOK = KALSHI_MARKETS + 'orderbooks'
 MAX_MARKETS_PER_DECISION = 64
 # Match the dashboard's six-market turn and current PMUS acquisition cadence.
 PMUS_CHECKPOINT_MARKET_LIMIT = 6
-PMUS_CHECKPOINT_REQUEST_INTERVAL = 0.5
+PMUS_CHECKPOINT_REQUEST_INTERVAL = pmus_dispatch.BOOK_INTERVAL
 SOURCE_WINDOW_SECONDS = 3600
 HEADER_FIELDS = ('date', 'age', 'cache-control', 'etag', 'last-modified',
                  'cf-cache-status', 'x-cache', 'expires', 'retry-after')
@@ -373,8 +374,15 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
     return results
 
 
+async def _join_control(task):
+    # Never reuse a study connection until its last SQL operation has ended.
+    if not task.done():
+        await asyncio.gather(task, return_exceptions=True)
+
+
 class NativeExperimentDepth:
-    def __init__(self, *, client=None, client_factory=None, now=None, concurrency=3, timeout=2.0, allowed=None):
+    def __init__(self, *, client=None, client_factory=None, now=None, concurrency=3, timeout=2.0, allowed=None,
+                 cooldown_path=None):
         self.client = client
         self.client_factory = client_factory or (
             lambda _venue: httpx.AsyncClient(follow_redirects=False, trust_env=False))
@@ -386,6 +394,9 @@ class NativeExperimentDepth:
         self.semaphores = defaultdict(lambda: asyncio.Semaphore(concurrency))
         self.timeout = timeout
         self.blocked_until = {}
+        self.pmus = pmus_dispatch.Dispatch(cooldown_path)
+        if self.pmus.cooldown:
+            self.blocked_until['polymarket_us'] = stamp(self.pmus.cooldown['until'])
         self.requests = Counter()
         self.allowed = allowed or (lambda _venue: True)
         self.inflight = {}
@@ -456,32 +467,82 @@ class NativeExperimentDepth:
         self.active_reads.pop(client, None)
         await client.aclose()
 
-    @asynccontextmanager
-    async def _slot(self, venue, waiters):
+    def _admission(self, venue, waiters):
+        at = self.now()
+        if self.closed or not self.allowed(venue):
+            return at, 'source_paused', None
+        live = next((w for w in waiters if w.cutoff > at
+                     and not w.owner.done() and not w.owner.cancelling()), None)
+        if not live:
+            return at, 'cutoff_passed', None
+        if venue == 'polymarket_us' and self.pmus.counts['recovery_failed']:
+            return at, 'cooldown_unavailable', None
+        if self.blocked_until.get(venue, at) > at:
+            return at, 'throttled', None
+        return at, None, live
+
+    async def _admit_start(self, venue, waiters, permits, study_check):
+        pmus = venue == 'polymarket_us'
+        study = study_check is not None
         loop = asyncio.get_running_loop()
         while True:
-            semaphore = self.semaphores[venue]
-            async with semaphore:
-                while semaphore is self.semaphores[venue]:
-                    sent = self.now()
-                    live = [waiter for waiter in waiters if waiter.cutoff > sent
-                            and not waiter.owner.done() and not waiter.owner.cancelling()]
-                    delay = self.last_pmus_dispatch + PMUS_CHECKPOINT_REQUEST_INTERVAL - loop.time()
-                    reason = None
-                    if self.closed or not self.allowed(venue):
-                        reason = 'source_paused'
-                    elif not live:
-                        reason = 'cutoff_passed'
-                    elif self.blocked_until.get(venue, sent) > sent:
-                        reason = 'throttled'
-                    if not reason and venue == 'polymarket_us' and live[0].paced and delay > 0:
-                        remaining = (max(waiter.cutoff for waiter in live) - sent).total_seconds()
-                        if delay < remaining:
-                            await asyncio.sleep(delay)
-                            continue
-                        reason = 'cutoff_passed'
-                    yield sent, reason, live[0] if not reason else None
-                    return
+            async with self.pmus.turn(study) if pmus else nullcontext():
+                sent, reason, waiter = self._admission(venue, waiters)
+                if reason:
+                    return sent, reason, None
+                if pmus:
+                    due = self.pmus.next_start()
+                    if study or waiter.paced:
+                        previous = self.last_study_dispatch if study else self.last_pmus_dispatch
+                        due = max(due, previous + PMUS_CHECKPOINT_REQUEST_INTERVAL)
+                    delay = due - loop.time()
+                    if delay >= (max(w.cutoff for w in waiters) - sent).total_seconds():
+                        return sent, 'cutoff_passed', None
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                semaphore = self.semaphores[venue]
+                await permits.enter_async_context(semaphore)
+                sent, reason, waiter = self._admission(venue, waiters)
+                if reason or not study:
+                    if reason or semaphore is self.semaphores[venue]:
+                        return sent, reason, waiter
+                else:
+                    # Protect the dispatch turn for one start interval. Slow
+                    # control reads must not hold up other market data. Only
+                    # repeat the control check if another start took our turn.
+                    prior = self.pmus.last
+                    check = asyncio.create_task(study_check())
+                    permits.push_async_callback(_join_control, check)
+                    done, _ = await asyncio.wait({check}, timeout=pmus_dispatch.START_INTERVAL)
+                    if done:
+                        if reason := check.result():
+                            return self.now(), reason, None
+                        if semaphore is self.semaphores[venue]:
+                            return self._admission(venue, waiters)
+            if study:
+                if reason := await asyncio.shield(check):
+                    return self.now(), reason, None
+                if (prior == self.pmus.last and not self.pmus.start.locked()
+                        and semaphore is self.semaphores[venue]):
+                    return self._admission(venue, waiters)
+            await permits.aclose()
+
+    @asynccontextmanager
+    async def _slot(self, venue, waiters, *, study_check=None):
+        """Pace actual starts. Retain only the transport permit during I/O."""
+        async with AsyncExitStack() as permits:
+            sent, reason, waiter = self._admission(venue, waiters)
+            if not reason:
+                # Ordinary readers have individually timed, shielded waiters.
+                # A study request has a single hard dispatch deadline.
+                timeout = (waiter.cutoff - sent).total_seconds() if study_check else None
+                try:
+                    async with asyncio.timeout(timeout):
+                        sent, reason, waiter = await self._admit_start(venue, waiters, permits, study_check)
+                except TimeoutError:
+                    reason = 'capacity_unavailable'
+            # No suspension before the caller's synchronous reservation.
+            yield sent, reason, waiter if not reason else None
 
     def _failed_read(self, url, started, reason, receipt_id):
         finished = self.now()
@@ -567,7 +628,11 @@ class NativeExperimentDepth:
                 attempt['reason'] = 'native_dashboard_source_budget'
                 return None, None, 'native_dashboard_source_budget'
             if venue == 'polymarket_us':
-                self.last_pmus_dispatch = asyncio.get_running_loop().time()
+                consumer = 'dashboard' if waiter.ordinary else 'checkpoint'
+                endpoint = 'events' if url.endswith('/events') else 'book'
+                self.pmus.sent(consumer, endpoint)
+                if endpoint == 'book':
+                    self.last_pmus_dispatch = self.pmus.last
             self.requests[venue] += 1
             size = 0
             receipt_id = f'{venue}:{uuid4().hex}'
@@ -585,7 +650,11 @@ class NativeExperimentDepth:
                         response_at = self.now()
                         attempt.update(status=response.status_code, response_at=response_at.isoformat())
                         if response.status_code == 429:
-                            self._note_throttle(venue, response.headers.get('retry-after'), response_at)
+                            self._note_throttle(venue, response.headers.get('retry-after'), response_at,
+                                sent=sent, consumer=consumer if venue == 'polymarket_us' else None,
+                                endpoint=endpoint if venue == 'polymarket_us' else None, receipt_id=receipt_id)
+                        elif venue == 'polymarket_us' and response.status_code == 200:
+                            self.pmus.accepted(sent)
                         chunks = []
                         async for chunk in response.aiter_bytes():
                             size += len(chunk)
@@ -616,7 +685,10 @@ class NativeExperimentDepth:
             except ERRORS:
                 return None, evidence, 'native_book_invalid'
 
-    def _note_throttle(self, venue, retry_after, at):
+    def _note_throttle(self, venue, retry_after, at, **origin):
+        if venue == 'polymarket_us':
+            self.blocked_until[venue] = self.pmus.refused(retry_after, at, **origin)
+            return
         try:
             until = at + timedelta(seconds=int(retry_after))
         except (TypeError, ValueError, OverflowError):

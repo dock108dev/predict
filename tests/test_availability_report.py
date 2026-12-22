@@ -115,6 +115,29 @@ def test_empty_and_page_boundaries():
     assert result["total"] == 33 and len(result["rows"]) == 8 and not result["has_next"]
 
 
+def test_local_cooldown_search_and_export_keep_original_transport_unknown():
+    original = list(ledger())[4]
+    limited = dict(
+        original,
+        reason="local_cooldown",
+        stage="book",
+        cooldown_consumer="dashboard",
+        cooldown_status=429,
+        cooldown_retry_after="=EXAMPLE()",
+    )
+    records = [limited, dict(original, id="1", reason="rate_limited")]
+    filters = {"search": "Local cooldown"}
+    data = report.summarize(records, filters=filters)
+    assert (data["total"], data["selected"]) == (2, 1)
+    assert data["timings"]["upstream_ms"]["n"] == 0
+    assert data["conditions"]["price_available"]["unknown"] == 1
+    with TextIOWrapper(report._export(records, filters)) as src:
+        (row,) = csv.DictReader(src)
+    assert row["stage"] == "book" and row["cooldown_status"] == "429"
+    assert row["sent_at"] == row["response_at"] == ""
+    assert row["cooldown_retry_after"] == "'=EXAMPLE()"
+
+
 def test_exact_selection_identity_across_contracts_venues_and_game_aliases():
     common = dict(
         next(ledger()),

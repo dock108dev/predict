@@ -68,6 +68,17 @@ MEASURES = (
     "version",
     "size_status",
 )
+COOLDOWN_FIELDS = (
+    "consumer",
+    "endpoint",
+    "receipt_id",
+    "status",
+    "requested_at",
+    "received_at",
+    "until",
+    "retry_after",
+    "backoff_seconds",
+)
 COLUMNS = (
     "id",
     "run_id",
@@ -110,6 +121,8 @@ COLUMNS = (
     "checked_receipt",
     *(f"{prefix}_{k}" for prefix in ("original", "checked") for k in MEASURES),
     "below_threshold_at",
+    "stage",
+    *(f"cooldown_{field}" for field in COOLDOWN_FIELDS),
 )
 
 # Read only the frozen inputs needed for the report. Never hydrate the current
@@ -138,7 +151,7 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
        a.book->>'source_at' AS original_source_at, a.book->>'received_at' AS original_received_at,
        COALESCE(a.book#>>'{receipts,0,sha256}',a.book#>>'{receipts,0,receipt_id}',a.book#>>'{receipts,0,book_id}') AS original_receipt,
        a.reference->>'probability' AS original_fair_probability,a.reference->>'book' AS original_reference_book,
-       c.reason,c.flags,c.price_available,c.sufficient_depth,c.edge_survives,c.timely,c.liquidity AS checked,
+       c.reason,c.flags,c.stage,c.cooldown,c.price_available,c.sufficient_depth,c.edge_survives,c.timely,c.liquidity AS checked,
        c.original_fair_ev,c.reference_sampled_at,c.reference->>'probability' AS checked_fair_probability,
        c.reference->>'book' AS checked_reference_book,c.book->>'source_at' AS checked_source_at,
        c.book->>'received_at' AS checked_received_at,c.book#>>'{receipts,0,sha256}' AS checked_receipt
@@ -146,7 +159,7 @@ FROM public.availability_observation o
 CROSS JOIN LATERAL jsonb_to_record(o.original) a("row" jsonb, record jsonb, book jsonb, reference jsonb, below_threshold_at text)
 CROSS JOIN LATERAL jsonb_to_record(a."row") r(game text,canonical_game_id text,league text,family text,
                        selection_label text,line text,side text,line_role text,kickoff text,liquidity jsonb,period text)
-LEFT JOIN LATERAL jsonb_to_record(o.result) c(reason text,flags jsonb,price_available bool,sufficient_depth bool,
+LEFT JOIN LATERAL jsonb_to_record(o.result) c(reason text,flags jsonb,stage text,cooldown jsonb,price_available bool,sufficient_depth bool,
                     edge_survives bool,timely bool,liquidity jsonb,original_fair_ev text,reference_sampled_at text,
                     reference jsonb,book jsonb) ON true
 WHERE o.run_id=%s AND (%s::bigint IS NULL OR o.id<=%s)
@@ -174,6 +187,10 @@ def _records(db, run_id, through):
             for prefix in ("original", "checked"):
                 terms = record.pop(prefix) or {}
                 record.update({f"{prefix}_{key}": terms.get(key) for key in MEASURES})
+            # A local refusal refers to another request. Its clocks and status
+            # must never become the observation's own transport evidence.
+            cooldown = record.pop("cooldown") or {}
+            record.update({f"cooldown_{k}": cooldown.get(k) for k in COOLDOWN_FIELDS})
             yield record
 
 
@@ -200,6 +217,8 @@ def _matches(row, filters):
         return True
     if text in _selection_text(row).casefold():
         return True
+    if text in (row.get("reason") or "").replace("_", " "):
+        return True
     return any(
         text in str(row.get(field) or "").casefold()
         for field in (
@@ -217,6 +236,11 @@ def _matches(row, filters):
             "revision",
             "change_reason",
             "reason",
+            "stage",
+            "cooldown_consumer",
+            "cooldown_endpoint",
+            "cooldown_receipt_id",
+            "cooldown_status",
             "flags",
             "side",
             "line_role",

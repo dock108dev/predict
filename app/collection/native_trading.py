@@ -247,6 +247,9 @@ class NativeTrading:
         )
 
     async def start(self, novig, native):
+        # Counts describe physical GETs, including ordinary requests with
+        # no study running. Keep this bounded across supervised task restarts.
+        self.progress["pmus_requests"] = native.pmus.counts
         # Keep one HTTP allowance across supervised Dashboard worker restarts.
         async def collect():
             await native.dashboard_call(

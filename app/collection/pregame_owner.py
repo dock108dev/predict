@@ -47,7 +47,8 @@ class PregameOwner:
         # one set of venue limits, in-flight receipts and Retry-After state.
         self.dashboard = NativeTrading(self)
         novig = await self.depth_clients.enter_async_context(NovigExperimentDepth())
-        native = await self.depth_clients.enter_async_context(NativeExperimentDepth(allowed=self.dashboard.enabled))
+        native = await self.depth_clients.enter_async_context(NativeExperimentDepth(
+            allowed=self.dashboard.enabled, cooldown_path=self.service.directory / 'pmus-cooldown.json'))
         await self.dashboard.start(novig, native)
         if self.service.config.get('requests_per_source'):
             from .availability_worker import AvailabilityWorker

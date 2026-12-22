@@ -125,6 +125,16 @@ The confirmation count includes every matching check, even if several
 checks used the same liquidity. Filters apply before grouping. CSV keeps
 one row per observation.
 
+For Polymarket US, **Exchange refused request (HTTP 429)** means the
+study sent a request and the exchange asked it to wait. **Local cooldown**
+means Predict withheld the next request. For example, the order book
+might arrive just before a Dashboard request starts a pause. Without the
+event listing, the study cannot verify the market or confirm the quote.
+**Inspect** shows which step stopped, the request that set the wait and
+when it expires. CSV keeps the cause in the `cooldown_*` columns separate
+from the study's own request times. Earlier **Rate limited** results keep
+their original label. A quick inconclusive result still counts as unanswered.
+
 When a contract falls below 3% and qualifies again, its history shows the
 observed drop and return times. Older records may lack a drop time. A
 missing quote, an interruption in coverage or a move outside the odds
