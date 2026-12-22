@@ -59,10 +59,16 @@ class DashboardUpcoming(PregameFixture):
             ):
                 browser = await playwright.chromium.launch()
                 for width, venue in ((1360, "kalshi"), (390, "polymarket_us")):
-                    tab = await browser.new_page(viewport={"width": width, "height": 850})
-                    await tab.goto(str(server.make_url(
-                        f"/?board_sport=NBA&board_family=spread&board_venue={venue}"
-                    )))
+                    tab = await browser.new_page(
+                        viewport={"width": width, "height": 850}
+                    )
+                    await tab.goto(
+                        str(
+                            server.make_url(
+                                f"/?board_sport=NBA&board_family=spread&board_venue={venue}"
+                            )
+                        )
+                    )
                     row = tab.locator("#dashboard-rows tr[data-bet]")
                     await expect(row).to_contain_text("Thin at ask")
                     await expect(row).to_contain_text("10 contracts")
@@ -84,9 +90,11 @@ class DashboardUpcoming(PregameFixture):
                     inspector = tab.locator("#dashboard-pricing-evidence")
                     await expect(inspector).to_contain_text("Required contracts")
                     await expect(inspector).to_contain_text("Expected profit")
-                    self.assertTrue(await tab.evaluate(
-                        "document.documentElement.scrollWidth <= window.innerWidth"
-                    ))
+                    self.assertTrue(
+                        await tab.evaluate(
+                            "document.documentElement.scrollWidth <= window.innerWidth"
+                        )
+                    )
                     await tab.close()
                 await browser.close()
 

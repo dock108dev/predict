@@ -84,6 +84,7 @@ COLUMNS = (
     "line",
     "side",
     "line_role",
+    "sportsbook_line_role",
     "kickoff",
     "market_id",
     "outcome_id",
@@ -116,6 +117,14 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
        o.detected_at, o.committed_at, o.claimed_at, o.sent_at, o.response_at, o.persisted_at, o.disposition,
        a.record#>>'{event,sport}' AS sport, r.game,r.canonical_game_id,r.league,r.family,r.selection_label,
        r.line,r.side,r.line_role,r.kickoff,r.liquidity AS original,
+       -- The EV benchmark's exact pair can differ from the priority book
+       -- behind main_line_evidence. Both selected sides must agree explicitly.
+       COALESCE((SELECT CASE WHEN count(*) FILTER (WHERE p->'alternate'='false'::jsonb)=2 THEN 'main'
+                             WHEN count(*) FILTER (WHERE p->'alternate'='true'::jsonb)=2 THEN 'alternate' END
+           FROM jsonb_array_elements(NULLIF(a.reference->'prices','null'::jsonb)) p
+           HAVING count(*)=2 AND count(DISTINCT p->>'side')=2
+             AND count(*) FILTER (WHERE p->>'venue'=a.reference->>'book'
+                             AND p->>'event_id'=a.reference->>'event_id')=2), 'unknown') AS sportsbook_line_role,
        a.book->>'market_id' AS market_id, a.book->>'outcome_id' AS outcome_id, a.book->>'native_side' AS native_side,
        a.book->>'source_at' AS original_source_at, a.book->>'received_at' AS original_received_at,
        COALESCE(a.book#>>'{receipts,0,sha256}',a.book#>>'{receipts,0,receipt_id}',a.book#>>'{receipts,0,book_id}') AS original_receipt,
@@ -186,6 +195,7 @@ def _matches(row, filters):
             "flags",
             "side",
             "line_role",
+            "sportsbook_line_role",
         )
     )
 
@@ -201,6 +211,7 @@ def _bands(row):
         league=row["league"],
         family=row["family"],
         line_role=row.get("line_role") or "unknown",
+        sportsbook_line_role=row.get("sportsbook_line_role") or "unknown",
         odds="−500 to −200"
         if price >= F(2, 3)
         else "Between −200 and +200"

@@ -118,7 +118,12 @@ heads as interrupted and cannot recreate lost intermediate books.
 
 The [collector](../app/collection/availability_worker.py) issues new GETs after
 commit using the shared venue transport, concurrency, budget and throttle
-state. It never publishes these reads back to the board. The durable queue
+state. Each venue has one serial study reader. It reserves the other pool
+slots’ share of the hourly request and byte limits for the remaining time
+in the hour. Ordinary collection can use the entire allowance. An exhausted
+study allowance produces an inconclusive result. Polymarket US study reads
+keep their own cadence so continuous catalog updates cannot reset the timer.
+The worker never publishes its reads back to the board. The durable queue
 works across missed notifications. A claimed read interrupted by a crash
 expires visibly. No retry replaces it. Timing begins at a deferred SQL
 trigger in the commit phase, which includes any remaining commit delay.

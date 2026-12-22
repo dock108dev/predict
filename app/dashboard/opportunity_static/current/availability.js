@@ -171,11 +171,14 @@ function coverage(data) {
 
 function breakdowns(data) {
   if (!data.selected) return [node('p','No observations in this selection.')];
-  const dimensions={venue:'Exchange',sport:'Sport',league:'League',family:'Market',line_role:'Main and alternate',
+  const dimensions={venue:'Exchange',sport:'Sport',league:'League',family:'Market',line_role:'Exchange line',
+    sportsbook_line_role:'Selected sportsbook line',
     odds:'Posted American odds',ev:'Original after-fee EV',kickoff:'Time to kickoff',latency:'Time to result'};
-  return Object.entries(dimensions).map(([key,name])=>block(name,grid(['Group','Confirmed','Total','Rate'],
+  const panels=Object.entries(dimensions).map(([key,name])=>block(name,grid(['Group','Confirmed','Total','Rate'],
     Object.entries(data.breakdowns[key]).map(([label,value])=>[title(label),count(value.confirmed),
       count(value.total),rate(value.confirmed,value.total)]))));
+  panels.unshift(node('p','Main and alternate labels belong to each source. Both sides at the original selected sportsbook must agree. Unknown labels still count in the study.','experiment-note'));
+  return panels;
 }
 
 function rules(settings) {
@@ -228,6 +231,7 @@ async function inspect(button,row) {
     const saved=await readJSON(api+'/'+row.id);
     evidence.replaceChildren(node('h3','Frozen evidence'),
       pairs({'Observation revision':saved.revision,'Episode':saved.episode,'Change':title(saved.change_reason),
+        'Exchange line':title(row.line_role||'unknown'),'Selected sportsbook line':title(row.sportsbook_line_role||'unknown'),
         'Exchange market':row.market_id,'Outcome':row.outcome_id,'Direction':row.native_side}),
       details('Original and verified sportsbook prices',{original:saved.original.reference,checked:saved.result?.reference}),
       details('Exchange levels, fees and modeled allocations',{original:saved.original.row.liquidity,checked:saved.result?.liquidity,
