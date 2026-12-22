@@ -209,6 +209,10 @@ function terms(row) {
   })]));
 }
 
+function belowWindow(start,end,format) {
+  return `Below 3% from ${format(start)} to ${format(end)}`;
+}
+
 async function inspect(button,row) {
   const dialog=node('dialog',undefined,'study-detail');
   dialog.setAttribute('aria-labelledby','study-detail-title');
@@ -225,7 +229,7 @@ async function inspect(button,row) {
     terms(row),node('p','Verified prices with the original fair probability · '+pct(row.original_fair_ev)+' EV'),
     node('p','Original required size is modeled at the posted ask. Verified size uses observed eligible levels. Monetary amounts are rounded for display.','experiment-note'),
     block('Timing',pairs(Object.fromEntries(Object.entries(timingNames).map(([key,label])=>[label,latency(row[key])])))),evidence);
-  if (row.below_threshold_at) evidence.before(node('p','Below 3% from '+when(row.below_threshold_at)+' to '+when(row.detected_at)));
+  if (row.below_threshold_at) evidence.before(node('p',belowWindow(row.below_threshold_at,row.detected_at,when)));
   dialog.onclose=()=>{dialog.remove();button.focus();};
   document.body.append(dialog);
   dialog.showModal();
@@ -321,7 +325,7 @@ function historyPanel(group,pinned,signal) {
   if (group.changes.reentry) {
     panel.append(node('p',quantity(group.changes.reentry,'return to eligibility','returns to eligibility')+' across contracts.'));
     for (const span of group.returns) {
-      panel.append(node('p',origin(span)+' · Below 3% from '+moment(span.start)+' to '+moment(span.end)+' (#'+span.id+')','study-warning'));
+      panel.append(node('p',origin(span)+' · '+belowWindow(span.start,span.end,moment)+' (#'+span.id+')','study-warning'));
     }
     if (group.changes.measured_returns>group.returns.length) panel.append(node('p','Showing the last five windows. All return times are in the history.','experiment-note'));
     if (!group.returns.length) panel.append(node('p','No below-3% window was recorded.','experiment-note'));
