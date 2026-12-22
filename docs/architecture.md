@@ -154,6 +154,10 @@ After expiry, recovery depends on which requests were refused.
 A study committed during an existing pause can wait for expiry before its
 first request if at least half its five seconds would remain. Already
 refused requests and peers committed before the refusal do not retry.
+The first start must leave room for the mandatory half-second spacing
+before the listing. If even that minimum cannot fit, the check records
+the missed cutoff without spending a book request. The five-second
+deadline still applies to the completed verification.
 Book waits leave the shared start lock, transport and budget available.
 The collector checks admission again at dispatch. A changed pause receipt
 invalidates a pending turn even if its pause has already ended.

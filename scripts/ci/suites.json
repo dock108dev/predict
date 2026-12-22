@@ -632,6 +632,7 @@
       "tests/test_native_observation.py",
       "tests/test_f13_pricing.py",
       "tests/test_native_trading.py",
+      "tests/test_native_trading_pmus.py",
       "tests/test_pregame_occurrence.py",
       "tests/test_native_trading_prophetx.py",
       "tests/test_liquidity_execution.py",
