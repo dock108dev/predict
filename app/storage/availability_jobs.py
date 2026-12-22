@@ -147,7 +147,9 @@ def maintain(db):
             pressure = True
         paused, _, sgo = ledger.health(db, at)
         enabled = fee_mode.read(db)['enabled']
-        lanes = read_quote_lanes(db, at=at)
+        # A collector heartbeat can commit after the queue clock above.
+        # Measure its age after reading the lanes, keeping the queue cutoff fixed.
+        lanes = read_quote_lanes(db)
         managed = ['worker_offline', 'storage_pressure', 'source_paused', 'reference_interrupted',
                    'fees_disabled', 'rest_interrupted', 'stream_interrupted']
         opened = {(r['venue'], r['reason']) for r in db.execute("""SELECT venue,reason

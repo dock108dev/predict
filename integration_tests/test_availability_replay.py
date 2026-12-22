@@ -320,6 +320,56 @@ class DashboardReplay(PregameFixture):
             (Path(root) / 'availability-replay.json').write_text(json.dumps(samples, indent=2))
 
 
+class CoverageClock(PregameFixture):
+    async def test_heartbeat_committed_during_coverage_poll_and_report(self):
+        from unittest.mock import patch
+        from psycopg.types.json import Jsonb
+        from app.research import availability_report
+        from app.storage import availability_jobs as jobs
+
+        lanes = dict(kalshi_rest=dict(provider=K, state='receiving'),
+                     polymarket_us_rest=dict(provider=P, state='receiving'),
+                     polymarket_us_stream=dict(provider=P, state='receiving'))
+        with self.connect() as db, self.connect() as writer:
+            writer.execute("""INSERT INTO data_runtime
+                (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,status,fingerprint)
+                VALUES ('feeds',1,clock_timestamp(),clock_timestamp(),'running','{}','{}',true,%s,'test')""",
+                (Jsonb(dict(worker_health=dict(quote_lanes=lanes))),))
+            availability.control(db, 'start', None)
+            check_space = jobs.require_sql_runway
+
+            def heartbeat():
+                return writer.execute("""UPDATE data_runtime SET heartbeat_at=clock_timestamp()
+                    RETURNING heartbeat_at""").fetchone()['heartbeat_at']
+
+            def during_poll(*args):
+                check_space(*args)
+                heartbeat()
+
+            # The worker has sampled its queue clock, but has not read feed health yet.
+            with patch.object(jobs, 'require_sql_runway', side_effect=during_poll):
+                jobs.maintain(db)
+            assert not db.execute("SELECT reason FROM availability_gap").fetchall()
+
+            # BEGIN precedes the first statement that acquires the report snapshot.
+            with db.transaction():
+                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                observed = heartbeat()
+                report = availability_report.read(db)
+                assert stamp(report['as_of']) >= observed
+                assert all(report['health'][name] == 'receiving' for name in lanes)
+
+            for seconds in (-60, 60):
+                writer.execute("UPDATE data_runtime SET heartbeat_at=clock_timestamp()+%s",
+                               (timedelta(seconds=seconds),))
+                jobs.maintain(db)
+                assert db.execute("""SELECT count(*) n FROM availability_gap WHERE ended_at IS NULL
+                    AND reason IN ('rest_interrupted','stream_interrupted')""").fetchone()['n'] == 3
+                heartbeat()
+                jobs.maintain(db)
+                assert not db.execute("SELECT 1 FROM availability_gap WHERE ended_at IS NULL").fetchall()
+
+
 class Recovery(PregameFixture):
     async def test_independent_book_feed_gaps_and_global_stop(self):
         from psycopg.types.json import Jsonb
