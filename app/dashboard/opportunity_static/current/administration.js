@@ -67,6 +67,10 @@ function renderIssues(value) {
 }
 
 function renderPaper(value) {
+  if (value.simulated_reserve) {
+    setStatus('paper', 'Submission disabled', '$' + value.simulated_reserve.open_cash + ' open simulated exposure.');
+    return;
+  }
   const paper = value.paper_automation;
   const states = {active: 'Active', inactive: 'Inactive', stopped: 'Stopped', expired: 'Ended'};
   if (!Object.hasOwn(states, paper?.state)) {

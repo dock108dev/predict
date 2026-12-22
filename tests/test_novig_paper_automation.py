@@ -470,6 +470,11 @@ class AutomationSQL(WaveFixture):
                         jsonb_build_object(%s::text,jsonb_build_object('state','loss'))))''',
                     (auto.CAMPAIGN, first['game_id'], first['schedule_id'], first['target_at'],
                      original, head, ticket['id']))
+                with patch.dict('os.environ', PREDICT_NOVIG_ONLY='1'):
+                    account = execution.settings(db)
+                    assert account['live_configurations'] == []
+                    assert account['paper_automation'] is None
+                    assert Decimal(account['simulated_reserve']['open_cash']) == Decimal(result['spent'])
                 execution.save_preview(db, auto.CAMPAIGN, {'open_exposure_budget':'15'})
 
             venue.sr = 'sr:match:123457'

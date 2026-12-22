@@ -652,9 +652,20 @@ def _exposure(db, order, *, at=None):
            LEFT JOIN public.paper_price_audit_decision d ON (d.campaign_id,d.ticket_id)=(w.campaign_id,w.ticket_id)
            LEFT JOIN public.ev_experiment_game g ON g.id=d.game_id
            ''' + result_scope.CURRENT_GRADE_JOIN + '''
-           WHERE i.environment='novig_paper' AND i.connection_id=%s AND i.id<>%s AND i.dispatched_at IS NOT NULL
+           WHERE i.environment='novig_paper' AND i.connection_id=%s AND i.id IS DISTINCT FROM %s AND i.dispatched_at IS NOT NULL
              AND i.state IN ('filled','open','partially_filled','queued','needs_reconciliation')) scoped''',
         (sorted(RESOLVED), at, order['connection_id'], order['id'])).fetchone()
+
+
+def reserved_cash(db):
+    """All dispatched simulated orders, including fills with no work link."""
+    at = db.execute('SELECT transaction_timestamp() AS at').fetchone()['at']
+    rows = db.execute("""SELECT DISTINCT connection_id FROM public.execution_order_intent
+        WHERE environment='novig_paper' AND dispatched_at IS NOT NULL ORDER BY connection_id""")
+    positions = [_exposure(db, dict(connection_id=row['connection_id'], id=None), at=at) for row in rows]
+    return dict(as_of=at.isoformat(), connections=len(positions),
+                **{key: format(sum((row[key] for row in positions), Decimal(0)), 'f')
+                   for key in ('open_cash', 'daily_cash')})
 
 
 def _exceeds_budget(risk, exposure, maximum_cash):

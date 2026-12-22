@@ -32,8 +32,18 @@ let rechecking=false;
 function render() {
   if (document.documentElement.hasAttribute('data-novig-only')) {
     button.hidden=true;
-    root.replaceChildren(pairs({'Novig Paper':'Submission disabled', 'Novig Live':'Disarmed'}));
-    automation.replaceChildren(node('p', 'Read-only comparison. Existing reservations remain in force.'));
+    const reserve=saved.simulated_reserve;
+    const fill=saved.paper_connection;
+    root.replaceChildren(pairs({
+      'Novig Paper':'Submission disabled',
+      'Novig Live':'Disarmed',
+      'Open simulated exposure':reserve ? '$'+reserve.open_cash : 'Unavailable',
+      'Simulated cost today (ET)':reserve ? '$'+reserve.daily_cash : 'Unavailable',
+      ...(reserve ? {'Checked':dateTime(reserve.as_of)} : {}),
+      ...(fill?.order_id ? {'Last verified Paper fill':dateTime(fill.verified_at),
+        'Contracts filled':fill.filled_quantity, 'Paper cost':'$'+fill.actual_cost, 'Paper fee':'$'+fill.actual_fee} : {}),
+    }));
+    automation.replaceChildren(node('p', 'Simulated fills stay reserved until a matching ticket has a resolved grade.'));
     return;
   }
   const entries=saved.live_configurations || [];

@@ -203,6 +203,12 @@ def save_preview(db, campaign_id, risk=None):
 
 
 def settings(db):
+    from app.collection.current_policy import novig_only
+    if novig_only():
+        from .novig_paper_automation import reserved_cash
+        # Reconciliation remains available without exposing campaign history.
+        return dict(paper_connection=_paper_connection(db), paper_automation=None,
+                    live_configurations=[], simulated_reserve=reserved_cash(db))
     rows = db.execute('''SELECT DISTINCT ON (campaign_id) * FROM public.execution_configuration
                          ORDER BY campaign_id,version DESC''').fetchall()
     from .novig_paper_automation import control

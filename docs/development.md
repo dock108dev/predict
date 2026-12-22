@@ -524,3 +524,39 @@ query cannot establish full-provider coverage.
 rows. Optional captured calculations have a separate owner. Exercise changed
 reads through `tests/test_raw_prices_sql.py` in the disposable SQL harness.
 [Raw prices and read lifecycle](raw-prices.md)
+
+## Novig read-only operation
+
+Web and collector supervisors read the same operator marker at process
+startup. The regular file `.local/novig-ev-only` under the application root
+contains `novig-ev-only-v1` followed by one newline. The installed services
+share the host state directory. Create the marker with the services stopped
+and preserve it on replacement. Invalid contents prevent startup. The
+supervisors carry the mode to their children. This mode leaves persisted
+pauses, Stops, credit windows, execution controls and account settings intact.
+
+Markets requests Novig on the upcoming board, including from an old venue
+bookmark. Games keeps sportsbook references separate. Experiments and order
+actions are unavailable. The Admin execution read shows simulated exposure
+and daily usage from the same per-connection accounting as the order guard.
+The daily clock uses Eastern time. An unmatched fill stays reserved even
+after the day rolls over. Reconciliation evidence stays in the execution
+records. An empty study workspace cannot establish settlement.
+
+Before switching datasets, drain all writers and scheduled consumers under
+the [deployment lock](hetzner.md), confirm settled requests and verify a
+private recovery copy. Separate disposable observations from accounting and
+owner sessions, including SQLite sidecars. Check for restore, spool and
+archive inputs. A fresh generation must have no active studies or queued
+submissions. Confirm protected controls, balances and exposure at a common
+clock before admitting new receipts. After restart inspect attempts and
+receipt times by source, the root page, Games and Admin. Source price times
+can predate the fresh local receipt.
+
+To deliberately leave this mode, keep writers stopped, review outstanding
+orders, retirements, pauses and the ordinary collector configuration, then
+remove only the marker and restart the intended services. The standard
+supervisors may start study jobs and Paper automation again. Do not restore
+an old queue or replace a ledger containing newer transactions. A release
+predating the mode ignores the marker. Keep that version offline until its
+worker and account behavior is separately safe.
