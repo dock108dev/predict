@@ -5,6 +5,24 @@ grades. The ledger compares realized and expected P&L for the same graded
 tickets. Data retains protected checkpoints and original responses. Existing
 saved report and export URLs can reopen the exact published version.
 
+## Removing a retired experiment from the workspace
+
+Stopping a study preserves its reports. To remove a retired experiment from
+Experiments, an operator can archive the parent once every variant has passed
+its recorded cutoff. Verify the exact parent ID, pending work and any open
+orders during maintenance. Insert that ID into
+`public.paper_campaign_archive(campaign_id)` with the database owner role.
+Archive entries are immutable. Migration 164 creates an empty registry.
+It never chooses experiments to remove.
+
+The picker, ledger, game decisions and archived links use
+`public.visible_paper_campaign`. Administration retains the saved execution
+controls and shows archived configurations without a conversion link.
+Order reconciliation, exposure, provider allowance and Stop history still
+use the original records. Archiving does not settle an order, delete evidence,
+change capture settings or start another run. The Dashboard works with an
+empty experiment list.
+
 ## Win $25 official liquidity
 
 The live after-fees campaign reads committed Dashboard offers from T−10 until

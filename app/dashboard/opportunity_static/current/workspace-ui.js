@@ -104,7 +104,9 @@ export async function readJSON(url, options = {}) {
   const response = await fetch(url, {cache:'no-store', signal:AbortSignal.timeout(60000), ...options});
   const value = await response.json().catch(() => null);
   if (!response.ok || !value) {
-    throw Error(value?.error || value?.message || `Stored evidence could not be read (${response.status}).`);
+    const error = Error(value?.error || value?.message || `Stored evidence could not be read (${response.status}).`);
+    error.status = response.status;
+    throw error;
   }
   return value;
 }

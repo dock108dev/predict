@@ -150,7 +150,7 @@ function paint(body,report) {
   comparisonRows(reference,drift);
 }
 
-export async function showNovigReport(root,campaign) {
+export async function showNovigReport(root,campaign,onUnavailable) {
   root.classList.add('novig-week-report');
   const heading=node('h2','Week report');
   heading.id='novig-week-report';
@@ -160,12 +160,15 @@ export async function showNovigReport(root,campaign) {
   root.append(heading,status,body);
   try {
     const report=await readJSON(path+'?'+new URLSearchParams({campaign}));
+    if (!root.isConnected) return;
+    if (report.state==='archived') return onUnavailable(true);
     status.textContent={week_to_date:'Week to date',final:'Decision window ended',stopped:'Decision window stopped',
       unconfigured:'Waiting for activation'}[report.state] || 'Report unavailable';
     if (report.state==='unconfigured') return;
     body.append(link('Export report and original inputs',path+'?'+new URLSearchParams({campaign,export:'1'}),'research-button'));
     paint(body,report);
   } catch(error) {
+    if (error.status===404 && root.isConnected) return onUnavailable();
     status.textContent=error.message;
   }
 }

@@ -6,6 +6,7 @@ import pytest
 
 from app.collection.native_trading_identity import link, native_event, team_evidence
 from app.comparison.sgo_native_binding import pregame_subject_roles
+from app.normalization.mens_d1_membership import load_membership
 from app.storage.native_trading_schedule import NEUTRAL_SCHEDULE_REVIEWS, occurrence_groups, schedule_matches
 from app.storage.store import stamp
 from tests.pregame_occurrence_replay import NEW_HAVEN, SCREEN_CLOCK, SCREEN_FIXTURE
@@ -42,6 +43,33 @@ def test_scoped_team_labels(league, label, typed, expected):
     result = team_evidence(label, typed, league, "sportsgameodds", START)
     assert result["canonical"] == expected
     assert result["label"] == label and result["typed_id"] == typed
+
+
+@pytest.mark.parametrize("venue,role,label,school,opponent,kickoff", [
+    ("kalshi", "home", "Kentucky Wildcats", 334, 590, "2026-12-22T18:00:00Z"),
+    ("polymarket_us", "home", "Kentucky Wildcats", 334, 590, "2026-12-22T18:00:00Z"),
+    ("kalshi", "away", "Texas Southern Tigers", 699, 574, "2026-12-22T19:00:00Z"),
+])
+def test_december_22_sgo_aliases_resolve_only_the_exact_ordered_matchup(venue, role, label, school, opponent, kickoff):
+    peer = "away" if role == "home" else "home"
+    roles = {role: f"NCAAB:M:D1:NCAA{school}", peer: f"NCAAB:M:D1:NCAA{opponent}"}
+    labels = {role: label.rsplit(" ", 1)[0], peer: "Sacred Heart" if role == "home" else "Rice"}
+    event = native_event(venue, "native", "NCAAB", kickoff, roles, labels, proof={})
+    local = f"sportsgameodds:NCAAB:source:{role}"
+    source = dict(id="source", competition="NCAAB", scheduled_start=kickoff, participants={label: local},
+                  **{role: local, peer: roles[peer]})
+    anchor = dict(event=source, canonical_game_id="scheduled")
+    matched = link(event, [anchor])
+    assert matched["status"] == "matched"
+    assert matched["sgo_event_id"] == "source" and matched["roles"] == roles
+    proof = matched["evidence"]["college_review"]["sportsgameodds"][role]
+    assert proof["method"] == "reviewed_season_alias" and proof["school_evidence"]["sources"]
+    assert source[role] == local
+    membership = load_membership(stamp(kickoff).date())
+    assert membership.lookup(name=label, canonical_id=roles[peer])["reason"] == "participant_identity_disagreement"
+    assert link(dict(event, home=roles["away"], away=roles["home"]), [anchor])["status"] == "unresolved"
+    later = dict(event, scheduled_start=(stamp(kickoff) + timedelta(hours=1)).isoformat())
+    assert link(later, [anchor])["status"] == "unresolved"
 
 
 def member(provider, identity, *, minute=0, roles=("NBA:BOS", "NBA:NYK"), league="NBA", game_number=None):

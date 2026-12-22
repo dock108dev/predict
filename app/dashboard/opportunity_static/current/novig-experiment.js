@@ -13,7 +13,7 @@ function experimentLink(campaign,view) {
   return '/experiments?'+new URLSearchParams({campaign,view});
 }
 
-export async function showNovigWeek(panel, campaign) {
+export async function showNovigWeek(panel, campaign, onUnavailable) {
   panel.append(node('h2','Novig · Final 10 Minutes'));
   const status=node('p','Reading saved experiment…');
   status.setAttribute('role','status');
@@ -24,7 +24,9 @@ export async function showNovigWeek(panel, campaign) {
   refresh.onclick=()=>load();
 
   function paint(value) {
+    if (!panel.isConnected) return;
     const {collector,state}=value;
+    if (state==='archived') return onUnavailable(true);
     status.textContent={unconfigured:'Ready to start',active:'Taking paper decisions',
       expired:'Ended · saved tickets remain available for grading',stopped:'Stopped'}[state] || 'Status unavailable';
     content.replaceChildren(pairs({
@@ -57,6 +59,7 @@ export async function showNovigWeek(panel, campaign) {
         try {
           paint(await post(weekPath,{}));
         } catch(error) {
+          if (error.status===404 && panel.isConnected) return onUnavailable();
           status.textContent=error.message;
           start.disabled=false;
         }
@@ -81,7 +84,7 @@ export async function showNovigWeek(panel, campaign) {
       if (campaign) actions.append(link('Current Paper run','/experiments?view=novig-week','research-button'));
       const report=node('section',undefined,'experiment-section');
       content.append(actions,report);
-      void showNovigReport(report,value.id);
+      void showNovigReport(report,value.id,onUnavailable);
     }
   }
 
@@ -91,6 +94,7 @@ export async function showNovigWeek(panel, campaign) {
     try {
       paint(await readJSON(campaign ? weekPath+'?'+new URLSearchParams({campaign}) : weekPath));
     } catch (error) {
+      if (error.status===404 && panel.isConnected) return onUnavailable();
       status.textContent=error.message;
       content.append(refresh);
     } finally {

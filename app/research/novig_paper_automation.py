@@ -1136,6 +1136,8 @@ def results(db, campaign_id, tickets, *, audit=False):
 def read_result(db, campaign_id, ticket_id):
     from .workspace import UnknownSelection
 
+    if not db.execute('SELECT 1 FROM public.visible_paper_campaign WHERE id=%s', (campaign_id,)).fetchone():
+        raise UnknownSelection('Unknown scheduled experiment.')
     value = results(db, campaign_id, [ticket_id], audit=True).get(ticket_id)
     if not value:
         raise UnknownSelection('No Novig Paper attempt for this ticket.')

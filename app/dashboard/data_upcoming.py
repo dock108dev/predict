@@ -358,7 +358,7 @@ def research_for_game(connector, event_id, kickoff):
             JOIN public.ev_experiment_record schedule ON schedule.id=d.schedule_id
             LEFT JOIN public.ev_experiment_record blob
                 ON blob.id=schedule.payload#>>'{value,$ev_checkpoint_ref}' AND blob.kind='blob'
-            JOIN public.paper_campaign c ON c.id=d.campaign_id
+            JOIN public.visible_paper_campaign c ON c.id=d.campaign_id
             WHERE g.provider='sportsgameodds' AND g.source_event_id=%s
                 AND COALESCE(schedule.payload#>>'{value,starts_at}',
                     blob.payload#>>'{value,starts_at}')::timestamptz=%s

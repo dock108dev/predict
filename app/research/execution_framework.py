@@ -87,7 +87,7 @@ def _public_configuration(row):
 
 
 def _campaign_strategy(db, campaign_id):
-    row = db.execute('SELECT payload FROM public.paper_campaign WHERE id=%s', (campaign_id,)).fetchone()
+    row = db.execute('SELECT payload FROM public.visible_paper_campaign WHERE id=%s', (campaign_id,)).fetchone()
     if not row:
         raise KeyError('Select a saved paper experiment.')
     payload = row['payload']
@@ -203,8 +203,13 @@ def save_preview(db, campaign_id, risk=None):
 
 
 def settings(db):
-    rows = db.execute('''SELECT DISTINCT ON (campaign_id) * FROM public.execution_configuration
-                         ORDER BY campaign_id,version DESC''').fetchall()
+    rows = db.execute('''SELECT DISTINCT ON (e.campaign_id) e.*, c.id IS NULL AS archived
+                         FROM public.execution_configuration e
+                         LEFT JOIN public.visible_paper_campaign c ON c.id=e.campaign_id
+                         ORDER BY e.campaign_id,e.version DESC''').fetchall()
+    for row in rows:
+        if not row['archived']:
+            del row['archived']
     from .novig_paper_automation import control
     return dict(paper_connection=_paper_connection(db), paper_automation=control(db),
                 live_configurations=[_public_configuration(row) for row in rows])

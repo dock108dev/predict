@@ -288,6 +288,7 @@ def read_audit(db, campaign_id, ticket_id):
     """Read only retained evidence. Working books cannot substitute for a missing stage."""
     row = db.execute('''SELECT d.*,s.payload AS dispatch,r.payload AS reference,(r.screenshot IS NOT NULL) AS screenshot_available
         FROM public.paper_price_audit_decision d
+        JOIN public.visible_paper_campaign c ON c.id=d.campaign_id
         LEFT JOIN public.paper_price_audit_dispatch s USING (campaign_id,ticket_id)
         LEFT JOIN public.paper_price_audit_sportsbook r USING (campaign_id,ticket_id)
         WHERE (d.campaign_id,d.ticket_id)=(%s,%s)''', (campaign_id, ticket_id)).fetchone()
@@ -319,8 +320,9 @@ def project_audit(row):
 
 
 def read_screenshot(db, campaign_id, ticket_id):
-    row = db.execute('''SELECT payload->>'screenshot_content_type' AS mime,screenshot
-        FROM public.paper_price_audit_sportsbook
+    row = db.execute('''SELECT s.payload->>'screenshot_content_type' AS mime,screenshot
+        FROM public.paper_price_audit_sportsbook s
+        JOIN public.visible_paper_campaign c ON c.id=s.campaign_id
         WHERE (campaign_id,ticket_id)=(%s,%s) AND screenshot IS NOT NULL''',
         (campaign_id, ticket_id)).fetchone()
     return (row['mime'], bytes(row['screenshot'])) if row else None
