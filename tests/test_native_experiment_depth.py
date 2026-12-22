@@ -653,6 +653,7 @@ def test_polymarket_restart_preserves_the_longer_of_overlapping_refusals(tmp_pat
             assert a[2] == b[2] == 'throttled'
             cause = first.pmus.cooldown
             assert cause['receipt_id'] == b[1]['receipt_id']
+            assert cause['level'] == 1
             assert stamp(cause['until']) == until
             assert 'never-persist' not in path.read_text()
         at = until - timedelta(seconds=1)
@@ -662,9 +663,37 @@ def test_polymarket_restart_preserves_the_longer_of_overlapping_refusals(tmp_pat
             assert calls == ['0', '20']
             at = until
             assert (await fetch(restarted, 40))[2] is None
+            assert restarted.pmus.counts['min_gap_ms'] == 510
             assert calls == ['0', '20', '40']
 
     asyncio.run(run())
+
+
+def test_polymarket_success_does_not_restart_a_burst_after_recurring_refusals(tmp_path):
+    from app.collection.pmus_dispatch import Dispatch
+
+    path = tmp_path / 'cooldown.json'
+    queue = Dispatch(path)
+
+    def refuse(sent, wait):
+        return queue.refused(wait, sent, sent=sent, endpoint='book',
+                             consumer='dashboard', receipt_id='test')
+
+    first = refuse(AT, '10')
+    queue.accepted(first)
+    second = refuse(first + timedelta(seconds=4), '10')
+    assert queue.cooldown['backoff_seconds'] == 1
+    assert queue.cooldown['level'] == 2
+    third = refuse(second, 'invalid')
+    assert third == second + timedelta(seconds=2)
+    queue = Dispatch(path)
+    queue.last = 100
+    assert queue.next_start(third) == 101.01
+    assert queue.next_start(third + timedelta(minutes=10)) == 100.51
+    assert queue.next_start(third + timedelta(minutes=20)) == 100.12
+    queue.accepted(third + timedelta(minutes=20))
+    refuse(third + timedelta(minutes=21), '1')
+    assert queue.cooldown['level'] == 1
 
 
 def test_synchronized_polymarket_uses_only_exact_outcomes_and_original_clocks():

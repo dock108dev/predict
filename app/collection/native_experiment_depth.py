@@ -491,7 +491,7 @@ class NativeExperimentDepth:
                 if reason:
                     return sent, reason, None
                 if pmus:
-                    due = self.pmus.next_start()
+                    due = self.pmus.next_start(sent)
                     if study or waiter.paced:
                         previous = self.last_study_dispatch if study else self.last_pmus_dispatch
                         due = max(due, previous + PMUS_CHECKPOINT_REQUEST_INTERVAL)

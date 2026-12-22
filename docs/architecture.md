@@ -136,6 +136,11 @@ and must recheck permission if another request intervenes.
 A 429 pauses both consumers for the longer of the exchange wait and local
 backoff. The collector keeps the controlling receipt ID, consumer, endpoint,
 timestamps and expiry in its state directory in `pmus-cooldown.json`.
+After that wait, it spaces starts at least 510 ms apart. Another distinct
+pause during recovery raises the gap to 1,010 ms. Every ten minutes without
+a new refusal after expiry lowers it one step, even across a restart.
+These recovery intervals are local policy. The last scheduling decision's
+minimum gap is visible as `dashboard_depth.pmus_requests.min_gap_ms`.
 An unreadable record blocks these Polymarket GETs and reports
 `cooldown_unavailable`. The collector reports physical starts and refusals
 by consumer and endpoint in `dashboard_depth.pmus_requests`. These counters

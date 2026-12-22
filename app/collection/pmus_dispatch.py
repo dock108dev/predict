@@ -20,6 +20,11 @@ START_INTERVAL = .12
 TURN_SECONDS = 1.01
 SUSTAINED_INTERVAL = 3600 / 10_000
 BOOK_INTERVAL = .5
+# A successful request after Retry-After does not show that the old *rate*
+# is sustainable. Ease back one step per quiet interval. Never probe or
+# retry a study observation to find a rate limit.
+RECOVERY_GAPS = (START_INTERVAL, .51, 1.01)
+QUIET = timedelta(minutes=10)
 
 
 class Dispatch:
@@ -36,6 +41,9 @@ class Dispatch:
             try:
                 saved = json.loads(path.read_text())
                 stamp(saved['until'])
+                level = saved.get('level', 1)
+                if not isinstance(level, int) or level not in range(1, len(RECOVERY_GAPS)):
+                    raise ValueError('Invalid Polymarket recovery level')
                 self.backoff = min(60, max(1, int(saved['backoff_seconds'])))
                 self.cooldown = saved
             except FileNotFoundError:
@@ -53,10 +61,18 @@ class Dispatch:
             async with self.start:
                 yield
 
-    def next_start(self):
+    def _level(self, at):
+        if not self.cooldown:
+            return 0
+        elapsed = at - stamp(self.cooldown['until'])
+        return max(0, self.cooldown.get('level', 1) - max(0, elapsed // QUIET))
+
+    def next_start(self, at):
         # Allow one catalog turn of slack in the sustained budget. The
         # existing per-source request/byte reservation remains authoritative.
-        due = max(self.last + START_INTERVAL, self.next_average - 2 * SUSTAINED_INTERVAL)
+        gap = RECOVERY_GAPS[self._level(at)]
+        self.counts['min_gap_ms'] = round(1000 * gap)
+        due = max(self.last + gap, self.next_average - 2 * SUSTAINED_INTERVAL)
         if len(self.starts) == self.starts.maxlen:
             due = max(due, self.starts[0] + TURN_SECONDS)
         return due
@@ -75,8 +91,10 @@ class Dispatch:
     def refused(self, retry, at, *, sent, consumer, endpoint, receipt_id):
         self.counts[f'{consumer}_{endpoint}_429'] += 1
         previous = stamp(self.cooldown['until']) if self.cooldown else None
+        level = self._level(sent)
         if not previous or sent >= previous:
             self.backoff = min(60, max(1, self.backoff * 2))
+            level = min(len(RECOVERY_GAPS) - 1, level + 1)
         floor = at + timedelta(seconds=max(1, self.backoff))
         try:
             until = at + timedelta(seconds=int(retry))
@@ -93,7 +111,7 @@ class Dispatch:
         self.cooldown = dict(consumer=consumer, endpoint=endpoint, receipt_id=receipt_id,
             requested_at=sent.isoformat(), received_at=at.isoformat(), status=429,
             retry_after=retry[:128] if retry else None, until=until.isoformat(),
-            backoff_seconds=self.backoff)
+            backoff_seconds=self.backoff, level=level)
         if self.path is not None:
             # One small atomic replacement per extended pause. Never persist
             # response bodies, account identifiers, URLs or request headers.
