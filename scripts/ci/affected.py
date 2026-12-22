@@ -72,6 +72,7 @@ WORKSPACE_SQL = [
     "tests/test_data_workspace_sql.py",
     "tests/test_fee_mode_sql.py",
     "tests/test_mens_d1_coverage_sql.py",
+    "tests/test_paper_campaign_archive_sql.py",
     "tests/test_paper_campaigns_sql.py",
     "tests/test_paper_experiments_sql.py",
     "tests/test_result_scope_sql.py",

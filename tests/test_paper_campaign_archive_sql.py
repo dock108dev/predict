@@ -87,3 +87,24 @@ class PaperCampaignArchiveSQL(LatestBoardFixture):
             self.assertEqual([c['id'] for c in campaigns.discovery(db)['campaigns']], [old['id']])
             archive(db, old['id'])
             self.assertEqual(campaigns.index(db), [])
+
+    async def test_archiving_previous_removes_only_its_navigation_link(self):
+        with self.connect() as db:
+            previous = campaigns.activate_novig_week(db)['id']
+            current = campaigns.restart_novig_week(db, previous)
+            self.assertEqual(current['previous_experiment_id'], previous)
+            archive(db, previous)
+            status = campaigns.novig_week_status(db)
+            self.assertIsNone(status['previous_experiment_id'])
+            self.assertEqual(status['id'], current['id'])
+            self.assertFalse(campaigns.novig_week_archived(db))
+            self.assertEqual(len(campaigns.index(db)), 3)
+
+    async def test_archiving_a_revision_cannot_resurrect_its_predecessor(self):
+        with self.connect() as db:
+            campaigns.insert_registration(db, 'a' * 64, dict(discoverable=True))
+            campaigns.insert_registration(db, 'b' * 64, dict(discoverable=True, supersedes='a' * 64))
+            campaigns.retire(db, 'b' * 64, dict(cutoff_at=None))
+            with self.assertRaisesRegex(psycopg.Error, 'linked_history'):
+                archive(db, 'b' * 64)
+            self.assertEqual(campaigns.index(db, active_only=True), [])

@@ -6,6 +6,7 @@
     "tests/test_receipt_audit_sql.py": "Required in scripts/ci/postgres.py against disposable PostgreSQL: distinct intake attempts, exact judgment and publication references, and passive audit reads.",
     "tests/test_fee_mode_sql.py": "Required disposable PostgreSQL lane: default zero-fee economics, durable owner opt-in and calculation invalidation.",
     "tests/test_mens_d1_coverage_sql.py": "Required disposable PostgreSQL lane: retained dated coverage, occurrence identity and source evidence.",
+    "tests/test_paper_campaign_archive_sql.py": "Required disposable PostgreSQL lane: archived family visibility, retained controls and retirement guards.",
     "tests/test_paper_campaigns_sql.py": "Required disposable PostgreSQL lane: scheduled daily publication, immutable inputs and passive weekly rollups.",
     "tests/test_paper_experiments_sql.py": "Required disposable PostgreSQL lane: acquisition previews, persisted paper runs and frozen evidence.",
     "tests/test_paper_first_decision_wave_sql.py": "Required disposable PostgreSQL lane: protected overlapping checkpoints, committed first decisions and recovery.",

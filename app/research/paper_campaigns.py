@@ -387,11 +387,14 @@ def novig_week_status(db, campaign_id=None):
             collector['next_window_at_eastern'] = stamp(collector['next_window_at']).astimezone(EASTERN).isoformat()
     variants = [dict(id=configs[key]['id'], key=key, name=name, target_profit_usd=target)
                 for key, name, target in NOVIG_VARIANTS]
+    previous = config.get('previous_experiment_id')
+    if previous and not db.execute('SELECT 1 FROM public.visible_paper_campaign WHERE id=%s', (previous,)).fetchone():
+        previous = None
     return dict(state=state, id=baseline['id'], name=config['name'], execution=config['execution'],
                 activation_at=opened.isoformat(), expires_at=expires.isoformat(),
                 activation_at_eastern=opened.astimezone(EASTERN).isoformat(),
                 expires_at_eastern=expires.astimezone(EASTERN).isoformat(),
-                previous_experiment_id=config.get('previous_experiment_id'),
+                previous_experiment_id=previous,
                 stop_at=cutoff.isoformat() if cutoff else None,
                 venue_policy=config['venue_policy'], variants=variants, collector=collector)
 
