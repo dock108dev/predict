@@ -128,7 +128,7 @@ function results(data,scope) {
   const states=data.states;
   const location=node('div');
   if (data.selected) {
-    location.append(measures([['Selections',data.selections],['Episodes',data.episodes],['Games',data.games],
+    location.append(measures([['Selections',data.unique_selections],['Contract sides',data.selections],['Episodes',data.episodes],['Games',data.games],
       ['Outstanding',(states.pending||0)+(states.checking||0)],['Inconclusive',states.inconclusive||0],
       ['Late',states.late||0],['Interrupted',states.interrupted||0],['Stopped',states.stopped||0]]),
       link('Inspect observations',url({...scope,panel:'observations'}),'research-button'));
@@ -187,6 +187,7 @@ function rules(settings) {
     node('p','Posted American odds from −500 through +500 qualify at exactly 3% after-fee EV or higher, before rounding. Thin quotes count. SportsGameOdds provides paired sportsbook prices for the exact selection.'),
     node('p','The smallest legal contract quantity must win at least $25 after fees. EV is expected profit divided by cash committed. The model uses Kalshi direct taker terms and the Polymarket US standard retail fee cap without rebates.')),
     block('Counting and verification',
+      node('p','A selection is one game, market, side and exact line. Each exchange contract keeps its own checks. Last and peak EV use the qualifying quote before verification. A below-3% window needs a measured drop and return on the same contract.'),
       node('p','A qualifying episode starts on entry. Changes in price, size, fair probability or economics count separately. Unchanged refreshes do not. Regaining eligibility starts a new episode.'),
       node('p','Only eligible asks at the original price or better count on recheck. A new SportsGameOdds reference can remove the edge even when enough size remains. A short partial book can leave size unknown.'),
       node('p','The study runs until Stop. Starting again creates a separate run. Existing source pauses and collection controls still apply.'),
@@ -224,6 +225,7 @@ async function inspect(button,row) {
     terms(row),node('p','Verified prices with the original fair probability · '+pct(row.original_fair_ev)+' EV'),
     node('p','Original required size is modeled at the posted ask. Verified size uses observed eligible levels. Monetary amounts are rounded for display.','experiment-note'),
     block('Timing',pairs(Object.fromEntries(Object.entries(timingNames).map(([key,label])=>[label,latency(row[key])])))),evidence);
+  if (row.below_threshold_at) evidence.before(node('p','Below 3% from '+when(row.below_threshold_at)+' to '+when(row.detected_at)));
   dialog.onclose=()=>{dialog.remove();button.focus();};
   document.body.append(dialog);
   dialog.showModal();
@@ -268,25 +270,136 @@ function filters(data,params,navigate) {
   return form;
 }
 
-function observations(data,params,navigate) {
+const shortClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',
+  hour:'numeric',minute:'2-digit',second:'2-digit'});
+const moment=value=>shortClock.format(new Date(value));
+const quantity=(n,single,plural=single+'s')=>count(n)+' '+(n===1?single:plural);
+const pickName=row=>selection(row)+(row.family==='moneyline'?' ML':'');
+const sideLabel=side=>['yes','no'].includes(side)?side.toUpperCase():side;
+const origin=row=>[title(row.venue),sideLabel(row.native_side)].filter(Boolean).join(' · ');
+const evText=value=>number(value)>0?'+'+pct(value):pct(value);
+
+function changeText(row) {
+  const reason=row.change_reason||'';
+  if (reason.startsWith('reentry:')) return 'Qualified again';
+  const fields={quantity:['best_level_quantity','Size',units],price:['posted_odds','Odds',signed],
+    probability:['fair_probability','Fair chance',pct],economics:['modeled_net_ev','EV',evText]};
+  return reason.split('+').map(key=>{
+    if (!fields[key]) return title(key);
+    const [field,label,format]=fields[key];
+    const prior=row.previous?.[field], current=row['original_'+field];
+    if (prior==null||current==null||format(prior)===format(current)) return title(key);
+    return label+' '+format(prior)+' → '+format(current);
+  }).join(' · ');
+}
+
+function historyRow(row) {
+  const item=node('li',undefined,'study-check');
+  const time=stack(moment(row.committed_at),origin(row));
+  const change=stack(changeText(row),signed(row.original_posted_odds)+' posted · '+units(row.original_best_level_quantity)+' contracts');
+  if (row.below_threshold_at) change.append(node('small','Returned after drop at '+moment(row.below_threshold_at)));
+  else if (row.change_reason==='reentry:outside_rule') change.append(node('small','Earlier exit time unavailable'));
+  const result=row.disposition==='inconclusive'&&row.reason?title(row.reason):title(row.disposition);
+  const ev=stack(evText(row.original_modeled_net_ev)+' → '+evText(row.checked_modeled_net_ev),result);
+  const button=action('Inspect #'+row.id,()=>inspect(button,row));
+  item.append(time,change,ev,button);
+  return item;
+}
+
+function historyPanel(group,pinned,signal) {
+  const panel=node('div',undefined,'study-history');
+  const counts=Object.entries(group.venues).map(([key,v])=>title(key)+' '+count(v.confirmed)+' / '+count(v.count));
+  const changes={quantity:'size',price:'price',probability:'fair probability',economics:'economics'};
+  const events=Object.entries(changes).filter(([k])=>group.changes[k]).map(([k,label])=>count(group.changes[k])+' '+label);
+  const overview=node('div',undefined,'study-overview');
+  overview.append(stack('First seen',moment(group.first_at)),
+    stack('Qualifying EV',group.low===group.high?evText(group.high):evText(group.low)+' to '+evText(group.high)),
+    stack('First peak · '+title(group.high_venue),moment(group.high_at)),
+    stack('Confirmed by exchange',counts.join(' · ')));
+  panel.append(overview);
+  if (events.length) panel.append(node('p','Changes · '+events.join(' · ')));
+  if (group.changes.reentry) {
+    panel.append(node('p',quantity(group.changes.reentry,'return to eligibility','returns to eligibility')+' across contracts.'));
+    for (const span of group.returns) {
+      panel.append(node('p',origin(span)+' · Below 3% from '+moment(span.start)+' to '+moment(span.end)+' (#'+span.id+')','study-warning'));
+    }
+    if (group.changes.measured_returns>group.returns.length) panel.append(node('p','Showing the last five windows. All return times are in the history.','experiment-note'));
+    if (!group.returns.length) panel.append(node('p','No below-3% window was recorded.','experiment-note'));
+  }
+  const eventsList=node('ol',undefined,'study-history-list');
+  const more=node('div',undefined,'workspace-links');
+  const status=node('span');
+  status.setAttribute('role','status');
+  const load=async page=>{
+    button.disabled=true;
+    status.textContent='Reading observations…';
+    try {
+      const query=new URLSearchParams({...pinned,history:group.key,page});
+      const response=await readJSON(api+'?'+query,{signal});
+      if (signal.aborted) return;
+      const rows=response.rows.map(historyRow);
+      eventsList.append(...rows);
+      if (page>1) rows[0]?.querySelector('button')?.focus({preventScroll:true});
+      button.hidden=!response.has_next;
+      button.textContent='Show older observations';
+      button.onclick=()=>load(page+1);
+      status.textContent=rows.length?count(eventsList.childElementCount)+' of '+count(group.count)+' shown':
+        'No matching observations. Refresh to check for updates.';
+    } catch {
+      if (signal.aborted) return;
+      status.textContent='Could not load observations.';
+      button.textContent='Retry';
+      button.onclick=()=>load(page);
+    } finally {
+      button.disabled=false;
+    }
+  };
+  const button=action('Show older observations',()=>load(1));
+  more.append(status,button);
+  panel.append(node('p','Newest first · Original EV → verified EV · Eastern time','experiment-note'),eventsList,more);
+  load(1);
+  return panel;
+}
+
+function selectionRow(group,pinned,signal) {
+  const entry=node('details',undefined,'study-pick');
+  const summary=node('summary');
+  const heading=node('span',undefined,'study-pick-name');
+  heading.append(node('strong',pickName(group)),node('small',group.game),
+    node('small',[group.league,...Object.keys(group.venues).map(title)].join(' · ')));
+  const metric=(label,primary,secondary)=>{
+    const cell=node('span',undefined,'study-metric');
+    cell.append(node('small',label),node('strong',primary),node('small',secondary));
+    return cell;
+  };
+  summary.append(heading,
+    metric('Confirmed',count(group.confirmed)+' / '+count(group.count),rate(group.confirmed,group.count)),
+    metric('Last EV',evText(group.last_ev),signed(group.last_odds)+' posted'),
+    metric('Peak EV',evText(group.high),moment(group.high_at)),
+    metric('Last seen',moment(group.last_at),quantity(group.count,'observation')));
+  entry.append(summary);
+  entry.ontoggle=()=>{
+    if (entry.open&&entry.childElementCount===1) entry.append(historyPanel(group,pinned,signal));
+  };
+  return entry;
+}
+
+function observations(data,params,navigate,signal) {
   if (!data.run) return [node('p','Start a run to record observations.')];
   const children=[filters(data,params,navigate)];
-  const bar=node('div',undefined,'workspace-links');
+  const bar=node('div',undefined,'workspace-links study-group-tools');
   const pinned={...params,through:data.through};
-  if (data.total) bar.append(link('Export CSV',api+'?'+new URLSearchParams({...pinned,export:'1'}),'research-button'));
+  bar.append(node('h3',quantity(data.unique_selections,'selection')+' · '+quantity(data.selected,'observation')));
   if (data.page>1) bar.append(link('Previous',url({...pinned,panel:'observations',page:data.page-1}),'research-button'));
-  if (data.has_next) bar.append(link('Next',url({...pinned,panel:'observations',page:data.page+1}),'research-button'));
-  bar.append(node('span',count(data.selected)+' matching · page '+data.page));
+  if (data.has_more_selections) bar.append(link('Next',url({...pinned,panel:'observations',page:data.page+1}),'research-button'));
+  if (data.page>1||data.has_more_selections) bar.append(node('span','Page '+data.page));
+  if (data.total) bar.append(link('Export CSV',api+'?'+new URLSearchParams({...pinned,export:'1'}),'research-button'));
   children.push(bar);
-  if (!data.rows.length) return [...children,node('p','No observations on this page. Reset filters to see the full run.')];
-  const rows=data.rows.map(row=>{
-    const button=action('Inspect #'+row.id,()=>inspect(button,row));
-    return [stack(row.game,[title(row.venue),row.league,selection(row),title(row.family)].join(' · ')),
-      stack(title(row.disposition),when(row.committed_at)),
-      stack(pct(row.original_modeled_net_ev),signed(row.original_posted_odds)+' posted'),
-      stack(pct(row.checked_modeled_net_ev),latency(row.result_ms)),button];
-  });
-  children.push(table(['Selection','Outcome','Original EV','Verified EV','Evidence'],rows),
+  if (!data.selection_groups.length) return [...children,node('p','No selections on this page. Reset filters to see the full run.')];
+  const list=node('div',undefined,'study-picks');
+  list.append(...data.selection_groups.map(group=>selectionRow(group,pinned,signal)));
+  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once. Expand a selection for changes and exchange checks. Times are Eastern.','experiment-note'),
+    list,
     node('p','CSV includes all matching observations through #'+data.through+'. Pending outcomes can change before export.','experiment-note'));
   return children;
 }
@@ -326,7 +439,7 @@ export async function showAvailability(root,query,{signal,navigate,setStatus}) {
     subset.append(link('Show full run',url({run:data.run.id,panel:active})));
     body.append(subset);
   }
-  const content={results:()=>results(data,params),observations:()=>observations(data,params,navigate),
+  const content={results:()=>results(data,params),observations:()=>observations(data,params,navigate,signal),
     breakdowns:()=>breakdowns(data),coverage:()=>coverage(data),rules:()=>rules(data.settings)};
   body.append(...content[active]());
   const layout=node('div',undefined,'experiment-study');

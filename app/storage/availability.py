@@ -1,5 +1,5 @@
 """Run controls and ordered evidence at native and SGO commit boundaries."""
-from datetime import timedelta
+from datetime import timedelta, timezone
 from fractions import Fraction
 from uuid import uuid4
 
@@ -7,6 +7,7 @@ from psycopg.types.json import Jsonb
 
 from app.collection.runtime_status import LATEST_HTTP_PAUSES_SQL
 from app.comparison import fee_mode
+from app.comparison.net_win import MINIMUM_EV
 from .store import encoded, hashed, stamp
 
 VENUES = ('kalshi', 'polymarket_us')
@@ -118,6 +119,47 @@ def interrupted_images(db, payloads, at):
         WHERE {_stream_interrupted('i.source', 'i.venue', 'i.received', at='%s')}""", (Jsonb(images), at))}
 
 
+def _identity(payload, controls, prior, at):
+    row, book = payload['row'], payload['book']
+    selection = hashed([row['id'], row['bet_id'], row['native_source'], row['canonical_game_id'],
+                        payload['game_link']['sgo_event_id'], book['contract']['settlement']])
+    # A quick pause/resume or fee override can fall entirely between
+    # checks. Its persistent control generation still ends the episode.
+    pause = controls[1].get(row['venue'])
+    authority = [payload['fee_mode']['revision'], pause.isoformat() if pause else None,
+                 str(controls[2]['through'])]
+    expiry = min(stamp(row['calculation_until']), stamp(row['kickoff']))
+    same = (prior is not None and prior['selection_id'] == selection and prior['valid_until'] > at
+            and (prior['terms'] or {}).get('authority') == authority)
+    return selection, authority, expiry, same
+
+
+def _end_episode(db, run, prior, payload, reason, controls, at, *, interrupted):
+    """Retain only the first measured crossing until this selection qualifies again."""
+    prior_terms = prior['terms'] or {}
+    if not prior['episode'] and 'below_threshold_at' not in prior_terms:
+        return
+    expiry = prior['valid_until']
+    ev = (payload['row'].get('liquidity') or {}).get('modeled_net_ev')
+    below = False
+    if not interrupted and reason == 'outside_rule' and ev is not None and Fraction(ev) < MINIMUM_EV:
+        _, _, expiry, below = _identity(payload, controls, prior, at)
+    if below:
+        if prior['episode']:
+            # Use the same clock as observation.detected_at. One publication
+            # batch may contain multiple crossings with the same source time.
+            detected = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
+            prior_terms['below_threshold_at'] = detected.astimezone(timezone.utc).isoformat()
+        elif expiry == prior['valid_until']:
+            return
+    else:
+        prior_terms.pop('below_threshold_at', None)
+    db.execute("""UPDATE public.availability_head SET episode=NULL,ended_reason=%s,terms=%s,valid_until=%s
+        WHERE run_id=%s AND offer_id=%s""",
+        (reason, Jsonb(prior_terms), expiry, run['id'], payload['row']['id']))
+    prior.update(episode=None, ended_reason=reason, terms=prior_terms, valid_until=expiry)
+
+
 def capture(db, run, payloads, at, *, recovering=False):
     """Called before commit, while the existing publication fence orders writers."""
     if not run or not payloads:
@@ -140,23 +182,13 @@ def capture(db, run, payloads, at, *, recovering=False):
         prior = previous.get(cid)
         reason = 'stream_interrupted' if pos in interrupted else unavailable(payload, at, controls)
         if reason:
-            if prior and prior['episode']:
-                db.execute("""UPDATE public.availability_head SET episode=NULL,ended_reason=%s
-                    WHERE run_id=%s AND offer_id=%s""", (reason, run['id'], cid))
-                prior.update(episode=None, ended_reason=reason)
+            if prior:
+                _end_episode(db, run, prior, payload, reason, controls, at, interrupted=recovering or pressure)
             continue
-        selection = hashed([cid, row['bet_id'], row['native_source'], row['canonical_game_id'],
-                            payload['game_link']['sgo_event_id'], book['contract']['settlement']])
+        selection, authority, expiry, same = _identity(payload, controls, prior, at)
         material = terms(payload)
-        # A quick pause/resume or fee override can fall entirely between
-        # checks. Its persistent control generation still ends the episode.
-        pause = controls[1].get(venue)
-        material['authority'] = [payload['fee_mode']['revision'], pause.isoformat() if pause else None,
-                                 str(controls[2]['through'])]
-        expiry = min(stamp(row['calculation_until']), stamp(row['kickoff']))
-        continuous = (prior and prior['episode'] and prior['selection_id'] == selection
-                      and prior['valid_until'] > at
-                      and prior['terms'].get('authority') == material['authority'])
+        material['authority'] = authority
+        continuous = same and prior['episode']
         if continuous and prior['terms'] == material:
             if prior['valid_until'] != expiry:
                 db.execute("""UPDATE public.availability_head SET valid_until=%s
@@ -171,6 +203,8 @@ def capture(db, run, payloads, at, *, recovering=False):
             except (BudgetStop, ValueError):
                 pressure = True
         if pressure:
+            if prior and not prior['episode']:
+                _end_episode(db, run, prior, payload, 'storage_pressure', controls, at, interrupted=True)
             gap(db, run, venue, 'storage_pressure', count=1)
             continue
         if continuous:
@@ -191,6 +225,13 @@ def capture(db, run, payloads, at, *, recovering=False):
                              terms=material, ended_reason=None)
         original = {k: payload.get(k) for k in ('version','row','record','book','reference','game_link',
                                                  'fee_mode','reference_delivery_revision','sgo_delivery')}
+        if same and not continuous and not recovering and (below_at := prior['terms'].get('below_threshold_at')):
+            # A pause or missing feed can hide an earlier return. Even a closed
+            # gap invalidates the interval if it overlaps the measured drop.
+            if not db.execute("""SELECT 1 FROM public.availability_gap
+                WHERE run_id=%s AND venue IN ('all',%s) AND (ended_at IS NULL OR ended_at>=%s) LIMIT 1""",
+                (run['id'], venue, stamp(below_at))).fetchone():
+                original['below_threshold_at'] = below_at
         db.execute("""INSERT INTO public.availability_observation
             (run_id,selection_id,episode,venue,revision,original,change_reason,deadline)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",

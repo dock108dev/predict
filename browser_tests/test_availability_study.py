@@ -80,6 +80,8 @@ def seed(db, run):
                 ],
             ),
         )
+        if i == 1:
+            original["below_threshold_at"] = (at - timedelta(minutes=2)).isoformat()
         if i < 2:
             result = dict(
                 reason=state,
@@ -119,7 +121,7 @@ def seed(db, run):
                 venue,
                 "revision-" + str(i),
                 Jsonb(original),
-                "initial",
+                "reentry:outside_rule" if i == 1 else "initial",
                 at + timedelta(hours=3),
                 at,
                 at,
@@ -142,8 +144,8 @@ def seed(db, run):
     )
     db.execute(
         """INSERT INTO public.availability_gap(run_id,venue,reason,started_at,missed)
-                   VALUES (%s,'kalshi','source_paused',%s,2)""",
-        (run, at),
+                   VALUES (%s,'kalshi','source_paused',clock_timestamp(),2)""",
+        (run,),
     )
     db.execute(
         """INSERT INTO public.data_runtime(runtime_id,owner_pid,started_at,heartbeat_at,
@@ -291,6 +293,25 @@ class AvailabilityStudy(LatestBoardFixture):
                 self.assertEqual(
                     data["conditions"]["edge_survives"], dict(yes=1, no=1, unknown=2)
                 )
+                self.assertEqual(data["unique_selections"], 1)
+                self.assertEqual(data["confirmed_selections"], 1)
+                (pick,) = data["selection_groups"]
+                self.assertEqual((pick["count"], pick["confirmed"]), (4, 1))
+                self.assertEqual(len(pick["returns"]), 1)
+                query = f"?run={run}&history={pick['key']}&through={ids['edge_below_threshold']}"
+                for invalid in (
+                    "?history=bad",
+                    query + "&export=1",
+                    "?history=" + pick["key"],
+                ):
+                    self.assertEqual(
+                        (await page.request.get(api + invalid)).status, 422
+                    )
+                history = await (await page.request.get(api + query)).json()
+                self.assertEqual(
+                    [r["id"] for r in history["rows"]],
+                    [str(ids["edge_below_threshold"]), str(ids["confirmed"])],
+                )
                 exported = await page.request.get(api + "?export=1")
                 self.assertEqual(exported.status, 200, await exported.text())
                 rows = list(csv.DictReader(StringIO(await exported.text())))
@@ -354,6 +375,20 @@ class AvailabilityStudy(LatestBoardFixture):
                         page.get_by_text("Filtered results", exact=False)
                     ).to_contain_text("1 confirmed / 2 matching")
                     await check_layout(page, "observations-" + str(width))
+                    await expect(page.locator(".study-pick")).to_have_count(1)
+                    pick_button = page.locator(".study-pick > summary")
+                    await expect(pick_button).to_contain_text("Toronto ML")
+                    await expect(pick_button).to_contain_text("1 / 2")
+                    await expect(page.locator(".study-check")).to_have_count(0)
+                    await pick_button.press("Enter")
+                    await expect(page.locator(".study-check")).to_have_count(2)
+                    await expect(page.locator(".study-history")).to_contain_text(
+                        "Below 3% from"
+                    )
+                    await check_layout(page, "history-" + str(width))
+                    await pick_button.press("Space")
+                    await expect(page.locator(".study-history")).not_to_be_visible()
+                    await pick_button.click()
                     inspect = page.get_by_role(
                         "button", name="Inspect #" + str(ids["edge_below_threshold"])
                     )

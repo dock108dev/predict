@@ -91,7 +91,10 @@ def mount(app):
         filters = {key:query[key] for key in ('venue','disposition','search') if key in query}
         page = query.get('page','1')
         through = query.get('through')
-        if (len(query)!=len(set(query)) or set(query)-set(filters)-{'run','page','through','export'}
+        history = query.get('history')
+        if (len(query)!=len(set(query)) or set(query)-set(filters)-{'run','page','through','export','history'}
+                or history is not None and (not workspace.HASH.fullmatch(history) or 'export' in query
+                                            or not query.get('run') or not through)
                 or query.get('venue') not in (None,*availability.VENUES)
                 or query.get('disposition') not in (None,*availability_report.DISPOSITIONS)
                 or len(query.get('search','')) > 200 or query.get('export') not in (None,'1')
@@ -100,7 +103,8 @@ def mount(app):
             raise PublicRequestError('Choose valid observation filters.')
         export = 'export' in query
         value = await work(availability_report.read, run_id=study_run(query.get('run')), page=int(page),
-                           filters=filters, export=export, through=int(through) if through else None, lane=study_reads)
+                           filters=filters, export=export, through=int(through) if through else None, history_key=history,
+                           lane=study_reads)
         if export:
             return web.Response(body=value, content_type='text/csv', charset='utf-8', headers={**HEADERS,
                 'Content-Disposition':'attachment; filename="predict-availability.csv"'})

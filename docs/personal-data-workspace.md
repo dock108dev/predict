@@ -109,9 +109,26 @@ Each exchange and each exact selection has a separate history.
 | Where to look | What to check |
 | --- | --- |
 | Results | Timely confirmations divided by **all** qualifying observations, including unanswered and stopped checks |
-| Observations | Search for a game, inspect the original and checked terms, or export the filtered rows to CSV |
+| Observations | Expand a selection, compare its prices and checks, or export all matching observations to CSV |
 | Breakdowns | Compare sample sizes and outcomes by exchange, league, line, price, EV, time to kickoff and latency |
 | Coverage | Check worker and source status and missing intervals separately from failed checks |
+
+**Observations** shows one row per game, market, side and exact line across
+exchanges. For example, Over 140.5 stays separate from Under 140.5 and
+Over 141.5. The same team to win can appear as YES on that team or NO on
+its opponent. Both checks appear under one moneyline selection.
+
+Expand a row for the first and last sightings, highest qualifying EV and its
+time, changes in price or size, and each exchange's results. **Inspect**
+opens the saved evidence. Last and peak EV use the quotes at detection.
+The confirmation count includes every matching check, even if several
+checks used the same liquidity. Filters apply before grouping. CSV keeps
+one row per observation.
+
+When a contract falls below 3% and qualifies again, its history shows the
+observed drop and return times. Older records may lack a drop time. A
+missing quote, an interruption in coverage or a move outside the odds
+range alone cannot establish a below-3% interval.
 
 A change in price, displayed size, fair probability or modeled economics
 creates another observation. Identical refreshes do not. Losing eligibility
