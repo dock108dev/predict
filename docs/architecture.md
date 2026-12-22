@@ -98,6 +98,13 @@ zero experiments. Acquisition and publication use ordinary demand and source
 ordering. A T−10 task, Paper decision or optional audit cannot reserve a
 place in the ordinary queue, set its deadline or veto a market commit.
 
+An acknowledged Kalshi or Polymarket US pause also invalidates earlier HTTP
+receipts for that venue. Repricing a saved book against updated sportsbook
+odds does not confirm the exchange price. The most recent acknowledged pause
+per venue remains inside the existing 64-command history. Games excludes
+explicitly paused exchange names from SGO preview and detail comparisons.
+Normal sportsbook inputs remain available.
+
 | Evidence or change | Ordinary comparison | Execution and history |
 | --- | --- | --- |
 | Active pregame ask | Show observed price, age and quantity. Model only the supported amount at that price. | Assess the original receipt and exact revision independently. |
