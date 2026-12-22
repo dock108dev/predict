@@ -478,10 +478,11 @@ function navigate(params) {
   void render();
 }
 
-async function researchView(view, query, version, signal) {
+async function researchView(view, query, version, navigationSignal) {
+  const signal=AbortSignal.any([navigationSignal,AbortSignal.timeout(15000)]);
   const showStudy=async () => {
     studyLink.hidden=true;
-    await showAvailability(root,query,{signal,navigate,setStatus});
+    await showAvailability(root,query,{signal,navigationSignal,navigate,setStatus});
   };
   if (view==='availability') {
     create.hidden=true;
@@ -593,8 +594,7 @@ async function render() {
     const request=new AbortController();
     stopLanding=()=>request.abort();
     try {
-      const signal=AbortSignal.any([request.signal,AbortSignal.timeout(15000)]);
-      await researchView(active,query,version,signal);
+      await researchView(active,query,version,request.signal);
     } catch(error) {
       if (version===requestVersion) {
         if (error.status===404) return unavailableCampaign();
