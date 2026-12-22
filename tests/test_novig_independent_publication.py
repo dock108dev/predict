@@ -232,7 +232,7 @@ def test_committed_depth_ranking_and_exact_pin_explanation(patch, reason, funnel
     from fractions import Fraction
 
     db, at = EmptySQL(), stamp(AT)
-    row = dict(snapshot_id='revision-1', game_closed=False, outside_window=False, active=True,
+    row = dict(venue='novig', snapshot_id='revision-1', game_closed=False, outside_window=False, active=True,
                fresh=True, book_observed=True, posted_probability='1/4', best_level_purchase_usd='25',
                reference_valid_until=at + timedelta(seconds=1), reference_current=True,
                reference_changed=False, valuation_gap=None, committed_depth={'modeled_net_ev': '-1/8'},

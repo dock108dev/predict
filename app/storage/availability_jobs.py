@@ -24,6 +24,24 @@ def claim(db, venue):
             claimed_at=clock_timestamp() FROM next WHERE o.id=next.id RETURNING o.*""", (venue,)).fetchone()
 
 
+def claim_peers(db, job):
+    """Freeze a bounded set of committed changes before any network request."""
+    from .native_trading import PUBLICATION_BATCH
+
+    with db.transaction():
+        peers = db.execute("""WITH peers AS (
+            SELECT o.id FROM public.availability_observation o
+            JOIN public.availability_run r ON r.id=o.run_id
+            WHERE o.run_id=%s AND o.venue=%s AND o.selection_id=%s
+              AND o.disposition='pending' AND r.stopped_at IS NULL
+              AND o.deadline>statement_timestamp() AND o.committed_at+%s>statement_timestamp()
+            ORDER BY o.id LIMIT %s FOR UPDATE OF o SKIP LOCKED
+        ) UPDATE public.availability_observation o SET disposition='checking',
+          claimed_at=clock_timestamp() FROM peers WHERE o.id=peers.id RETURNING o.*""",
+            (job['run_id'], job['venue'], job['selection_id'], ledger.WINDOW, PUBLICATION_BATCH-1)).fetchall()
+    return sorted(peers, key=lambda row: row['id'])
+
+
 def allowed(db, job, *, dispatch=False):
     """Check both persisted owner controls and the exact claimed run."""
     status = db.execute("""SELECT clock_timestamp() AS at,r.pressure

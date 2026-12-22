@@ -4,6 +4,7 @@ from datetime import timedelta
 from hashlib import sha256
 from math import ceil
 from time import monotonic
+from uuid import uuid4
 
 import anyio
 import httpx
@@ -139,11 +140,50 @@ class DirectReads:
                 window['bytes'] += size
 
 
+class _PendingReads:
+    """Share only the raw responses for this already-claimed selection.
+
+    Every observation independently validates the exact URL, identity, time,
+    terms and source clock. No state survives the group or a failed GET.
+    """
+    def __init__(self):
+        self.request_id = uuid4().hex
+        self.responses = {}
+
+    async def get(self, reads, url):
+        if url in self.responses:
+            response, proof = self.responses[url]
+            reads.requests.append(proof)
+            return response
+        try:
+            response = await reads.get(url)
+        except Exception:
+            self.responses.clear()
+            self.request_id = uuid4().hex
+            raise
+        self.responses[url] = response, reads.requests[-1]
+        return response
+
+
 async def verify(db, native, job):
+    if job['venue'] == 'polymarket_us':
+        # The two paced GETs would otherwise serialize every revision of
+        # the same selection. Never attach work that arrived during a GET.
+        peers = await owned_thread(jobs.claim_peers, db, job)
+        group = _PendingReads()
+        for claimed in (job, *peers):
+            await _verify_one(db, native, claimed, group)
+    else:
+        await _verify_one(db, native, job)
+
+
+async def _verify_one(db, native, job, group=None):
     reads = DirectReads(native, db, job)
     try:
-        book = await READERS[job['venue']](job['original']['book'], get=reads.get,
-                                          trigger_at=job['committed_at'])
+        options = dict(get=reads.get)
+        if group is not None:
+            options.update(get=lambda url: group.get(reads, url), request_id=group.request_id)
+        book = await READERS[job['venue']](job['original']['book'], trigger_at=job['committed_at'], **options)
         result = await owned_thread(jobs.compare, db, job, book)
     except Refused as error:
         result = unknown(str(error))

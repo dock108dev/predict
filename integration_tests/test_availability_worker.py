@@ -68,6 +68,81 @@ class AvailabilityWorkerTest(LatestBoardFixture):
             db.execute('TRUNCATE availability_run CASCADE')
             self.run_id = availability.control(db, 'start', None)['run_id']
 
+    async def test_pmus_burst_shares_only_post_commit_reads_and_keeps_each_limit(self):
+        from app.collection.native_trading_identity import native_event, record
+        from tests.test_availability_poly import level, sample
+
+        initial, book, event = sample()
+        venue, episode, selection = initial['venue'], uuid4(), uuid4().hex
+        kickoff = now() + timedelta(hours=2)
+        contract = initial['contract']
+        contract['starts_at'] = event['startTime'] = event['markets'][0]['gameStartTime'] = kickoff.isoformat()
+        contract['settlement'].update(available=True, rule_id='fixture', overtime='included', equality='not_possible')
+        initial['fee']['schedule_revision'] = 'fixture'
+        initial['source_at'] = now().isoformat()
+        game = native_event(venue, event['id'], 'NBA', kickoff, dict(home='b', away='a'),
+                            dict(home='Home', away='Away'), proof={})
+        rec = record(venue, game, initial['market_id'], 'a', 'Long', 'moneyline', 'away', None,
+                     settlement=contract['settlement'])
+        book['offers'][0] = level('0.5250', '140.0000')
+        calls, during = [], []
+
+        def enqueue(db, limit):
+            frozen = dict(book=dict(initial, levels=[dict(price=limit, quantity='1')]), record=rec,
+                          reference=dict(probability='.62'), game_link={},
+                          row=dict(posted=dict(native_price_probability=limit)))
+            return db.execute("""INSERT INTO availability_observation
+                (run_id, selection_id, episode, venue, revision, original, change_reason, deadline)
+                VALUES (%s,%s,%s,%s,%s,%s,'price',%s) RETURNING id""",
+                (self.run_id, selection, episode, venue, uuid4().hex, Jsonb(frozen), kickoff)).fetchone()['id']
+
+        def handler(request):
+            assert request.method == 'GET' and request.url.host == 'gateway.polymarket.us'
+            calls.append(str(request.url))
+            if len(calls) == 1:
+                # Its commit falls inside the first transport, before the listing GET.
+                with self.connect() as writer:
+                    during.append(enqueue(writer, '.525'))
+            book['transactTime'] = now().isoformat()
+            payload = dict(marketData=book) if request.url.path.endswith('/book') else dict(events=[event])
+            return httpx.Response(200, json=payload,
+                headers={'Date': format_datetime(now(), usegmt=True), 'CF-Cache-Status': 'MISS'})
+
+        def fair(db, orig, at):
+            return dict(probability='.62'), kickoff, None
+
+        with self.connect() as db, patch.object(availability, 'current_reference', fair):
+            with db.transaction():
+                ids = [enqueue(db, p) for p in ('.525', '.520', '.530')]
+            async with transport(handler) as native:
+                await verify(db, native, jobs.claim(db, venue))
+                rows = [lookup(db, i) for i in ids]
+                assert [r['disposition'] for r in rows] == ['confirmed', 'price_moved', 'confirmed'], rows
+                assert 'price_improved' in rows[2]['result']['flags']
+                assert len(calls) == 2
+                pending = lookup(db, during[0])
+                assert pending['disposition'] == 'pending' and pending['claimed_at'] is None
+                await verify(db, native, jobs.claim(db, venue))
+                subsequent = lookup(db, during[0])
+                assert subsequent['disposition'] == 'confirmed' and jobs.claim(db, venue) is None
+            assert len(calls) == len(set(calls)) == 4
+            assert len({r['revision'] for r in [*rows, subsequent]}) == 4
+            first, second, third = [r['result']['requests'] for r in rows]
+            assert first == second == third
+            assert rows[0]['sent_at'] <= subsequent['committed_at'] <= rows[0]['response_at']
+            for row in [*rows, subsequent]:
+                result = row['result']
+                assert row['committed_at'] <= row['claimed_at'] <= row['sent_at'] <= row['response_at']
+                book_get, listing_get = result['requests']
+                assert '/book?' in book_get['url'] and '/events?' in listing_get['url']
+                assert datetime.fromisoformat(book_get['requested_at']) == row['sent_at']
+                assert datetime.fromisoformat(book_get['received_at']) <= datetime.fromisoformat(listing_get['requested_at'])
+                assert datetime.fromisoformat(listing_get['received_at']) == row['response_at']
+                assert [r['url'] for r in result['requests']] == (calls[2:] if row is subsequent else calls[:2])
+                for request, proof in zip(result['requests'], result['book']['receipts'], strict=True):
+                    assert request['status'] == proof['status'] == 200
+                    assert all(request[key] == proof[key] for key in ('url', 'sha256', 'requested_at', 'received_at'))
+
     async def test_real_listener_missed_wake_and_aggregated_times(self):
         calls = []
 
