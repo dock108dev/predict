@@ -108,9 +108,15 @@ const rankedView = () => isRankedView(field('view').value);
 const sortsByEV = () => rankedView() && !field('sort').value;
 const searchText = () => field('search').value.trim();
 const isMarketCoverage = location.pathname === '/admin' || location.hash === '#diagnostics';
-const dashboardWindowKey = 'predict-dashboard-window-v1';
+const dashboardWindowKey = 'predict-dashboard-window-v2';
 let restoreWindow;
-try { restoreWindow = JSON.parse(sessionStorage.getItem(dashboardWindowKey)); } catch {}
+try {
+  // A previous release stored an entire offer. It cannot authorize a read.
+  sessionStorage.removeItem('predict-dashboard-window-v1');
+  const saved = JSON.parse(sessionStorage.getItem(dashboardWindowKey));
+  sessionStorage.removeItem(dashboardWindowKey);
+  if (saved?.search === location.search) restoreWindow = saved;
+} catch {}
 let offset = 0;
 let requestedThresholds = {...liveDefaults};
 let filterOdds = false;
@@ -562,10 +568,9 @@ function compareSelectedVenues() {
 
 function saveDashboardWindow(selection = selectedQuote) {
   if (isMarketCoverage) return;
-  const offer = row => row && {...row, other_quotes: undefined};
   const saved = {
     search: location.search,
-    selection: offer(selection?.row),
+    selection: selection?.row && instrumentKey(selection.row),
     position: selection?.position || visibleRowPosition(rows) || {y: window.scrollY},
     compared: inspectorVenues.open,
   };
@@ -579,8 +584,11 @@ function restoreDashboardWindow(cameFromHistory = false) {
   if (saved.search === location.search && saved.position && !saved.selection && !cameFromHistory) {
     adjustViewport(saved.position.top, dashboardRow(saved.position.bet), saved.position.y);
   }
-  if (saved.selection) {
-    const selected = saved.selection;
+  if (saved.selection && !boardReadFailed && saved.search === location.search) {
+    // Resolve the instrument against this response, including a replacement
+    // revision. Withdrawals and failed reads leave the inspector closed.
+    const selected = [...visibleQuotes.values()].find(row => instrumentKey(row) === saved.selection);
+    if (!selected) return;
     void inspect(selected, undefined, rowButton(focusKey(selected)));
     selectedQuote.position = saved.position || selectedQuote.position;
     inspectorVenues.open = saved.compared;
@@ -3041,11 +3049,8 @@ window.addEventListener('pagehide', event => {
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) {
-    returnQuotePosition = takeQuotePosition();
-    if (snapshot) render(snapshot);
-    scheduleDisplay();
-    watchUpdates();
-    resumeVisibleReads();
+    // A frozen document may span a data reset. Re-enter through a cold read.
+    location.reload();
   }
 });
 returnQuotePosition = takeQuotePosition();

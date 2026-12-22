@@ -1072,7 +1072,9 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
           close() {}
         };""")
         page.route("**/*", serve)
-        legacy = json.dumps({"search": "?board_sport=NBA", "follow": initial})
+        legacy = json.dumps(
+            {"search": "?board_sport=NBA", "follow": initial, "selection": initial}
+        )
         page.add_init_script(
             f"""sessionStorage.setItem('predict-dashboard-window-v1', {json.dumps(legacy)})"""
         )
@@ -1081,6 +1083,11 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         count = card.locator(".dashboard-venue-price-count")
         arrivals = page.locator("#dashboard-new-list button")
         expect(count).to_have_text("1 market with a confirmed price")
+        expect(page.locator("#dashboard-inspector")).not_to_be_visible()
+        assert (
+            page.evaluate("sessionStorage.getItem('predict-dashboard-window-v1')")
+            is None
+        )
         expect(page.locator("#dashboard-followed, .dashboard-follow")).to_have_count(0)
         expect(
             page.get_by_role("button", name=re.compile("follow", re.I))
