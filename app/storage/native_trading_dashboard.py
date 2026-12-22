@@ -9,7 +9,10 @@ from time import monotonic
 from psycopg.types.json import Jsonb
 
 from app.collection.native_trading_identity import expected
-from app.collection.runtime_status import HEARTBEAT_SECONDS, NOVIG_WATERMARK_SQL, QUOTE_INTERRUPTION_TIMES, novig_runtime_gap
+from app.collection.runtime_status import (
+    HEARTBEAT_SECONDS, HTTP_PAUSE_SOURCES, LATEST_HTTP_PAUSES_SQL, NOVIG_WATERMARK_SQL,
+    QUOTE_INTERRUPTION_TIMES, novig_runtime_gap,
+)
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import evaluate_current_net_win, posted_profit_unknown
 from app.comparison.native_evidence import native_book
@@ -66,6 +69,20 @@ def _reference_publication_reason(game_link='o.game_link', reference_delivery_re
 
 
 _STREAM_BOOK_PAIRS = ",".join(f"('{venue}','{source}')" for venue, source in sorted(STREAM_BOOK_SOURCES))
+# Keep each lookup independent of the offer row so PostgreSQL can read
+# the control log once per venue, not once per candidate.
+_PAUSE_CASES = " ".join(
+    f"WHEN '{provider}' THEN (SELECT paused_at FROM ({LATEST_HTTP_PAUSES_SQL}) p WHERE p.source='{provider}')"
+    for provider in HTTP_PAUSE_SOURCES
+)
+
+
+def _http_pause_gap(source, venue, received):
+    # A reference reprice or fee change can republish a pre-pause HTTP
+    # book. Only a new book receipt establishes continuity for that offer.
+    return (f"(NOT COALESCE((({venue}),({source})) IN ({_STREAM_BOOK_PAIRS}),false)"
+            f" AND COALESCE(COALESCE(({received}),'-infinity'::timestamptz)"
+            f" <= CASE ({venue}) {_PAUSE_CASES} END,false))")
 
 
 def _execution_deadline_sql(book, source, *, valid_until=None):
@@ -85,6 +102,7 @@ def _dashboard_stream_interrupted(book, *, at, confirmation=None):
     venue = f"{book}->>'venue'"
     received = f"({book}->>'received_at')::timestamptz"
     return (f"({_stream_interrupted(source, venue, received, at=at)}"
+            f" OR {_http_pause_gap(source, venue, received)}"
             f" OR {_novig_interrupted(venue, received, 'o.snapshot_id', confirmation=confirmation, at=at)})")
 
 
@@ -878,8 +896,11 @@ def _current_market_heads(
     if compact:
         parameters["first_page_heads"] = compact["selected"]
         candidate_heads = f"({candidate_heads}) AND (o.id=ANY(%(first_page_heads)s) OR o.id=ANY(%(pins)s))"
-    interrupted = _novig_interrupted("o.venue", "book.received_at::timestamptz", "o.snapshot_id")
-    if not observed:
+    interrupted = _http_pause_gap("book.receipt_source", "o.venue", "book.received_at::timestamptz")
+    if not worktable:
+        novig_gap = _novig_interrupted("o.venue", "book.received_at::timestamptz", "o.snapshot_id")
+        interrupted = f"({interrupted} OR {novig_gap})"
+    if not observed and not worktable:
         stream_gap = _stream_interrupted("book.receipt_source", "o.venue", "book.received_at::timestamptz")
         interrupted = f"({interrupted} OR {stream_gap})"
     if priced_only:
@@ -908,7 +929,7 @@ def _current_market_heads(
         reference_changed = _reference_changed("snap.reference")
     head_strategy = "MATERIALIZED" if focused or compact or paper or main_only or by_member else "NOT MATERIALIZED"
     book_strategy = "MATERIALIZED" if priced_only else "NOT MATERIALIZED"
-    book_reason = "book.reason" if worktable else f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)"
+    book_reason = f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)"
     snapshot_payload = "s.payload" if worktable else f"""CASE WHEN %(show_all)s OR %(show_upcoming)s
                 OR o.id=ANY(%(pins)s) OR (o.active AND {book_eligible}) THEN s.payload END"""
     checked_book = ""
@@ -1651,6 +1672,8 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
     from app.comparison.fee_mode import read as read_fee_mode
 
     snapshot = query["pull_id"].removeprefix("native:")
+    http_gap = _http_pause_gap("s.payload#>>'{book,receipts,0,source}'", "s.payload#>>'{book,venue}'",
+                               "(s.payload#>>'{book,received_at}')::timestamptz")
     columns = (
         "SELECT s.payload, s.created_at published_at, "
         + REFERENCE_CURRENT
@@ -1659,7 +1682,7 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
         + " reference_changed, "
         + _reference_check(_reference_witnesses("(s.payload->'reference')"))
         + " reference_checked_at, "
-        + "(s.payload#>>'{book,reason}')"
+        + f"COALESCE(s.payload#>>'{{book,reason}}', CASE WHEN {http_gap} THEN '{BOOK_GAP}' END)"
         + " book_reason, "
         + GAME_CLOSED
         + " game_closed, "
@@ -1890,6 +1913,7 @@ def _venue_book_facts(db, *, at, until, sport, family, include_known, observed=F
     )
     if not observed:
         qualified += f" AND NOT {interrupted}"
+    qualified += f" AND NOT {_http_pause_gap('o.receipt_source', 'o.venue', 'o.received_at::timestamptz')}"
     qualified += f" AND NOT {_novig_interrupted('o.venue', 'o.received_at::timestamptz', 'novig.snapshot_id')}"
     priced = f"CASE WHEN {qualified} THEN o.priced ELSE false END" if include_known else "o.priced"
     membership = _VENUE_BOOK_SCOPE if include_known else (
@@ -1997,6 +2021,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
     receipt_source = "book.receipts#>>'{0,source}'"
     execution = _execution_deadline_sql('o.book', receipt_source, valid_until='book.valid_until')
     stream_gap = _stream_interrupted(receipt_source, 'book.venue', 'book.received_at')
+    http_gap = _http_pause_gap(receipt_source, 'book.venue', 'book.received_at')
     novig_gap = _novig_interrupted('book.venue', 'book.received_at', 'o.snapshot_id',
                                    confirmation="(snap.book_evidence->>'confirmed_at')::timestamptz")
     eligible = (f"o.active AND book.reason IS NULL AND NOT checks.interrupted"
@@ -2035,7 +2060,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
         LEFT JOIN LATERAL jsonb_to_record(o.book)
             book(reason text,fee jsonb,contract jsonb,levels jsonb,complete jsonb,venue text,
                  lifecycle_valid_until timestamptz,valid_until timestamptz,received_at timestamptz,receipts jsonb) ON true
-        LEFT JOIN LATERAL (SELECT ({stream_gap} OR {novig_gap}) interrupted,
+        LEFT JOIN LATERAL (SELECT ({stream_gap} OR {http_gap} OR {novig_gap}) interrupted,
             {schedule_changed} schedule_changed,{execution} execution_until OFFSET 0) checks ON true
         LEFT JOIN LATERAL (SELECT {eligible} eligible OFFSET 0) assessed ON true
         WHERE o.starts_at>%(at)s AND o.starts_at<=%(until)s AND o.published_at<=%(at)s

@@ -10,7 +10,7 @@ from psycopg.errors import QueryCanceled
 
 from app.collection.current_policy import SPORTS
 from app.comparison.native_evidence import sportsbook_side
-from app.comparison.reference_scope import REQUEST_BOOKS
+from app.comparison.reference_scope import REQUEST_BOOKS, TRADING_BOOKS
 from app.storage.native_trading_dashboard import current_games, current_offers
 from app.storage.native_trading_values import verified_main_line
 from app.storage.pregame_known_withdrawals import reference_known_unavailable
@@ -119,6 +119,11 @@ def _reference_lines(db, games, families, *, at, in_range, detail=False):
     if not games:
         return references
     events, starts = zip(*games, strict=True)
+    # SGO also carries exchange prices. A paused exchange must not reappear
+    # as a fallback in the preview or among the game's reference prices.
+    runtime = db.execute('SELECT paused_sources FROM public.data_runtime WHERE singleton').fetchone()
+    paused = runtime['paused_sources'] if runtime else ()
+    books = [book for book in REQUEST_BOOKS if book not in TRADING_BOOKS or book not in paused]
     rows = db.execute('''SELECT q.id,q.revision,q.event_id,q.bookmaker_id,q.facts,game.starts_at,
             to_timestamp(COALESCE(q.checked_order,q.received_order)) AS checked_at,
             to_timestamp(COALESCE(q.price_source_order,q.source_order)) AS price_at
@@ -134,7 +139,7 @@ def _reference_lines(db, games, families, *, at, in_range, detail=False):
           AND (q.facts->>'starts_at')::timestamptz=game.starts_at
           AND NOT ''' + reference_known_unavailable('q.id', dashboard=True, exact_lookup=True) + '''
         ORDER BY q.event_id,q.facts->>'market',q.bookmaker_id,q.id''',
-        dict(events=list(events), starts=list(starts), books=list(REQUEST_BOOKS), families=families, at=at, detail=detail))
+        dict(events=list(events), starts=list(starts), books=books, families=families, at=at, detail=detail))
     for row in rows:
         facts = row['facts']
         price = int(facts['price_american'])

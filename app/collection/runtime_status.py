@@ -34,6 +34,15 @@ AUTHORITY_LOCK = 120015
 NOVIG_INTERRUPTED_THROUGH = 'novig_dashboard_interrupted_through'
 QUOTE_INTERRUPTION_TIMES = 'quote_lane_interruptions'
 
+# Acknowledged source pauses invalidate earlier HTTP books even across a
+# collector restart. Older commands predate the separate claim timestamp.
+HTTP_PAUSE_SOURCES = ('kalshi', 'polymarket_us')
+LATEST_HTTP_PAUSES_SQL = f"""SELECT DISTINCT ON (body->>'source') id,body->>'source' AS source,
+    COALESCE(started_at,created_at) AS paused_at
+    FROM public.data_runtime_command WHERE state='acknowledged' AND action='pause'
+      AND body->>'source' IN {HTTP_PAUSE_SOURCES}
+    ORDER BY body->>'source',COALESCE(started_at,created_at) DESC,id DESC"""
+
 NOVIG_WATERMARK_SQL = f"""COALESCE((data_runtime.status->>'{NOVIG_INTERRUPTED_THROUGH}')::timestamptz,
     (SELECT COALESCE(feed->>'last_accepted_at',feed->>'first_attempt_at',feed->>'last_attempt_at')::timestamptz
      FROM jsonb_array_elements(data_runtime.status#>'{{worker_health,feeds}}') feed
@@ -484,8 +493,12 @@ class RuntimeState:
                 (started_at IS NULL AND expires_at<=clock_timestamp())
                 OR runtime_id<>(SELECT runtime_id FROM data_runtime WHERE singleton))""",
             (Jsonb(CONTROL_UNKNOWN), Jsonb(CONTROL_EXPIRED), Jsonb(CONTROL_REPLACED)))
-        # Retain only bounded recent ACKs. No accumulating control history.
-        db.execute("DELETE FROM data_runtime_command WHERE state<>'pending' AND id NOT IN (SELECT id FROM data_runtime_command WHERE state<>'pending' ORDER BY created_at DESC LIMIT 64)")
+        # The two latest source boundaries count toward the same 64 ACK cap.
+        db.execute(f"""WITH pauses AS ({LATEST_HTTP_PAUSES_SQL})
+            DELETE FROM data_runtime_command WHERE state<>'pending' AND id NOT IN (
+                SELECT c.id FROM data_runtime_command c LEFT JOIN pauses p ON p.id=c.id
+                WHERE c.state<>'pending'
+                ORDER BY (p.id IS NOT NULL) DESC,c.created_at DESC,c.id DESC LIMIT 64)""")
         return db.execute("""SELECT id FROM data_runtime_command
             WHERE state='pending' AND started_at IS NULL ORDER BY created_at LIMIT 8""").fetchall()
 

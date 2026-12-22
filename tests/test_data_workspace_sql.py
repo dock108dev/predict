@@ -110,6 +110,38 @@ class DataWorkspaceSQL(PregameFixture):
         self.assertTrue(any(offer['reference'] for market in packet['rows'][0]['markets'].values()
                             for offer in market['main']))
 
+    async def test_upcoming_honors_exchange_pauses_for_sgo_previews_and_detail(self):
+        data = page()
+        for odd in data['data'][0]['odds'].values():
+            books = odd['byBookmaker']
+            books['fanduel']['odds'] = '-105'
+            books['novig'] = dict(books['fanduel'], odds='+150')
+            books['kalshi'] = dict(books['fanduel'], odds='+130')
+            for book in ('novig', 'kalshi', 'fanduel'):
+                quote = books[book]
+                quote['altLines'] = [dict(quote, spread=quote['spread'].replace('1.5', '2.5'))]
+        with self.connect() as db:
+            self.ingest(db, data)
+            db.execute("""INSERT INTO public.data_runtime
+                (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,status,fingerprint)
+                VALUES ('games',1,%s,%s,'running','{}','{}',true,'{}','fixture')""", (stamp(AT), stamp(AT)))
+            try:
+                for paused, best in (([], 'novig'), (['novig'], 'kalshi'), (['novig', 'kalshi'], 'fanduel'),
+                                     (['kalshi'], 'novig')):
+                    db.execute('UPDATE public.data_runtime SET paused_sources=%s WHERE singleton', (Jsonb(paused),))
+                    game, = data_upcoming.read(self.connect, {}, at=stamp(AT))['rows']
+                    self.assertEqual([line['book'] for line in game['markets']['spread']['main']], [best, best])
+                    filtered = data_upcoming.read(self.connect, {'odds_min': '140'}, at=stamp(AT))
+                    self.assertEqual(filtered['total'], 0 if 'novig' in paused else 1)
+                    query = dict(event=game['id'], start=game['starts_at'])
+                    detail, = data_upcoming.read(self.connect, query, at=stamp(AT))['rows']
+                    market = detail['markets']['spread']
+                    expected = {'fanduel', 'kalshi', 'novig'} - set(paused)
+                    self.assertEqual({line['book'] for line in market['references']}, expected | {'draftkings'})
+                    self.assertEqual({line['book'] for line in market['alternate_references']}, expected)
+            finally:
+                db.execute("DELETE FROM public.data_runtime WHERE runtime_id='games'")
+
     async def test_native_market_history_keeps_exact_observation_cutoff(self):
         at = stamp(AT)
         kickoff = (at + timedelta(hours=1)).isoformat()

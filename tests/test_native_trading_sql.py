@@ -540,44 +540,47 @@ class NativeTradingSQL(PregameFixture):
         at = deadline
         self.assertFalse(current()["executable"])
 
-    async def test_new_reference_recalculates_http_and_stream_observations(self):
+    def _publish_http_and_stream_books(self, db, at):
         from email.utils import format_datetime
         from app.comparison.native_observation import PMUS_STREAM
         from app.storage.current_rows import contract_id
 
+        self.ingest(db, page())
+        _, original = native_book(db, at)
+        fee_mode.set_enabled(db, False)
+        books = {}
+        for venue, market, streamed in (('polymarket_us', 'http', False), ('kalshi', 'http', False),
+                                         ('polymarket_us', 'stream', True)):
+            book = deepcopy(original)
+            quote = book['_record']
+            event = quote['event']
+            event.update(provider=venue, id=f'{venue}-event')
+            market_id = f'{venue}-{market}'
+            quote['quote'].update(venue=venue)
+            quote['quote']['source'].update(provider=venue, native_event_id=event['id'], native_market_id=market_id)
+            receipt = (dict(source=PMUS_STREAM, market_slug=market_id) if streamed else
+                       dict(status=200, path=f'/markets/{market_id}/book', date=format_datetime(at, usegmt=True)))
+            expiry = (at - timedelta(seconds=1)).isoformat()
+            book.update(venue=venue, market_id=market_id, event_id=event['id'], payout_usd='1',
+                        valid_until=expiry, receipts=[dict(receipt, received_at=at.isoformat())],
+                        levels=[dict(price='0.48', quantity='750')], price_bands=[['.01', '.99', '.01']],
+                        quantity_increment='0.01')
+            book['contract'].update(expected(quote))
+            books[contract_id(quote)] = book
+
+        def reference(when):
+            return (dict(probability='0.512', fair_odds='-105', book='pinnacle',
+                         prices=[dict(source_at=when.isoformat(), received_at=when.isoformat())]),
+                    when + timedelta(minutes=30), None)
+
+        with patch('app.storage.native_trading.reference', return_value=reference(at)):
+            self.assertEqual(native_trading.publish(db, books, at=at)['published'], 3)
+        return books, reference
+
+    async def test_new_reference_recalculates_http_and_stream_observations(self):
         at = stamp(AT)
         with self.connect() as db, db.transaction(force_rollback=True):
-            self.ingest(db, page())
-            _, original = native_book(db, at)
-            fee_mode.set_enabled(db, False)
-            books = {}
-            for venue, market, streamed in (('polymarket_us', 'http', False), ('kalshi', 'http', False),
-                                             ('polymarket_us', 'stream', True)):
-                book = deepcopy(original)
-                quote = book['_record']
-                event = quote['event']
-                event.update(provider=venue, id=f'{venue}-event')
-                market_id = f'{venue}-{market}'
-                quote['quote'].update(venue=venue)
-                quote['quote']['source'].update(provider=venue, native_event_id=event['id'], native_market_id=market_id)
-                receipt = (dict(source=PMUS_STREAM, market_slug=market_id) if streamed else
-                           dict(status=200, path=f'/markets/{market_id}/book', date=format_datetime(at, usegmt=True)))
-                expiry = (at - timedelta(seconds=1)).isoformat()
-                book.update(venue=venue, market_id=market_id, event_id=event['id'], payout_usd='1',
-                            valid_until=expiry, receipts=[dict(receipt, received_at=at.isoformat())],
-                            levels=[dict(price='0.48', quantity='750')], price_bands=[['.01', '.99', '.01']],
-                            quantity_increment='0.01')
-                book['contract'].update(expected(quote))
-                books[contract_id(quote)] = book
-
-            def reference(when):
-                return (dict(probability='0.512', fair_odds='-105', book='pinnacle',
-                             prices=[dict(source_at=when.isoformat(), received_at=when.isoformat())]),
-                        when + timedelta(minutes=30), None)
-
-            with patch('app.storage.native_trading.reference', return_value=reference(at)):
-                self.assertEqual(native_trading.publish(db, books, at=at)['published'], 3)
-
+            books, reference = self._publish_http_and_stream_books(db, at)
             checked = at + timedelta(minutes=1)
             with patch('app.storage.native_trading.reference', return_value=reference(checked)):
                 self.assertEqual(native_trading.publish(db, books, at=checked, reference_only=True)['published'], 3)
@@ -633,6 +636,75 @@ class NativeTradingSQL(PregameFixture):
             query = {key: stream_after[key] for key in ('market_id', 'pull_id', 'revision')}
             detail = native_trading.detail(db, dict(query, offer_id=stream_after['id']), at=after_gap, stake='25')
             self.assertEqual(detail['liquidity']['size_status'], 'full_size')
+
+    async def test_http_book_must_reconfirm_after_its_own_acknowledged_source_pause(self):
+        from email.utils import format_datetime
+        from app.collection.runtime_status import RuntimeState
+
+        at = stamp(AT)
+        checked = at + timedelta(minutes=1)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            books, reference = self._publish_http_and_stream_books(db, at)
+
+            def pause(identity, venue, when, state='acknowledged'):
+                db.execute("""INSERT INTO data_runtime_command
+                    (id,runtime_id,action,body,created_at,started_at,expires_at,state)
+                    VALUES (%s,'prior-runtime','pause',%s,%s,%s,%s,%s)""",
+                    (identity, Jsonb(dict(source=venue)), when - timedelta(seconds=1), when, checked, state))
+
+            def board(when):
+                packet = native_trading.dashboard(db, at=when, until=when + native_trading.HORIZON,
+                                                  view='upcoming', worktable=True, live_projection=True)
+                return {item['native_source']['native_market_id']: item
+                        for group in packet['rows'] for item in (group, *group['other_quotes'])}
+
+            pause('older', 'kalshi', at - timedelta(seconds=1))
+            pause('kalshi-boundary', 'kalshi', at)
+            pause('failed', 'polymarket_us', at, 'failed')
+            pause('pending', 'polymarket_us', at, 'pending')
+            # Repricing republishes the stale quote without a new exchange check.
+            with patch('app.storage.native_trading.reference', return_value=reference(checked)):
+                self.assertEqual(native_trading.publish(db, books, at=checked, reference_only=True)['published'], 3)
+            rows = board(checked)
+            self.assertEqual(rows['polymarket_us-http']['calculation']['status'], 'positive')
+            stale = rows['kalshi-http']
+            self.assertEqual(stale['book_status'], 'needs_recheck')
+            self.assertEqual(stale['calculation']['status'], 'unavailable')
+            query = dict(offer_id=stale['id'], market_id=stale['market_id'], pull_id=stale['pull_id'],
+                         revision=stale['revision'])
+            for fields in ({}, {'amount': '25'}):
+                detail = native_trading.detail(db, dict(query, **fields), at=checked, stake='25')
+                self.assertEqual(detail['liquidity']['reason'], 'native_book_gap')
+            (coverage,) = native_trading_dashboard.coverage(db, at=checked, venue='kalshi')['coverage']
+            self.assertEqual(coverage['reasons']['native_book_gap'], 1)
+            counts = native_trading.dashboard_books(db, at=checked, sport=None, family=None, focused=False, timings={})
+            self.assertEqual(next(row['confirmed_priced_markets'] for row in counts['confirmed_venue_books']['venues']
+                                  if row['venue'] == 'kalshi'), 0)
+
+            pause('pmus-boundary', 'polymarket_us', at + timedelta(seconds=1))
+            db.execute("""INSERT INTO data_runtime_command (id,runtime_id,action,body,created_at,expires_at,state)
+                SELECT 'resume-'||n,'prior-runtime','resume','{"source":"kalshi"}',%s,%s,'acknowledged'
+                FROM generate_series(1,65) n""", (checked, checked))
+            RuntimeState().pending(db)
+            kept = db.execute("SELECT id FROM data_runtime_command WHERE state<>'pending'").fetchall()
+            self.assertEqual(len(kept), 64)
+            self.assertEqual({row['id'] for row in kept if not row['id'].startswith('resume-')},
+                             {'kalshi-boundary', 'pmus-boundary'})
+            packet = native_trading.dashboard(db, at=checked, until=checked + native_trading.HORIZON,
+                                              view='upcoming', live_projection=True)
+            self.assertEqual([row['native_source']['native_market_id'] for row in packet['positive_offers']],
+                             ['polymarket_us-stream'])
+
+            renewed = checked + timedelta(seconds=1)
+            book = next(book for book in books.values() if book['venue'] == 'kalshi')
+            book.update(received_at=renewed.isoformat(), valid_until=(renewed + timedelta(seconds=20)).isoformat())
+            book['receipts'][0].update(received_at=renewed.isoformat(), date=format_datetime(renewed, usegmt=True))
+            with patch('app.storage.native_trading.reference', return_value=reference(renewed)):
+                native_trading.publish(db, {'kalshi': book}, at=renewed)
+            rows = board(renewed)
+            self.assertEqual(rows['kalshi-http']['calculation']['status'], 'positive')
+            self.assertEqual(rows['polymarket_us-http']['book_status'], 'needs_recheck')
+            self.assertEqual(rows['polymarket_us-stream']['calculation']['status'], 'positive')
 
     async def test_novig_interruption_fences_rank_details_and_paper_until_each_book_confirms(self):
         from app.collection.runtime_status import NOVIG_INTERRUPTED_THROUGH, RuntimeState
