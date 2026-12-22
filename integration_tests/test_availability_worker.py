@@ -371,6 +371,18 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                 assert lookup(db, later)['result']['requests'][0]['status'] == 200
                 assert [lookup(db, i) for i in (first, peer)] == [refusal, blocked]
 
+    async def test_no_book_dispatch_when_mandatory_listing_cannot_start_in_time(self):
+        venue = 'polymarket_us'
+        with self.connect() as db:
+            identity = enqueue_pmus(db, self.run_id, age=4.65)
+            async with transport(response) as native:
+                await verify(db, native, jobs.claim(db, venue))
+                row = lookup(db, identity)
+                assert row['result']['reason'] == 'cutoff_passed'
+                assert row['result']['stage'] == 'book' and row['result']['requests'] == []
+                assert row['sent_at'] is None and not native.ordinary_budget['usage']
+                assert row['disposition'] in ('inconclusive', 'late')
+
     async def test_short_preexisting_pause_can_expire_before_first_study_read(self):
         venue = 'polymarket_us'
         calls = []

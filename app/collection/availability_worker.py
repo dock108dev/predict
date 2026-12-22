@@ -18,7 +18,7 @@ from app.storage.store import connect, stamp
 from . import availability_kalshi, availability_poly
 from .bulk_checkpoint import owned_thread
 from .dashboard_pmus import DOCUMENT_BYTES
-from .native_experiment_depth import SOURCE_WINDOW_SECONDS, ReadWaiter
+from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter
 
 READERS = {'kalshi': availability_kalshi.read_book, 'polymarket_us': availability_poly.read_book}
 
@@ -60,12 +60,17 @@ class DirectReads:
             raise Refused('local_cooldown')
         raise Refused('rate_limited')
 
-    async def get(self, url):
+    async def get(self, url, *, needs_listing=False):
         native, venue = self.native, self.job['venue']
         pmus = venue == 'polymarket_us'
         if pmus:
             self.stage = 'events' if '/events?' in url else 'book'
         until = min(self.job['deadline'], self.job['committed_at'] + WINDOW)
+        if pmus and needs_listing and self.stage == 'book':
+            # A book alone cannot establish availability. The listing cannot
+            # start sooner than this after the book, even with zero latency.
+            # Only bound the first start. The result still has all five seconds.
+            until -= timedelta(seconds=PMUS_CHECKPOINT_REQUEST_INTERVAL)
         budget = native.ordinary_budget
         if budget is None:
             raise Refused('provider_budget_unavailable')
@@ -185,7 +190,7 @@ class _PendingReads:
             reads.requests.append(proof)
             return response
         try:
-            response = await reads.get(url)
+            response = await reads.get(url, needs_listing=True)
         except Exception:
             self.responses.clear()
             self.request_id = uuid4().hex
