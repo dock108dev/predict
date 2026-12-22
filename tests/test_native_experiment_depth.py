@@ -619,6 +619,41 @@ def test_polymarket_queued_catalog_rechecks_source_and_cutoff_before_dispatch():
     asyncio.run(run())
 
 
+def test_polymarket_recovery_avoids_another_book_pause_and_keeps_listings_open():
+    """A synthetic rolling cap. A sixth start would block every listing for ten seconds."""
+    async def run():
+        venue = 'polymarket_us'
+        root = 'https://gateway.polymarket.us/v1/'
+        calls = []
+
+        def serve(request):
+            if request.url.path.endswith('/book'):
+                calls.append(asyncio.get_running_loop().time())
+                if len(calls) >= 6 and calls[-1] - calls[-6] < 10:
+                    return httpx.Response(429, headers={'Retry-After': '10'})
+            return httpx.Response(200, json={})
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=http) as native:
+            # The mandatory wait has just ended. Ordinary and unpaced checkpoint
+            # readers must both contribute to the same physical book count.
+            at = native.now()
+            previous = at - timedelta(seconds=10)
+            native._note_throttle(venue, '10', previous, sent=previous, endpoint='book',
+                                  consumer='dashboard', receipt_id='previous')
+            cutoff = at + timedelta(seconds=READ_SECONDS)
+            results = await asyncio.gather(*(
+                native._read(venue, root + f'markets/{i}/book', cutoff, paced=i < 5)
+                for i in range(6)))
+            assert len(calls) == 5
+            assert [reason for _, _, reason in results] == [None] * 5 + ['capacity_unavailable']
+            assert native.pmus.counts['checkpoint_book_sent'] == 5
+            assert native.pmus.cooldown['receipt_id'] == 'previous'
+            assert (await native._read(venue, root + 'events', cutoff))[2] is None
+
+    asyncio.run(run())
+
+
 def test_polymarket_restart_preserves_the_longer_of_overlapping_refusals(tmp_path):
     async def run():
         venue = 'polymarket_us'
