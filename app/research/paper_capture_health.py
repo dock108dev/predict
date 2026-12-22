@@ -226,7 +226,7 @@ def read(db, identity, hours=24, *, at=None):
     if hours not in HOURS:
         raise workspace.SelectionError('Choose a 24-hour or 7-day capture window.')
     now = stamp(at).astimezone(timezone.utc) if at is not None else datetime.now(timezone.utc)
-    campaign = db.execute('''SELECT c.payload,r.cutoff_at FROM public.paper_campaign c
+    campaign = db.execute('''SELECT c.payload,r.cutoff_at FROM public.visible_paper_campaign c
         LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id WHERE c.id=%s''', (identity,)).fetchone()
     if not campaign:
         raise workspace.UnknownSelection('Unknown scheduled experiment.')

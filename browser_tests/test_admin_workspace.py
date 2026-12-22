@@ -154,7 +154,19 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             elif url.path == "/api/research/workspace/execution":
                 await route.fulfill(
                     json=dict(
-                        live_configurations=[],
+                        live_configurations=[
+                            dict(
+                                campaign_name="Old week",
+                                campaign_id="a" * 64,
+                                version=1,
+                                archived=True,
+                            ),
+                            dict(
+                                campaign_name="Current study",
+                                campaign_id="b" * 64,
+                                version=2,
+                            ),
+                        ],
                         paper_connection=dict(state="verified"),
                         paper_automation=paper,
                     )
@@ -422,6 +434,14 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
 
             await page.goto(
                 "https://predict.fixture/admin?section=operations#collection"
+            )
+            settings = page.locator("#execution-state")
+            await expect(settings).to_contain_text(
+                "Old week · Disarmed · Version 1 · Archived"
+            )
+            await expect(settings.get_by_role("link")).to_have_count(1)
+            await expect(settings.get_by_role("link")).to_have_attribute(
+                "href", "/experiments?campaign=" + "b" * 64 + "&view=convert-to-live"
             )
             await page.get_by_role(
                 "button", name="Stop Paper orders", exact=True

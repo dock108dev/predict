@@ -15,6 +15,7 @@ const root=byId('experiment-view');
 const status=byId('experiments-status');
 const heading=byId('experiment-heading');
 const create=byId('create-experiment');
+const weekLink=byId('novig-week-link');
 const tradeReadTimeout=6500;
 const easternClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',
   day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
@@ -94,6 +95,15 @@ function openStudy(campaign, campaigns, view) {
 function emptyCampaign() {
   root.replaceChildren(node('h2','No experiments yet'),
     node('p','Create an experiment to record paper trades before games start.'));
+}
+
+function unavailableCampaign(archived=false) {
+  stopLanding?.();
+  stopLanding=null;
+  weekLink.hidden=true;
+  setStatus();
+  root.replaceChildren(node('h2',archived ? 'This experiment was archived.' : 'This experiment is unavailable.'),
+    link('Back to Experiments','/experiments','research-button'));
 }
 
 function effectiveOdds(ticket) {
@@ -306,9 +316,10 @@ async function renderPaperTrades(query,version) {
   setStatus('Reading paper trades…');
   const params=new URLSearchParams(paperTradeFields.filter(key=>query.has(key)).map(key=>[key,query.get(key)]));
   const page=Number(query.get('page') || 1);
-  let timer,request,last;
+  let timer,request,last,displayedCampaign;
   const visible=()=>{if (!document.hidden) void refresh();};
   const stop=()=>{
+    last=null;
     clearTimeout(timer);
     request?.abort();
     document.removeEventListener('visibilitychange',visible);
@@ -321,14 +332,17 @@ async function renderPaperTrades(query,version) {
       const value=await readJSON(endpoint+'/paper-trades?'+params,
         {signal:AbortSignal.any([request.signal,AbortSignal.timeout(tradeReadTimeout)])});
       if (version!==requestVersion) return;
+      weekLink.hidden=!!value.novig_week_archived;
       const key=JSON.stringify(value);
-      if (last!==key && (!last || !root.contains(document.activeElement))) {
+      if (last!==key && (!last || displayedCampaign!==value.campaign?.id || !root.contains(document.activeElement))) {
         paintPaperTrades(value,page,params);
+        displayedCampaign=value.campaign?.id;
         last=key;
       }
       setStatus();
     } catch(error) {
       if (version!==requestVersion) return;
+      if (error.status===404) return unavailableCampaign();
       setStatus(last ? 'Refresh unavailable. Showing the last saved paper trades.' :
         error.name==='TimeoutError' ? 'Paper trades took too long to load.' : error.message);
       if (!last) showReadRetry('Retry paper trades');
@@ -404,7 +418,7 @@ async function showAudit(campaign,campaigns,date) {
     navigate({campaign:id,view:'games',...(input.value ? {date:input.value} : {})});
   };
   const decisions=firstDecisions(endpoint+'/campaigns/'+id+'/first-decisions'+
-    (date ? '?'+new URLSearchParams({date}) : ''),id,date);
+    (date ? '?'+new URLSearchParams({date}) : ''),id,date,unavailableCampaign);
   stopLanding=decisions.close;
   content.append(form,decisions.section);
   await decisions.refresh();
@@ -464,8 +478,9 @@ function navigate(params) {
 async function researchView(view, query, version, signal) {
   const id = query.get('campaign');
   const params = new URLSearchParams(id ? {campaign:id} : {});
-  const {campaign, campaigns} = await readJSON(endpoint+'/paper-trades?'+params,{signal});
+  const {campaign, campaigns, novig_week_archived} = await readJSON(endpoint+'/paper-trades?'+params,{signal});
   if (version !== requestVersion) return;
+  weekLink.hidden=!!novig_week_archived;
   if (!campaign) {
     setStatus();
     emptyCampaign();
@@ -542,11 +557,12 @@ async function render() {
   const view = ({audit:'games',trades:'ledger'})[requested] || requested ||
     (query.has('page') || query.has('trade') ? 'ledger' : 'results');
   heading.textContent=view==='games' ? 'Game-by-game review' : view==='revise' ? 'Revise experiment' : 'Experiments';
+  weekLink.hidden=true;
   create.hidden=['games','revise','create','schedule','novig-week'].includes(view);
   if (view==='novig-week') {
     const panel=node('section',undefined,'experiment-section');
     root.replaceChildren(panel);
-    await showNovigWeek(panel,query.get('campaign'));
+    await showNovigWeek(panel,query.get('campaign'),unavailableCampaign);
   } else if (view==='create' || view==='schedule') {
     openForm();
   } else if (view==='ledger') {
@@ -562,6 +578,7 @@ async function render() {
       await researchView(active,query,version,signal);
     } catch(error) {
       if (version===requestVersion) {
+        if (error.status===404) return unavailableCampaign();
         setStatus(error.name==='TimeoutError' ? 'The experiment took too long to load.' : 'The experiment could not be loaded.');
         showReadRetry('Retry experiment');
       }
@@ -570,4 +587,8 @@ async function render() {
 }
 
 window.addEventListener('popstate',render);
+window.addEventListener('pageshow',event=>{
+  const view=new URLSearchParams(location.search).get('view');
+  if (event.persisted && view!=='create' && view!=='schedule') void render();
+});
 void render();

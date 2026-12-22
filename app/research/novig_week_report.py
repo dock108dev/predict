@@ -363,7 +363,7 @@ def _wire(value):
 def read(db, *, export=False, at=None, campaign_id=None):
     configs = paper_campaigns._novig_week_configs(db, campaign_id)
     if not configs:
-        return dict(version=VERSION, state='unconfigured')
+        return dict(version=VERSION, state='archived' if paper_campaigns.novig_week_archived(db) else 'unconfigured')
     baseline = configs['win_25']
     config = baseline['payload']
     at = at or db.execute('SELECT transaction_timestamp() AS at').fetchone()['at']

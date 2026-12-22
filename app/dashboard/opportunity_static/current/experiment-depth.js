@@ -360,7 +360,7 @@ function firstDecisionSummary(rows, date, truncated) {
     truncated && 'Showing the most recent decisions'].filter(Boolean).join(' · ');
 }
 
-export function firstDecisions(endpoint,campaign,date) {
+export function firstDecisions(endpoint,campaign,date,onUnavailable) {
   const section=node('section',undefined,'experiment-capture-health experiment-first-decisions');
   const title=node('h3','Game decisions');
   title.id='experiment-first-decision-title';
@@ -415,8 +415,9 @@ export function firstDecisions(endpoint,campaign,date) {
       skipped.replaceChildren(skippedTitle,...firstDecisionGroups(failed,campaign));
       earlier.hidden=!previous.length;
       earlier.replaceChildren(earlierTitle,...(previous.length ? [firstDecisionRows(previous,campaign)] : []));
-    } catch {
+    } catch(error) {
       if (closed || request!==active) return;
+      if (error.status===404) return onUnavailable();
       const message=rendered===null ? 'Game decisions are temporarily unavailable.' : 'Showing the last saved decisions. Refresh is temporarily unavailable.';
       if (status.textContent!==message) status.textContent=message;
     } finally {

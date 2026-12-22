@@ -71,7 +71,7 @@ def _retained_trade_references(db, rows):
 def read_first_decisions(db, identity, *, day=None):
     if day is not None:
         day = workspace.game_day(day)
-    campaign = db.execute('SELECT payload FROM public.paper_campaign WHERE id=%s', (identity,)).fetchone()
+    campaign = db.execute('SELECT payload FROM public.visible_paper_campaign WHERE id=%s', (identity,)).fetchone()
     if campaign is None:
         raise workspace.UnknownSelection('Unknown scheduled experiment.')
     rows = db.execute('''SELECT d.*,d.payload->>'title' AS title,d.payload->>'league' AS league
@@ -129,8 +129,9 @@ def read_paper_trades(db, identity=None, *, page=1, filters=None, oldest=False):
     else:
         campaign = (next(item for item in choices if item['id'] == identity) if current else
                     next((item for item in choices if item['active']), next(iter(choices), None)))
+    week = dict(novig_week_archived=True) if paper_campaigns.novig_week_archived(db) else {}
     if campaign is None:
-        return dict(campaign=None, campaigns=choices, rows=[], has_next=False)
+        return dict(**week, campaign=None, campaigns=choices, rows=[], has_next=False)
     config = current or next(item for item in discovered if item['id'] == campaign['id'])
     campaign = dict(campaign, configuration={key: config[key] for key in (
         'prospective_start_at', 'minimum_ev', 'target_profit_usd', 'portfolio_rule', 'scope', 'leagues',
@@ -192,6 +193,6 @@ def read_paper_trades(db, identity=None, *, page=1, filters=None, oldest=False):
                   if ticket['id'] in paper_executions}
         if linked:
             row['paper_executions'] = linked
-    return dict(campaign=campaign, campaigns=choices, summary=summary, has_next=len(rows) > size,
+    return dict(**week, campaign=campaign, campaigns=choices, summary=summary, has_next=len(rows) > size,
                 rows=[{key: value.isoformat() if isinstance(value, datetime) else value
                        for key, value in row.items()} for row in rows[:size]])

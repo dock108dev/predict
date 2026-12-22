@@ -50,8 +50,9 @@ function render() {
     for (const entry of entries) {
       const item=node('li');
       const href='/experiments?'+new URLSearchParams({campaign:entry.campaign_id,view:'convert-to-live'});
-      item.append(link((entry.campaign_name || entry.strategy?.name || 'Source experiment')+
-        ' · Disarmed · Version '+entry.version,href));
+      const label=(entry.campaign_name || entry.strategy?.name || 'Source experiment')+
+        ' · Disarmed · Version '+entry.version;
+      item.append(entry.archived ? label+' · Archived' : link(label,href));
       list.append(item);
     }
     root.append(list);

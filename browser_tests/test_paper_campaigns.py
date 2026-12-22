@@ -12,6 +12,102 @@ from browser_tests.test_research_workspace import research_http_fixture
 
 
 @pytest.mark.parametrize("width", [390, 1280])
+def test_archived_week_clears_stale_experiment_routes_without_retrying(width):
+    campaign = dict(id="a" * 64, name="Retired paper week")
+    state = "archived"
+    reads = []
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        if url.path.startswith("/view/current/"):
+            return route.fulfill(path=ASSETS / Path(url.path).name)
+        if url.path == "/experiments":
+            return route.fulfill(path=ASSETS / "experiment-workspace.html")
+        if url.path.startswith("/api/research/workspace/"):
+            reads.append((route.request.method, url.path))
+        if url.path.endswith("/novig-week"):
+            return route.fulfill(
+                json=dict(
+                    state=state,
+                    variants=[],
+                    collector=None,
+                    id=campaign["id"] if state == "active" else None,
+                )
+            )
+        if url.path.endswith("/novig-week/report"):
+            return route.fulfill(json=dict(state="archived"))
+        if url.path.endswith("/paper-trades"):
+            if state == "archived" and "campaign=" in url.query:
+                return route.fulfill(status=404)
+            visible = campaign if state == "active" else None
+            return route.fulfill(
+                json=dict(
+                    campaign=visible,
+                    campaigns=[visible] if visible else [],
+                    rows=[],
+                    has_next=False,
+                    novig_week_archived=state == "archived",
+                )
+            )
+        if url.path.endswith("/first-decisions") and state == "active":
+            return route.fulfill(json=dict(campaign_id=campaign["id"], decisions=[]))
+        route.fulfill(status=404)
+
+    with research_http_fixture(serve) as base, sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport=dict(width=width, height=844))
+        page.clock.install()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        home = base + "/experiments"
+        week = page.get_by_role("link", name="Novig paper week")
+        start = page.get_by_role("button", name="Start paper week")
+        back = page.get_by_role("link", name="Back to Experiments")
+        page.goto(home + "?view=novig-week")
+        expect(page.get_by_text("This experiment was archived.")).to_be_visible()
+        expect(start).to_have_count(0)
+        expect(week).to_have_count(0)
+        back.click()
+        expect(page.get_by_text("No experiments yet")).to_be_visible()
+        expect(week).to_have_count(0)
+        for view in ("ledger", "games"):
+            state = "active"
+            page.goto(f"{home}?campaign={campaign['id']}&view={view}")
+            expect(page.get_by_text(campaign["name"])).to_be_visible()
+            if view == "games":
+                expect(
+                    page.get_by_text("No game decisions recorded", exact=False)
+                ).to_be_visible()
+            state = "archived"
+            page.clock.fast_forward(11000)
+            expect(back).to_be_visible()
+            expect(page.get_by_text(campaign["name"])).to_have_count(0)
+            expect(week).to_have_count(0)
+            before = len(reads)
+            page.clock.fast_forward(22000)
+            assert len(reads) == before
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.goto(f"{home}?campaign={campaign['id']}&view=analysis")
+        expect(back).to_be_visible()
+        expect(page.get_by_role("button", name="Retry experiment")).to_have_count(0)
+        assert not any(path.endswith("/report") for _, path in reads)
+        # Archive between the week status read and the detailed report read.
+        state = "active"
+        page.goto(home + "?view=novig-week")
+        expect(page.get_by_text("This experiment was archived.")).to_be_visible()
+        expect(page.get_by_role("link", name="Convert to live")).to_have_count(0)
+        expect(page.get_by_role("button", name="Refresh status")).to_have_count(0)
+        state = "unconfigured"
+        back.click()
+        week.click()
+        expect(start).to_be_visible()
+        assert all(method == "GET" for method, _ in reads)
+        assert sum(path.endswith("/report") for _, path in reads) == 1
+        assert not errors
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
 def test_ledger_distinguishes_the_filled_fallback_and_keeps_candidate_evidence(width):
     campaign = dict(id="a" * 64, name="Win $25 Novig Paper")
     rejected = dict(

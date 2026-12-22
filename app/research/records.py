@@ -200,6 +200,7 @@ def retention_usage(db, *, protect_late=False, at=None):
         campaign_bytes = db.execute("""SELECT pg_total_relation_size('public.paper_campaign') +
             pg_total_relation_size('public.paper_campaign_day') +
             COALESCE(pg_total_relation_size(to_regclass('public.paper_campaign_retirement')),0) +
+            COALESCE(pg_total_relation_size(to_regclass('public.paper_campaign_archive')),0) +
             COALESCE(pg_total_relation_size(to_regclass('public.paper_first_decision_epoch')),0) +
             COALESCE(pg_total_relation_size(to_regclass('public.paper_first_decision')),0) +
             COALESCE(pg_total_relation_size(to_regclass('public.paper_first_decision_grade')),0) +

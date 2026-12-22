@@ -246,6 +246,8 @@ def activate_novig_week(db):
     with db.transaction():
         records._writer_lock(db)
         if not _novig_week_configs(db):
+            if novig_week_archived(db):
+                raise workspace.UnknownSelection('This paper week was archived.')
             opened = db.execute('SELECT clock_timestamp() AS now').fetchone()['now'].astimezone(timezone.utc)
             expires = opened + timedelta(hours=168)
             template = configuration(dict(
@@ -281,7 +283,17 @@ def _notify_novig_week(db):
     db.execute('SELECT pg_notify(%s,%s)', (UPDATES_CHANNEL, 'novig_week_activated'))
 
 
+def novig_week_archived(db):
+    """An archived latest week must never look like an invitation to activate a new one."""
+    latest = db.execute('''SELECT a.campaign_id FROM public.paper_campaign c
+        LEFT JOIN public.paper_campaign_archive a ON a.campaign_id=c.id
+        WHERE c.payload->>'experiment_policy'=%s AND c.payload->>'variant'='win_25'
+        ORDER BY c.created_at DESC,c.id LIMIT 1''', (NOVIG_WEEK,)).fetchone()
+    return bool(latest and latest['campaign_id'])
+
+
 def _novig_week_configs(db, campaign_id=None):
+    # Pick the real latest baseline before filtering, so archiving never revives a predecessor.
     configs = {row['payload']['variant']: row for row in db.execute('''
         WITH baseline AS (
             SELECT id FROM public.paper_campaign
@@ -289,7 +301,7 @@ def _novig_week_configs(db, campaign_id=None):
               AND (%s::text IS NULL OR id=%s)
             ORDER BY created_at DESC,id LIMIT 1
         )
-        SELECT c.id,c.payload,r.cutoff_at FROM public.paper_campaign c
+        SELECT c.id,c.payload,r.cutoff_at FROM public.visible_paper_campaign c
         JOIN baseline b ON c.id=b.id OR c.payload->>'parent_experiment_id'=b.id
         LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id
         WHERE c.payload->>'experiment_policy'=%s''', (NOVIG_WEEK, campaign_id, campaign_id, NOVIG_WEEK))}
@@ -356,7 +368,8 @@ def novig_end_reason(expires, cutoff, at):
 def novig_week_status(db, campaign_id=None):
     configs = _novig_week_configs(db, campaign_id)
     if not configs:
-        return dict(state='unconfigured', name=NOVIG_WEEK_NAME, venue_policy=NOVIG_VENUE_POLICY,
+        return dict(state='archived' if novig_week_archived(db) else 'unconfigured',
+                    name=NOVIG_WEEK_NAME, venue_policy=NOVIG_VENUE_POLICY,
                     execution='paper_only', variants=[], collector=None)
     baseline = configs['win_25']
     config = baseline['payload']
@@ -391,7 +404,7 @@ def registration(db, body, *, discoverable=True):
         raise workspace.SelectionError('Select the experiment to revise.')
     config = configuration({k: v for k, v in body.items() if k != 'supersedes'})
     if ancestor:
-        previous = db.execute('SELECT payload FROM public.paper_campaign WHERE id=%s', (ancestor,)).fetchone()
+        previous = db.execute('SELECT payload FROM public.visible_paper_campaign WHERE id=%s', (ancestor,)).fetchone()
         if previous is None:
             raise workspace.UnknownSelection('Unknown experiment to revise.')
         prior_config = previous['payload']
@@ -410,6 +423,8 @@ def registration(db, body, *, discoverable=True):
         config['discoverable'] = True
     identity = hashed(config)
     exists = db.execute('SELECT 1 FROM public.paper_campaign WHERE id=%s', (identity,)).fetchone() is not None
+    if exists and not db.execute('SELECT 1 FROM public.visible_paper_campaign WHERE id=%s', (identity,)).fetchone():
+        raise workspace.SelectionError('Choose a new name for this archived experiment.')
     return identity, config, exists
 
 
@@ -430,7 +445,7 @@ def retire(db, identity, body):
     requested = _cutoff(body['cutoff_at']) if body['cutoff_at'] is not None else None
     with db.transaction():
         records._writer_lock(db)
-        campaign = db.execute('SELECT payload FROM public.paper_campaign WHERE id=%s', (identity,)).fetchone()
+        campaign = db.execute('SELECT payload FROM public.visible_paper_campaign WHERE id=%s', (identity,)).fetchone()
         if not campaign:
             raise workspace.UnknownSelection('Unknown scheduled experiment.')
         if campaign['payload'].get('parent_experiment_id'):
@@ -699,7 +714,7 @@ def sizing_run_detail(db, run, definition, report):
 def index(db, *, active_only=False):
     campaigns = [dict(id=r['id'], **r['payload'], **_retirement_fields(r), **_reporting_window(r['id']))
                  for r in db.execute('''
-        SELECT c.id,c.payload,r.cutoff_at,r.recorded_at retirement_recorded_at FROM public.paper_campaign c
+        SELECT c.id,c.payload,r.cutoff_at,r.recorded_at retirement_recorded_at FROM public.visible_paper_campaign c
         LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id ORDER BY c.created_at DESC,c.id''')]
     if not active_only:
         return campaigns
