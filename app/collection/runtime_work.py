@@ -259,6 +259,10 @@ def prepare(service, dashboard, workers, audit, *, at=None):
             quote_lanes[name] = lane
         if turn := progress.get('novig_book_turn'):
             diagnostics['novig_book_turn'] = deepcopy(turn)
+    # Persist the actual control state even before the Admin reader decorates it.
+    for row in [*feeds, *quote_lanes.values()]:
+        if row.get('state') != 'failed' and source_paused(row.get('provider'), getattr(service, 'paused_sources', ())):
+            row.update(state='paused', reason='source_paused')
     return dict(feeds=feeds, quote_lanes=quote_lanes, paper=paper_progress(workers, audit, at),
                 diagnostics=diagnostics)
 

@@ -106,6 +106,9 @@ def control(db):
 
 
 def change_control(db, action):
+    from app.collection.current_policy import novig_only
+    if action != 'stop' and novig_only():
+        raise ValueError('Novig Paper is stopped during read-only comparison.')
     with db.transaction():
         lock_active_control(db)
         row = _campaign(db)
@@ -946,6 +949,9 @@ def _search_candidates(db, connector, adapter, item, stop):
 
 
 def tick(connector=connect, *, adapter_factory=NovigPaper, stop=None):
+    from app.collection.current_policy import novig_only
+    if novig_only():
+        return False
     """Poll durable work under a session lock. Prefetch before claiming dispatch."""
     stop = stop or Event()
     with connector() as db:

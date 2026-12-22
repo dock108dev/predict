@@ -487,7 +487,7 @@ def mount(app, *, prepared=None):
     async def dashboard(request):
         request_started = monotonic()
         from app.collection.current_aggregate_policy import MARKET_FAMILIES
-        from app.collection.current_policy import SPORTS
+        from app.collection.current_policy import SPORTS, novig_only
         from app.comparison.trade_preview import parse_amount
         from app.comparison.snapshot_fee_outcome import VENUES
         from app.storage.native_trading import (
@@ -566,6 +566,10 @@ def mount(app, *, prepared=None):
 
         timings = {}
         selection = {name: query.get(name) or None for name in ('sport', 'family', 'venue')}
+        if novig_only():
+            selection['venue'] = 'novig'
+            if update_scope:
+                update_scope['venue'] = 'novig'
         options = dict(view=query.get('view'), offset=int(query.get('offset', 0)), limit=int(query.get('limit', 30)),
                        search=search or None, sort=query.get('sort'), min_depth_usd=stake,
                        odds_min=odds_min, odds_max=odds_max, live_projection=live, pins=pins, update_scope=update_scope)

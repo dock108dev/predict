@@ -239,10 +239,13 @@ class NativeTrading:
         return result
 
     def enabled(self, venue=None):
+        from .current_policy import novig_only
+
         service = self.owner.service
         return (
             service.dispatch
             and not service.globally_stopped
+            and (venue in (None, "novig", "sportsgameodds") or not novig_only())
             and (venue is None or not source_paused(venue, service.paused_sources))
         )
 

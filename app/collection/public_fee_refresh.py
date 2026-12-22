@@ -10,6 +10,7 @@ import httpx
 
 from app.fees import schedule_lifecycle as lifecycle
 from app.storage.store import hashed, now, stamp
+from .current_policy import novig_only
 
 REFRESH_INTERVAL = timedelta(hours=6)
 REVIEW_WINDOW = timedelta(hours=24)
@@ -274,7 +275,7 @@ def product_due(key, state, at):
 async def run(runtime):
     """The local data owner runs this independently of price acquisition."""
     def allowed():
-        return (runtime.service.config['enabled'] and not runtime.stopping.is_set()
+        return (not novig_only() and runtime.service.config['enabled'] and not runtime.stopping.is_set()
                 and not runtime.global_stopped
                 and not runtime.paused_sources.intersection({'the_odds_api', 'prophetx'}))
 
@@ -309,6 +310,8 @@ async def run(runtime):
                     failure(__name__, 'public_fee_refresh', exc)
             from app.fees import product_schedules as products
             for key, spec in products.PRODUCTS.items():
+                if novig_only() and spec['venue'] != 'novig':
+                    continue
                 def product_allowed():
                     paused = runtime.paused_sources
                     source = 'the_odds_api' if spec['venue']=='novig' else spec['venue']

@@ -35,6 +35,22 @@ class PregameWindowClosed(Exception):
     """A scheduled request reached kickoff before dispatch."""
 
 
+def load_operating_mode():
+    """Latch the shared operator choice for this supervisor and its children."""
+    marker = ROOT / '.local/novig-ev-only'
+    try:
+        mode = marker.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode) or marker.read_bytes() != b'novig-ev-only-v1\n':
+        raise ValueError('Invalid Novig operating marker')
+    os.environ['PREDICT_NOVIG_ONLY'] = '1'
+
+
+def novig_only():
+    return os.environ.get('PREDICT_NOVIG_ONLY') == '1'
+
+
 def aggregate_provider(config):
     """Resolve active sportsbook authority for current readers and collectors."""
     config = config or {}
@@ -104,7 +120,7 @@ def native_markets(config):
 
 def live_enabled(config):
     """Only an explicit opt-in enables in-play collection and reads."""
-    return (config or {}).get('live_enabled') is True
+    return not novig_only() and (config or {}).get('live_enabled') is True
 
 
 class ConfigurationFileError(ValueError):

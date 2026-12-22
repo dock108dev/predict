@@ -2,10 +2,11 @@ import {applyTheme, clock} from './desk-preferences.js';
 import {quoteLaneChanges, quoteLaneNames, quoteLaneReason, quoteLaneStage, quoteLaneState, quoteLanes,
   watchQuoteLanes} from './workspace-quote-lanes.js';
 
+export const novigOnly = document.documentElement.hasAttribute('data-novig-only');
 export const workspaceNavigation = Object.freeze([
   {href:'/', label:'Markets'},
   {href:'/games', label:'Games'},
-  {href:'/experiments', label:'Experiments'},
+  ...novigOnly ? [] : [{href:'/experiments', label:'Experiments'}],
   {href:'/admin', label:'Admin'},
 ]);
 

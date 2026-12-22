@@ -5,6 +5,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from aiohttp import web
 
+from app.collection.current_policy import novig_only
 from .local_security import HEADERS, PublicRequestError, read_json
 
 # Keep local selection context, never an arbitrary redirect target.
@@ -157,6 +158,18 @@ def destination(request):
 def compatibility_middleware():
     @web.middleware
     async def compatibility(request, handler):
+        if novig_only():
+            path = request.path.rstrip('/')
+            if path == '/experiments':
+                raise web.HTTPFound('/')
+            # Existing admin reads and explicit Stop stay available. The
+            # control handler independently rejects activation before SQL.
+            base = '/api/research/workspace'
+            if (path.startswith(base + '/') and path not in (
+                    base + '/execution', base + '/execution/paper/control')
+                    or path.startswith('/api/markets/novig-verify')
+                    or path == '/api/research/experiment'):
+                raise web.HTTPForbidden(reason='Read-only Novig comparison')
         if request.method in ('GET', 'HEAD'):
             dataset = request.query.get('dataset')
             if dataset is not None and request.path.rstrip('/') in ('/replay', '/data'):
@@ -177,8 +190,15 @@ def mount(app, static_root):
     from .mens_d1_coverage_api import mount as mount_daily_coverage
     mount_daily_coverage(app, read_only=True)
 
+    def html(name):
+        path = static_root / 'opportunity_static/current' / name
+        if not novig_only():
+            return web.FileResponse(path, headers=HEADERS)
+        body = path.read_text().replace('<html ', '<html data-novig-only ', 1)
+        return web.Response(text=body, content_type='text/html', headers=HEADERS)
+
     async def page(request):
-        return web.FileResponse(static_root / 'opportunity_static/current' / PAGES[request.path], headers=HEADERS)
+        return html(PAGES[request.path])
 
     for route in PAGES:
         app.router.add_get(route, page)
@@ -191,9 +211,7 @@ def mount(app, static_root):
                      'execution': 'settings.html', 'market-coverage': 'dashboard.html'}.get(
             request.query.get('section'), 'administration.html',
         )
-        return web.FileResponse(
-            static_root / 'opportunity_static/current' / page_name, headers=HEADERS
-        )
+        return html(page_name)
 
     app.router.add_get('/admin', admin_page)
 

@@ -175,6 +175,31 @@ def test_source_worker_recovers_after_cooldown_without_interrupting_other_feeds(
     asyncio.run(exercise())
 
 
+def test_novig_only_limits_dashboard_venues_and_keeps_dispatch_stop_and_pause(monkeypatch):
+    from app.collection import current_policy
+    from app.collection.native_trading import NativeTrading
+
+    service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+    worker = NativeTrading(SimpleNamespace(service=service))
+    monkeypatch.setattr(current_policy, 'novig_only', lambda: True, raising=False)
+    assert worker.enabled() and worker.enabled('novig')
+    assert worker.enabled('sportsgameodds')
+    service.paused_sources.add('sportsgameodds')
+    assert not worker.enabled('sportsgameodds') and worker.enabled('novig')
+    for venue in ('kalshi', 'polymarket_us', 'prophetx'):
+        assert not worker.enabled(venue)
+    service.paused_sources.add('novig')
+    assert not worker.enabled('novig')
+    service.paused_sources.clear()
+    service.globally_stopped = True
+    assert not worker.enabled() and not worker.enabled('novig')
+    service.globally_stopped, service.dispatch = False, False
+    assert not worker.enabled() and not worker.enabled('novig')
+    service.dispatch = True
+    monkeypatch.setattr(current_policy, 'novig_only', lambda: False)
+    assert worker.enabled('kalshi') and worker.enabled('polymarket_us')
+
+
 def test_novig_transport_and_publication_progress_do_not_fence_current_books():
     from app.collection.runtime_work import dashboard_feeds, novig_interruption
 

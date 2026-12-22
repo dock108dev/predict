@@ -14,6 +14,7 @@ from app.diagnostics import failure
 from app.storage.store import connect, Store
 from app.dashboard.current_state import CurrentStore, SelectionError
 from .current_policy import DEFAULT, PAUSABLE_SOURCES, RETIRED_ODDS_REASON, RETIRED_ODDS_SOURCE, ROOT, load, candidate
+from .current_policy import load_operating_mode, novig_only
 from .current_service import CurrentService
 from .local_ownership import LocalOwnership
 from .runtime_status import RuntimeState, RUNTIME_LOCK
@@ -188,7 +189,7 @@ class DataRuntime:
                 result = self.board.start()
                 if inspect.isawaitable(result):
                     await result
-            if isinstance(self.service, CurrentService) and self.service.database_mode:
+            if not novig_only() and isinstance(self.service, CurrentService) and self.service.database_mode:
                 from .mens_d1_jobs import DailyCoverageJobs
                 self.daily_coverage = DailyCoverageJobs(self, connector=self.connector)
                 self.daily_coverage.start()
@@ -431,6 +432,8 @@ class DataRuntime:
             finite_clean = await self.withdraw(self.service.pause(venue), finite=venue=='kalshi')
             if not finite_clean:
                 raise SelectionError(409,'cleanup_safety_unresolved','The finite operation has not confirmed transport cleanup.')
+        elif action == 'collect_selected_fees' and novig_only():
+            raise SelectionError(409, 'novig_only', 'Only Novig fee checks are enabled.')
         elif action == 'collect_selected_fees':
             from .selected_fee_operation import SelectedFeeOperation
             if self.selected_fees is None:self.selected_fees=SelectedFeeOperation(self)
@@ -660,23 +663,28 @@ async def run(config_path=None, shutdown_deadline=None):
     await runtime.start()
     from .public_fee_refresh import run as refresh_public_fees
     fee_task = asyncio.create_task(refresh_public_fees(runtime), name='predict-public-fee-schedule')
-    paper_task = asyncio.create_task(supervise_paper_results(runtime), name='predict-paper-results')
-    paper_audit = asyncio.create_task(observe_paper(runtime), name='predict-paper-audit')
+    tasks = [fee_task]
+    if novig_only():
+        for status in runtime.paper_health.values():
+            status.update(state='stopped', reason='novig_only')
+    else:
+        tasks.append(asyncio.create_task(supervise_paper_results(runtime), name='predict-paper-results'))
+        tasks.append(asyncio.create_task(observe_paper(runtime), name='predict-paper-audit'))
     try:
         await runtime.stopping.wait()
     finally:
         runtime.begin_shutdown()
         runtime.shutdown_phase('data_runtime_fee_refresh_close')
-        fee_task.cancel()
-        paper_task.cancel()
-        paper_audit.cancel()
-        await asyncio.gather(fee_task, paper_task, paper_audit, return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await runtime.close()
         runtime.shutdown_phase('data_runtime_event_loop_close')
     return int(runtime.failed), runtime.storage_interval and not runtime.failed and not signalled
 
 
 def main():
+    load_operating_mode()
     parser = argparse.ArgumentParser()
     parser.add_argument('--current-config', help='Existing bounded source configuration')
     args = parser.parse_args()

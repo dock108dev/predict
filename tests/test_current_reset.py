@@ -45,3 +45,54 @@ class ResetBoundaryTests(TestCase):
                  patch('app.storage.current_reset.plan', return_value={'changed': True}):
                 with self.assertRaisesRegex(ValueError, 'reset_plan_changed'):
                     apply(None, {}, root)
+
+
+def test_novig_operating_marker_is_explicit_and_does_not_grant_dispatch(tmp_path, monkeypatch):
+    import pytest
+    from app.collection import current_policy as policy
+    from app.dashboard.web_runtime import commands_for
+    from app.research import novig_paper_automation as automation
+
+    monkeypatch.setattr(policy, 'ROOT', tmp_path)
+    monkeypatch.setenv('PREDICT_NOVIG_ONLY', '0')
+    policy.load_operating_mode()
+    assert len(commands_for([])) == 2
+    marker = tmp_path / '.local/novig-ev-only'
+    marker.parent.mkdir()
+    marker.write_bytes(b'')
+    with pytest.raises(ValueError):
+        policy.load_operating_mode()
+    marker.write_bytes(b'novig-ev-only-v1\n')
+    policy.load_operating_mode()
+    marker.unlink()
+    assert policy.novig_only()
+    assert not policy.live_enabled({'live_enabled': True})
+    assert [cmd[2] for cmd in commands_for([])] == ['app.dashboard.opportunity_board']
+    assert automation.tick(connector=None, adapter_factory=None) is False
+    with pytest.raises(ValueError, match='stopped'):
+        automation.change_control(None, 'activate')
+
+
+def test_only_operating_tasks_can_restart_in_read_only_mode(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from app.collection import data_runtime, public_fee_refresh
+
+    async def exercise():
+        runtime = Mock(failed=False, storage_interval=False)
+        runtime.paper_health = {'decisions': {}, 'grading': {}}
+        runtime.stopping = asyncio.Event()
+        runtime.stopping.set()
+        runtime.start = AsyncMock()
+        runtime.close = AsyncMock()
+        monkeypatch.setenv('PREDICT_NOVIG_ONLY', '1')
+        monkeypatch.setattr(data_runtime, 'DataRuntime', Mock(return_value=runtime))
+        monkeypatch.setattr(asyncio.get_running_loop(), 'add_signal_handler', Mock())
+        for name in ('supervise_paper_results', 'observe_paper'):
+            monkeypatch.setattr(data_runtime, name, Mock(side_effect=AssertionError(name)))
+        monkeypatch.setattr(public_fee_refresh, 'run', AsyncMock())
+        assert await data_runtime.run() == (0, False)
+        assert all(s['state'] == 'stopped' for s in runtime.paper_health.values())
+        runtime.close.assert_awaited_once()
+
+    asyncio.run(exercise())

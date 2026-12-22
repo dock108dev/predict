@@ -48,6 +48,44 @@ class NovigIndependentPublicationSQL(PregameFixture):
     def timing(self):
         return dict(pregame_main=True, independent_quote=True, book_valid_until=self.book['valid_until'])
 
+    async def test_novig_only_revalues_committed_sportsbook_change_after_source_resumes(self):
+        from dataclasses import replace
+        import json
+
+        from app.collection.sportsgameodds_adapter import parse_page
+        from app.storage.sportsgameodds_reference import group_dashboard_changes, prepare_page, upsert_rows
+
+        self.worker.monitor_admission_idle().set()
+        self.worker.last_pruned = self.worker.last_identity_policy_check = self.at
+        statement = 'SELECT snapshot_id,net_ev,book FROM native_trading_offer'
+        with patch('app.collection.current_policy.novig_only', return_value=True, create=True):
+            self.assertTrue(await self.worker.save({'exact': self.book}, timing=self.timing()))
+            with self.connect() as db:
+                original = db.execute(statement).fetchone()
+                self.assertIsNotNone(original['net_ev'])
+                self.at += timedelta(seconds=10)
+                data = page()
+                price = data['data'][0]['odds']['points-home-game-sp-home']['byBookmaker']['fanduel']
+                price.update(odds='+120', lastUpdatedAt=self.at.isoformat())
+                parsed = parse_page(json.dumps(data).encode(), self.at.isoformat())
+                acquired = replace(parsed, pull_id='new', attempt_id='new-attempt', request_scope={})
+                changes = []
+                upsert_rows(db, prepare_page(acquired), dashboard_changes=changes)
+                for (received, digest), rows in group_dashboard_changes(changes).items():
+                    queue_page(db, rows, received_at=received, receipt_sha256=digest)
+            self.worker.owner.service.paused_sources.add('sportsgameodds')
+            self.assertIsNone(self.worker._write_maintenance())
+            with self.connect() as db:
+                self.assertEqual(db.execute(statement).fetchone(), original)
+            self.worker.owner.service.paused_sources.clear()
+            self.assertEqual(self.worker._write_maintenance()['published'], 1)
+            with self.connect() as db:
+                changed = db.execute(statement).fetchone()
+            self.assertNotEqual(changed['snapshot_id'], original['snapshot_id'])
+            self.assertIsNotNone(changed['net_ev'])
+            self.assertNotEqual(changed['net_ev'], original['net_ev'])
+            self.assertEqual(changed['book'], original['book'])
+
     async def test_ordinary_rotation_restores_exact_margin_without_quote_eviction(self):
         with self.connect() as db:
             remaining = 8 * 1024 * 1024

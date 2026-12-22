@@ -881,6 +881,32 @@ def test_hourly_spend_retains_its_sample_time_until_next_cycle(tmp_path):
     asyncio.run(scenario())
 
 
+def test_novig_only_does_not_restore_or_write_late_pregame_study(tmp_path, monkeypatch):
+    async def scenario():
+        service = SimpleNamespace(config=deepcopy(DEFAULT))
+        path = tmp_path / 'diagnostics' / 'study.sqlite3'
+        worker = SportsGameOddsWorker(service, transport=SimpleNamespace(), study_path=path, now=lambda: NOW)
+        observed = dict(event(1), starts_at=(NOW + timedelta(minutes=20)).isoformat())
+        page = Page((observed,), (), None, 'a' * 64)
+        monkeypatch.setenv('PREDICT_NOVIG_ONLY', '1')
+        await worker.update_study()
+        assert worker.metrics['late_pregame_study'] == {'state': 'disabled'}
+        result = await worker._sample_admitted_page(page, NOW, include_alternates=True)
+        assert result['state'] == 'sampled'
+        assert worker.metrics['late_pregame_study'] == {'state': 'disabled'}
+        assert not path.parent.exists()
+
+        # A retired local ledger must not be opened, exposed or modified.
+        path.parent.mkdir()
+        path.write_bytes(b'archived study fixture')
+        await worker.update_study()
+        await worker._sample_admitted_page(page, NOW, include_alternates=True)
+        assert worker.metrics['late_pregame_study'] == {'state': 'disabled'}
+        assert path.read_bytes() == b'archived study fixture'
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('study_fails',[False,True])
 def test_offer_and_reference_evidence_share_one_bounded_ingress(tmp_path,study_fails):
     from unittest.mock import patch

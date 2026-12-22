@@ -688,7 +688,7 @@ function resumeUpcoming() {
 
 document.addEventListener('visibilitychange', () => document.hidden ? suspendUpcoming() : resumeUpcoming());
 window.addEventListener('pagehide', suspendUpcoming);
-window.addEventListener('pageshow', event => { if (event.persisted) resumeUpcoming(); });
+window.addEventListener('pageshow', event => { if (event.persisted && upcoming) location.reload(); });
 quoteFreshnessChanges.addEventListener('change', () => {
   if (upcoming?.packet) {
     upcoming.rendered = undefined;

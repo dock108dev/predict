@@ -8,9 +8,9 @@ from zoneinfo import ZoneInfo
 
 from psycopg.errors import QueryCanceled
 
-from app.collection.current_policy import SPORTS
+from app.collection.current_policy import SPORTS, novig_only
 from app.comparison.native_evidence import sportsbook_side
-from app.comparison.reference_scope import REQUEST_BOOKS
+from app.comparison.reference_scope import REFERENCE_BOOKS, REQUEST_BOOKS
 from app.storage.native_trading_dashboard import current_games, current_offers
 from app.storage.native_trading_values import verified_main_line
 from app.storage.pregame_known_withdrawals import reference_known_unavailable
@@ -134,7 +134,7 @@ def _reference_lines(db, games, families, *, at, in_range, detail=False):
           AND (q.facts->>'starts_at')::timestamptz=game.starts_at
           AND NOT ''' + reference_known_unavailable('q.id', dashboard=True, exact_lookup=True) + '''
         ORDER BY q.event_id,q.facts->>'market',q.bookmaker_id,q.id''',
-        dict(events=list(events), starts=list(starts), books=list(REQUEST_BOOKS), families=families, at=at, detail=detail))
+        dict(events=list(events), starts=list(starts), books=list(REFERENCE_BOOKS if novig_only() else REQUEST_BOOKS), families=families, at=at, detail=detail))
     for row in rows:
         facts = row['facts']
         price = int(facts['price_american'])
@@ -284,6 +284,8 @@ def read(connector, query, *, at=None):
                 offers = []
                 delayed.append('trading')
             for mark in offers:
+                if novig_only() and mark['quote']['venue'] != 'novig':
+                    continue
                 line = _venue_line(mark)
                 if line and in_range(line['american']):
                     quote = mark['quote']

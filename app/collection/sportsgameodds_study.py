@@ -15,6 +15,10 @@ def digest(value):
 
 
 def report(path):
+    from .current_policy import novig_only
+
+    if novig_only():
+        return dict(state='disabled')
     if not Path(path).is_file():
         return dict(state='awaiting_final_30_minutes', samples=0)
     with sqlite3.connect(f'file:{Path(path)}?mode=ro', uri=True, timeout=2) as db:
@@ -51,6 +55,10 @@ def report(path):
 
 def observe(path, page, admitted_at):
     """Measure only successfully admitted pregame pages inside the final 30m."""
+    from .current_policy import novig_only
+
+    if novig_only():
+        return dict(state='disabled')
     samples = []
     for event in page.events:
         starts = datetime.fromisoformat(event['starts_at']).astimezone(timezone.utc)

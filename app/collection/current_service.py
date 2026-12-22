@@ -7,7 +7,7 @@ import json
 import os
 import time
 from uuid import uuid4
-from .current_policy import (load, validate, candidate, consume, ROOT, VERSION, APP_RUNNING_DURATION,
+from .current_policy import (novig_only, load, validate, candidate, consume, ROOT, VERSION, APP_RUNNING_DURATION,
     aggregate_scope, live_enabled, native_scope, native_markets, source_paused, RETIRED_ODDS_SOURCE, RETIRED_ODDS_REASON)
 from .local_ownership import LocalOwnership
 from .current_sink import LatestStateSink, utc
@@ -143,7 +143,7 @@ class CurrentService:
             if venue in self.paused_sources:
                 await call(self, self.source_state, venue, 'stopped', 'Source explicitly paused. This pause survives app and data restarts.')
                 continue
-            if not self.config.get('direct_' + venue + '_enabled', True):
+            if novig_only() or not self.config.get('direct_' + venue + '_enabled', True):
                 await call(self, self.source_state, venue, 'stopped', 'Direct price adapter disabled in configuration.')
                 continue
             self.workers[venue] = factory(self,venue)

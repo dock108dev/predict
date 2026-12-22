@@ -65,3 +65,29 @@ def test_exact_legacy_evidence_preserves_offer_pull_revision_and_game():
     assert query['game_filters'] == 'game_sport=NBA'
     assert query['original_bookmaker_id'] == 'novig'
     assert query['back'] == '/admin?section=operations'
+
+
+def test_novig_scope_rejects_old_study_routes_and_keeps_control_reads(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from aiohttp import web
+    from app.dashboard.workspace_routes import compatibility_middleware
+
+    monkeypatch.setenv('PREDICT_NOVIG_ONLY', '1')
+    middleware = compatibility_middleware()
+    handler = AsyncMock(return_value='admin')
+    def visit(path, method='GET'):
+        return asyncio.run(middleware(SimpleNamespace(path=path, method=method, query={}), handler))
+
+    with pytest.raises(web.HTTPFound) as moved:
+        visit('/experiments')
+    assert moved.value.location == '/'
+    for path in ('/campaigns', '/novig-week/restart', '/execution/paper/recheck'):
+        with pytest.raises(web.HTTPForbidden):
+            visit('/api/research/workspace' + path, 'POST')
+    with pytest.raises(web.HTTPForbidden):
+        visit('/api/markets/novig-verify-paper')
+    handler.assert_not_called()
+    assert visit('/api/research/workspace/execution') == 'admin'
+    assert visit('/api/research/workspace/execution/paper/control', 'POST') == 'admin'
+    assert visit('/admin') == 'admin'

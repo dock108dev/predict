@@ -23,7 +23,7 @@ import {coverageRows, dashboardAmountDetails, depthFeeAssumption, evidenceClock,
 import {nativeVenuePrice} from './pregame-prices.js';
 import {amountResearch, lastAmountEvaluation} from './research-tools.js';
 import {dateTime, number, percent, priceWithAmerican, readable, selection} from './workspace-format.js';
-import {rememberDashboardScan} from './workspace-nav.js';
+import {novigOnly, rememberDashboardScan} from './workspace-nav.js';
 import {quoteFreshnessChanges, quoteLaneAlert, quoteLaneChanges, quoteLaneNames, quoteLaneReason, quoteLaneStage, quoteLaneState,
   quoteLanes} from './workspace-quote-lanes.js';
 
@@ -194,6 +194,14 @@ function readLocation() {
     const value = query.get('board_' + name);
     control.value = [...control.options].some(option => option.value === value)
       ? value : name === 'rows' ? defaultPageSize : '';
+  }
+  if (novigOnly) {
+    const venue = field('venue');
+    venue.replaceChildren(new Option('Novig', 'novig', true, true));
+    venue.disabled = true;
+    if (field('view').value === 'all') field('view').value = '';
+    if (query.get('board_venue') !== 'novig') query.delete('board_offset');
+    query.set('board_venue', 'novig');
   }
   const savedOffset = Number(query.get('board_offset'));
   offset = Number.isInteger(savedOffset) && savedOffset > 0 && savedOffset <= 2147483647 ? savedOffset : 0;
@@ -587,7 +595,7 @@ function restoreDashboardWindow(cameFromHistory = false) {
   if (saved.selection && !boardReadFailed && saved.search === location.search) {
     // Resolve the instrument against this response, including a replacement
     // revision. Withdrawals and failed reads leave the inspector closed.
-    const selected = [...visibleQuotes.values()].find(row => instrumentKey(row) === saved.selection);
+    const selected = [...visibleQuotes.values()].find(row => !row.last_seen && !row.withdrawn && instrumentKey(row) === saved.selection);
     if (!selected) return;
     void inspect(selected, undefined, rowButton(focusKey(selected)));
     selectedQuote.position = saved.position || selectedQuote.position;
@@ -778,7 +786,7 @@ function comparisonStake(row) {
 }
 
 function verificationSelection(row, budget = comparisonStake(row)) {
-  if (isMarketCoverage || row.venue !== 'novig' || row.period !== 'full_game' ||
+  if (novigOnly || isMarketCoverage || row.venue !== 'novig' || row.period !== 'full_game' ||
       !['moneyline', 'spread', 'total'].includes(row.family)) return null;
   const savedPrice = row.saved_price;
   // Use the saved-price witness only while its posted object supplies the display.
@@ -1949,7 +1957,7 @@ function renderVenueBooks(venues = []) {
   const evidence = matchesVenueBookScope(confirmedVenueBooks) ? confirmedVenueBooks : undefined;
   const confirmed = new Map(evidence?.venues.map(entry => [entry.venue, entry]));
   const details = new Map(venues.map(entry => [entry.venue, entry]));
-  const names = [...new Set([...details.keys(), ...confirmed.keys()])];
+  const names = [...new Set([...details.keys(), ...confirmed.keys()])].filter(name => !novigOnly || name === 'novig');
   venueBooks.hidden = names.length === 0;
   const summary = names.map(venue => {
     const {expiries = [], access = {}, known_markets: known,
@@ -2988,6 +2996,7 @@ filters.addEventListener('change', event => {
 });
 clear.onclick = () => {
   for (const name of [...filterNames, 'search']) field(name).value = '';
+  if (novigOnly) field('venue').value = 'novig';
   filterOdds = false;
   requestedThresholds = {...liveDefaults};
   writeThresholdInputs();

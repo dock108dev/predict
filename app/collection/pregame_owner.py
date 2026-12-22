@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 from app.diagnostics import failure
 from app.storage.current_games import utc
 from app.storage.store import connect
+from .current_policy import novig_only
 
 
 class PregameOwner:
@@ -48,7 +49,7 @@ class PregameOwner:
         novig = await self.depth_clients.enter_async_context(NovigExperimentDepth())
         native = await self.depth_clients.enter_async_context(NativeExperimentDepth(allowed=self.dashboard.enabled))
         await self.dashboard.start(novig, native)
-        if self.service.config.get('experiment_capture_enabled', True):
+        if not novig_only() and self.service.config.get('experiment_capture_enabled', True):
             from app.research.experiment import VERSION
             from .experiment_acquisition import ExperimentAcquisition
             from .experiment_depth import ExperimentDepth

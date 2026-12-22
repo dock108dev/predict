@@ -30,6 +30,12 @@ async function updateAutomation(action) {
 let rechecking=false;
 
 function render() {
+  if (document.documentElement.hasAttribute('data-novig-only')) {
+    button.hidden=true;
+    root.replaceChildren(pairs({'Novig Paper':'Submission disabled', 'Novig Live':'Disarmed'}));
+    automation.replaceChildren(node('p', 'Read-only comparison. Existing reservations remain in force.'));
+    return;
+  }
   const entries=saved.live_configurations || [];
   const paper=saved.paper_connection;
   const verifiedAt=paper?.last_verified_at || paper?.verified_at;
