@@ -360,6 +360,13 @@ class _StakePath:
         else:
             self.bound = True
 
+    def direct_fee(self, ask, take, carry):
+        size = take * self.step
+        raw = quadratic_fee(self.kalshi_rate, size, ask)
+        trade, rounding, rebate, carry = kalshi_fill_rounding(
+            -ask * size, raw, scanner_kalshi.DIRECT_PRECISION, carry)
+        return trade + rounding - rebate, carry
+
     def order(self, ticks):
         if self.novig:
             fill = self.novig.detail(ticks)
@@ -377,10 +384,7 @@ class _StakePath:
             gross += face
             leg_fee = F(0)
             if self.kalshi_rate is not None:
-                raw = quadratic_fee(self.kalshi_rate, size, ask)
-                trade, rounding, rebate, rounding_carry = kalshi_fill_rounding(
-                    -cost, raw, scanner_kalshi.DIRECT_PRECISION, rounding_carry)
-                leg_fee = trade + rounding - rebate
+                leg_fee, rounding_carry = self.direct_fee(ask, take, rounding_carry)
             elif self.fees_enabled and self.venue == 'kalshi':
                 if ask not in self.curves:
                     self.curves[ask] = _native_fee_curve(self.venue, self.receipt, ask, self.step)

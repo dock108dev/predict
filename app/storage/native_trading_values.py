@@ -4,6 +4,7 @@ from datetime import timedelta
 from fractions import Fraction as F
 
 from app.collection.native_trading_identity import expected
+from app.comparison import net_win
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import evaluate_at_posted_profit, evaluate_at_stake
 from app.comparison.native_evidence import native_book
@@ -21,8 +22,8 @@ VERSION = "native-trading-offers-1"
 
 HORIZON = timedelta(hours=24)
 DASHBOARD_MIN_DEPTH_USD = "25"
-DASHBOARD_ODDS_MIN = -300
-DASHBOARD_ODDS_MAX = 300
+DASHBOARD_ODDS_MIN = -500
+DASHBOARD_ODDS_MAX = 500
 
 
 DASHBOARD_LAST_SEEN = timedelta(minutes=5)
@@ -136,7 +137,7 @@ def projection(
     reference_reason,
     *,
     at,
-    stake="100",
+    stake=None,
     target_profit=None,
     fee_mode=None,
     at_posted_price=False,
@@ -147,7 +148,7 @@ def projection(
     price = F(levels[0]["price"]) if levels else None
     evidence = book_evidence or native_book(book, at=at, known_at=at)
     deadline = evidence["current_until"]
-    reference_deadline = book["contract"]["starts_at"] if reference_until is not None else None
+    reference_deadline = stamp(reference_until).isoformat() if reference_until is not None else None
     valuation = eligibility_window(at, deadlines=(
         (evidence["limiting_dependency"], deadline), ("sportsbook_reference", reference_deadline),
     ))
@@ -156,10 +157,19 @@ def projection(
     calculation_book = dict(book, valid_until=deadline, reason=evidence["reason"])
     inputs = dict(at=at, probability=(ref or {}).get("probability"), expected=expected(record),
                   fees_enabled=fee_mode is None or fee_mode["enabled"])
-    if target_profit is not None:
+    if book["venue"] in net_win.VENUES and (stake is None or target_profit is not None):
+        if reference_reason or reference_deadline is None or at >= stamp(reference_deadline):
+            inputs["probability"] = None
+            reference_reason = reference_reason or "reference_stale"
+        result = net_win.evaluate(calculation_book, target=net_win.TARGET if target_profit is None else target_profit,
+                                  **inputs)
+        # Keep the original execution deadline. Publication prices the observed
+        # quote through its independent market lifecycle.
+        result["book_valid_until"] = book.get("valid_until")
+    elif target_profit is not None:
         result = evaluate_at_posted_profit(calculation_book, target=target_profit, **inputs)
     else:
-        result = evaluate_at_stake(calculation_book, stake=stake, minimum="0",
+        result = evaluate_at_stake(calculation_book, stake="100" if stake is None else stake, minimum="0",
                                    price_limit=price if at_posted_price else None, **inputs)
     if fee_mode is not None:
         result["fee_mode"] = fee_mode
@@ -257,6 +267,10 @@ def projection(
         canonical_game_id=game_link["canonical_game_id"],
         other_quotes=[],
     )
+    if result.get("price_model"):
+        row["display"]["effective_odds"] = result.get("effective_odds")
+        row["calculation"].update(version=net_win.VERSION, sizing_mode="fixed_profit",
+                                  target_profit_usd=result["target_profit_usd"], as_of=result["as_of"])
     return dict(
         version=VERSION,
         row=row,
@@ -286,8 +300,20 @@ def dashboard_execution_until(book):
     return stamp(expires) if expires and not stream_witness(book) else None
 
 
+def comparison_depth(result):
+    """Compact the same immutable sizing evidence for ranked and live views."""
+    if result.get("version") != net_win.VERSION or result.get("modeled_net_ev") is None:
+        return None
+    return {key: value for key, value in result.items()
+            if key not in ("modeled_cashflows", "modeled_fills", "at_price_liquidity", "receipt_ids",
+                           "receipt_refs", "source_health", "modeled_score")}
+
+
 def _dashboard_depth(row, evidence, *, at, stake, mode):
     book, record, ref = evidence["book"], evidence["record"], evidence["reference"]
+    if book["venue"] in net_win.VENUES:
+        # The minimum displayed size is a filter, never a purchase budget.
+        return comparison_depth(evidence.get("dashboard_depth") or {})
     effective_until = row.get("ranked_until")
     if effective_until is None:
         effective_until = stamp(evidence["book_valid_until"] or book["valid_until"])
@@ -331,7 +357,9 @@ def dashboard_calculation(depth):
     return dict(
         status="positive" if ev > 0 else "negative" if ev < 0 else "zero",
         net_ev_ratio=wire(ev), net_ev_percent=wire(ev * 100),
-        basis_usd=depth["intended_stake_usd"], as_of=depth["as_of"], reason=None,
+        as_of=depth["as_of"], reason=None,
+        **(dict(version=depth["version"], sizing_mode="fixed_profit", target_profit_usd=depth["target_profit_usd"])
+           if depth.get("price_model") else dict(basis_usd=depth["intended_stake_usd"])),
     )
 
 
@@ -346,7 +374,8 @@ def _default_dashboard_inputs(row, *, check_odds=True):
         return None
     at, book_until = stamp(captured), stamp(book_until)
     reference_until = stamp(reference_until) if reference_until else None
-    if (at >= min(book_until, reference_until or book_until) or not supports_stake(size, F(DASHBOARD_MIN_DEPTH_USD))
+    if (at >= min(book_until, reference_until or book_until)
+            or row["venue"] not in net_win.VENUES and not supports_stake(size, F(DASHBOARD_MIN_DEPTH_USD))
             or check_odds and not in_odds_range(
                 F(price), dashboard_price(DASHBOARD_ODDS_MAX), dashboard_price(DASHBOARD_ODDS_MIN))):
         return None
@@ -354,7 +383,7 @@ def _default_dashboard_inputs(row, *, check_odds=True):
 
 
 def _default_dashboard_calculation(row, evidence):
-    """Recover a dated calculation at the board's default posted-price stake."""
+    """Recover only an estimate attributable to its saved revision and sizing basis."""
     inputs = _default_dashboard_inputs(row)
     if not inputs or not evidence["fee_mode"] or not evidence["reference"]:
         return None
@@ -365,4 +394,6 @@ def _default_dashboard_calculation(row, evidence):
         return None
     key = {field: row[field] for field in ("id", "market_id", "pull_id", "revision", "venue")}
     return dict(key, net_ev_percent=wire(F(depth["modeled_net_ev"]) * 100), calculated_at=at.isoformat(),
-                basis_usd=wire(stake), posted_odds=row["display"]["posted_odds"])
+                posted_odds=row["display"]["posted_odds"],
+                **(dict(target_profit_usd=depth["target_profit_usd"]) if depth.get("price_model")
+                   else dict(basis_usd=wire(stake))))

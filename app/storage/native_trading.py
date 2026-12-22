@@ -44,7 +44,7 @@ from .native_trading_values import (
     PRIORITY_WINDOW as PRIORITY_WINDOW,
     _dashboard_depth, _default_dashboard_calculation, _default_dashboard_inputs, _reference_as_of,
     _saved_dashboard_values,
-    dashboard_calculation, dashboard_price as dashboard_price,
+    comparison_depth, dashboard_calculation, dashboard_price as dashboard_price,
     projection as projection,
 )
 
@@ -464,6 +464,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         count = 0
         refs, reference_main_lines, priced_expiries = {}, {}, {}
         notices, confirmations, quote_lane_publications = {}, {}, {}
+        study_updates = []
         novig_heads = {}
         material_notice = False
         witnesses = {} if timing is not None else None
@@ -472,7 +473,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         deferred_reason = None
         prior_sql = """SELECT o.*, snap.book_evidence->>'admitted_at' evidence_admitted_at,
                 snap.dashboard_last_known, snap.fee_mode,
-                CASE WHEN o.venue='novig' THEN snap.dashboard_depth END dashboard_depth,
+                snap.dashboard_depth,
                 CASE WHEN saved.reference_as_of IS NULL THEN snap.reference
                      ELSE jsonb_build_object('probability',snap.reference->'probability',
                           'main_line_evidence',snap.reference->'main_line_evidence') END reference,
@@ -621,6 +622,12 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         continue
                     record = prior["record"]
                     admitted_at = prior["evidence_admitted_at"] or prior["published_at"]
+            if (prior and not prior["active"] and receipt is prior["book"]
+                    and not receipt.get("reason")):
+                # Migrated heads need a new venue receipt. A reference wake
+                # cannot restore an inactive feed's pre-migration image.
+                note_input(incoming, cid, "excluded", "native_book_not_adopted", "admission")
+                continue
             evidence = native_book(receipt, at=at, known_at=admitted_at)
             book_deadline = evidence["current_until"] or at.isoformat()
             if evidence["reason"] and not receipt.get("reason") and not reference_only:
@@ -724,7 +731,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             # at most replace a missing value without extending snapshot TTL.
             current_calculation = _default_dashboard_inputs(current_row, check_odds=False)
             dashboard_depth = None
-            if current_calculation:
+            if current_row["liquidity"].get("price_model"):
+                snapshot_parts.append(current_row["liquidity"]["version"])
+                dashboard_depth = comparison_depth(current_row["liquidity"])
+            elif current_calculation:
                 current_calculation.pop("at")
                 dashboard_depth = _dashboard_depth(
                     current_calculation, dict(
@@ -753,6 +763,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         prior_calculation = _default_dashboard_calculation(previous_row, dict(
                             book=prior["book"], record=prior["record"], reference=prior["reference"],
                             fee_mode=prior["fee_mode"], book_valid_until=previous_row.get("eligible_until"),
+                            dashboard_depth=prior["dashboard_depth"],
                         ))
                         if prior_calculation:
                             previous_values["last_calculation"] = prior_calculation
@@ -851,6 +862,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     receipt.get("reason") not in WITHDRAWALS,
                 ),
             ).fetchone()
+            if receipt["venue"] in ("kalshi", "polymarket_us"):
+                study_updates.append(payload)
             if saved["bytes"]:
                 disposition = ("withdrawn" if receipt.get("reason") in WITHDRAWALS else
                                "rejected" if receipt.get("reason") else
@@ -957,6 +970,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                                             if notices.get(scope) == w["revision"]])
         feed_publications = {venue: dict(confirmations.get(venue, {}), last_publication_at=at.isoformat())
                              for venue, _, _ in notices}
+        if study_updates:
+            from .availability import capture, guarded_capture
+
+            guarded_capture(db, capture, study_updates, at)
         if deferred_reason:
             return dict(state="deferred", reason=deferred_reason, published=count,
                         references=refs, reference_main_lines=reference_main_lines,

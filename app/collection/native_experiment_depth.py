@@ -389,13 +389,16 @@ class NativeExperimentDepth:
         self.allowed = allowed or (lambda _venue: True)
         self.inflight = {}
         self.attempts = {}
+        self.ordinary_budget = None
         self.last_pmus_dispatch = float('-inf')
+        self.last_study_dispatch = float('-inf')
         self.closed = False
 
     async def dashboard_call(self, work, config):
         """Track optional HTTP allowance separately from checkpoint traffic."""
-        token = DASHBOARD_BUDGET.set(dict(request_limit=config['requests_per_source'],
-            byte_limit=config['source_bytes'], usage={}))
+        self.ordinary_budget = dict(request_limit=config['requests_per_source'],
+                                    byte_limit=config['source_bytes'], usage={})
+        token = DASHBOARD_BUDGET.set(self.ordinary_budget)
         try:
             return await work
         finally:

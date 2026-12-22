@@ -63,6 +63,7 @@ CURRENT_MARKET_BROWSER = (
     }
 )
 SQL_BROWSER = {
+    "browser_tests/test_availability_study.py",
     DASHBOARD_WIN_TARGET_BROWSER,
     DASHBOARD_WORKSPACE_SQL_BROWSER,
     "browser_tests/test_data_game_snapshot.py",

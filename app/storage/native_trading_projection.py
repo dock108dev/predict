@@ -141,7 +141,7 @@ def dashboard_row(row, found):
             book_status="last_seen",
             last_seen=last_seen,
             ranked_until=last_seen["stopped_at"],
-            liquidity=unknown("last_seen", stake=depth["intended_stake_usd"]),
+            liquidity=unknown("last_seen", stake=depth.get("intended_stake_usd") or DASHBOARD_MIN_DEPTH_USD),
         )
         row.pop("dashboard_depth")
         return row
@@ -177,8 +177,18 @@ def dashboard_row(row, found):
             row["liquidity"] = unknown(BOOK_CONFIRMATION_EXPIRED)
     if not (fresh or gap) or current_reference_reason(found):
         row["display"]["fair_odds"] = None
+    if (found.get("reference_interrupted") and row["liquidity"].get("price_model")
+            and row["liquidity"].get("modeled_net_ev") is not None):
+        row["last_calculation"] = stored_calculation(row, row["liquidity"], row["calculation"])
+        row["fair_is_saved"] = True
+        if row.get("saved_reference"):
+            row["saved_reference"] = dict(row["saved_reference"], valid_until=None)
+        row.pop("dashboard_depth", None)
+        row["liquidity"]["reference_valid_until"] = None
+        found = dict(found, valuation_gap=found["valuation_gap"] or "reference_source_interrupted")
     if (not fresh or found["valuation_gap"] or found.get("execution_expired")
-            or found.get("upcoming_unranked") and (not found.get("observed") or 'venue_depth' in found)):
+            or found.get("upcoming_unranked") and not row["liquidity"].get("price_model")
+            and (not found.get("observed") or 'venue_depth' in found)):
         reason = (found.get("eligibility_reason") or found["valuation_gap"]
                   or row["liquidity"].get("reason") or row["calculation"].get("reason"))
         row["display"]["net_ev"] = None
@@ -187,6 +197,7 @@ def dashboard_row(row, found):
         )
         row["liquidity"].update(
             modeled_net_ev=None,
+            **(dict(qualifies=False, modeled_expected_profit_usd=None) if row["liquidity"].get("price_model") else {}),
             eligible=False,
             supported_eligible=False,
             reason=(found["valuation_gap"] if fresh else None) or row["liquidity"].get("reason"),
@@ -202,7 +213,9 @@ def stored_calculation(row, depth, calculation):
                 net_ev_percent=wire(F(depth['modeled_net_ev']) * 100),
                 calculated_at=calculation.get('as_of') or depth.get('published_at') or row['times']['calculated_at'],
                 evidence_available=True,
-                basis_usd=wire(F(depth.get("intended_stake_usd") or DASHBOARD_MIN_DEPTH_USD)), posted_odds=row['display']['posted_odds'])
+                posted_odds=row['display']['posted_odds'],
+                **(dict(target_profit_usd=depth["target_profit_usd"]) if depth.get("price_model")
+                   else dict(basis_usd=wire(F(depth.get("intended_stake_usd") or DASHBOARD_MIN_DEPTH_USD)))))
 
 
 def dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted, *, ranked=()):
@@ -211,7 +224,7 @@ def dashboard_live_packet(tracked, positive, displayed, last_calculations, refer
         offer = dashboard_row(
             deepcopy(saved["view"]),
             {**row, **saved, "upcoming_unranked": "eligibility_reason" in row, "show_witnesses": show_witnesses,
-             "reference_interrupted": reference_interrupted},
+             "reference_interrupted": reference_interrupted or row.get("reference_interrupted")},
         )
         bet_key = dashboard_bet_key(row)
         offer["ranked_bet_id"] = hashed(bet_key)

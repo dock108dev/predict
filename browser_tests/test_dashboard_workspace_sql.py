@@ -16,6 +16,80 @@ from tests.pregame_fixture import PregameFixture
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardUpcoming(PregameFixture):
+    async def test_thin_ask_keeps_price_model_and_custom_preview_separate(self):
+        import json
+
+        from aiohttp.test_utils import TestServer
+        from playwright.async_api import async_playwright, expect
+
+        from app.dashboard.workspace_app import create_app
+        from app.storage import native_trading
+        from tests.current_fixture import InjectedTestProvider
+        from tests.pregame_fixture import page as sgo_page
+        from tests.test_current_state import owner
+        from tests.test_native_trading_sql import exchange_book
+
+        await LatestBoardFixture.asyncSetUp(self)
+        at = datetime.now(timezone.utc)
+        schedule = json.loads(
+            json.dumps(sgo_page())
+            .replace("2026-11-17T19:59:00Z", (at - timedelta(minutes=1)).isoformat())
+            .replace("2026-11-17T21:00:00Z", (at + timedelta(hours=1)).isoformat())
+        )
+        with self.connect() as db:
+            with patch("tests.pregame_fixture.AT", at.isoformat()):
+                self.ingest(db, schedule)
+            books = {
+                venue: exchange_book(db, at, venue, size="10")
+                for venue in ("kalshi", "polymarket_us")
+            }
+            self.assertEqual(native_trading.publish(db, books, at=at)["published"], 2)
+        self.at = at
+        self.state.write(self.service)
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        provider.status = lambda: {}
+        with (
+            patch("app.dashboard.research_api.connect", self.connect),
+            patch("app.dashboard.workspace_collection.connect", self.connect),
+        ):
+            async with (
+                TestServer(create_app(provider, owner())) as server,
+                async_playwright() as playwright,
+            ):
+                browser = await playwright.chromium.launch()
+                for width, venue in ((1360, "kalshi"), (390, "polymarket_us")):
+                    tab = await browser.new_page(viewport={"width": width, "height": 850})
+                    await tab.goto(str(server.make_url(
+                        f"/?board_sport=NBA&board_family=spread&board_venue={venue}"
+                    )))
+                    row = tab.locator("#dashboard-rows tr[data-bet]")
+                    await expect(row).to_contain_text("Thin at ask")
+                    await expect(row).to_contain_text("10 contracts")
+                    value = await row.locator(".dashboard-quoted-ev").inner_text()
+                    self.assertIn("%", value)
+                    await row.locator("[data-exact-quote]").click()
+                    target = tab.locator(".dashboard-target")
+                    await expect(target).to_contain_text("Required capital")
+                    await expect(target).to_contain_text("10 contracts displayed")
+                    await expect(target).to_contain_text("Thin at ask")
+                    odds = tab.locator("#dashboard-odds-comparison")
+                    await expect(odds).to_contain_text(value)
+                    await expect(odds).to_contain_text("$25.00 net win")
+                    await tab.locator("#dashboard-win-target").select_option("50")
+                    await expect(target).to_contain_text("Custom preview")
+                    await expect(odds).to_contain_text(value)
+                    await expect(odds).to_contain_text("$25.00 net win")
+                    await tab.get_by_text("Pricing calculation", exact=True).click()
+                    inspector = tab.locator("#dashboard-pricing-evidence")
+                    await expect(inspector).to_contain_text("Required contracts")
+                    await expect(inspector).to_contain_text("Expected profit")
+                    self.assertTrue(await tab.evaluate(
+                        "document.documentElement.scrollWidth <= window.innerWidth"
+                    ))
+                    await tab.close()
+                await browser.close()
+
     async def test_rest_recovery_requires_the_exact_committed_quote_in_markets_games_and_inspector(
         self,
     ):
@@ -45,10 +119,15 @@ class DashboardUpcoming(PregameFixture):
         with self.connect() as db:
             with patch("tests.pregame_fixture.AT", at.isoformat()):
                 self.ingest(db, schedule)
-            fee_mode.set_enabled(db, False)
+            fee_mode.set_enabled(db, True)
             _, original = native_book(db, at)
         original.update(
             venue="kalshi",
+            fee=dict(
+                model="kalshi_direct_taker_order",
+                coefficient=".07",
+                schedule_revision="reviewed-fixture",
+            ),
             payout_usd="1",
             price_bands=[[".01", ".99", ".01"]],
             quantity_increment="1",

@@ -14,6 +14,13 @@ exact fair odds when available. An expired captured price is marked **Saved pric
 and unranked rows show **EV unavailable**. A separate list includes known
 scheduled games without venue offers. Sport and Game time filters also apply to this list.
 
+For Kalshi and Polymarket US, **Net EV** uses the smallest legal number
+of contracts that would win at least $25 after fees at the posted price.
+Required capital includes entry fees. Displayed quantity is separate.
+A thin quote can have a price estimate even when you cannot buy enough
+contracts to reach the target. A custom preview leaves the shared estimate
+and study unchanged. A fee override cannot qualify a quote for the study.
+
 Choose **Ranked EV** for offers that qualify under the live thresholds and
 recently ended ranked quotes labeled **Last seen**. Expand a bet to compare
 its other venue quotes. Open a quote for its acquisition, reference odds, fee,
@@ -83,9 +90,38 @@ working rows it changed and what was rejected, missing, or still pending.
 at that revision. **Export report** downloads the report currently shown for the
 selected page. Missing receipt or browser evidence is shown as a gap.
 
+## Exchange availability
+
+Open **Experiments → Availability study**. Choose **Start study** to begin a
+new run. It starts off, reads fresh pregame quotes until you stop it, and
+survives a restart. It cannot place an order or change a source pause.
+Choose **Refresh** for the latest evidence. **Stop study** prevents new
+checks and keeps the run available for inspection. Choose a previous run to
+inspect its original terms.
+
+The study asks whether the exchange still shows enough contracts to win
+$25 after fees at the quoted price or better. A price qualifies when posted
+odds are between −500 and +500 and after-fee expected value (EV) is at
+least 3%. Both boundaries are inclusive. A quote with very little size can
+qualify because the subsequent book read is how we measure size failures.
+Each exchange and each exact selection has a separate history.
+
+| Where to look | What to check |
+| --- | --- |
+| Results | Timely confirmations divided by **all** qualifying observations, including unanswered and stopped checks |
+| Observations | Search for a game, inspect the original and checked terms, or export the filtered rows to CSV |
+| Breakdowns | Compare sample sizes and outcomes by exchange, league, line, price, EV, time to kickoff and latency |
+| Coverage | Check worker and source status and missing intervals separately from failed checks |
+
+A change in price, displayed size, fair probability or modeled economics
+creates another observation. Identical refreshes do not. Losing eligibility
+ends a qualifying episode. Returning to the same price after that starts
+another episode. Several observations may describe the same liquidity.
+A confirmation measures what the exchange displayed. There was no trade.
+
 ## Experiments
 
-Experiments opens paper trades for the selected campaign. The ledger
+For a selected paper campaign, Experiments opens its paper trades. The ledger
 shows recorded tickets, their entry odds and stakes, and results as grades
 arrive. Paper P&L and expected P&L use the same set of priced, graded trades.
 Each game can link to its **T−10 trail** and saved capture. See the

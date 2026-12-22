@@ -89,6 +89,53 @@ a rule. Browser code consumes the resulting evidence. Register new browser
 imports in `workspace_app.WORKSPACE_ASSETS` so the installed server can
 serve them from the wheel.
 
+#### Kalshi and Polymarket US valuation and availability
+
+[Net-win pricing](../app/comparison/net_win.py) sizes the posted ask independently
+of displayed depth. Each valid level contributes a purchase and a fee to
+the actual modeled cash commitment. Win profit is settlement proceeds less
+that commitment and any settlement fee. Net EV divides the probability-weighted
+net cashflows by the commitment. Use the conservative exact paired SGO reference.
+Without a supported equality outcome, fee policy or reference, keep the affected
+measure unknown. A custom preview never replaces the recorded model.
+
+Active Kalshi markets support hundredths of a contract even after the old
+fractional flag disappeared. See the April 17 [API change](https://docs.kalshi.com/changelog.md).
+An aggregated level cannot disclose individual fills. Bound direct-member
+[fee rounding](https://docs.kalshi.com/getting_started/fee_rounding) using
+the smallest possible fragments, including the order rounding accumulator.
+Polymarket US uses the [standard retail taker cap](https://docs.polymarket.us/fees).
+Actual fills, account rebates and realized returns are outside the model.
+
+The [study ledger](../app/storage/availability.py) starts empty. Start and Stop
+serialize with ordinary publication. Each material change freezes a new row
+with pending work inside the same transaction. The native writer keeps each
+accepted selection in order, before the grouped notice. SGO admission also
+evaluates affected working offers before the deferred reference queue can
+replace a generation. Immutable observations outlive the Dashboard cache.
+A failed capture leaves a coverage gap. Reconciliation can recover surviving
+heads as interrupted and cannot recreate lost intermediate books.
+
+The [collector](../app/collection/availability_worker.py) issues new GETs after
+commit using the shared venue transport, concurrency, budget and throttle
+state. It never publishes these reads back to the board. The durable queue
+works across missed notifications. A claimed read interrupted by a crash
+expires visibly. No retry replaces it. Timing begins at a deferred SQL
+trigger in the commit phase, which includes any remaining commit delay.
+The dispatch target is one second at p95. Results after five seconds are
+late, with separate price, size and edge evidence. Neither setting expires
+a Dashboard quote. Verify exchange movement at the original probability
+and compare with a fresh read of already-admitted SGO inputs.
+
+The [report](../app/research/availability_report.py) reads only the selected
+run. See [owner workflow](personal-data-workspace.md#exchange-availability).
+The web role changes study controls and resolves pending work on Stop.
+The collector records observations and verification. Migration 165
+invalidates only the two venues’ mutable heads until a new receipt arrives.
+Deploy through [schema maintenance](hetzner.md#releases) and keep the backup.
+Earlier images cannot validate the newer migration ledger. Protect subsequent
+accounting and evidence before considering a restored database.
+
 #### Novig comparison and execution
 
 Markets answers what the venue last offered and what that exact ask costs

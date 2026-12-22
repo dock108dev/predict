@@ -1,0 +1,269 @@
+"""Disposable committed replay. No browser, notification consumer or provider."""
+
+from copy import deepcopy
+from datetime import timedelta
+from email.utils import format_datetime
+from fractions import Fraction as F
+import json
+import os
+from pathlib import Path
+from time import perf_counter
+
+from app.collection.native_trading_identity import expected
+from app.collection.sportsgameodds_adapter import parse_page
+from app.storage import availability, native_trading
+from app.storage.native_trading_dashboard import current_offers
+from app.storage.native_trading_sgo_publication import drain_references, line_changes, queue_page
+from app.storage.sgo_line_presence import observe
+from app.storage.sportsgameodds_reference import prepare_page, upsert_rows
+from app.storage.store import stamp
+from integration_tests.test_f13_comparison import paired_page, read
+from tests.pregame_fixture import AT, PregameFixture
+from tests.test_native_trading_sql import native_book
+
+K, P = 'kalshi', 'polymarket_us'
+START = stamp(AT)
+
+
+def when(index):
+    return START + timedelta(milliseconds=index * 10)
+
+
+def start_run(db):
+    run = availability.control(db, 'start', None)['run_id']
+    # Only the disposable fixture's native and SGO records use this historic clock.
+    db.execute('UPDATE availability_run SET started_at=%s WHERE id=%s', (START, run))
+    return run
+
+
+def image(seed, venue, tick, price='0.40', quantity=1, *, withdrawn=False, discounted=False):
+    book = deepcopy(seed)
+    record = book['_record']
+    event = record['event']
+    side, opposite = ('yes', 'no') if venue == K else ('Long', 'Short')
+    event.update(provider=venue, id=venue + '-event')
+    market = venue + '-spread'
+    record['quote'].update(venue=venue)
+    record['quote']['source'].update(provider=venue, native_event_id=event['id'], native_market_id=market,
+                                    native_side=side, native_outcome_id=side)
+    book['contract'].update(expected(record))
+    at = when(tick)
+    rate = ('0.035' if discounted else '0.07') if venue == K else '0.11'
+    book.update(
+        venue=venue, event_id=event['id'], market_id=market, outcome_id=side,
+        native_side=side, opposite_outcome_id=opposite, sequence=tick,
+        received_at=at.isoformat(), source_at=at.isoformat(),
+        valid_until=(at + timedelta(seconds=20)).isoformat(),
+        receipts=[dict(status=200, received_at=at.isoformat(), date=format_datetime(at, usegmt=True))],
+        payout_usd='1', quantity_increment='1', quantity_minimum='1', price_bands=[['.01', '.99', '.01']],
+        levels=[] if withdrawn else [dict(price=price, quantity=str(quantity))],
+        reason='native_market_withdrawn' if withdrawn else None,
+        fee=dict(model='kalshi_direct_taker_order' if venue == K else 'polymarket_us_standard_taker_bound',
+                 coefficient=rate, schedule_revision='fixture-' + rate),
+    )
+    return book
+
+
+def queue_reference(db, at, odds, *, paired=True):
+    data = paired_page()
+    for odd in data['data'][0]['odds'].values():
+        home = odd['sideID'] == 'home'
+        for name in ('fanduel', 'draftkings'):
+            odd['byBookmaker'][name].update(odds=odds[0 if home else 1], available=paired or home,
+                                            lastUpdatedAt=at.isoformat())
+    parsed = parse_page(json.dumps(data).encode(), at.isoformat())
+    rows = prepare_page(parsed)
+    with db.transaction():
+        changes, replacements = [], set()
+        upsert_rows(db, rows, dashboard_changes=changes)
+        observe(db, rows, dashboard_quote_ids=replacements)
+        routes = [change for change, _ in changes] + line_changes(db, replacements)
+        return queue_page(db, routes, received_at=at, receipt_sha256=parsed.receipt_sha256)
+
+
+def ledger(db):
+    assert not db.execute('SELECT reason,missed FROM availability_gap').fetchall()
+    return db.execute('SELECT * FROM availability_observation ORDER BY id').fetchall()
+
+
+def terms(row):
+    original = row['original']
+    level = original['book']['levels'][0]
+    return (row['venue'], F(level['price']), F(level['quantity']), F(original['reference']['probability']))
+
+
+def assert_values(db, at):
+    # Direct order at 40 cents. Kalshi fee = .07 × 43 × .4 × .6 = .7224.
+    # Poly retail upper fee = .11 × 44 × .4 × .6 = 1.1616 -> 1.16.
+    expected = {K: (43, F('17.9224')), P: (44, F('18.76'))}
+    board = read(db, at, live_projection=True)
+    quotes = {q['venue']: q for row in board['rows'] for q in [row, *row['other_quotes']]}
+    offers = {o['quote']['venue']: o['quote'] for o in current_offers(db, at=at, observed=True)}
+    saved = db.execute('''SELECT o.venue,o.snapshot_id,s.payload FROM native_trading_offer o
+        JOIN native_trading_snapshot s ON o.snapshot_id=s.id''').fetchall()
+    assert set(quotes) == set(offers) == {r['venue'] for r in saved} == {K, P}
+    for row in saved:
+        venue = row['venue']
+        contracts, cash = expected[venue]
+        ev = F(contracts, 2) / cash - 1
+        for quote in (row['payload']['row'], offers[venue], quotes[venue]):
+            assert quote['revision'] == row['snapshot_id']
+            assert F(quote['calculation']['net_ev_ratio']) == ev
+            depth = quote['liquidity']
+            assert F(depth['modeled_native_quantity']) == contracts
+            assert F(depth['modeled_stake_usd']) == cash
+            assert F(depth['modeled_win_profit_usd']) == contracts - cash
+    return {venue: q['calculation']['net_ev_ratio'] for venue, q in quotes.items()}
+
+
+class CommittedAvailability(PregameFixture):
+    async def test_committed_material_changes_and_coalesced_sgo(self):
+        with self.connect() as db:
+            self.ingest(db, paired_page())
+            _, seed = native_book(db, START)
+            run = start_run(db)
+            # All nine images share one publication turn. The same offer
+            # revisits the original ask, then changes size and fee economics.
+            books = [image(seed, K, 1), image(seed, P, 1, quantity=80),
+                     image(seed, K, 2), image(seed, K, 3, '.39'), image(seed, K, 4),
+                     image(seed, K, 5, quantity=2), image(seed, K, 6, quantity=2, discounted=True),
+                     image(seed, K, 7, '.51'), image(seed, K, 8, quantity=2)]
+            assert native_trading.publish(db, dict(enumerate(books)), at=when(8))['published'] == len(books)
+            # Retry the original receipt and an out-of-order price.
+            native_trading.publish(db, {'retry': books[-1], 'old': books[3]}, at=when(9))
+            native_trading.publish(db, {'halt': image(seed, K, 10, withdrawn=True)}, at=when(10))
+            native_trading.publish(db, {'back': image(seed, K, 11, quantity=2)}, at=when(11))
+
+        # Nothing consumes NOTIFY. Reconnect, verify the exact pending rows,
+        # then change only SGO, leaving its ordinary publication queue undrained.
+        with self.connect() as db:
+            base = ledger(db)
+            assert [terms(row) for row in base] == [
+                (venue, F(price), qty, F(1, 2)) for venue, price, qty in (
+                    (K, '.4', 1), (P, '.4', 80), (K, '.39', 1), (K, '.4', 1),
+                    (K, '.4', 2), (K, '.4', 2), (K, '.4', 2), (K, '.4', 2))]
+            assert len({r['selection_id'] for r in base}) == 2
+            assert len({r['episode'] for r in base}) == 4
+            assert base[0]['episode'] == base[5]['episode']
+            assert base[6]['episode'] != base[7]['episode']
+            assert all(r['original']['row']['line_role'] == 'alternate' for r in base)
+            assert all(r['disposition'] == 'pending' and not r['sent_at'] for r in base)
+            for row, cash, quantity in zip(base, ['17.9224', '18.76', '17.4861', '17.9224',
+                                                '17.9224', '17.5612', '17.9224', '17.9224'],
+                                           [43, 44, 43, 43, 43, 43, 43, 43], strict=True):
+                depth = row['original']['row']['liquidity']
+                assert F(depth['modeled_net_ev']) == F(quantity, 2) / F(cash) - 1
+                assert depth['full_size_supported'] == (row['venue'] == P)
+            even = ('-110', '-110')
+            for second, (odds, paired) in enumerate([
+                (('+110', '-110'), True), (even, True), (even, True),
+                (('+150', '-150'), True), (even, True), (even, False), (even, True),
+            ], 1):
+                queue_reference(db, START + timedelta(seconds=second), odds, paired=paired)
+            before = ledger(db)
+            assert before[:len(base)] == base
+            assert len(before) == 16
+            for venue, quantity in ((K, 2), (P, 80)):
+                events = [r for r in before[len(base):] if r['venue'] == venue]
+                assert [terms(r) for r in events] == [(venue, F('.4'), quantity, probability)
+                    for probability in [F(10, 21), F(1, 2), F(1, 2), F(1, 2)]]
+                assert len({r['episode'] for r in events}) == 3
+                assert len({r['original']['reference_delivery_revision'] for r in events}) == 4
+                assert events[0]['episode'] == events[1]['episode']
+            assert len({r['episode'] for r in before}) == 8
+            assert len({r['revision'] for r in before}) == 16
+            with db.transaction():
+                assert drain_references(db, at=when(800))['published'] == 2
+            assert ledger(db) == before
+            availability.control(db, 'stop', run)
+            native_trading.publish(db, {'new': image(seed, P, 900, quantity=120)}, at=when(900))
+            stopped = ledger(db)
+            assert [r['id'] for r in stopped] == [r['id'] for r in before]
+            assert {r['disposition'] for r in stopped} == {'stopped'}
+            assert not db.execute('SELECT 1 FROM ev_experiment_record').fetchone()
+
+
+class DashboardReplay(PregameFixture):
+    async def test_same_dashboard_with_idle_and_backlogged_capture(self):
+        samples, values = {}, []
+        for state in ('disabled', 'active', 'backlogged'):
+            with self.connect() as db, db.transaction(force_rollback=True):
+                self.ingest(db, paired_page())
+                _, seed = native_book(db, START)
+                if state != 'disabled':
+                    start_run(db)
+                if state == 'backlogged':
+                    native_trading.publish(db, {i: image(seed, K, i, quantity=i) for i in range(1, 12)},
+                                           at=when(12))
+                prior = len(ledger(db))
+                images = {v: image(seed, v, 13, quantity=80) for v in (K, P)}
+                started = perf_counter()
+                assert native_trading.publish(db, images, at=when(13))['published'] == 2
+                saved = perf_counter()
+                values.append(assert_values(db, when(14)))
+                finished = perf_counter()
+                rows = ledger(db)
+                assert len(rows) == prior + (0 if state == 'disabled' else 2)
+                for row in rows[prior:]:
+                    assert row['original']['row']['calculation']['net_ev_ratio'] == values[-1][row['venue']]
+                samples[state] = dict(pending_before=prior, published=2, publish_ms=round((saved-started)*1000, 3),
+                                      read_and_compare_ms=round((finished-saved)*1000, 3))
+        assert values[0] == values[1] == values[2]
+        if root := os.environ.get('PREDICT_CI_REPORT_ROOT'):
+            (Path(root) / 'availability-replay.json').write_text(json.dumps(samples, indent=2))
+
+
+class Recovery(PregameFixture):
+    async def test_stream_gap_with_only_sportsbook_change_and_new_exchange_receipt(self):
+        from psycopg.types.json import Jsonb
+
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, paired_page())
+            _, seed = native_book(db, START)
+            start_run(db)
+            sample = image(seed, P, 1)
+            sample['receipts'][0]['source'] = 'polymarket_us_market_stream'
+            assert native_trading.publish(db, {'one': sample}, at=when(1))['published'] == 1
+            assert len(ledger(db)) == 1
+            gap = dict(feed_activity={P:dict(last_stream_gap_at=when(2).isoformat())})
+            status = dict(background_work=dict(progress=dict(dashboard_depth=gap)))
+            db.execute("""INSERT INTO data_runtime
+                (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,
+                 status,fingerprint,paused_sources,global_stopped)
+                VALUES ('stream',1,%s,%s,'running','{}','{}',true,%s,'fixture','[]',false)""",
+                (START, when(3), Jsonb(status)))
+            queue_reference(db, when(100), ('+110','-110'))
+            assert len(ledger(db)) == 1
+            assert db.execute('SELECT ended_reason FROM availability_head').fetchone()['ended_reason'] == 'stream_interrupted'
+            native_trading.publish(db, {'two':image(seed,P,101)}, at=when(101))
+            before, after = ledger(db)
+            assert before['episode'] != after['episode']
+
+    async def test_storage_limit_does_not_remove_dashboard_or_create_false_confirmations(self):
+        from unittest.mock import patch
+
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, paired_page())
+            _, seed = native_book(db, START)
+            start_run(db)
+            with patch('app.collection.current_storage_policy.require_sql_runway', side_effect=ValueError('research_sql_runway')):
+                native_trading.publish(db, {v:image(seed,v,1,quantity=80) for v in (K,P)}, at=when(1))
+            rows = db.execute("SELECT * FROM availability_gap WHERE reason='storage_pressure'").fetchall()
+            assert len(rows) == 2 and sum(r['missed'] for r in rows) == 2
+            assert db.execute('SELECT count(*) n FROM availability_observation').fetchone()['n'] == 0
+            assert_values(db, when(2))
+
+    async def test_failed_capture_reconciles_surviving_heads_without_timely_credit(self):
+        from unittest.mock import patch
+
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, paired_page())
+            _, seed = native_book(db, START)
+            start_run(db)
+            with patch.object(availability, 'terms', side_effect=ValueError('synthetic')):
+                native_trading.publish(db, {v:image(seed,v,1,quantity=80) for v in (K,P)}, at=when(1))
+            assert db.execute('SELECT missed FROM availability_gap').fetchone()['missed'] == 0
+            availability.reconcile(db, at=when(2))
+            recovered = db.execute('SELECT disposition FROM availability_observation').fetchall()
+            assert len(recovered) == 2 and all(r['disposition'] == 'interrupted' for r in recovered)
+            assert db.execute('SELECT ended_at FROM availability_gap').fetchone()['ended_at']

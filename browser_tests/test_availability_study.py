@@ -1,0 +1,396 @@
+"""The real same-origin experiment controls and SQL report on a disposable database."""
+
+import csv
+from datetime import datetime, timedelta, timezone
+from functools import partial
+from io import StringIO
+import os
+from pathlib import Path
+from unittest import skipUnless
+from unittest.mock import patch
+from uuid import uuid4
+
+from aiohttp.test_utils import TestServer
+from playwright.async_api import async_playwright, expect
+from psycopg.types.json import Jsonb
+
+from app.dashboard.workspace_app import create_app
+from app.storage import database_roles
+from app.storage.store import connect
+from tests.current_fixture import InjectedTestProvider
+from tests.latest_board_fixture import LatestBoardFixture, SOCKET
+from tests.test_current_state import owner
+
+
+def seed(db, run):
+    at = datetime.now(timezone.utc)
+    old = dict(
+        best_price="0.5",
+        posted_odds="+100",
+        effective_odds="-108",
+        best_level_quantity="24",
+        available_native_quantity="24",
+        modeled_native_quantity="52",
+        modeled_average_price="1/2",
+        modeled_purchase_usd="26",
+        modeled_stake_usd="27",
+        modeled_fee_usd="1",
+        modeled_win_profit_usd="25",
+        modeled_net_ev="41/1000",
+        modeled_expected_profit_usd="1107/1000",
+    )
+    episode = uuid4()
+    ids = {}
+    for i, state in enumerate(
+        ("confirmed", "edge_below_threshold", "inconclusive", "pending")
+    ):
+        venue = "kalshi" if i < 2 else "polymarket_us"
+        original = dict(
+            record=dict(event=dict(sport="basketball")),
+            row=dict(
+                game="Toronto at Washington",
+                canonical_game_id="test-game",
+                league="NBA",
+                family="moneyline",
+                selection_label="Toronto",
+                line_role="main",
+                side="away",
+                kickoff=(at + timedelta(hours=3)).isoformat(),
+                liquidity=old,
+            ),
+            book=dict(
+                market_id="nba-example",
+                outcome_id="side-1",
+                native_side="yes" if i < 2 else "Long",
+                source_at=at.isoformat(),
+                received_at=at.isoformat(),
+                receipts=[dict(sha256="oldproof")],
+            ),
+            reference=dict(book="fanduel", probability="28107/52000"),
+        )
+        if i < 2:
+            result = dict(
+                reason=state,
+                price_available=True,
+                sufficient_depth=True,
+                edge_survives=i == 0,
+                timely=True,
+                flags=["sportsbook_moved"] if i else [],
+                original_fair_ev="41/1000",
+                book=dict(receipts=[dict(sha256="newproof")]),
+                reference=dict(
+                    book="fanduel", probability="27702/52000" if i else "28107/52000"
+                ),
+                liquidity=dict(
+                    old,
+                    best_level_quantity="60",
+                    available_native_quantity="60",
+                    modeled_net_ev="13/500" if i else "41/1000",
+                    modeled_expected_profit_usd="702/1000" if i else "1107/1000",
+                ),
+            )
+        else:
+            result = (
+                dict(reason="rate_limited", flags=["rate_limited"], timely=True)
+                if i == 2
+                else None
+            )
+        ids[state] = db.execute(
+            """INSERT INTO public.availability_observation
+           (run_id,selection_id,episode,venue,revision,original,change_reason,deadline,
+            detected_at,committed_at,sent_at,response_at,persisted_at,disposition,result)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+            (
+                run,
+                venue,
+                episode if i < 2 else uuid4(),
+                venue,
+                "revision-" + str(i),
+                Jsonb(original),
+                "initial",
+                at + timedelta(hours=3),
+                at,
+                at,
+                at + timedelta(milliseconds=17) if result else None,
+                at + timedelta(milliseconds=201) if result else None,
+                at + timedelta(milliseconds=250) if result else None,
+                state,
+                Jsonb(result) if result else None,
+            ),
+        ).fetchone()["id"]
+    # The database stamps the commit phase after each insert. Place synthetic
+    # transport clocks relative to that production timestamp.
+    db.execute(
+        """UPDATE public.availability_observation SET
+          sent_at=committed_at+interval '17 milliseconds',
+          response_at=committed_at+interval '201 milliseconds',
+          persisted_at=committed_at+interval '250 milliseconds'
+          WHERE run_id=%s AND result IS NOT NULL""",
+        (run,),
+    )
+    db.execute(
+        """INSERT INTO public.availability_gap(run_id,venue,reason,started_at,missed)
+                   VALUES (%s,'kalshi','source_paused',%s,2)""",
+        (run, at),
+    )
+    db.execute(
+        """INSERT INTO public.data_runtime(runtime_id,owner_pid,started_at,heartbeat_at,
+            state,config,source_status,dispatch,status,fingerprint,paused_sources)
+            VALUES ('study-test',1,clock_timestamp(),clock_timestamp(),'running','{}',
+            '{}',true,%s,'test','["kalshi","novig"]')""",
+        (
+            Jsonb(
+                dict(
+                    worker_health=dict(
+                        quote_lanes={
+                            "kalshi_rest": dict(provider="kalshi", state="receiving"),
+                            "polymarket_us_rest": dict(
+                                provider="polymarket_us", state="receiving"
+                            ),
+                            "polymarket_us_stream": dict(
+                                provider="polymarket_us", state="retrying"
+                            ),
+                            "sportsgameodds": dict(
+                                provider="sportsgameodds", state="receiving"
+                            ),
+                        }
+                    )
+                )
+            ),
+        ),
+    )
+    db.execute(
+        "UPDATE public.availability_run SET worker_at=clock_timestamp() WHERE id=%s",
+        (run,),
+    )
+    return ids
+
+
+async def check_layout(page, name):
+    assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if folder := os.getenv("PREDICT_AVAILABILITY_SCREENSHOTS"):
+        await page.screenshot(path=str(Path(folder) / (name + ".png")), full_page=True)
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class AvailabilityStudy(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+
+    async def test_start_inspect_export_stop_and_history(self):
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        errors = []
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as pw,
+        ):
+            browser = await pw.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            page = await browser.new_page(viewport=dict(width=390, height=844))
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.set_default_timeout(6500)
+            api = str(server.make_url("/api/research/workspace/availability"))
+            home = str(server.make_url("/experiments"))
+
+            async def read():
+                response = await page.request.get(api)
+                self.assertEqual(response.status, 200, await response.text())
+                return await response.json()
+
+            async def post(action, expected, **extra):
+                return await page.evaluate(
+                    """async body=>(await fetch('/api/research/workspace/availability',{
+                 method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).status""",
+                    dict(action=action, expected_run=expected, **extra),
+                )
+
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+                await page.goto(home)
+                await expect(
+                    page.get_by_role(
+                        "heading", name="3% After-Fee EV — Availability Study"
+                    )
+                ).to_be_visible()
+                start = page.get_by_role("button", name="Start study")
+                stop = page.get_by_role("button", name="Stop study")
+                await expect(start).to_be_visible()
+                await expect(
+                    page.get_by_text("No observations", exact=True)
+                ).to_be_visible()
+                await check_layout(page, "empty")
+                self.assertEqual(
+                    (
+                        await page.request.post(
+                            api, data=dict(action="start", expected_run=None)
+                        )
+                    ).status,
+                    403,
+                )
+                self.assertEqual(
+                    (
+                        await page.request.get(
+                            api, headers={"Origin": "https://other.invalid"}
+                        )
+                    ).status,
+                    403,
+                )
+                self.assertEqual(await post("start", None, force=True), 422)
+                self.assertIsNone((await read())["run"])
+                await page.goto(home + "?view=availability&venue=kalshi")
+                await expect(start).to_be_visible()
+                await start.click()
+                await expect(stop).to_be_visible()
+                run = (await read())["run"]["id"]
+                self.assertEqual(await post("stop", str(uuid4())), 422)
+                with self.connect() as db:
+                    ids = seed(db, run)
+                data = await read()
+                self.assertEqual(data["health"]["kalshi_rest"], "paused")
+                self.assertEqual(data["health"]["polymarket_us_rest"], "receiving")
+                self.assertEqual(data["health"]["polymarket_us_stream"], "retrying")
+                self.assertEqual(
+                    (
+                        data["confirmed"],
+                        data["total"],
+                        data["selections"],
+                        data["episodes"],
+                    ),
+                    (1, 4, 2, 3),
+                )
+                self.assertEqual(
+                    data["timings"]["dispatch_ms"], dict(n=3, p50=17, p95=17)
+                )
+                self.assertEqual(
+                    data["conditions"]["sufficient_depth"], dict(yes=2, no=0, unknown=2)
+                )
+                self.assertEqual(
+                    data["conditions"]["edge_survives"], dict(yes=1, no=1, unknown=2)
+                )
+                exported = await page.request.get(api + "?export=1")
+                self.assertEqual(exported.status, 200, await exported.text())
+                rows = list(csv.DictReader(StringIO(await exported.text())))
+                self.assertEqual(
+                    [r["id"] for r in rows], [r["id"] for r in data["rows"]]
+                )
+                self.assertEqual(rows[2]["checked_modeled_net_ev"], "13/500")
+                self.assertEqual(rows[0]["disposition"], "pending")
+                await page.goto(
+                    home
+                    + "?view=availability&panel=observations&through="
+                    + str(ids["edge_below_threshold"])
+                )
+                await expect(
+                    page.get_by_text("Showing observations through", exact=False)
+                ).to_be_visible()
+                await expect(
+                    page.get_by_text("50.00%", exact=True).first
+                ).to_be_visible()
+                await page.get_by_role("button", name="Refresh", exact=True).click()
+                await expect(
+                    page.get_by_text("25.00%", exact=True).first
+                ).to_be_visible()
+                self.assertNotIn("through=", page.url)
+                for width in (1360, 390, 768, 320):
+                    await page.set_viewport_size(dict(width=width, height=900))
+                    await page.emulate_media(
+                        color_scheme="dark" if width in (390, 768) else "light"
+                    )
+                    await page.goto(home + "?view=availability")
+                    await expect(
+                        page.get_by_text("25.00%", exact=True).first
+                    ).to_be_visible()
+                    await check_layout(page, "results-" + str(width))
+                    nav = page.get_by_role("navigation", name="Availability study")
+                    await nav.get_by_role("link", name="Observations").click()
+                    await page.get_by_role(
+                        "searchbox", name="Search observations"
+                    ).fill("Toronto")
+                    await page.get_by_label("Exchange", exact=True).select_option(
+                        "kalshi"
+                    )
+                    await page.get_by_role("button", name="Apply", exact=True).click()
+                    await expect(
+                        page.get_by_text("Filtered results", exact=False)
+                    ).to_contain_text("1 confirmed / 2 matching")
+                    await check_layout(page, "observations-" + str(width))
+                    inspect = page.get_by_role(
+                        "button", name="Inspect #" + str(ids["edge_below_threshold"])
+                    )
+                    await inspect.press("Enter")
+                    detail = page.get_by_role("dialog")
+                    await expect(detail).to_contain_text("2.60%")
+                    await expect(detail).to_contain_text("Sportsbook moved")
+                    await expect(detail).to_contain_text("revision-1")
+                    await expect(detail).to_contain_text("$25.00")
+                    await check_layout(page, "detail-" + str(width))
+                    await page.keyboard.press("Escape")
+                    await expect(inspect).to_be_focused()
+                    async with page.expect_download() as download:
+                        await page.get_by_role("link", name="Export CSV").click()
+                    path = await (await download.value).path()
+                    with path.open() as src:
+                        self.assertEqual(
+                            [r["venue"] for r in csv.DictReader(src)],
+                            ["kalshi", "kalshi"],
+                        )
+                    await nav.get_by_role("link", name="Breakdowns").click()
+                    await expect(
+                        page.get_by_role("heading", name="Time to kickoff")
+                    ).to_be_visible()
+                    await check_layout(page, "breakdowns-" + str(width))
+                    await nav.get_by_role("link", name="Coverage").click()
+                    await expect(
+                        page.get_by_text("Source paused", exact=True)
+                    ).to_be_visible()
+                    await check_layout(page, "coverage-" + str(width))
+                    await nav.get_by_role("link", name="Rules").click()
+                    await page.get_by_text("Saved settings", exact=True).click()
+                    await expect(
+                        page.get_by_text("availability-1", exact=False)
+                    ).to_be_visible()
+                    await check_layout(page, "rules-" + str(width))
+                await stop.click()
+                await expect(start).to_be_visible()
+                data = await read()
+                self.assertEqual(data["states"]["stopped"], 1)
+                self.assertIsNotNone(data["run"]["stopped_at"])
+                await start.click()
+                await expect(stop).to_be_visible()
+                self.assertEqual(await post("stop", run), 422)
+                await stop.click()
+                await expect(start).to_be_visible()
+                await page.get_by_label("Study run").select_option(run)
+                await expect(
+                    page.get_by_role("link", name="Current study")
+                ).to_be_visible()
+                await expect(start).to_have_count(0)
+                with self.connect() as db:
+                    self.assertFalse(
+                        db.execute(
+                            "SELECT * FROM public.availability_run WHERE stopped_at IS NULL"
+                        ).fetchall()
+                    )
+                    self.assertFalse(
+                        db.execute("SELECT * FROM public.paper_campaign").fetchall()
+                    )
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT paused_sources FROM public.data_runtime"
+                        ).fetchone()["paused_sources"],
+                        ["kalshi", "novig"],
+                    )
+                self.assertFalse(errors)
+            await browser.close()

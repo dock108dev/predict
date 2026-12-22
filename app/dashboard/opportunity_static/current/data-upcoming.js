@@ -228,8 +228,13 @@ function offerList(offers, family, {showMainEvidence = false} = {}) {
     line.append(lineSummary(offer, family));
     const effective = afterFeeOdds(offer.fee_quote);
     const {priceLastKnown, executionIssue} = quoteState(offer);
-    if (effective && !priceLastKnown)
-      line.append(node('small', `${effective} after fees · $${offer.fee_quote.intended_stake_usd} stake`));
+    if (effective && !priceLastKnown) {
+      const depth = offer.fee_quote;
+      const basis = depth.price_model ? `$${depth.target_profit_usd} net win` : `$${depth.intended_stake_usd} stake`;
+      line.append(node('small', `${effective} after fees · ${basis}`));
+      if (depth.price_model && depth.modeled_native_quantity)
+        line.append(node('small', `${offer.observed_quantity} displayed · ${depth.modeled_native_quantity} required`));
+    }
     if (offer.price_at || offer.checked_at) {
       line.append(node('small', `Observed ${dateTime(offer.price_at || offer.checked_at)}`));
       if (offer.confirmed_at && Date.parse(offer.confirmed_at) !== Date.parse(offer.price_at))

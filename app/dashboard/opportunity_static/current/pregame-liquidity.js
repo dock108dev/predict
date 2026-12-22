@@ -100,9 +100,9 @@ export function modeledCashflowRows(depth,book){
   const quantity=depth.quantity_unit==='usd_stake'?money(depth.modeled_native_quantity):
     shown(depth.modeled_native_quantity,n=>n.toLocaleString('en-US',{maximumFractionDigits:6})+' native units');
   return [
-    ['Supported cash budget',withTreatment(money(depth.modeled_stake_usd),cashTreatment)],
+    [depth.price_model?'Required capital':'Supported cash budget',withTreatment(money(depth.modeled_stake_usd),cashTreatment)],
     ['Modeled purchase',money(depth.modeled_purchase_usd)],
-    ['Modeled fill quantity',quantity],
+    [depth.price_model?'Required quantity':'Modeled fill quantity',quantity],
     ['Modeled average buy price',price(depth.modeled_average_price,book)],
     ['Modeled fee',applied?fee:depth.fee_mode?assumption:null],
     ['Modeled win profit',withTreatment(money(depth.modeled_win_profit_usd),returnTreatment)],
@@ -241,7 +241,7 @@ export function evidenceClock(value){
   return new Date(value).toLocaleString('en-US',{timeZone:'America/New_York',dateStyle:'medium',timeStyle:'medium'})+' ET';
 }
 
-export function coverageRows(rows,bookName,stake){
+export function coverageRows(rows,bookName,stake,basis){
   const table=node('table',undefined,'liquidity-coverage-table');
   const headings=node('tr');
   const native=rows.some(row=>row.fresh_books!==undefined);
@@ -249,7 +249,8 @@ export function coverageRows(rows,bookName,stake){
     stake?'Full size at '+money(stake):'Full size','Sized EV','EV eligible','Gaps']
     :['All','Size checked','Full size','EV checked','Stake covered','Gaps'];
   if(native){
-    const caption=node('caption','24-hour slate and next 2 hours');
+    const caption=node('caption','24-hour slate and next 2 hours' +
+      (basis?.kalshi?.target_profit_usd ? ' · Full size for Kalshi and Polymarket US means a $25 net win. Other venues use a $100 budget.' : ''));
     table.append(caption);
   }
   for(const label of ['Venue','League','Market','Lines',...measures]){

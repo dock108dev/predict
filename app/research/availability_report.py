@@ -1,0 +1,412 @@
+"""Read-only availability report, observations and CSV over frozen evidence."""
+
+import csv
+from collections import Counter, defaultdict
+from datetime import timedelta
+from fractions import Fraction as F
+from io import StringIO
+import json
+import re
+from tempfile import SpooledTemporaryFile
+
+from app.collection.runtime_status import HEARTBEAT_SECONDS, read_quote_lanes
+from app.comparison.native_observation import PMUS_STREAM_LANE, REST_LANES
+from app.storage.availability import SETTINGS
+from app.storage.store import stamp
+from .workspace import UnknownSelection
+
+PAGE_SIZE = 25
+CONDITIONS = ("price_available", "sufficient_depth", "edge_survives", "timely")
+DISPOSITIONS = (
+    "confirmed",
+    "price_moved",
+    "insufficient_depth",
+    "edge_below_threshold",
+    "market_unavailable",
+    "inconclusive",
+    "late",
+    "interrupted",
+    "stopped",
+    "pending",
+    "checking",
+)
+CLOCKS = (
+    "detected_at",
+    "committed_at",
+    "claimed_at",
+    "sent_at",
+    "response_at",
+    "persisted_at",
+)
+TIMINGS = dict(
+    queue_ms=("committed_at", "claimed_at"),
+    dispatch_ms=("committed_at", "sent_at"),
+    upstream_ms=("sent_at", "response_at"),
+    result_ms=("committed_at", "persisted_at"),
+)
+MEASURES = (
+    "best_price",
+    "posted_odds",
+    "effective_odds",
+    "best_level_quantity",
+    "available_native_quantity",
+    "availability_is_lower_bound",
+    "modeled_native_quantity",
+    "modeled_average_price",
+    "modeled_purchase_usd",
+    "modeled_stake_usd",
+    "modeled_entry_fee_usd",
+    "modeled_settlement_fee_usd",
+    "modeled_fee_usd",
+    "modeled_win_profit_usd",
+    "modeled_expected_profit_usd",
+    "modeled_net_ev",
+    "fee_revision",
+    "fee_basis",
+    "fee_coefficient",
+    "version",
+    "size_status",
+)
+COLUMNS = (
+    "id",
+    "run_id",
+    "revision",
+    "selection_id",
+    "episode",
+    "change_reason",
+    "venue",
+    "game",
+    "canonical_game_id",
+    "sport",
+    "league",
+    "family",
+    "selection_label",
+    "line",
+    "side",
+    "line_role",
+    "kickoff",
+    "market_id",
+    "outcome_id",
+    "native_side",
+    "disposition",
+    "reason",
+    "flags",
+    *CONDITIONS,
+    *CLOCKS,
+    *TIMINGS,
+    "original_source_at",
+    "original_received_at",
+    "checked_source_at",
+    "checked_received_at",
+    "original_fair_probability",
+    "checked_fair_probability",
+    "original_fair_ev",
+    "original_reference_book",
+    "checked_reference_book",
+    "reference_sampled_at",
+    "original_receipt",
+    "checked_receipt",
+    *(f"{prefix}_{k}" for prefix in ("original", "checked") for k in MEASURES),
+)
+
+# Read only the frozen inputs needed for the report. Never hydrate the current
+# Dashboard or transfer full ladders, raw responses or all reference pairs.
+_ROWS = """
+SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.revision, o.change_reason,
+       o.detected_at, o.committed_at, o.claimed_at, o.sent_at, o.response_at, o.persisted_at, o.disposition,
+       a.record#>>'{event,sport}' AS sport, r.game,r.canonical_game_id,r.league,r.family,r.selection_label,
+       r.line,r.side,r.line_role,r.kickoff,r.liquidity AS original,
+       a.book->>'market_id' AS market_id, a.book->>'outcome_id' AS outcome_id, a.book->>'native_side' AS native_side,
+       a.book->>'source_at' AS original_source_at, a.book->>'received_at' AS original_received_at,
+       COALESCE(a.book#>>'{receipts,0,sha256}',a.book#>>'{receipts,0,receipt_id}',a.book#>>'{receipts,0,book_id}') AS original_receipt,
+       a.reference->>'probability' AS original_fair_probability,a.reference->>'book' AS original_reference_book,
+       c.reason,c.flags,c.price_available,c.sufficient_depth,c.edge_survives,c.timely,c.liquidity AS checked,
+       c.original_fair_ev,c.reference_sampled_at,c.reference->>'probability' AS checked_fair_probability,
+       c.reference->>'book' AS checked_reference_book,c.book->>'source_at' AS checked_source_at,
+       c.book->>'received_at' AS checked_received_at,c.book#>>'{receipts,0,sha256}' AS checked_receipt
+FROM public.availability_observation o
+CROSS JOIN LATERAL jsonb_to_record(o.original) a("row" jsonb, record jsonb, book jsonb, reference jsonb)
+CROSS JOIN LATERAL jsonb_to_record(a."row") r(game text,canonical_game_id text,league text,family text,
+                       selection_label text,line text,side text,line_role text,kickoff text,liquidity jsonb)
+LEFT JOIN LATERAL jsonb_to_record(o.result) c(reason text,flags jsonb,price_available bool,sufficient_depth bool,
+                    edge_survives bool,timely bool,liquidity jsonb,original_fair_ev text,reference_sampled_at text,
+                    reference jsonb,book jsonb) ON true
+WHERE o.run_id=%s AND (%s::bigint IS NULL OR o.id<=%s)
+ORDER BY o.id DESC
+"""
+
+
+def _ms(start, end):
+    if start is None or end is None or end < start:
+        return None
+    return (end - start) // timedelta(microseconds=1) / 1000
+
+
+def _records(db, run_id, through):
+    if not run_id:
+        return
+    with db.cursor(name="study_report") as cursor:
+        cursor.execute(_ROWS, (run_id, through, through))
+        for record in cursor:
+            for key, (start, end) in TIMINGS.items():
+                record[key] = _ms(record[start], record[end])
+            for key in CLOCKS:
+                if record[key] is not None:
+                    record[key] = record[key].isoformat()
+            for prefix in ("original", "checked"):
+                terms = record.pop(prefix) or {}
+                record.update({f"{prefix}_{key}": terms.get(key) for key in MEASURES})
+            yield record
+
+
+def _matches(row, filters):
+    for field in ("venue", "disposition"):
+        if filters.get(field) and row[field] != filters[field]:
+            return False
+    text = filters.get("search", "").strip().casefold()
+    if not text:
+        return True
+    return any(
+        text in str(row.get(field) or "").casefold()
+        for field in (
+            "id",
+            "game",
+            "league",
+            "sport",
+            "family",
+            "selection_label",
+            "line",
+            "market_id",
+            "outcome_id",
+            "selection_id",
+            "episode",
+            "revision",
+            "change_reason",
+            "reason",
+            "flags",
+            "side",
+            "line_role",
+        )
+    )
+
+
+def _bands(row):
+    price = F(row["original_best_price"])
+    ev = F(row["original_modeled_net_ev"])
+    lead = stamp(row["kickoff"]) - stamp(row["committed_at"])
+    latency = row["result_ms"]
+    return dict(
+        venue=row["venue"],
+        sport=row.get("sport") or "unknown",
+        league=row["league"],
+        family=row["family"],
+        line_role=row.get("line_role") or "unknown",
+        odds="−500 to −200"
+        if price >= F(2, 3)
+        else "Between −200 and +200"
+        if price > F(1, 3)
+        else "+200 to +500",
+        ev="3% to <5%"
+        if ev < F(1, 20)
+        else "5% to <10%"
+        if ev < F(1, 10)
+        else "10% or more",
+        kickoff="Under 1 hour"
+        if lead < timedelta(hours=1)
+        else "1 to <6 hours"
+        if lead < timedelta(hours=6)
+        else "6 to <24 hours"
+        if lead < timedelta(days=1)
+        else "24 hours or more",
+        latency="Unavailable"
+        if latency is None
+        else "Up to 1 s"
+        if latency <= 1000
+        else "Over 1 to 5 s"
+        if latency <= 5000
+        else "Over 5 s",
+    )
+
+
+def _percentiles(values):
+    # Nearest rank. Only intervals with both recorded endpoints contribute.
+    values.sort()
+    n = len(values)
+    return dict(
+        n=n,
+        p50=values[(n - 1) // 2] if n else None,
+        p95=values[(95 * n - 1) // 100] if n else None,
+    )
+
+
+def summarize(records, *, page=1, filters=None):
+    """One denominator for each view, including outstanding and inconclusive checks."""
+    summary = Counter()
+    reasons = Counter()
+    flags = Counter()
+    groups = defaultdict(lambda: defaultdict(Counter))
+    checks = {key: Counter(yes=0, no=0, unknown=0) for key in CONDITIONS}
+    times = {key: [] for key in TIMINGS}
+    selections, episodes, games = set(), set(), set()
+    page_rows = []
+    start = (page - 1) * PAGE_SIZE
+    all_count = all_confirmed = selected = 0
+    through = None
+    for row in records:
+        through = through or row["id"]
+        confirmed = row["disposition"] == "confirmed"
+        all_count += 1
+        all_confirmed += confirmed
+        if not _matches(row, filters or {}):
+            continue
+        if start <= selected < start + PAGE_SIZE:
+            page_rows.append(row)
+        selected += 1
+        summary[row["disposition"]] += 1
+        if row["reason"] and row["reason"] != "confirmed":
+            reasons[row["reason"]] += 1
+        flags.update(set(row["flags"] or []))
+        for key, values in checks.items():
+            values[{True: "yes", False: "no", None: "unknown"}[row[key]]] += 1
+        for key, values in times.items():
+            if row[key] is not None:
+                values.append(row[key])
+        selections.add(row["selection_id"])
+        episodes.add(row["episode"])
+        games.add(row["canonical_game_id"])
+        for dimension, label in _bands(row).items():
+            groups[dimension][label].update(total=1, confirmed=int(confirmed))
+    return dict(
+        total=all_count,
+        confirmed=all_confirmed,
+        through=through,
+        selected=selected,
+        selected_confirmed=summary["confirmed"],
+        selections=len(selections),
+        episodes=len(episodes),
+        games=len(games),
+        states=summary,
+        reasons=reasons,
+        flags=flags,
+        conditions=checks,
+        breakdowns=groups,
+        timings={k: _percentiles(v) for k, v in times.items()},
+        page=page,
+        rows=page_rows,
+        has_next=selected > start + PAGE_SIZE,
+    )
+
+
+def _csv_value(value):
+    if isinstance(value, list):
+        return json.dumps(value, ensure_ascii=False)
+    # Leave signed numerical prices usable. Never hand a formula to a spreadsheet.
+    if (
+        isinstance(value, str)
+        and value.lstrip().startswith(("=", "+", "-", "@"))
+        and not re.fullmatch(r"[+-]?[0-9]+(?:[./][0-9]+)?", value)
+    ):
+        return "'" + value
+    return value
+
+
+def _export(records, filters):
+    output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
+    try:
+        line = StringIO(newline="")
+        writer = csv.writer(line)
+        writer.writerow(COLUMNS)
+        for row in records:
+            if _matches(row, filters):
+                writer.writerow(_csv_value(row[key]) for key in COLUMNS)
+                output.write(line.getvalue().encode("utf-8"))
+                line.seek(0)
+                line.truncate()
+        output.write(line.getvalue().encode("utf-8"))
+        output.seek(0)
+        return output
+    except BaseException:
+        output.close()
+        raise
+
+
+def _health(db, at):
+    runtime = db.execute("""SELECT global_stopped,paused_sources
+          FROM public.data_runtime WHERE singleton""").fetchone()
+    lanes = read_quote_lanes(db, at=at)
+    sources = {lane: venue for venue, lane in REST_LANES.items()}
+    sources[PMUS_STREAM_LANE] = "polymarket_us"
+    sources["sportsgameodds"] = "sportsgameodds"
+    result = {}
+    for lane, venue in sources.items():
+        if not runtime:
+            state = "unknown"
+        elif runtime["global_stopped"]:
+            state = "stopped"
+        elif venue in (runtime["paused_sources"] or ()):
+            state = "paused"
+        else:
+            state = (lanes.get(lane) or {}).get("state") or "unknown"
+        result[lane] = state
+    return result
+
+
+def read(db, *, run_id=None, page=1, filters=None, export=False, through=None):
+    runs = db.execute("""SELECT id::text,started_at,stopped_at,settings,worker_at,pressure
+        FROM public.availability_run ORDER BY started_at DESC""").fetchall()
+    for entry in runs:
+        for k in ("started_at", "stopped_at", "worker_at"):
+            if entry[k]:
+                entry[k] = entry[k].isoformat()
+    latest = runs[0] if runs else None
+    run = latest if not run_id else next((r for r in runs if r["id"] == run_id), None)
+    if run_id and not run:
+        raise UnknownSelection("This study run is unavailable.")
+    run_id = run["id"] if run else None
+    records = _records(db, run_id, through)
+    if export:
+        return _export(records, filters or {})
+    at = db.execute("SELECT transaction_timestamp() AS at").fetchone()["at"]
+    gaps = db.execute(
+        """SELECT venue,reason,started_at,ended_at,missed FROM public.availability_gap
+                 WHERE run_id=%s ORDER BY started_at DESC""",
+        (run_id,),
+    ).fetchall()
+    for gap in gaps:
+        gap["started_at"] = gap["started_at"].isoformat()
+        gap["ended_at"] = (
+            gap["ended_at"].isoformat() if gap["ended_at"] else run["stopped_at"]
+        )
+    overdue = bool(
+        run
+        and not run["stopped_at"]
+        and at - stamp(run["worker_at"] or run["started_at"])
+        > timedelta(seconds=HEARTBEAT_SECONDS)
+    )
+    return dict(
+        summarize(records, page=page, filters=filters),
+        run=run,
+        current=latest,
+        runs=runs,
+        settings=run["settings"] if run else SETTINGS,
+        as_of=at.isoformat(),
+        gaps=gaps,
+        verifier_overdue=overdue,
+        dispositions=DISPOSITIONS,
+        health=_health(db, at),
+    )
+
+
+def detail(db, observation_id):
+    row = db.execute(
+        """SELECT id::text,run_id::text,revision,selection_id,episode::text,original,result,
+              change_reason,disposition,detected_at,committed_at,claimed_at,sent_at,response_at,persisted_at
+              FROM public.availability_observation WHERE id=%s""",
+        (observation_id,),
+    ).fetchone()
+    if not row:
+        raise UnknownSelection("This observation is unavailable.")
+    for key in CLOCKS:
+        if row[key]:
+            row[key] = row[key].isoformat()
+    return row
