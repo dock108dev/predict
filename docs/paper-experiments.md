@@ -9,7 +9,8 @@ saved report and export URLs can reopen the exact published version.
 
 Stopping a study preserves its reports. To remove a retired experiment from
 Experiments, an operator can archive the parent once every variant has passed
-its recorded cutoff. Verify the exact parent ID, pending work and any open
+its recorded cutoff. This operation supports standalone prospective studies.
+It rejects revision chains and studies with scheduled replay days. Verify the exact parent ID, pending work and any open
 orders during maintenance. Insert that ID into
 `public.paper_campaign_archive(campaign_id)` with the database owner role.
 Archive entries are immutable. Migration 164 creates an empty registry.

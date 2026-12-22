@@ -21,6 +21,14 @@ BEGIN
     END IF;
     SELECT array_agg(id) INTO family FROM public.paper_campaign
         WHERE id=NEW.campaign_id OR payload->>'parent_experiment_id'=NEW.campaign_id;
+    -- Supersession hides a predecessor without giving it a cutoff. Removing
+    -- a link in that chain could make a closed study look active again.
+    IF EXISTS (SELECT 1 FROM public.paper_campaign
+               WHERE (id=ANY(family) AND payload->>'supersedes' IS NOT NULL)
+                  OR payload->>'supersedes'=ANY(family))
+       OR EXISTS (SELECT 1 FROM public.paper_campaign_day WHERE campaign_id=ANY(family)) THEN
+        RAISE EXCEPTION 'paper_campaign_archive_linked_history';
+    END IF;
     -- A prior activation can have no explicit Stop timestamp. The immutable
     -- family cutoff also ends its authority, as in novig_paper_automation._cutoff.
     IF NEW.archived_at>clock_timestamp() OR EXISTS (

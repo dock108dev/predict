@@ -516,6 +516,7 @@ def plan(root, paths, *, broad=False):
             "app/dashboard/research_workspace_api.py",
             "app/storage/migrations/120_paper_results.sql",
             "app/storage/migrations/121_paper_campaigns.sql",
+            "app/storage/migrations/164_paper_campaign_archive.sql",
             "app/storage/migrations/126_paper_campaign_retirement.sql",
         ):
             pure.update(
@@ -523,6 +524,7 @@ def plan(root, paths, *, broad=False):
             )
             sql.add("tests/test_paper_result_queue_sql.py")
             pure.add("tests/test_paper_campaigns.py")
+            sql.add("tests/test_paper_campaign_archive_sql.py")
             sql.add("tests/test_paper_campaigns_sql.py")
         if path in (
             "app/research/result_scope.py",
