@@ -219,7 +219,7 @@ def _failure(exc, proofs):
     return dict(reason="native_book_invalid", receipts=proofs)
 
 
-async def read_book(receipt, *, get, trigger_at):
+async def read_book(receipt, *, get, trigger_at, request_id=None):
     """Verify the exact frozen side. The worker supplies a fresh, bounded GET per call."""
     try:
         slug = receipt["route"]
@@ -244,7 +244,7 @@ async def read_book(receipt, *, get, trigger_at):
 
     # Plain requests with Cache-Control: no-cache can still return CDN HITs.
     # Supply no user data in the unique query. Verify response provenance too.
-    request_id = uuid4().hex
+    request_id = request_id or uuid4().hex
     url = f"{pmus.GATEWAY}/v1/markets/{slug}/book?observation={request_id}"
     proofs = []
     response = await get(url)

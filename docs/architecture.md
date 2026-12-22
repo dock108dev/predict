@@ -123,7 +123,11 @@ slots’ share of the hourly request and byte limits for the remaining time
 in the hour. Ordinary collection can use the entire allowance. An exhausted
 study allowance produces an inconclusive result. Polymarket US study reads
 keep their own cadence so continuous catalog updates cannot reset the timer.
-The worker never publishes its reads back to the board. The durable queue
+A burst of Polymarket US changes for the same selection can share the raw
+responses when all were already committed and claimed before the request.
+Each one checks its own source clock, contract, price limit and current
+reference. Later arrivals get a new request. The worker never publishes its
+reads back to the board. The durable queue
 works across missed notifications. A claimed read interrupted by a crash
 expires visibly. No retry replaces it. Timing begins at a deferred SQL
 trigger in the commit phase, which includes any remaining commit delay.
