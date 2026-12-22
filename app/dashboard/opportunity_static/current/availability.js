@@ -310,7 +310,7 @@ function historyRow(row) {
   return item;
 }
 
-function historyPanel(group,pinned,signal) {
+function historyPanel(group,pinned,navigationSignal) {
   const panel=node('div',undefined,'study-history');
   const counts=Object.entries(group.venues).map(([key,v])=>title(key)+' '+count(v.confirmed)+' / '+count(v.count));
   const changes={quantity:'size',price:'price',probability:'fair probability',economics:'economics'};
@@ -339,8 +339,10 @@ function historyPanel(group,pinned,signal) {
     status.textContent='Reading observations…';
     try {
       const query=new URLSearchParams({...pinned,history:group.key,page});
+      // Each expansion, next page and retry gets its own deadline.
+      const signal=AbortSignal.any([navigationSignal,AbortSignal.timeout(15000)]);
       const response=await readJSON(api+'?'+query,{signal});
-      if (signal.aborted) return;
+      if (navigationSignal.aborted) return;
       const rows=response.rows.map(historyRow);
       eventsList.append(...rows);
       if (page>1) rows[0]?.querySelector('button')?.focus({preventScroll:true});
@@ -350,7 +352,7 @@ function historyPanel(group,pinned,signal) {
       status.textContent=rows.length?count(eventsList.childElementCount)+' of '+count(group.count)+' shown':
         'No matching observations. Refresh to check for updates.';
     } catch {
-      if (signal.aborted) return;
+      if (navigationSignal.aborted) return;
       status.textContent='Could not load observations.';
       button.textContent='Retry';
       button.onclick=()=>load(page);
@@ -408,7 +410,7 @@ function observations(data,params,navigate,signal) {
   return children;
 }
 
-export async function showAvailability(root,query,{signal,navigate,setStatus}) {
+export async function showAvailability(root,query,{signal,navigationSignal,navigate,setStatus}) {
   const params={};
   const active=tabs.find(([key])=>key===query.get('panel'))?.[0]||'results';
   for (const key of ['run','venue','search','disposition','page','through']) {
@@ -443,7 +445,7 @@ export async function showAvailability(root,query,{signal,navigate,setStatus}) {
     subset.append(link('Show full run',url({run:data.run.id,panel:active})));
     body.append(subset);
   }
-  const content={results:()=>results(data,params),observations:()=>observations(data,params,navigate,signal),
+  const content={results:()=>results(data,params),observations:()=>observations(data,params,navigate,navigationSignal),
     breakdowns:()=>breakdowns(data),coverage:()=>coverage(data),rules:()=>rules(data.settings)};
   body.append(...content[active]());
   const layout=node('div',undefined,'experiment-study');

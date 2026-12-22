@@ -186,6 +186,20 @@ async def check_layout(page, name):
         await page.screenshot(path=str(Path(folder) / (name + ".png")), full_page=True)
 
 
+async def next_read_deadline(page):
+    """Control one experiment read without making the browser wait 15 seconds."""
+    return await page.evaluate_handle("""() => {
+        const deadline = new AbortController();
+        const timeout = AbortSignal.timeout;
+        AbortSignal.timeout = ms => {
+            if (ms !== 15000) return timeout.call(AbortSignal, ms);
+            AbortSignal.timeout = timeout;
+            return deadline.signal;
+        };
+        return deadline;
+    }""")
+
+
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class AvailabilityStudy(LatestBoardFixture):
     async def asyncSetUp(self):
@@ -347,11 +361,29 @@ class AvailabilityStudy(LatestBoardFixture):
                 await expect(
                     page.get_by_text("50.00%", exact=True).first
                 ).to_be_visible()
+                initial_read = await next_read_deadline(page)
                 await page.get_by_role("button", name="Refresh", exact=True).click()
                 await expect(
                     page.get_by_text("25.00%", exact=True).first
                 ).to_be_visible()
                 self.assertNotIn("through=", page.url)
+                # Someone can read the summary long after its request has finished.
+                await initial_read.evaluate(
+                    "c => c.abort(new DOMException('Expired', 'TimeoutError'))"
+                )
+                await page.locator(".study-pick > summary").click()
+                await expect(page.locator(".study-check")).to_have_count(4)
+
+                # Expiring the history request itself should offer a working retry.
+                await page.get_by_role("button", name="Refresh", exact=True).click()
+                await expect(page.locator(".study-pick > summary")).to_be_visible()
+                history_read = await next_read_deadline(page)
+                await history_read.evaluate(
+                    "c => c.abort(new DOMException('Expired', 'TimeoutError'))"
+                )
+                await page.locator(".study-pick > summary").click()
+                await page.get_by_role("button", name="Retry", exact=True).click()
+                await expect(page.locator(".study-check")).to_have_count(4)
                 for width in (1360, 390, 768, 320):
                     await page.set_viewport_size(dict(width=width, height=900))
                     await page.emulate_media(
