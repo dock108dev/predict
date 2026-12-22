@@ -152,8 +152,10 @@ After expiry, recovery depends on which requests were refused.
   restart. The rolling start history belongs to the running collector.
 
 A study committed during an existing pause can wait for expiry before its
-first request if at least half its five seconds would remain. Already
-refused requests and peers committed before the refusal do not retry.
+first request if at least three seconds would remain before the result or
+market deadline, whichever comes first. That reserves half the window
+plus the minimum interval between requests. Already refused requests and
+peers committed before the refusal do not retry.
 The first start must leave room for the mandatory half-second spacing
 before the listing. If even that minimum cannot fit, the check records
 the missed cutoff without spending a book request. The five-second
