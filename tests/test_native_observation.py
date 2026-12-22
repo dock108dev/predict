@@ -428,6 +428,10 @@ def test_one_venue_turn_keeps_both_sides_and_does_not_advance_another_venue():
     assert set(plan) == set(streaming) == {"polymarket_us-long", "polymarket_us-short"}
     assert trader._book_plan("kalshi")[0] == {}
     assert trader._identity_scope("polymarket_us", {}) is None
+    # Only a serviced Polymarket book starts the refresh clock.
+    key = ("polymarket_us", "event", "market")
+    assert key not in trader.attempted
+    trader.attempted[key] = at
     for side in ("long", "short"):
         trader.bindings[f"polymarket_us-{side}"]["terms_valid_until"] = at.isoformat()
     polled, subscribed = trader._book_plan("polymarket_us")
@@ -481,7 +485,7 @@ def test_book_turn_respects_venue_renewal_policy_without_a_reference(venue, life
 
     first_turn, _ = trader._book_plan(venue)
     assert priced not in first_turn
-    if venue == 'novig':
+    if venue in ('novig', 'polymarket_us'):
         requested = {(venue, row['event_id'], row['market_id']): now for row in first_turn.values()}
         assert requested.keys().isdisjoint(trader.attempted)
         trader.attempted.update(requested)
@@ -498,6 +502,8 @@ def test_book_turn_respects_venue_renewal_policy_without_a_reference(venue, life
         trader.attempted[venue, priced, priced] = now
     else:
         assert priced in plan
+        if venue == 'polymarket_us':
+            trader.attempted[venue, priced, priced] = now
     assert priced not in trader._book_plan(venue)[0]
 
 

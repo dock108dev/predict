@@ -13,7 +13,7 @@ from app.comparison.availability_result import unknown
 from app.diagnostics import failure
 from app.storage import availability_jobs as jobs
 from app.storage.availability import VENUES, WINDOW
-from app.storage.store import connect
+from app.storage.store import connect, stamp
 
 from . import availability_kalshi, availability_poly
 from .bulk_checkpoint import owned_thread
@@ -69,9 +69,21 @@ class DirectReads:
         budget = native.ordinary_budget
         if budget is None:
             raise Refused('provider_budget_unavailable')
+        if pmus and self.stage == 'book' and native.pmus.cooldown:
+            # A new observation can arrive just before an existing pause ends.
+            # Leave at least half the window for the two reads and persistence.
+            # Never wait to retry a refused GET or its already-committed peers.
+            resume = native.blocked_until.get(venue)
+            if (resume and resume <= until - WINDOW / 2
+                    and stamp(native.pmus.cooldown['received_at']) <= self.job['committed_at']):
+                delay = (resume - native.now()).total_seconds()
+                if delay > 0:
+                    native.pmus.counts['availability_pause_waits'] += 1
+                    await asyncio.sleep(delay)
         loop = asyncio.get_running_loop()
         waiter = ReadWaiter(asyncio.current_task(), until, False, False, budget)
-        async with native._slot(venue, [waiter], study_check=self._allowed if pmus else None) as (_, reason, _):
+        async with native._slot(venue, [waiter], endpoint=self.stage,
+                                study_check=self._allowed if pmus else None) as (_, reason, _):
             if reason == 'throttled':
                 self._blocked()
             if reason:

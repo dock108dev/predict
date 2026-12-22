@@ -371,6 +371,77 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                 assert lookup(db, later)['result']['requests'][0]['status'] == 200
                 assert [lookup(db, i) for i in (first, peer)] == [refusal, blocked]
 
+    async def test_short_preexisting_pause_can_expire_before_first_study_read(self):
+        venue = 'polymarket_us'
+        calls = []
+
+        def handler(request):
+            calls.append(now())
+            return httpx.Response(200, json={})
+
+        with self.connect() as db:
+            async with transport(handler) as native:
+                at = now() - timedelta(milliseconds=500)
+                native._note_throttle(venue, '1', at, sent=at, consumer='dashboard',
+                                      endpoint='book', receipt_id='before-commit')
+                resume = native.blocked_until[venue]
+                identity = enqueue_pmus(db, self.run_id)
+                await verify(db, native, jobs.claim(db, venue))
+                row = lookup(db, identity)
+                assert len(calls) == native.pmus.counts['availability_pause_waits'] == 1
+                assert row['committed_at'] < resume <= row['sent_at'] <= calls[0]
+                assert len(row['result']['requests']) == 1
+                assert row['disposition'] == 'inconclusive'  # Empty response remains insufficient.
+                assert native.ordinary_budget['usage'][venue]['requests'] == 1
+
+    async def test_book_window_wait_leaves_listings_free_and_rechecks_stop(self):
+        venue = 'polymarket_us'
+        calls = []
+
+        def handler(request):
+            calls.append(request.url.path)
+            return httpx.Response(200, json={})
+
+        with self.connect() as db:
+            async with transport(handler) as native:
+                at = now() - timedelta(seconds=11)
+                native._note_throttle(venue, '10', at, sent=at, consumer='dashboard',
+                                      endpoint='book', receipt_id='prior')
+                native.pmus.sent('dashboard', 'book')
+                identity = enqueue_pmus(db, self.run_id)
+                task = asyncio.create_task(verify(db, native, jobs.claim(db, venue)))
+                async with asyncio.timeout(3):
+                    while not native.pmus.book.locked():
+                        await asyncio.sleep(.005)
+                assert not native.pmus.start.locked() and not native.ordinary_budget['usage']
+                _, _, reason = await native._read(venue, 'https://example.invalid/events',
+                                                 now()+timedelta(milliseconds=700))
+                assert not reason and not task.done()
+                availability.control(db, 'stop', self.run_id)
+                await task
+                row = lookup(db, identity)
+                assert calls == ['/events'] and row['sent_at'] is None
+                assert row['disposition'] == 'stopped'
+                assert not native.ordinary_budget['usage']
+
+    async def test_full_book_window_rejects_study_before_charging_budget(self):
+        venue = 'polymarket_us'
+        with self.connect() as db:
+            async with transport(response) as native:
+                at = now() - timedelta(seconds=11)
+                native._note_throttle(venue, '10', at, sent=at, consumer='dashboard',
+                                      endpoint='book', receipt_id='prior')
+                loop = asyncio.get_running_loop()
+                native.pmus.books.extend(loop.time() - i * 1.02 for i in reversed(range(5)))
+                identity = enqueue_pmus(db, self.run_id)
+                await verify(db, native, jobs.claim(db, venue))
+                row = lookup(db, identity)
+                assert row['result']['reason'] == 'capacity_unavailable'
+                assert row['result']['stage'] == 'book' and row['result']['requests'] == []
+                assert row['sent_at'] is None and row['disposition'] == 'inconclusive'
+                assert not native.ordinary_budget['usage']
+                assert native.pmus.counts['book_window_deferred'] == 1
+
     async def test_pmus_listing_blocked_after_book_while_rechecking_controls(self):
         from tests.test_availability_poly import sample
 

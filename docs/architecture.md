@@ -136,11 +136,39 @@ and must recheck permission if another request intervenes.
 A 429 pauses both consumers for the longer of the exchange wait and local
 backoff. The collector keeps the controlling receipt ID, consumer, endpoint,
 timestamps and expiry in its state directory in `pmus-cooldown.json`.
-After that wait, it spaces starts at least 510 ms apart. Another distinct
-pause during recovery raises the gap to 1,010 ms. Every ten minutes without
-a new refusal after expiry lowers it one step, even across a restart.
-These recovery intervals are local policy. The last scheduling decision's
-minimum gap is visible as `dashboard_depth.pmus_requests.min_gap_ms`.
+After expiry, recovery depends on which requests were refused.
+
+- For book refusals alone, all readers share five book starts per rolling
+  10.1 seconds, spaced by at least 1.01 seconds. Another refusal reduces
+  that allowance to four. Listings use the ordinary shared clock.
+- A listing refusal applies the shared recovery gap of 510 ms, rising to
+  1,010 ms after another distinct pause. A shorter overlapping refusal
+  still counts as evidence of listing pressure. The longest pause retains
+  its original receipt. A book refusal at the maximum shared gap adds the
+  five-book limit while that gap remains active.
+- After each ten quiet minutes following expiry, recovery relaxes by one
+  level. Two quiet intervals clear the shared pressure history. These
+  settings are local policy. The mandatory pause and recovery mode survive
+  restart. The rolling start history belongs to the running collector.
+
+A study committed during an existing pause can wait for expiry before its
+first request if at least half its five seconds would remain. Already
+refused requests and peers committed before the refusal do not retry.
+Book waits leave the shared start lock, transport and budget available.
+The collector checks admission again at dispatch. A changed pause receipt
+invalidates a pending turn even if its pause has already ended.
+
+The Dashboard keeps its expiry renewal first, then rotates the other
+selected fallback markets together with their opposing sides. A local
+deferral leaves a market due. During fallback waits, the same publisher
+checks for new stream images every half second and acknowledges a batch
+only after a successful save.
+
+The last scheduling decision's shared gap and book allowance are visible
+under `dashboard_depth.pmus_requests` as `min_gap_ms` and `book_window_limit`
+(zero means no additional book limit). `book_window_deferred` counts reads
+that could not fit the book wait. `availability_pause_waits` counts waits
+before a study's first request.
 An unreadable record blocks these Polymarket GETs and reports
 `cooldown_unavailable`. The collector reports physical starts and refusals
 by consumer and endpoint in `dashboard_depth.pmus_requests`. These counters

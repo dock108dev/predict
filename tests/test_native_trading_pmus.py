@@ -1,0 +1,164 @@
+"""Ordinary Polymarket market coverage during a constrained fallback turn."""
+
+import asyncio
+from collections import Counter
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from app.collection import native_trading_pmus_stream as pmus
+from app.collection.native_trading import NativeTrading
+from app.comparison.native_observation import PMUS_STREAM, adopt
+from tests.test_dashboard_pmus_stream import AT, binding
+
+
+def test_pmus_rotation_serves_both_sides_including_the_last_selected_market():
+    async def run():
+        now = AT
+        trader = NativeTrading(None, now=lambda: now)
+        selected = {
+            (i, side): binding(f'line-{i}', side=side)
+            for i in range(6) for side in ('Long', 'Short')
+        }
+        served = Counter()
+        blocked = False
+
+        async def read(books, cutoff, **kwargs):
+            ids = list(dict.fromkeys(i for i, _ in books))
+            assert len(ids) == 6 and set(books) == set(selected)
+            if blocked:
+                return {key: dict(book, receipts=[], reason='throttled') for key, book in books.items()}
+            for cid in ids[:5]:
+                served[cid] += 1
+            return {
+                key: dict(book, receipts=[dict(requested_at=now.isoformat())] if key[0] in ids[:5] else [],
+                          reason=None if key[0] in ids[:5] else 'capacity_unavailable')
+                for key, book in books.items()
+            }
+
+        for turn in range(12):
+            blocked = turn % 2 == 0
+            result = await trader._read_ordinary_rest(SimpleNamespace(read_native=read), selected,
+                                                      now + timedelta(seconds=6))
+            assert all(result[i, 'Long']['receipts'] == result[i, 'Short']['receipts'] for i in range(6))
+            now += timedelta(seconds=8)
+        assert served == {i: 5 for i in range(6)}
+
+    asyncio.run(run())
+
+
+def test_pmus_local_deferrals_remain_due_and_synchronized_markets_yield_their_turn():
+    async def run():
+        now = AT
+        trader = NativeTrading(None, now=lambda: now)
+        for route in ('renew', 'hot-1', 'hot-2', 'hot-3', 'near', 'distant'):
+            for side in ('Long', 'Short'):
+                key = route, side
+                trader.bindings[key] = binding(route, hours=5 if route == 'distant' else 1, side=side)
+                if route == 'renew' or route.startswith('hot'):
+                    trader.references[key] = now + timedelta(minutes=2)
+        trader.priced_expiries['renew', 'Long'] = now + timedelta(seconds=5)
+        trader.pmus_rotation = 1
+        trader.synchronized = lambda books, *_a, **_kw: {
+            k: b for k, b in books.items() if k[0] == 'hot-1' or k == ('distant', 'Long')
+        }
+
+        async def read(books, cutoff, **kwargs):
+            assert {k[0] for k in books} == {'renew', 'hot-2', 'hot-3', 'near', 'distant'}
+            assert list(books)[:2] == [('renew', 'Long'), ('renew', 'Short')]
+            assert ('distant', 'Long') not in books and ('distant', 'Short') in books
+            return {
+                key: dict(book, receipts=[] if key[0] == 'distant' else [dict(requested_at=now.isoformat())],
+                          reason='cutoff_passed' if key[0] == 'distant' else None)
+                for key, book in books.items()
+            }
+
+        plan, _ = trader._book_plan('polymarket_us')
+        assert set(plan) == set(trader.bindings) and next(iter(plan))[0] == 'renew'
+        await trader.read_exchanges(SimpleNamespace(read_native=read), None, plan, {}, now + timedelta(seconds=6))
+        now += timedelta(seconds=1)
+        again, _ = trader._book_plan('polymarket_us')
+        assert set(again) == {('distant', 'Long'), ('distant', 'Short')}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('case', ['older_rest', 'newer_rest', 'failed_save', 'paused', 'cancelled'])
+def test_pmus_new_stream_image_during_fallback_uses_existing_publisher(monkeypatch, case):
+    async def run():
+        now = AT
+        active = True
+        sampled = asyncio.Event()
+
+        def allowed():
+            if stream.images:
+                sampled.set()
+            return active
+
+        trader = NativeTrading(None, now=lambda: now)
+        trader.synchronized = lambda *_a, **_kw: {}
+        stream = pmus.DashboardMarketStream(now=lambda: now, allowed=allowed)
+        stream.task = asyncio.create_task(asyncio.Event().wait())
+        watched = {'side': binding('line')}
+        started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        writes, head = [], None
+
+        async def read(books, cutoff, **kwargs):
+            assert books == watched
+            started.set()
+            try:
+                await release.wait()
+            finally:
+                finished.set()
+            source = AT + timedelta(seconds=2) if case == 'newer_rest' else AT
+            return {'side': dict(books['side'], source_at=source.isoformat(), received_at=now.isoformat(),
+                                valid_until=cutoff.isoformat(), levels=[dict(price='52/100', quantity='10')],
+                                receipts=[dict(status=200, requested_at=AT.isoformat())])}
+
+        async def save(books):
+            nonlocal head
+            book = books['side']
+            is_stream = book['receipts'][0].get('source') == PMUS_STREAM
+            writes.append('stream' if is_stream else 'rest')
+            if is_stream:
+                assert not release.is_set() and not stream.offered
+                if case == 'failed_save':
+                    return False
+            # Use the same authority and clock ordering as native_trading.publish.
+            head = adopt(head, book, confirm_http=True, confirm_direct=True, dashboard=True)
+            return True
+
+        trader.save = save
+        monkeypatch.setattr(pmus, 'INITIAL_IMAGE_WAIT', 0)
+        monkeypatch.setattr('app.collection.native_trading.STREAM_BATCH_SECONDS', .01)
+        task = asyncio.create_task(trader.publish_exchange_books(
+            SimpleNamespace(read_native=read), stream, watched, watched, now + timedelta(seconds=6)))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            if case == 'cancelled':
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert finished.is_set() and not writes and not stream.offered
+                return
+            now += timedelta(seconds=1)
+            active = case != 'paused'
+            stream._image(dict(marketSlug='line', state='MARKET_STATE_OPEN', transactTime=now.isoformat(),
+                               bids=[], offers=[dict(px=dict(value='.51', currency='USD'), qty='10')]),
+                          b'new-frame', AT.isoformat(), subscription_id='current')
+            await asyncio.wait_for(sampled.wait(), 1)
+            assert bool(stream.offered) == (active and case != 'failed_save')
+            now += timedelta(seconds=1)
+            release.set()
+            await task
+            assert writes == (['stream', 'rest'] if active else ['rest'])
+            assert (head['receipts'][0].get('source') == PMUS_STREAM) == (case == 'older_rest')
+            if case == 'failed_save':
+                assert set(stream.ready(watched, now + timedelta(seconds=6), new_only=True)) == {'side'}
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+            await stream.close()
+
+    asyncio.run(run())
