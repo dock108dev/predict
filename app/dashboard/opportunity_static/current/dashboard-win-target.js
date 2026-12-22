@@ -1,5 +1,5 @@
 import {depthFeeAssumption} from './pregame-liquidity.js';
-import {calculationReason, quoteExecutionReason} from './dashboard-price-evidence.js';
+import {calculationReason, pricingCash, quoteExecutionReason} from './dashboard-price-evidence.js';
 import {number, percent} from './workspace-format.js';
 import {node, usd} from './workspace-ui.js';
 
@@ -8,18 +8,19 @@ export function targetProfitSummary(modeled) {
   const supported = !modeled.target_pending && !modeled.liquidity_book_inactive && depth.target_status === 'supported';
   const priced = supported || (depth.price_model && !modeled.target_pending && !modeled.liquidity_book_inactive);
   const stake = priced ? number(depth.modeled_stake_usd) : null;
+  const amount = depth.price_model ? pricingCash.format : usd;
   const entryFee = priced ? number(depth.modeled_entry_fee_usd) : null;
   const fee = depthFeeAssumption(depth);
   const expected = priced && fee !== 'Fees unverified' ? number(depth.modeled_net_ev) : null;
   const summary = node('div', undefined, 'dashboard-amount-summary');
   const evLabel = depth.fee_is_upper_bound ? 'Estimated net EV' : fee === 'Fees excluded' ? 'EV before fees' : 'Net EV';
   for (const [label, value] of [[evLabel, expected === null ? '—' : percent(expected * 100)],
-    [depth.price_model ? 'Required capital' : 'Required stake', stake === null ? '—' : usd(stake)]]) {
+    [depth.price_model ? 'Required capital' : 'Required stake', stake === null ? '—' : amount(stake)]]) {
     const metric = node('div'), text = node('strong', value);
     if (label === evLabel && expected !== null) text.dataset.sign = expected < 0 ? 'negative' : expected > 0 ? 'positive' : 'zero';
     metric.append(node('small', label), text);
     if (label !== evLabel && depth.fee_model === 'kalshi_direct_taker_order' && entryFee !== null) {
-      metric.append(node('small', `${depth.fee_is_upper_bound ? 'Up to ' : ''}${usd(entryFee)} Kalshi direct entry fee included`));
+      metric.append(node('small', `${depth.fee_is_upper_bound ? 'Up to ' : ''}${amount(entryFee)} Kalshi direct entry fee included`));
     }
     if (label === evLabel && depth.custom_preview) metric.append(node('small', 'Custom preview'));
     if (label !== evLabel && priced && depth.price_model && depth.modeled_native_quantity)

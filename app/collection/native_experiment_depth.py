@@ -40,6 +40,7 @@ MAX_MARKETS_PER_DECISION = 64
 # Match the dashboard's six-market turn and current PMUS acquisition cadence.
 PMUS_CHECKPOINT_MARKET_LIMIT = 6
 PMUS_CHECKPOINT_REQUEST_INTERVAL = 0.5
+SOURCE_WINDOW_SECONDS = 3600
 HEADER_FIELDS = ('date', 'age', 'cache-control', 'etag', 'last-modified',
                  'cf-cache-status', 'x-cache', 'expires', 'retry-after')
 ERRORS = (ArithmeticError, AttributeError, KeyError, StopIteration, TypeError, ValueError, OSError)
@@ -410,7 +411,7 @@ class NativeExperimentDepth:
         at = asyncio.get_running_loop().time()
         usage = budget['usage']
         if venue not in usage or usage[venue]['until'] <= at:
-            usage[venue] = dict(until=at+3600, requests=0, bytes=0, reserved=0)
+            usage[venue] = dict(until=at+SOURCE_WINDOW_SECONDS, requests=0, bytes=0, reserved=0)
         window = usage[venue]
         if (window['requests'] >= budget['request_limit']
                 or window['bytes'] + window['reserved'] + body_limit > budget['byte_limit']):

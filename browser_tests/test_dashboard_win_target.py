@@ -126,21 +126,31 @@ class DashboardWinTarget(PregameFixture):
                     ).first.click()
                 packet = await (await checked.value).json()
                 depth = packet["result"]["liquidity"]
-                assert Fraction(depth["modeled_entry_fee_usd"]) == Fraction("1.0107")
-                assert Fraction(depth["modeled_win_profit_usd"]) == Fraction("25.004")
+                # At .555 each .01 fill costs at most .000173 in trade fees.
+                # 5,846 fills cost 1.011358 before the direct balance ceiling
+                # on 32.4453 + 1.011358. The prior increment earns only 24.999.
+                assert depth["fee_is_upper_bound"] is True
+                assert depth["fee_basis"] == "direct_member_fragmented_fill_bound"
+                assert Fraction(depth["modeled_native_quantity"]) == Fraction("58.46")
+                assert Fraction(depth["modeled_entry_fee_usd"]) == Fraction("1.0114")
+                assert Fraction(depth["modeled_stake_usd"]) == Fraction("33.4567")
+                assert Fraction(depth["modeled_win_profit_usd"]) == Fraction("25.0033")
                 assert (
                     packet["provider_requests"] == packet["scheduled_calculations"] == 0
                 )
                 dialog = tab.get_by_role("dialog")
                 stake = dialog.locator(".dashboard-amount-summary > div").filter(
-                    has=tab.get_by_text("Required stake", exact=True)
+                    has=tab.get_by_text("Required capital", exact=True)
                 )
                 await expect(
                     stake.get_by_text(
-                        "$1.01 Kalshi direct entry fee included", exact=True
+                        "Up to $1.0114 Kalshi direct entry fee included", exact=True
                     )
                 ).to_be_visible()
-                await expect(stake.get_by_text("$33.46", exact=True)).to_be_visible()
+                await expect(stake.get_by_text("$33.4567", exact=True)).to_be_visible()
+                await expect(
+                    stake.get_by_text("58.46 contracts required", exact=True)
+                ).to_be_visible()
             finally:
                 await browser.close()
 

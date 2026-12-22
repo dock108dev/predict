@@ -150,9 +150,13 @@ def maintain(db):
         for name, key in sources.items():
             lane = lanes.get(name) or {}
             cutoff = stamp(lane['interrupted_through']) if lane.get('interrupted_through') else None
-            if (not confirmed_after_lane_interruption(lane) or lane.get('state') in
+            if not confirmed_after_lane_interruption(lane):
+                # Restarts can retain an old interruption and lose the later
+                # confirmation. Never reopen an interval before our last poll.
+                active[key] = max(since, min(at, cutoff))
+            elif (not lane and key in opened or lane.get('state') in
                     ('stalled', 'failed', 'backoff', 'retrying', 'recovering', 'unavailable')):
-                active[key] = max(run['started_at'], min(at, cutoff)) if cutoff else at
+                active[key] = at
             elif cutoff and since < cutoff <= at and key not in opened:
                 # The interruption and recovery both happened between polls.
                 db.execute("""INSERT INTO public.availability_gap(run_id,venue,reason,started_at,ended_at)

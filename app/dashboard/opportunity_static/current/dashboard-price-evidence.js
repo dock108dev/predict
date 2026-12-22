@@ -2,6 +2,8 @@ import {american, rational} from './comparison-board.js';
 import {fairOdds, number, readable} from './workspace-format.js';
 
 export const lastKnownSportsbookEV = 'EV using last-known sportsbook odds';
+// A rounded-down cent would understate the required capital or fee cap.
+export const pricingCash = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: 6});
 
 const reasons = {
   book_unobserved: 'No confirmed venue book',

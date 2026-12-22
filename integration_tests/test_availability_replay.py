@@ -214,6 +214,63 @@ class DashboardReplay(PregameFixture):
 
 
 class Recovery(PregameFixture):
+    async def test_independent_book_feed_gaps_and_global_stop(self):
+        from psycopg.types.json import Jsonb
+        from app.storage.availability_jobs import maintain
+
+        with self.connect() as db, db.transaction(force_rollback=True):
+            run = availability.control(db, 'start', None)['run_id']
+            for venue in (K, P):
+                db.execute("""INSERT INTO availability_head
+                    (run_id,offer_id,selection_id,venue,episode,valid_until,revision)
+                    VALUES (%s,%s,%s,%s,gen_random_uuid(),clock_timestamp()+interval '1 hour','test')""",
+                    (run, venue, venue, venue))
+            db.execute("""INSERT INTO data_runtime
+                (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,status,fingerprint)
+                VALUES ('feeds',1,clock_timestamp(),clock_timestamp(),'running','{}','{}',true,'{}','test')""")
+            def clock():
+                return db.execute("SELECT clock_timestamp() AS at").fetchone()['at'].isoformat()
+
+            cutoff = clock()
+            lanes = dict(kalshi_rest=dict(provider=K, state='failed', interrupted_through=cutoff),
+                         polymarket_us_rest=dict(provider=P, state='receiving'),
+                         polymarket_us_stream=dict(provider=P, state='backoff', interrupted_through=cutoff))
+
+            def poll(stopped=False):
+                db.execute("""UPDATE data_runtime SET heartbeat_at=clock_timestamp(),status=%s,global_stopped=%s""",
+                           (Jsonb(dict(worker_health=dict(quote_lanes=lanes))), stopped))
+                maintain(db)
+                return {(r['venue'], r['reason']): r['ctid'] for r in db.execute(
+                    "SELECT ctid,venue,reason FROM availability_gap WHERE ended_at IS NULL")}
+
+            opened = poll()
+            assert set(opened) == {(K, 'rest_interrupted'), (P, 'stream_interrupted')}
+            assert poll() == opened  # No rewrites on an unchanged heartbeat.
+            lanes['kalshi_rest'].update(state='receiving', last_committed_confirmation_at=clock())
+            lanes['polymarket_us_stream'].update(state='receiving', last_committed_confirmation_at=cutoff)
+            lanes['polymarket_us_rest'].update(state='failed', interrupted_through=clock())
+            assert set(poll()) == {(P, 'stream_interrupted'), (P, 'rest_interrupted')}
+            for lane in lanes.values():
+                lane.update(state='receiving', last_committed_confirmation_at=clock())
+            assert poll() == {}
+            # Both the start and recovery can be reported on a single heartbeat.
+            lanes['kalshi_rest'].update(interrupted_through=clock(), last_committed_confirmation_at=clock())
+            assert poll() == poll() == {}
+            gaps = db.execute("SELECT * FROM availability_gap").fetchall()
+            assert len(gaps) == 4 and all(g['ended_at'] >= g['started_at'] and not g['missed'] for g in gaps)
+            # A new worker retains the cutoff, but loses the later confirmation.
+            lanes['polymarket_us_stream'].pop('last_committed_confirmation_at')
+            assert set(poll()) == {(P, 'stream_interrupted')}
+            lanes['polymarket_us_stream'].update(last_committed_confirmation_at=clock())
+            assert poll() == {}
+            first, second = db.execute("""SELECT * FROM availability_gap WHERE reason='stream_interrupted'
+                ORDER BY started_at""").fetchall()
+            assert first['ended_at'] <= second['started_at'] <= second['ended_at']
+            assert db.execute("SELECT count(*) n FROM availability_head WHERE episode IS NOT NULL").fetchone()['n'] == 2
+            assert set(poll(stopped=True)) == {(K, 'source_paused'), (P, 'source_paused')}
+            assert not db.execute("SELECT 1 FROM availability_head WHERE episode IS NOT NULL").fetchone()
+            assert poll() == {}
+
     async def test_stream_gap_with_only_sportsbook_change_and_new_exchange_receipt(self):
         from psycopg.types.json import Jsonb
 

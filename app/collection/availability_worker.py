@@ -2,6 +2,7 @@
 import asyncio
 from datetime import timedelta
 from hashlib import sha256
+from math import ceil
 from time import monotonic
 
 import anyio
@@ -16,13 +17,27 @@ from app.storage.store import connect
 from . import availability_kalshi, availability_poly
 from .bulk_checkpoint import owned_thread
 from .dashboard_pmus import DOCUMENT_BYTES
-from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, ReadWaiter
+from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter
 
 READERS = {'kalshi': availability_kalshi.read_book, 'polymarket_us': availability_poly.read_book}
 
 
 class Refused(Exception):
     pass
+
+
+def _ordinary_reserve(window, budget, slots, now, limit):
+    """Protect the remaining ordinary readers even under sustained study load."""
+    # One serial verifier shares the pool. Hold the other slots' share for
+    # the remaining fraction of the hour. Ordinary traffic has no such cap.
+    if not window or window['until'] <= now:
+        window = dict(until=now+SOURCE_WINDOW_SECONDS, requests=0, bytes=0, reserved=0)
+    remaining = (window['until'] - now) / SOURCE_WINDOW_SECONDS
+    fraction = remaining * (slots - 1) / slots
+    requests = max(1, ceil(budget['request_limit'] * fraction))
+    size = max(DOCUMENT_BYTES, ceil(budget['byte_limit'] * fraction))
+    return (window['requests'] + 1 + requests <= budget['request_limit']
+            and window['bytes'] + window['reserved'] + limit + size <= budget['byte_limit'])
 
 
 class DirectReads:
@@ -66,11 +81,8 @@ class DirectReads:
                 raise Refused('cutoff_passed')
             limit = DOCUMENT_BYTES if '/events?' in url else 512 * 1024
             window = budget['usage'].get(venue)
-            if window and window['until'] > asyncio.get_running_loop().time():
-                # Leave at least one ordinary catalog turn available.
-                if (window['requests'] + 1 >= budget['request_limit']
-                        or window['bytes'] + window['reserved'] + limit + DOCUMENT_BYTES > budget['byte_limit']):
-                    raise Refused('provider_budget')
+            if not _ordinary_reserve(window, budget, native.concurrency, loop.time(), limit):
+                raise Refused('provider_budget')
             window, deferred = native._reserve_dashboard_read(venue, limit, budget)
             if deferred:
                 raise Refused('provider_budget')

@@ -7,7 +7,7 @@ import {current, currentArrival, ev, gameStart, hasLiveEV, interruptedPrice, int
 import {boardPublishedAt, compareOffers, eligibilityDeadline, nextDisplayChange,
   pastFreshnessNotice, selectPage} from './dashboard-page.js';
 import {opposingLegs} from './dashboard-pairs.js';
-import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, quoteDeadlineReason, quoteExecutionReason, referenceExpired,
+import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, pricingCash, quoteDeadlineReason, quoteExecutionReason, referenceExpired,
   referenceComparisons, novigDepth, savedNovigFeeBasis} from './dashboard-price-evidence.js';
 import {verificationBookReason, verificationPaperCard, verificationProductionCard, verificationReason,
   verificationSavedCard} from './dashboard-verification.js';
@@ -421,7 +421,6 @@ const focusKey = row => row.native_source ? JSON.stringify([betKey(row), row.ven
 const exactKey = row => JSON.stringify([row.market_id, row.pull_id, row.id, row.revision]);
 const instrumentKey = row => JSON.stringify([row.market_id, row.venue, row.id]);
 const cash = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
-const pricingCash = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: 6});
 
 const liveEV = row => hasLiveEV(row, dashboardClock.now(), quoteLanes());
 const compareRankedOffers = (a, b) => compareOffers(a, b, dashboardClock.now(), quoteLanes());

@@ -45,6 +45,7 @@ def seed(db, run):
         ("confirmed", "edge_below_threshold", "inconclusive", "pending")
     ):
         venue = "kalshi" if i < 2 else "polymarket_us"
+        labels = [(True, True), (False, False), (True, False), (True, None)][i]
         original = dict(
             record=dict(event=dict(sport="basketball")),
             row=dict(
@@ -53,7 +54,7 @@ def seed(db, run):
                 league="NBA",
                 family="moneyline",
                 selection_label="Toronto",
-                line_role="main",
+                line_role="unknown" if i < 2 else "main",
                 side="away",
                 kickoff=(at + timedelta(hours=3)).isoformat(),
                 liquidity=old,
@@ -66,7 +67,18 @@ def seed(db, run):
                 received_at=at.isoformat(),
                 receipts=[dict(sha256="oldproof")],
             ),
-            reference=dict(book="fanduel", probability="28107/52000"),
+            reference=dict(
+                book="fanduel",
+                probability="28107/52000",
+                event_id="sgo-game",
+                main_line_evidence=False,
+                prices=[
+                    dict(
+                        venue="fanduel", event_id="sgo-game", side=side, alternate=flag
+                    )
+                    for side, flag in zip(("home", "away"), labels, strict=True)
+                ],
+            ),
         )
         if i < 2:
             result = dict(
@@ -286,6 +298,22 @@ class AvailabilityStudy(LatestBoardFixture):
                     [r["id"] for r in rows], [r["id"] for r in data["rows"]]
                 )
                 self.assertEqual(rows[2]["checked_modeled_net_ev"], "13/500")
+                self.assertEqual(
+                    [r["sportsbook_line_role"] for r in rows],
+                    ["unknown", "unknown", "main", "alternate"],
+                )
+                self.assertEqual(
+                    [r["line_role"] for r in rows],
+                    ["main", "main", "unknown", "unknown"],
+                )
+                self.assertEqual(
+                    data["breakdowns"]["sportsbook_line_role"]["unknown"],
+                    dict(total=2, confirmed=0),
+                )
+                self.assertEqual(
+                    data["breakdowns"]["line_role"]["unknown"],
+                    dict(total=2, confirmed=1),
+                )
                 self.assertEqual(rows[0]["disposition"], "pending")
                 await page.goto(
                     home
@@ -349,6 +377,12 @@ class AvailabilityStudy(LatestBoardFixture):
                     await nav.get_by_role("link", name="Breakdowns").click()
                     await expect(
                         page.get_by_role("heading", name="Time to kickoff")
+                    ).to_be_visible()
+                    await expect(
+                        page.get_by_role("heading", name="Selected sportsbook line")
+                    ).to_be_visible()
+                    await expect(
+                        page.get_by_text("Alternate", exact=True)
                     ).to_be_visible()
                     await check_layout(page, "breakdowns-" + str(width))
                     await nav.get_by_role("link", name="Coverage").click()

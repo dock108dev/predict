@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx
 from psycopg.types.json import Jsonb
 
-from app.collection.availability_worker import AvailabilityWorker, DirectReads, verify
+from app.collection.availability_worker import AvailabilityWorker, DirectReads, Refused, verify
 from app.collection.native_experiment_depth import NativeExperimentDepth
 from app.research.workspace import SelectionError
 from app.storage import availability, availability_jobs as jobs
@@ -136,6 +136,27 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                 self.assertTrue(native.replace_transport(venue))
                 self.assertEqual(native.ordinary_budget['usage'][venue]['requests'], 1)
                 self.assertEqual(native.ordinary_budget['usage'][venue]['reserved'], 0)
+
+    async def test_busy_study_leaves_capacity_for_ordinary_reads(self):
+        with self.connect() as db:
+            insert(db, self.run_id)
+            job = jobs.claim(db, 'kalshi')
+            async with transport(response) as native:
+                budget = native.ordinary_budget
+                budget['request_limit'] = 6
+                study = DirectReads(native, db, job)
+                url = 'https://external-api.kalshi.com/markets/orderbooks'
+                await study.get(url)
+                await study.get(url)
+                with self.assertRaisesRegex(Refused, 'provider_budget'):
+                    await study.get(url)
+                # All four remaining reservations are available to the
+                # two ordinary slots, even when the verifier is backlogged.
+                for _ in range(4):
+                    _, refused = native._reserve_dashboard_read('kalshi', 512*1024, budget)
+                    self.assertFalse(refused)
+                self.assertEqual(len(study.requests), 2)
+                self.assertEqual(budget['usage']['kalshi']['requests'], 6)
 
     async def test_stop_between_requests_and_stale_tab(self):
         with self.connect() as db:
