@@ -341,10 +341,10 @@ def _export(records, filters):
         raise
 
 
-def _health(db, at):
+def _health(db):
     runtime = db.execute("""SELECT global_stopped,paused_sources
           FROM public.data_runtime WHERE singleton""").fetchone()
-    lanes = read_quote_lanes(db, at=at)
+    lanes = read_quote_lanes(db)
     sources = {lane: venue for venue, lane in REST_LANES.items()}
     sources[PMUS_STREAM_LANE] = "polymarket_us"
     sources["sportsgameodds"] = "sportsgameodds"
@@ -377,7 +377,10 @@ def read(db, *, run_id=None, page=1, filters=None, export=False, through=None):
     records = _records(db, run_id, through)
     if export:
         return _export(records, filters or {})
-    at = db.execute("SELECT transaction_timestamp() AS at").fetchone()["at"]
+    # The first query fixes the report snapshot, which can include a heartbeat
+    # committed after BEGIN. Sample health before processing the full run.
+    at = db.execute("SELECT clock_timestamp() AS at").fetchone()["at"]
+    health = _health(db)
     gaps = db.execute(
         """SELECT venue,reason,started_at,ended_at,missed FROM public.availability_gap
                  WHERE run_id=%s ORDER BY started_at DESC""",
@@ -404,7 +407,7 @@ def read(db, *, run_id=None, page=1, filters=None, export=False, through=None):
         gaps=gaps,
         verifier_overdue=overdue,
         dispositions=DISPOSITIONS,
-        health=_health(db, at),
+        health=health,
     )
 
 
