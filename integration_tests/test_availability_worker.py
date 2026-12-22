@@ -297,3 +297,36 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                 assert row['result']['reason'] == failure
                 assert row['result']['price_available'] is None
                 assert bool(row['sent_at']) == (failure in ('rate_limited', 'timeout'))
+
+    async def test_ordinary_429_explains_local_block_without_a_study_request(self):
+        from tests.test_availability_poly import sample
+
+        calls = []
+        def handler(request):
+            calls.append(request.url.path)
+            return httpx.Response(429, headers={'Retry-After': '10'})
+
+        venue = 'polymarket_us'
+        with self.connect() as db:
+            identity = insert(db, self.run_id)
+            initial, _, _ = sample()
+            initial['contract']['starts_at'] = (now()+timedelta(hours=2)).isoformat()
+            db.execute("UPDATE availability_observation SET venue=%s,original=%s WHERE id=%s",
+                       (venue, Jsonb(dict(book=initial)), identity))
+            async with transport(handler) as native:
+                _, proof, reason = await native.dashboard_call(
+                    native._read(venue, 'https://gateway.polymarket.us/v1/events', now()+timedelta(seconds=2)),
+                    dict(requests_per_source=100, source_bytes=128*1024**2))
+                assert reason == 'throttled'
+                await verify(db, native, jobs.claim(db, venue))
+                row = lookup(db, identity)
+                result = row['result']
+                assert calls == ['/v1/events'] and result['requests'] == []
+                assert row['disposition'] == 'inconclusive' and result['price_available'] is None
+                assert result['reason'] == 'local_cooldown'
+                assert result['stage'] == 'book'
+                cause = result['cooldown']
+                assert cause['consumer'] == 'dashboard' and cause['endpoint'] == 'events'
+                assert cause['receipt_id'] == proof['receipt_id']
+                assert cause['status'] == 429 and cause['retry_after'] == '10'
+                assert datetime.fromisoformat(cause['until']) == native.blocked_until[venue]
