@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 from app.collection.current_storage_policy import require_sql_runway
 from app.collection.sportsgameodds_transport import ODD_IDS
 from app.collection.sportsgameodds_adapter import MAX_EVENTS, MAX_IDENTITY_CHARS
-from app.comparison.reference_scope import REQUEST_BOOKS
+from app.comparison.reference_scope import request_books
 from .store import encoded, stamp, hashed
 
 FAMILIES = ('moneyline', 'spread', 'total')
@@ -112,7 +112,7 @@ def coverage(params, family=None):
             effective.update(odd for odd in ODD_IDS if token in odd)
     return dict(bookmakers=sorted(books), odd_ids=sorted(odds),
         include_alt_lines=params.get('includeAltLines') is True,
-        covers_board=set(REQUEST_BOOKS) <= books and required <= effective
+        covers_board=set(request_books()) <= books and required <= effective
             and params.get('includeAltLines') is True,
         omissions='not_returned; no_source_withdrawal_inferred')
 

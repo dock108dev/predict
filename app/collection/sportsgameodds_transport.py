@@ -94,6 +94,17 @@ def validate_params(params):
     return dict(params)
 
 
+def validate_dispatch(params):
+    """Enforce current operating authority without reinterpreting saved receipts."""
+    from .current_policy import novig_only
+    from app.comparison.reference_scope import request_books
+
+    params = validate_params(params)
+    if novig_only() and not set(params.get('bookmakerID', '').split(',')) <= set(request_books()):
+        raise ValueError('unauthorized sportsbook request scope')
+    return params
+
+
 class SportsgameoddsTransport:
     def __init__(self, *, session=None, response_bytes=MAX_PAGE_BYTES, timeout_seconds=30):
         if type(response_bytes) is not int or not 1 <= response_bytes <= MAX_PAGE_BYTES:
@@ -105,7 +116,7 @@ class SportsgameoddsTransport:
         self.closed = False
 
     async def fetch(self, params, api_key):
-        params = validate_params(params)
+        params = validate_dispatch(params)
         params = {key: str(value).lower() if type(value) is bool else value for key, value in params.items()}
         if self.closed or not isinstance(api_key, str) or not api_key or len(api_key) > 1024:
             raise ValueError('transport unavailable')

@@ -472,8 +472,8 @@ class ObjectLedger:
         if league is not None and (category != 'discovery' or not isinstance(league, str) or league not in LEAGUES):
             raise ValueError('invalid request league')
         if request is not None:
-            from .sportsgameodds_transport import validate_params
-            request = validate_params(request)
+            from .sportsgameodds_transport import validate_dispatch
+            request = validate_dispatch(request)
             used = _integer(usage['used'], 'provider usage')
             observed_at = _time(usage['at'])
             if request['limit'] != objects or not 0 <= current - observed_at <= 60:

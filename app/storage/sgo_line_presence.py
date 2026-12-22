@@ -111,7 +111,7 @@ def observe(db, rows, *, include_alternates=False, events=(), received_at=None, 
     scope_rows = []
     if include_alternates and events and received_at:
         from app.collection.sportsgameodds_transport import ODD_IDS
-        from app.collection.sportsgameodds_worker import ALTERNATE_REFRESH_BOOKS
+        from app.comparison.reference_scope import request_books
         from app.storage.store import exact_time
 
         by_scope = {}
@@ -119,7 +119,7 @@ def observe(db, rows, *, include_alternates=False, events=(), received_at=None, 
             by_scope.setdefault((r["event"], r["book"], r["odd"]), []).append(r["id"])
         for prior in db.execute(
             "SELECT DISTINCT event_id,bookmaker_id,odd_id FROM sgo_line_presence WHERE event_id=ANY(%s) AND bookmaker_id=ANY(%s) AND odd_id=ANY(%s)",
-            (list(events), list(ALTERNATE_REFRESH_BOOKS), list(ODD_IDS)),
+            (list(events), list(request_books()), list(ODD_IDS)),
         ):
             key = (prior["event_id"], prior["bookmaker_id"], prior["odd_id"])
             scope_rows.append(

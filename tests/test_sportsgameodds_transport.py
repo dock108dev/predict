@@ -54,6 +54,50 @@ def test_filters_are_scoped_and_bounded():
             validate_params({**PARAMS, **change})
 
 
+def test_novig_only_scope_is_enforced_before_reservation_and_transport(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.collection.sportsgameodds_ledger import ObjectLedger
+    from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+    from app.comparison.reference_scope import REFERENCE_BOOKS, REQUEST_BOOKS, public_scope
+    from app.storage.acquisition_snapshot import coverage
+
+    now = datetime.now(timezone.utc)
+    ledger = ObjectLedger(tmp_path / 'ledger.sqlite')
+    ledger.create_window('test', limit=100, initial_used=0, reserve=10)
+    monkeypatch.setenv('PREDICT_NOVIG_ONLY', '1')
+    session = Session(Response())
+    transport = SportsgameoddsTransport(session=session)
+    worker = SportsGameOddsWorker(SimpleNamespace(config={}), transport=transport)
+    expected = ['novig', *REFERENCE_BOOKS]
+    assert public_scope()['collection_bookmakers'] == expected
+    assert public_scope()['trading_venues'] == ['novig']
+    assert worker.metrics['alternate_refresh']['bookmaker_filter'] == expected
+    main = worker.params(event_ids=['exact'])
+    alternate = worker.params(event_ids=['exact'], include_alternates=True)
+    discovery = worker.params(league='NFL', starts_after=now.isoformat())
+    for params in (main, alternate, discovery):
+        assert params['bookmakerID'].split(',') == expected
+    assert coverage(alternate)['covers_board']
+    assert not coverage(main)['covers_board']
+    assert not coverage(dict(alternate, bookmakerID='novig'))['covers_board']
+    for request in (PARAMS, dict(main, bookmakerID=','.join(REQUEST_BOOKS)),
+                    dict(alternate, bookmakerID='novig,polymarket')):
+        # Retained evidence is still structurally valid.
+        assert validate_params(request) == request
+        with pytest.raises(ValueError, match='unauthorized sportsbook request scope'):
+            asyncio.run(transport.fetch(request, 'fixture'))
+        with pytest.raises(ValueError, match='unauthorized sportsbook request scope'):
+            ledger.reserve('test', 'forbidden', objects=request['limit'], now=now,
+                           request=request, usage=dict(used=0, at=now))
+    assert not session.calls
+    assert ledger.status('test')['held'] == 0
+    asyncio.run(transport.fetch(alternate, 'fixture'))
+    assert session.calls[0][1]['params']['bookmakerID'].split(',') == expected
+    monkeypatch.delenv('PREDICT_NOVIG_ONLY')
+    assert public_scope()['collection_bookmakers'] == list(REQUEST_BOOKS)
+
+
 def test_transport_limits_and_no_retries_or_error_body():
     asyncio.run(_transport_limits_and_no_retries_or_error_body())
 

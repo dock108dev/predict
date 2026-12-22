@@ -15,7 +15,7 @@ from .sportsgameodds_adapter import LEAGUES, parse_page
 from .current_policy import PregameWindowClosed
 from .sportsgameodds_ledger import UsageMismatch
 from .sportsgameodds_schedule import daily_allowance, daily_retry_at, operating_day_start, ordinary_object_plan, response_object_charge
-from .sportsgameodds_transport import TransportFailure, validate_params
+from .sportsgameodds_transport import TransportFailure, validate_dispatch
 from .sportsgameodds_usage import INTERVALS, UNLIMITED, UsageReportInvalid, UsageRequestFailed
 
 
@@ -214,7 +214,7 @@ class GuardedPageCollector:
 
     async def _fetch(self, params, api_key, *, now, pull_id, member_pull_ids, lane):
         entered = monotonic()
-        params = validate_params(params)
+        params = validate_dispatch(params)
         pull_id = pull_id or getattr(self, 'pull_id', None) or str(uuid4())
         lane = lane or getattr(self, 'lane', None) or ('discovery' if 'leagueID' in params else 'event_refresh')
         if self.eligible and not await self._eligible(params):

@@ -33,7 +33,7 @@ from .sportsgameodds_schedule import (
 from .sportsgameodds_transport import ODD_IDS, SportsgameoddsTransport
 from .sportsgameodds_transport import TransportFailure
 from .sportsgameodds_usage import read_usage
-from app.comparison.reference_scope import REQUEST_BOOKS
+from app.comparison.reference_scope import REQUEST_BOOKS, request_books
 from app.diagnostics import failure
 
 ALTERNATE_REFRESH_BOOKS = REQUEST_BOOKS
@@ -146,7 +146,7 @@ class SportsGameOddsWorker:
                         'alternate_refresh': dict(resolved_requests=0, returned_events=0,
                             received_alternate_rows=0, admitted_alternate_rows=0, admitted_available_alternate_rows=0,
                             duplicate_alternate_rows=0, conflicting_alternate_lines=0, ignored_bookmaker_groups=0,
-                            largest_page_bytes=0, bookmaker_filter=list(ALTERNATE_REFRESH_BOOKS),
+                            largest_page_bytes=0, bookmaker_filter=list(request_books()),
                             vendor_consensus_contributors='unspecified_for_filtered_response')}
         self.phase = 'initializing'
         self.page_in_progress = False
@@ -1330,7 +1330,7 @@ class SportsGameOddsWorker:
 
     def params(self, *, league=None, event_ids=None, starts_after=None, cursor=None, include_alternates=False):
         result = {'oddID': ','.join(sorted(ODD_IDS)), 'limit': self.page_limit,
-                  'includeOpposingOdds': True, 'bookmakerID': ','.join(REQUEST_BOOKS)}
+                  'includeOpposingOdds': True, 'bookmakerID': ','.join(request_books())}
         if league is not None:
             if starts_after is None:
                 raise ValueError('league discovery requires a fixed start cutoff')
@@ -1343,7 +1343,7 @@ class SportsGameOddsWorker:
         if include_alternates:
             if league is not None or cursor is not None or len(event_ids) != 1:
                 raise ValueError('alternate refresh requires one explicit event')
-            result.update(includeAltLines=True, bookmakerID=','.join(ALTERNATE_REFRESH_BOOKS))
+            result.update(includeAltLines=True)
         if cursor is not None:
             result['cursor'] = cursor
         return result
