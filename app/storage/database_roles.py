@@ -107,6 +107,17 @@ def _grant_policy(db):
     grant(db, 'INSERT, UPDATE, DELETE', 'retained', ('current_grid_read_lease',), WEB)
     for privileges, names in COLLECTOR_WRITES.items():
         grant(db, privileges, 'public', names, COLLECTOR)
+    if db.execute("SELECT to_regclass('public.availability_run') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT', 'public', ('availability_run',), WEB)
+        grant_updates(db, 'public', 'availability_run', ('stopped_at',), WEB)
+        grant_updates(db, 'public', 'availability_run', ('worker_at', 'pressure'), COLLECTOR)
+        grant(db, 'INSERT, UPDATE', 'public', ('availability_head', 'availability_gap'), COLLECTOR)
+        grant(db, 'INSERT', 'public', ('availability_observation',), COLLECTOR)
+        grant(db, 'USAGE', 'public', ('availability_observation_id_seq',), COLLECTOR, kind='SEQUENCE')
+        terminal = ('disposition', 'persisted_at', 'result')
+        grant_updates(db, 'public', 'availability_observation', terminal, WEB)
+        grant_updates(db, 'public', 'availability_observation',
+                      (*terminal, 'committed_at', 'claimed_at', 'sent_at', 'response_at'), COLLECTOR)
     if db.execute("SELECT to_regclass('public.ev_experiment_depth') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('ev_experiment_depth',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.ev_experiment_checkpoint_commit') IS NOT NULL AS present").fetchone()['present']:

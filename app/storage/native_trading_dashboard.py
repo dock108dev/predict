@@ -13,6 +13,7 @@ from app.collection.runtime_status import (
     HEARTBEAT_SECONDS, HTTP_PAUSE_SOURCES, LATEST_HTTP_PAUSES_SQL, NOVIG_WATERMARK_SQL,
     QUOTE_INTERRUPTION_TIMES, novig_runtime_gap,
 )
+from app.comparison import net_win
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import evaluate_current_net_win, posted_profit_unknown
 from app.comparison.native_evidence import native_book
@@ -330,7 +331,9 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
         elif (not row["reference_valid_until"] or row["valuation_gap"]
               or not in_odds_range(F(row["posted_probability"]), longest, shortest)):
             price_only.append(row)
-    by_id = _dashboard_inputs(db, price_only + [row for row, legacy in candidates if legacy or not default])
+    by_id = _dashboard_inputs(db, price_only + [
+        row for row, legacy in candidates if row["venue"] not in net_win.VENUES and (legacy or not default)
+    ])
     for row in price_only:
         evidence = by_id[row["snapshot_id"]]
         row["venue_depth"] = _dashboard_depth(row, dict(evidence, reference=None), at=at, stake=stake, mode=mode)
@@ -339,6 +342,8 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
         evidence = by_id.get(row["snapshot_id"])
         depth = (_dashboard_depth(row, evidence, at=at, stake=stake, mode=mode)
                  if evidence else row["committed_depth"])
+        if row["venue"] in net_win.VENUES and (depth or {}).get("version") != net_win.VERSION:
+            continue
         if depth and depth.get("modeled_net_ev") is not None:
             if not evidence:
                 row["published_calculation"] = row["committed_calculation"]
@@ -479,7 +484,7 @@ def _retained_dashboard_depth(
             else:
                 evidence = by_id[row["snapshot_id"]]
                 depth = _dashboard_depth(row, evidence, at=row["created_at"], stake=stake, mode=row["fee_mode"])
-            if depth is None:
+            if depth is None or row["venue"] in net_win.VENUES and depth.get("version") != net_win.VERSION:
                 continue
             seen.add(key)
             ended_at = row["stopped_at"]
@@ -1006,7 +1011,7 @@ def _current_market_heads(
         )
         SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,
         o.venue,o.family,snap."row"->>'period' period,o.receipt_source,
-        CASE WHEN o.venue='novig' THEN (snap."row"->>'reference_checked_at')::timestamptz END committed_reference_checked_at,
+        (snap."row"->>'reference_checked_at')::timestamptz committed_reference_checked_at,
         CASE WHEN o.venue='novig' AND jsonb_typeof(snap.reference->'required_input_prices')='array'
              THEN LEAST(COALESCE((snap.reference->>'trusted_book_count')::integer,0),
                         jsonb_array_length(snap.reference->'required_input_prices') / 2) ELSE 0 END reference_pair_count,
@@ -1113,7 +1118,7 @@ def _current_market_heads(
         # This clock covers the remaining Python witness preparation.
         timings['head_witnesses'] = (monotonic() - start) * 1000
     health = parameters.get('reference_health')
-    if health is None and any(row["venue"] == "novig" for row in rows):
+    if health is None and rows:
         health = _reference_health(db, at)
     for found in rows:
         if found["bet_id"] is None:
@@ -1123,6 +1128,10 @@ def _current_market_heads(
             current_check = found["reference_checked_at"]
             committed_check = found["committed_reference_checked_at"]
             if not (current_check and committed_check and min(current_check, committed_check) > health["through"]):
+                reference_interrupted = True
+        if found["venue"] in net_win.VENUES and health["through"]:
+            checked = found["committed_reference_checked_at"]
+            if not checked or checked <= health["through"]:
                 reference_interrupted = True
         item = classify_head(found, observed=observed, paper=paper, at=at, mode=mode,
                              reference_interrupted=reference_interrupted, filter_odds=qualified and filter_odds,
@@ -1180,12 +1189,14 @@ def current_offers(
         if not row.get("dashboard_depth"):
             row["eligibility_reason"] = dashboard_exclusion(row, stake=stake, shortest=shortest, longest=longest)
         quote = dashboard_row(saved["view"], {
-            **row, **saved, "show_witnesses": True, "reference_interrupted": interrupted,
+            **row, **saved, "show_witnesses": True, "reference_interrupted": interrupted or row.get("reference_interrupted"),
             "upcoming_unranked": "eligibility_reason" in row,
         })
         if observed and not paper and row.get("eligibility_reason"):
             quote["eligibility_reason"] = row["eligibility_reason"]
         reason = current_reference_reason(row)
+        if row["venue"] in net_win.VENUES and row.get("reference_interrupted"):
+            reason = reason or "reference_source_interrupted"
         link = row["game_link"]
         offers.append(dict(
             snapshot_id=row["snapshot_id"], published_at=row["published_at"], game_link=link, quote=quote,
@@ -1194,7 +1205,8 @@ def current_offers(
             reference=None if reason else saved["reference"],
             reference_valid_until=None if reason else row["reference_valid_until"],
             executable=authority["eligible"] if authority is not None else bool(
-                row["fresh"] and not row["execution_expired"] and row["posted_probability"]),
+                row["fresh"] and not row["execution_expired"] and row["posted_probability"]
+                and (row["venue"] not in net_win.VENUES or not (reason or row["valuation_gap"]))),
             **({"quote_authority": authority} if authority is not None else {}),
             **({key: saved[key] for key in ("book", "record")} if paper else {}),
             **(dict(payload=saved["payload"], state=dict(row, reference_checked_at=(
@@ -1503,6 +1515,10 @@ def dashboard(
         # Look up historical estimates for displayed or pinned offers only.
         history_ids = sorted({row["id"] for row in (*visible, *tracked.values())
                               if not row.get("dashboard_depth") and not row["game_closed"]
+                              # A stale exact valuation is its own dated
+                              # witness. Never overwrite it with an older price.
+                              and not (row["venue"] in net_win.VENUES and row.get("reference_interrupted")
+                                       and row["fresh"] and row["net_ev_ratio"] is not None)
                               and not row["outside_window"]})
         if history_ids:
             retained = _retained_dashboard_depth(
@@ -1514,7 +1530,9 @@ def dashboard(
                 id=row["id"], market_id=row["market_id"], venue=row["venue"],
                 pull_id="native:" + row["snapshot_id"], revision=row["snapshot_id"],
                 net_ev_percent=wire(row["net_ev"] * 100), calculated_at=row["created_at"].isoformat(),
-                basis_usd=wire(stake), fee_enabled=row["fee_mode"]["enabled"],
+                **(dict(target_profit_usd=row["dashboard_depth"]["target_profit_usd"])
+                   if row["dashboard_depth"].get("price_model") else dict(basis_usd=wire(stake))),
+                fee_enabled=row["fee_mode"]["enabled"],
                 posted_odds=row["posted_odds"],
             )
     timings["retained_visible"] = (monotonic() - start) * 1000
@@ -1551,7 +1569,7 @@ def dashboard(
             quote = dashboard_row(
                 saved["view"] if worktable else deepcopy(saved["view"]),
                 {**row, **saved, "show_saved": parameters["show_all"] or worktable, "show_upcoming": upcoming,
-                 "reference_interrupted": reference_interrupted},
+                 "reference_interrupted": reference_interrupted or row.get("reference_interrupted")},
             )
             if parameters["qualified"]:
                 quote["ranked_bet_id"] = hashed(dashboard_bet_key(row))
@@ -1762,6 +1780,19 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
     if row["schedule_changed"]:
         return unavailable("native_schedule_changed")
     invalid = current_reference_reason(row)
+    if book["venue"] in net_win.VENUES:
+        if current:
+            interrupted = row.get("reference_interrupted")
+        else:
+            health = _reference_health(db, at)
+            checked = value["row"].get("reference_checked_at")
+            interrupted = health["interrupted"] or health["through"] and (
+                not checked or stamp(checked) <= health["through"])
+        if interrupted:
+            invalid = invalid or "reference_source_interrupted"
+    if (book["venue"] in net_win.VENUES and row["reference_valid_until"]
+            and stamp(row["reference_valid_until"]) <= at):
+        invalid = invalid or "reference_stale"
     ref = None if invalid else value["reference"]
     reason = invalid or value.get("reference_reason")
     book_until = _book_lifecycle_deadline(book, kickoff)
@@ -1784,6 +1815,15 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
     if preview_requested:
         if row["published_at"] > at or not (book.get("levels") or book.get("complete")):
             return unavailable("book_unobserved")
+        if (book["venue"] in net_win.VENUES and target_profit is not None and F(target_profit) == net_win.TARGET
+                and value.get("fee_mode") == mode and not invalid
+                and value["row"]["liquidity"].get("version") == net_win.VERSION):
+            # A default check is a read of this exact valuation. Only custom
+            # sizing requests need to run a second calculation.
+            price_model = dict(value["row"]["liquidity"], custom_preview=False,
+                               valid_until=book_until.isoformat(), book_valid_until=book_until.isoformat())
+            return dict(output, liquidity=price_model, liquidity_evidence=book,
+                        preview_offer=dict(current["quote"], reference=ref))
         until = kickoff if ref else None
         book_evidence = value.get("book_evidence") or native_book(book, at=at, known_at=row["published_at"])
         projected = dict(book_evidence, current_until=book_until.isoformat(), reason=None)
@@ -1804,6 +1844,8 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
         if lane := quote_lane(book):
             updated['times']['quote_lane'] = lane
         preview = updated["liquidity"]
+        if book["venue"] in net_win.VENUES:
+            preview["custom_preview"] = target_profit is None or F(target_profit) != net_win.TARGET
         # A valid price grid is independent of an available reference or fee model.
         if preview.get("limit_price") is None and target_profit is None:
             return unavailable(preview.get("reason") or "book_unobserved")
@@ -1844,6 +1886,10 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
             eligible_until_reason=limit_reason,
             reference=ref,
         )
+        if book["venue"] in net_win.VENUES:
+            # Keep preview economics in liquidity and always show the
+            # committed comparison for this exact revision alongside them.
+            output["preview_offer"] = dict(current["quote"], reference=ref)
         reference_status(output["preview_offer"], interrupted=_reference_interrupted(db, at),
                           checked=row["reference_checked_at"], invalid=invalid)
     else:
@@ -1852,6 +1898,7 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
                        reference_valid_until=kickoff.isoformat() if ref else None)
         if ref is None or payload.get("fee_mode") != mode:
             preview.update(
+                **(dict(qualifies=False, modeled_expected_profit_usd=None) if preview.get("price_model") else {}),
                 modeled_net_ev=None,
                 eligible=False,
                 supported_eligible=False,
@@ -2017,6 +2064,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
     from app.comparison.fee_mode import read as read_fee_mode
 
     mode = read_fee_mode(db)
+    health = _reference_health(db, at)
     schedule_changed = _schedule_changed("o.game_link")
     receipt_source = "book.receipts#>>'{0,source}'"
     execution = _execution_deadline_sql('o.book', receipt_source, valid_until='book.valid_until')
@@ -2038,7 +2086,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
                            THEN '{BOOK_CONFIRMATION_EXPIRED}' END) END book_reason,book.fee->>'reason' fee_reason,
         book.contract#>>'{{settlement,reason}}' settlement_reason,
         (book.levels NOT IN ('[]'::jsonb,'null'::jsonb) OR book.complete='true'::jsonb) IS TRUE book_observed,
-        snap.reference_reason,
+        snap.reference_reason,(snap."row"->>'reference_checked_at')::timestamptz checked_at,
         CASE WHEN assessed.eligible
              THEN snap."row"->'liquidity' ELSE '{{}}'::jsonb END liquidity,
         CASE WHEN assessed.eligible THEN snap.fee_mode END fee_mode,
@@ -2093,6 +2141,12 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
             if priority:
                 priority_books.add(book_key)
         reference_gap = current_reference_reason(row)
+        if row["venue"] in net_win.VENUES and row["reference_valid_until"]:
+            if row["reference_valid_until"] <= at:
+                reference_gap = reference_gap or "reference_stale"
+            if health["interrupted"] or health["through"] and (
+                    not row["checked_at"] or row["checked_at"] <= health["through"]):
+                reference_gap = reference_gap or "reference_source_interrupted"
         usable = bool(
             not row["game_closed"]
             and row["reference_valid_until"]
@@ -2191,6 +2245,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
         provider_requests=0,
         scheduled_calculations=0,
         read_at=at.isoformat(),
-        liquidity_stake_usd="100",
+        liquidity_basis={venue: (dict(target_profit_usd=wire(net_win.TARGET)) if venue in net_win.VENUES
+                                 else dict(stake_usd="100")) for venue in VENUES},
         source_authority="official_venue_apis",
     )

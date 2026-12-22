@@ -1,0 +1,187 @@
+"""Collector-owned availability reads. Dedicated requests, shared venue guards."""
+import asyncio
+from datetime import timedelta
+from hashlib import sha256
+from time import monotonic
+
+import anyio
+import httpx
+
+from app.comparison.availability_result import unknown
+from app.diagnostics import failure
+from app.storage import availability_jobs as jobs
+from app.storage.availability import VENUES, WINDOW
+from app.storage.store import connect
+
+from . import availability_kalshi, availability_poly
+from .bulk_checkpoint import owned_thread
+from .dashboard_pmus import DOCUMENT_BYTES
+from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, ReadWaiter
+
+READERS = {'kalshi': availability_kalshi.read_book, 'polymarket_us': availability_poly.read_book}
+
+
+class Refused(Exception):
+    pass
+
+
+class DirectReads:
+    """Never join an in-flight read. Recheck controls at both outbound boundaries."""
+    def __init__(self, native, db, job):
+        self.native = native
+        self.job = job
+        self.db = db
+        self.requests = []
+
+    async def get(self, url):
+        native, venue = self.native, self.job['venue']
+        until = min(self.job['deadline'], self.job['committed_at'] + WINDOW)
+        budget = native.ordinary_budget
+        if budget is None:
+            raise Refused('provider_budget_unavailable')
+        # The paper checkpoint waits for an idle gap after *any* ordinary
+        # request. Continuous catalog traffic would starve this independent
+        # reader. Pace our own calls while sharing the ordinary limits.
+        loop = asyncio.get_running_loop()
+        if venue == 'polymarket_us':
+            delay = native.last_study_dispatch + PMUS_CHECKPOINT_REQUEST_INTERVAL - loop.time()
+            if delay > 0:
+                if delay >= (until-native.now()).total_seconds():
+                    raise Refused('cutoff_passed')
+                await asyncio.sleep(delay)
+        waiter = ReadWaiter(asyncio.current_task(), until, False, False, budget)
+        # At most one study read per venue. Ordinary acquisition keeps the
+        # remaining transport slots. Do not consume the tail of its allowance.
+        async with native._slot(venue, [waiter]) as (_, reason, _waiter):
+            if reason:
+                raise Refused('rate_limited' if reason == 'throttled' else reason)
+            if reason := await owned_thread(jobs.allowed, self.db, self.job, dispatch=True):
+                raise Refused(reason)
+            sent = native.now()
+            if native.closed or not native.allowed(venue) or not native.allowed('sportsgameodds'):
+                raise Refused('source_paused')
+            if native.blocked_until.get(venue, sent) > sent:
+                raise Refused('rate_limited')
+            if sent >= until:
+                raise Refused('cutoff_passed')
+            limit = DOCUMENT_BYTES if '/events?' in url else 512 * 1024
+            window = budget['usage'].get(venue)
+            if window and window['until'] > asyncio.get_running_loop().time():
+                # Leave at least one ordinary catalog turn available.
+                if (window['requests'] + 1 >= budget['request_limit']
+                        or window['bytes'] + window['reserved'] + limit + DOCUMENT_BYTES > budget['byte_limit']):
+                    raise Refused('provider_budget')
+            window, deferred = native._reserve_dashboard_read(venue, limit, budget)
+            if deferred:
+                raise Refused('provider_budget')
+            if venue == 'polymarket_us':
+                native.last_pmus_dispatch = native.last_study_dispatch = loop.time()
+            native.requests[venue] += 1
+            client = native.client if native.client is not None else native.clients[venue]
+            # Rotation must wait for just this request, not the lifetime
+            # of the collector worker that issued it.
+            completion = loop.create_future()
+            native.active_reads[client].add(completion)
+            evidence = dict(requested_at=sent.isoformat(), url=str(url))
+            self.requests.append(evidence)
+            start, size = monotonic(), 0
+            try:
+                with anyio.fail_after(native.timeout):
+                    async with client.stream('GET', url, headers={'Cache-Control': 'no-cache'},
+                                             timeout=native.timeout) as response:
+                        evidence['status'] = response.status_code
+                        if response.status_code == 429:
+                            retry = response.headers.get('retry-after')
+                            now = native.now()
+                            native._note_throttle(venue, retry, now)
+                            native.blocked_until[venue] = max(native.blocked_until[venue], now + timedelta(seconds=1))
+                            evidence['retry_after'] = retry
+                            raise Refused('rate_limited')
+                        if response.status_code not in (200, 404):
+                            raise Refused('exchange_unavailable')
+                        chunks = []
+                        async for chunk in response.aiter_bytes():
+                            size += len(chunk)
+                            if size > limit:
+                                raise Refused('response_capacity')
+                            chunks.append(chunk)
+                        received = native.now()
+                        evidence['received_at'] = received.isoformat()
+                        body = b''.join(chunks)
+                        evidence['sha256'] = sha256(body).hexdigest()
+                        # aiter_bytes has already decompressed the body.
+                        headers = response.headers.copy()
+                        headers.pop('content-encoding', None)
+                        headers.pop('content-length', None)
+                        return httpx.Response(response.status_code, content=body,
+                            headers=headers, request=response.request,
+                            extensions=dict(requested_at=sent, received_at=received))
+            finally:
+                evidence.update(duration_ms=round((monotonic()-start)*1000, 3), bytes=size)
+                if 'status' in evidence:
+                    evidence.setdefault('received_at', native.now().isoformat())
+                native.active_reads[client].discard(completion)
+                if not completion.done():
+                    completion.set_result(None)
+                window['reserved'] -= limit
+                window['bytes'] += size
+
+
+async def verify(db, native, job):
+    reads = DirectReads(native, db, job)
+    try:
+        book = await READERS[job['venue']](job['original']['book'], get=reads.get,
+                                          trigger_at=job['committed_at'])
+        result = await owned_thread(jobs.compare, db, job, book)
+    except Refused as error:
+        result = unknown(str(error))
+    except (TimeoutError, httpx.TimeoutException):
+        result = unknown('timeout')
+    except httpx.HTTPError:
+        result = unknown('transport_error')
+    except Exception as error:
+        failure(__name__, 'availability_check', error)
+        result = unknown('verification_error')
+    await owned_thread(jobs.finish, db, job, result, reads.requests)
+
+
+def _wait(db):
+    # The durable queue wins if a wake is lost or several notices coalesce.
+    for _ in db.notifies(timeout=.5, stop_after=1):
+        break
+
+
+class AvailabilityWorker:
+    def __init__(self, native, *, connector=connect):
+        self.native, self.connector = native, connector
+        self.tasks = []
+
+    def start(self):
+        self.tasks = [asyncio.create_task(self.run(venue), name=f'predict-availability-{venue}')
+                      for venue in (*VENUES, 'maintenance')]
+
+    async def run(self, venue):
+        while True:
+            try:
+                db = await owned_thread(self.connector)
+                try:
+                    if venue != 'maintenance':
+                        await owned_thread(db.execute, 'LISTEN predict_availability')
+                    while True:
+                        if venue == 'maintenance':
+                            await owned_thread(jobs.maintain, db)
+                            await asyncio.sleep(1)
+                        elif job := await owned_thread(jobs.claim, db, venue):
+                            await verify(db, self.native, job)
+                        else:
+                            await owned_thread(_wait, db)
+                finally:
+                    db.close()
+            except Exception as error:
+                failure(__name__, 'availability_worker', error)
+                await asyncio.sleep(1)
+
+    async def close(self):
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)

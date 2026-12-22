@@ -23,7 +23,7 @@ class DashboardFocusSQL(PregameFixture):
             for name, price, quantity in (
                 ("qualifying", ".25", "10000"),
                 ("narrow", ".25", "9999"),
-                ("odds", ".20", "20000"),
+                ("odds", ".165", "20000"),
                 ("other_narrow", ".25", "9999"),
                 ("expired", ".25", "10000"),
                 ("expired_pin", ".25", "10000"),

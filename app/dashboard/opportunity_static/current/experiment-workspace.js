@@ -9,6 +9,7 @@ import {showAnalysis,showComparison,showResults} from './experiment-analysis.js'
 import {convertToLive,showNovigWeek} from './novig-experiment.js';
 import {priceAudit} from './novig-price-audit.js';
 import {tradePrice} from './research-run.js';
+import {showAvailability} from './availability.js';
 
 const endpoint='/api/research/workspace';
 const root=byId('experiment-view');
@@ -16,6 +17,8 @@ const status=byId('experiments-status');
 const heading=byId('experiment-heading');
 const create=byId('create-experiment');
 const weekLink=byId('novig-week-link');
+const studyLink=link('Availability study','/experiments?view=availability','research-button');
+create.before(studyLink);
 const tradeReadTimeout=6500;
 const easternClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',
   day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
@@ -476,12 +479,27 @@ function navigate(params) {
 }
 
 async function researchView(view, query, version, signal) {
+  const showStudy=async () => {
+    studyLink.hidden=true;
+    await showAvailability(root,query,{signal,navigate,setStatus});
+  };
+  if (view==='availability') {
+    create.hidden=true;
+    return showStudy();
+  }
   const id = query.get('campaign');
   const params = new URLSearchParams(id ? {campaign:id} : {});
   const {campaign, campaigns, novig_week_archived} = await readJSON(endpoint+'/paper-trades?'+params,{signal});
   if (version !== requestVersion) return;
   weekLink.hidden=!!novig_week_archived;
   if (!campaign) {
+    if (view==='results' && !id) {
+      create.hidden=!!novig_week_archived;
+      try { return await showStudy(); }
+      catch (error) {
+        if (error.status!==404) throw error;
+      }
+    }
     setStatus();
     emptyCampaign();
     return;
@@ -557,6 +575,7 @@ async function render() {
   const view = ({audit:'games',trades:'ledger'})[requested] || requested ||
     (query.has('page') || query.has('trade') ? 'ledger' : 'results');
   heading.textContent=view==='games' ? 'Game-by-game review' : view==='revise' ? 'Revise experiment' : 'Experiments';
+  studyLink.hidden=false;
   weekLink.hidden=true;
   create.hidden=['games','revise','create','schedule','novig-week'].includes(view);
   if (view==='novig-week') {
@@ -568,7 +587,7 @@ async function render() {
   } else if (view==='ledger') {
     await renderPaperTrades(query,version);
   } else {
-    const active = views.some(([key]) => view === key) || view === 'revise' ? view : 'results';
+    const active = views.some(([key]) => view === key) || ['revise','availability'].includes(view) ? view : 'results';
     root.replaceChildren();
     setStatus('Loading experiment…');
     const request=new AbortController();

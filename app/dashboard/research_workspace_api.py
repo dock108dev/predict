@@ -8,7 +8,8 @@ from aiohttp import web
 
 from app.collection.odds_http import BudgetStop
 from app.owned_work import joined_thread
-from app.research import experiment_analytics, workspace
+from app.research import availability_report, experiment_analytics, workspace
+from app.storage import availability
 from app.research import novig_week_report, paper_campaigns, paper_capture_health, paper_ledger
 from app.storage.store import connect, encoded
 from . import paper_results_view
@@ -62,6 +63,8 @@ def workspace_work():
 
 def mount(app):
     work = workspace_work()
+    study_reads = asyncio.Semaphore(1)
+    study_controls = asyncio.Semaphore(1)
     first_decision_gate = asyncio.Semaphore(1)
     analytics_gate = asyncio.Semaphore(1)
     week_report_gate = asyncio.Semaphore(1)
@@ -69,6 +72,45 @@ def mount(app):
     paper_connection = PaperConnectionSettings()
     app.on_cleanup.append(paper_connection.cleanup)
     dated_export = asyncio.Lock()
+
+    def study_run(value):
+        if value is not None and (not isinstance(value, str) or not re.fullmatch(
+                r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', value)):
+            raise PublicRequestError('Choose an existing study run.')
+        return value
+
+    async def study(request):
+        query = request.query
+        if request.method == 'POST':
+            body = await read_json(request)
+            if (query or not isinstance(body, dict) or set(body) != {'action','expected_run'}
+                    or body['action'] not in ('start','stop')):
+                raise PublicRequestError('Choose Start or Stop for this study.')
+            return _response(await work(availability.control, body['action'], study_run(body['expected_run']),
+                                        read_only=False, lane=study_controls))
+        filters = {key:query[key] for key in ('venue','disposition','search') if key in query}
+        page = query.get('page','1')
+        through = query.get('through')
+        if (len(query)!=len(set(query)) or set(query)-set(filters)-{'run','page','through','export'}
+                or query.get('venue') not in (None,*availability.VENUES)
+                or query.get('disposition') not in (None,*availability_report.DISPOSITIONS)
+                or len(query.get('search','')) > 200 or query.get('export') not in (None,'1')
+                or not re.fullmatch(r'[1-9][0-9]{0,8}',page)
+                or through is not None and not re.fullmatch(r'[1-9][0-9]{0,17}',through)):
+            raise PublicRequestError('Choose valid observation filters.')
+        export = 'export' in query
+        value = await work(availability_report.read, run_id=study_run(query.get('run')), page=int(page),
+                           filters=filters, export=export, through=int(through) if through else None, lane=study_reads)
+        if export:
+            return web.Response(body=value, content_type='text/csv', charset='utf-8', headers={**HEADERS,
+                'Content-Disposition':'attachment; filename="predict-availability.csv"'})
+        return _response(value)
+
+    async def observation(request):
+        identity = request.match_info['observation_id']
+        if request.query or not re.fullmatch(r'[1-9][0-9]{0,17}',identity):
+            raise PublicRequestError('Choose one study observation.')
+        return _response(await work(availability_report.detail, int(identity)))
 
     async def campaigns(request):
         if request.query:
@@ -356,6 +398,9 @@ def mount(app):
         value = await work(workspace.game_evidence, identity, game, export=bool(query))
         return _response(value, filename=f"predict-checkpoint-{game[:12]}.json" if query else None)
 
+    app.router.add_get(BASE + '/availability', study)
+    app.router.add_post(BASE + '/availability', study)
+    app.router.add_get(BASE + '/availability/{observation_id}', observation)
     app.router.add_get(BASE + '/campaigns', campaigns)
     app.router.add_get(BASE + '/paper-trades', paper_trades)
     app.router.add_post(BASE + '/campaigns', campaigns)

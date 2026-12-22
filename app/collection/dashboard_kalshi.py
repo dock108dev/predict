@@ -77,7 +77,7 @@ def _role_proof(league, milestone, listed, bindings):
     return roles, ids, labels, witness
 
 
-def _outcomes(raw, cell, main, roles, ids, labels, witness):
+def _outcomes(raw, cell, main, roles, ids, labels, witness, *, complements=False):
     family = cell['family']
     if family == 'moneyline':
         for side, label in labels.items():
@@ -85,7 +85,15 @@ def _outcomes(raw, cell, main, roles, ids, labels, witness):
                     and raw['strike_type'] == 'structured' and raw['yes_sub_title'] == label
                     and raw['rules_primary'].startswith('If '+label+' wins ')
                     and raw['rules_primary'].endswith(', then the market resolves to Yes.')):
-                return [(side, None, 'yes')]
+                outcomes = [(side, None, 'yes')]
+                # For a two-team game that must yield a winner, the other
+                # team's YES and this team's NO are distinct native orders.
+                # Never infer an opponent win from a possible tie.
+                if (complements and cell['sport'] != 'NFL'
+                        and raw['event_ticker'] == main and raw.get('market_type') == 'binary'
+                        and not scanner_kalshi.HALF_TIE.search(raw.get('rules_secondary', ''))):
+                    outcomes.append(('away' if side == 'home' else 'home', None, 'no'))
+                return outcomes
         return []
     predicate = bind(raw, cell, revised=True, event=dict(id=main, native_role_evidence=witness))
     if not predicate:
@@ -157,7 +165,7 @@ def _fee(series, changes, history, *, review, event, market, at, evidence, dashb
     return fee, expiry
 
 
-def _grid(raw, event, market, side, listing):
+def _grid(raw, event, market, side, listing, *, current=True):
     revision = stable(raw)
     observed = dict(status='observed', native_event_id=event, native_market_id=market,
         source=dict(body_sha256=listing['sha256']), material_sha256=revision, values=raw)
@@ -169,6 +177,13 @@ def _grid(raw, event, market, side, listing):
     grid, _ = scanner_kalshi._market_grid(dict(source=source, original=dict(
         value=str(probe if side == 'yes' else 1-probe))),
         dict(market=raw, selected_market_observation=observed, material_sha256=revision))
+    # Kalshi retired fractional_trading_enabled for active markets on
+    # 2026-04-17. An absent field no longer means whole contracts.
+    # https://docs.kalshi.com/changelog.md
+    if current and raw.get('status') == 'active':
+        if raw.get('fractional_trading_enabled', True) is not True:
+            raise ValueError('kalshi_quantity_terms_conflict')
+        grid.update(increment='0.01', minimum='0.01')
     return grid, revision
 
 
@@ -242,7 +257,8 @@ class Catalog:
         if len(prospects) > MAX_EVENTS:
             return unavailable('kalshi_catalog_capacity')
         candidates = await asyncio.gather(*(self._event(get, league, events, row, receipt,
-                                                       discover=discover_window is not None, participants=participants)
+                                                       discover=discover_window is not None, participants=participants,
+                                                       complements=discover_window is not None and valid_through is None)
                                               for row, receipt in prospects))
         exact = defaultdict(list)
         for outcome, _ in candidates:
@@ -261,7 +277,8 @@ class Catalog:
                                         for (event,series), entries in by_event.items()))
         return {cid: binding for group in output for cid, binding in group.items()}
 
-    async def _event(self, get, league, events, milestone, witness, *, discover=False, participants=None):
+    async def _event(self, get, league, events, milestone, witness, *, discover=False, participants=None,
+                     complements=False):
         try:
             choices = {}
             for ticker in dict.fromkeys(milestone['related_event_tickers']):
@@ -306,11 +323,13 @@ class Catalog:
             matches = defaultdict(list)
             for ticker, row in listed.items():
                 cell = choices[ticker]
+                include_no = complements and len(row['markets']) == 2
                 for raw in row['markets']:
                     if raw['event_ticker'] != ticker or raw.get('status') != 'active':
                         continue
                     try:
-                        outcomes = _outcomes(raw, cell, role_witness['event_id'], roles, ids, labels, role_witness)
+                        outcomes = _outcomes(raw, cell, role_witness['event_id'], roles, ids, labels, role_witness,
+                                             complements=include_no)
                     except ERRORS:
                         continue
                     for side, line, native_side in outcomes:
@@ -361,7 +380,7 @@ class Catalog:
                 identity_until = min(stamp(listing['received_at']), stamp(witness['received_at']))+IDENTITY_AGE
                 if valid_through is not None and identity_until <= valid_through:
                     raise ValueError('kalshi_catalog_identity_expired')
-                grid, revision = _grid(raw, event, market, side, listing)
+                grid, revision = _grid(raw, event, market, side, listing, current=dashboard)
                 fee_failure = next((reason for _, _, reason in results if reason), None)
                 if fee_failure and valid_through is not None:
                     raise ValueError(_catalog_gap(fee_failure, scope='kalshi_fee_catalog'))

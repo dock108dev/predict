@@ -19,6 +19,7 @@ from psycopg import Error
 from app.collection.current_policy import SPORTS
 from app.collection.original_receipts import PROTECTED_DIRECTORY, directory, readonly
 from app.comparison.cashflows import exact_wire
+from app.comparison import net_win
 from app.comparison.experiment_depth_execution import evaluate_at_stake
 from app.comparison.snapshot_fee_outcome import VENUES
 from app.storage.acquisition_snapshot import pull_failure_reason
@@ -78,6 +79,8 @@ _OFFERS = """SELECT s.id AS revision,s.offer_id,s.created_at AS published_at,
     s.payload#>>'{row,display,fair_odds}' AS fair_odds,s.payload#>>'{row,posted,native_price_probability}' AS price,
     s.payload#>>'{reference,probability}' AS probability,s.payload#>>'{reference,book}' AS reference_book,
     s.payload#>>'{dashboard_calculation,net_ev_ratio}' AS ev,s.payload#>>'{dashboard_calculation,basis_usd}' AS stake,
+    s.payload#>>'{dashboard_calculation,target_profit_usd}' AS net_win_target,
+    s.payload#>>'{dashboard_calculation,version}' AS calculation_version,
     s.payload#>>'{dashboard_depth,best_level_purchase_usd}' AS usable_size,
     s.payload#>>'{sgo_delivery,receipt_sha256}' AS reference_receipt,
     s.payload#>>'{sgo_delivery,received_at}' AS reference_received_at,
@@ -230,7 +233,8 @@ def _milliseconds(start, end):
 
 
 def _book_replay(db, revision, offer):
-    if not offer['stake'] or not offer['price'] or not offer['probability']:
+    profit = offer.get('net_win_target') if offer.get('calculation_version') == net_win.VERSION else None
+    if not (offer['stake'] or profit) or not offer['price'] or not offer['probability']:
         return {'state': 'unavailable', 'reason': 'committed_valuation_inputs_missing'}
     inputs = db.execute("""SELECT payload->'book' book,payload->'record' record,payload#>'{fee_mode,enabled}' fees,
         payload#>>'{dashboard_depth,valid_until}' lifecycle_until
@@ -240,9 +244,11 @@ def _book_replay(db, revision, offer):
     book = inputs['book']
     from app.collection.native_trading_identity import expected
 
-    value = evaluate_at_stake(dict(book, valid_until=inputs['lifecycle_until']),
-        at=stamp(offer['calculated_at']), stake=offer['stake'], probability=offer['probability'],
-        price_limit=offer['price'], expected=expected(inputs['record']), minimum='0', fees_enabled=inputs['fees'])
+    terms = dict(at=stamp(offer['calculated_at']), probability=offer['probability'],
+                 expected=expected(inputs['record']), fees_enabled=inputs['fees'])
+    image = dict(book, valid_until=inputs['lifecycle_until'])
+    value = (net_win.evaluate(image, target=profit, **terms) if profit else
+             evaluate_at_stake(image, stake=offer['stake'], price_limit=offer['price'], minimum='0', **terms))
     ev = value.get('modeled_net_ev')
     size = value.get('best_level_purchase_usd')
     try:

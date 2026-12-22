@@ -69,7 +69,7 @@ export function quoteDeadlineReason(authority, now) {
 // Effective odds represent the ordinary winning profit on the modeled cash
 // commitment. They do not imply a probability or replace the settlement model.
 export function afterFeeOdds(depth) {
-  if (depth?.fee_mode?.enabled !== true || depth.full_size_supported !== true ||
+  if (depth?.fee_mode?.enabled !== true || (depth.full_size_supported !== true && depth.price_model !== true) ||
       number(depth.modeled_fee_usd) === null) return null;
   try {
     const [stake, stakeScale] = rational(String(depth.modeled_stake_usd));

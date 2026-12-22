@@ -2,6 +2,8 @@
 
 from fractions import Fraction as F
 
+from app.comparison.net_win import VENUES as NET_WIN_VENUES
+
 from .native_trading_quote import assess_quote
 
 
@@ -39,11 +41,15 @@ def classify_head(found, *, observed, paper, at, mode, reference_interrupted, fi
         and not found["outside_window"]
         and found["book_eligible"]
     )
-    item = dict(found, reference_expired=(not observed and found["reference_valid_until"] is not None
+    item = dict(found, reference_expired=((not observed or found["venue"] in NET_WIN_VENUES)
+                                           and found["reference_valid_until"] is not None
                                            and found["reference_valid_until"] <= at))
     gap = current_reference_reason(item) or (
         "fee_mode_changed" if found["fee_mode"] != mode else None
     )
+    if found["venue"] in NET_WIN_VENUES and reference_interrupted:
+        item["reference_interrupted"] = True
+        gap = gap or "reference_source_interrupted"
     expiry = found['execution_valid_until']
     execution_expired = not observed and expiry is not None and expiry <= at
     net_ev = (

@@ -29,7 +29,7 @@ ASSETS = ROOT / 'opportunity_static/current'
 # Legacy fixture renderers remain available to their offline harnesses.
 WORKSPACE_ASSETS = frozenset("""
     admin-database.css admin-database.js admin-database-page.js barlow-semi-condensed-600.ttf
-    administration.css administration.js
+    administration.css administration.js availability.js
     board-client.js board-contract.js board-elements.js board-read.js board-values.js
     comparison-board.js dashboard-committed.js dashboard-delivery.js dashboard-eligibility.js
     dashboard-page.js dashboard-pairs.js dashboard-position.js

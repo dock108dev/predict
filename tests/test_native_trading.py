@@ -2097,7 +2097,15 @@ def test_kalshi_enumerates_exact_native_outcomes_without_sgo_offer_candidates(pa
         assert [call.args[1] for call in catalog.get.await_args_list] == ['/milestones', '/events']
         return
     assert not gaps
-    assert len(output) == 2
+    # Unrestricted discovery exposes the other direction on both tickers.
+    # Prior paper-cutoff discovery remains a YES-only selection.
+    assert len(output) == (2 if participants else 4)
+    if not participants:
+        assert {(b["market_id"], b["native_side"], b["contract"]["selected_side"])
+                for b in output.values()} == {
+            (ticker + "-home-id", "yes", "home"), (ticker + "-home-id", "no", "away"),
+            (ticker + "-away-id", "yes", "away"), (ticker + "-away-id", "no", "home"),
+        }
     records = [binding["_record"] for binding in output.values()]
     assert {r["selection"]["participant"] for r in records} == {"NBA:NYK", "NBA:MIA"}
     assert {r["quote"]["source"]["provider"] for r in records} == {"kalshi"}

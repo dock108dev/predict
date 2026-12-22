@@ -104,7 +104,7 @@ export function nativePriceMath(saved, line) {
   const loss = number(depth.modeled_loss_usd);
   const percentage = number(row.calculation?.net_ev_percent);
   const reference = line && !line.fair_odds ? null : saved.reference;
-  return priceMath({
+  const summary = priceMath({
     posted: line ? line.american : row.display?.posted_odds,
     postedProbability: row.posted?.native_price_probability, book: row.venue,
     fair: line ? line.fair_odds : row.display?.fair_odds,
@@ -116,4 +116,12 @@ export function nativePriceMath(saved, line) {
     fee: depth.modeled_fee_usd, upperBound: depth.fee_is_upper_bound,
     reason: calculationReason(line ? line.basis?.reason : row.calculation?.reason),
   });
+  if (depth.price_model && depth.modeled_native_quantity && number(depth.modeled_purchase_usd) !== null) {
+    const sizing = section('Size at the posted ask',
+      node('p', `${exactCash(number(depth.target_profit_usd))} net win target · ${depth.modeled_native_quantity} contracts required · ${exactCash(number(depth.modeled_purchase_usd))} purchase cost.`),
+      node('p', `${depth.best_level_quantity} contracts displayed · ${depth.full_size_supported ? 'Target size displayed' : depth.size_status === 'partial_size' ? 'Thin at ask' : 'Depth unconfirmed'}.`));
+    if (profit !== null) sizing.append(node('p', `Modeled profit on a win after fees = ${exactCash(profit)}.`));
+    summary.lastChild.before(sizing);
+  }
+  return summary;
 }

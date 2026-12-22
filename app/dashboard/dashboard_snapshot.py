@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from itertools import chain
 import re
 
+from app.comparison import net_win
 from app.storage.current_pregame_depth import unknown
 from app.storage.native_trading_eligibility import (
     BOOK_CONFIRMATION_EXPIRED as BOOK_EXPIRED, BOOK_GAP, in_odds_range, supports_stake,
@@ -14,7 +15,7 @@ from app.storage.native_trading_eligibility import (
 from app.storage.native_trading_projection import stored_calculation
 from app.storage.native_trading_quote import expiry_reason
 from app.storage.native_trading_schedule import schedule_display, schedule_matches
-from app.storage.native_trading_values import dashboard_price
+from app.storage.native_trading_values import DASHBOARD_ODDS_MIN, DASHBOARD_ODDS_MAX, dashboard_price
 from app.storage.store import hashed, stamp
 
 
@@ -204,6 +205,8 @@ class DashboardSnapshot:
                 book = stamp(value)
             if value := authority.get('reference_valid_until'):
                 reference = stamp(value)
+        elif row.get('venue') in net_win.VENUES and (row.get('liquidity') or {}).get('reference_valid_until'):
+            reference = stamp(row['liquidity']['reference_valid_until'])
         # These identities and sort clocks are immutable for a revision.
         # A Novig wake should not parse the entire slate's timestamps again.
         kickoff = stamp(row['kickoff']) if row.get('kickoff') else None
@@ -452,7 +455,7 @@ def _display(row, view, ev, outside):
 
 
 DEFAULT_VIEW = dict(view='upcoming', offset=0, limit=50, horizon=timedelta(hours=24),
-                    search=None, sort=None, odds_min=-300, odds_max=300, filter_odds=False)
+                    search=None, sort=None, odds_min=DASHBOARD_ODDS_MIN, odds_max=DASHBOARD_ODDS_MAX, filter_odds=False)
 
 
 def _unconfirmed_novig(row, novig):
@@ -489,6 +492,8 @@ def apply_saved_availability(packet, at):
     read can restore a Novig ask, even if venue health is already known.
     """
     def retained(quote):
+        if quote.get('venue') in net_win.VENUES and quote.get('native_source'):
+            return (quote.get('calculation') or {}).get('version') == net_win.VERSION
         return quote.get('venue') != 'novig' or quote.get('book_status') in ('expired', 'withdrawn')
 
     rows = []
@@ -509,26 +514,30 @@ def apply_saved_availability(packet, at):
                 valuation_coverage=None, confirmed_venue_books={},
                 venue_books=[row for row in packet.get('venue_books', ()) if row['venue'] != 'novig'],
                 positive_offers=[row for row in packet.get('positive_offers', ())
-                                 if row['id'] in identities and row.get('venue') != 'novig'])
+                                 if row['id'] in identities and row.get('venue') != 'novig' and retained(row)])
 
 
 def _interrupted_reference(row, availability):
     through = availability.get('reference_interrupted_through')
-    checked = (row.get('quote_authority') or {}).get('reference_checked_at')
+    checked = ((row.get('quote_authority') or {}).get('reference_checked_at')
+               if row.get('venue') not in net_win.VENUES else row.get('reference_checked_at'))
     return bool(through and (not checked or stamp(checked) <= stamp(through)))
 
 
 def _apply_deadlines(row, at, *, interrupted=False):
     authority = row.get('quote_authority') or {}
-    if authority.get('environment') != 'production':
+    model = (row.get('liquidity') or {}).get('price_model')
+    if not model and authority.get('environment') != 'production':
         return row
     book, reference = authority.get('book_valid_until'), authority.get('reference_valid_until')
+    if model:
+        reference = row['liquidity'].get('reference_valid_until')
     reason = expiry_reason(at=at, book_valid_until=book, reference_valid_until=reference)
     if interrupted:
         reason = 'reference_source_interrupted'
     if not reason:
         return row
-    if not row.get('last_seen') and row.get('book_status') not in ('withdrawn', 'needs_recheck'):
+    if not model and not row.get('last_seen') and row.get('book_status') not in ('withdrawn', 'needs_recheck'):
         if authority.get('eligible') or authority.get('reason') != reason:
             row = dict(row, quote_authority=dict(authority, eligible=False, reason=reason))
     if not interrupted and (not reference or stamp(reference) > at):
@@ -562,6 +571,10 @@ def _apply_deadlines(row, at, *, interrupted=False):
         )
     value['liquidity'] = dict(row.get('liquidity') or {}, modeled_net_ev=None, eligible=False,
                               supported_eligible=False, reason=reason)
+    if model:
+        value['liquidity'].update(qualifies=False, modeled_expected_profit_usd=None, reference_valid_until=None)
+        if value.get('last_calculation'):
+            value['last_calculation'] = dict(value['last_calculation'], target_profit_usd=row['liquidity']['target_profit_usd'])
     return value
 
 

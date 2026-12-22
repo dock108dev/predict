@@ -19,6 +19,7 @@ class PregameOwner:
         self.last_status = 0
         self.cohort_progress = {}
         self.dashboard = None
+        self.availability = None
         self.depth_clients = AsyncExitStack()
         self.experiment = None
         self.experiment_depth = None
@@ -48,6 +49,11 @@ class PregameOwner:
         novig = await self.depth_clients.enter_async_context(NovigExperimentDepth())
         native = await self.depth_clients.enter_async_context(NativeExperimentDepth(allowed=self.dashboard.enabled))
         await self.dashboard.start(novig, native)
+        if self.service.config.get('requests_per_source'):
+            from .availability_worker import AvailabilityWorker
+
+            self.availability = AvailabilityWorker(native)
+            self.availability.start()
         if self.service.config.get('experiment_capture_enabled', True):
             from app.research.experiment import VERSION
             from .experiment_acquisition import ExperimentAcquisition
@@ -182,6 +188,8 @@ class PregameOwner:
         if getattr(sink, 'sgo_calculation_wake', None) == self.wake.set:
             sink.sgo_calculation_wake = None
         self.wake.set()
+        if self.availability:
+            await self.availability.close()
         if self.experiment_depth:
             await self.experiment_depth.close()
         if self.dashboard:

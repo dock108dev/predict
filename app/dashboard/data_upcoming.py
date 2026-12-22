@@ -12,7 +12,7 @@ from app.collection.current_policy import SPORTS
 from app.comparison.native_evidence import sportsbook_side
 from app.comparison.reference_scope import REQUEST_BOOKS, TRADING_BOOKS
 from app.storage.native_trading_dashboard import current_games, current_offers
-from app.storage.native_trading_values import verified_main_line
+from app.storage.native_trading_values import dashboard_price, verified_main_line
 from app.storage.pregame_known_withdrawals import reference_known_unavailable
 from app.storage.store import stamp
 
@@ -192,10 +192,15 @@ def _venue_line(mark):
         source_event_id=quote['native_source']['native_event_id'], source_start=mark['member_start'].isoformat(),
         revision=mark['snapshot_id'], market_id=quote['market_id'], pull_id=quote['pull_id'])
     depth = quote['liquidity']
-    if depth.get('full_size_supported') and depth.get('fee_mode'):
+    if depth.get('price_model'):
+        value.update(posted_probability=quote['posted'].get('native_price_probability'),
+                     observed_quantity=depth.get('best_level_quantity'),
+                     observed_purchase_usd=depth.get('best_level_purchase_usd'))
+    if (depth.get('full_size_supported') or depth.get('price_model')) and depth.get('fee_mode'):
         value['fee_quote'] = {key: depth.get(key) for key in (
             'fee_mode', 'fee_is_upper_bound', 'full_size_supported', 'intended_stake_usd',
             'modeled_fee_usd', 'modeled_stake_usd', 'modeled_win_profit_usd',
+            'target_profit_usd', 'price_model', 'modeled_native_quantity', 'size_status',
         )}
     if quote['venue'] == 'novig':
         # Only attach size to the observation supplying this exact price.
@@ -242,7 +247,10 @@ def read(connector, query, *, at=None):
     delayed = []
     started = monotonic()
 
-    def in_range(price):
+    def in_range(price, probability=None):
+        if not event and probability:
+            return ((minimum is None or Fraction(probability) <= dashboard_price(minimum))
+                    and (maximum is None or Fraction(probability) >= dashboard_price(maximum)))
         return bool(event) or (minimum is None or price >= minimum) and (maximum is None or price <= maximum)
 
     with connector() as db, db.transaction():
@@ -290,7 +298,7 @@ def read(connector, query, *, at=None):
                 delayed.append('trading')
             for mark in offers:
                 line = _venue_line(mark)
-                if line and in_range(line['american']):
+                if line and in_range(line['american'], line.get('posted_probability')):
                     quote = mark['quote']
                     member = (quote['venue'], quote['native_source']['native_event_id'],
                               mark['member_start'], quote['league'])

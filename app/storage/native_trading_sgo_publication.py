@@ -77,6 +77,12 @@ def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, 
         count(DISTINCT event_id) AS queued FROM scope JOIN queued USING(event_id)""",
         (Jsonb(scope), hashed([receipt_sha256, stamp(received_at).isoformat(), receipt_id]),
          stamp(received_at), receipt_sha256, receipt_id)).fetchone()
+    if result['affected']:
+        from .availability import capture_references, guarded_capture
+
+        generation = hashed([receipt_sha256, stamp(received_at).isoformat(), receipt_id])
+        guarded_capture(db, capture_references, scope, generation, at=at or received_at,
+                        received_at=received_at, receipt_id=receipt_id)
     return dict(result, published=0, expired=0)
 
 

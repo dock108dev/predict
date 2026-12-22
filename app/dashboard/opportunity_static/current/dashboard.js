@@ -91,7 +91,7 @@ const activationOffers = new WeakMap();
 const recentQuotes = new Map();
 const recentQuoteLimit = 12;
 const filterNames = ['sport', 'horizon_hours', 'family', 'venue', 'view', 'sort'];
-const liveDefaults = Object.freeze({min_depth_usd: '25', odds_min: '-300', odds_max: '300'});
+const liveDefaults = Object.freeze({min_depth_usd: '25', odds_min: '-500', odds_max: '500'});
 const thresholdNames = Object.keys(liveDefaults);
 const defaultPageSize = '50';
 const initialUpdatesDelay = 2000;
@@ -351,12 +351,17 @@ function showReferences(reference) {
 function showPricingMath(depth) {
   const amount = value => {
     const dollars = number(value);
-    return dollars === null ? null : cash.format(dollars);
+    return dollars === null ? null : (depth?.price_model ? pricingCash : cash).format(dollars);
   };
   const win = depth?.modeled_cashflows?.win;
   const fee = amount(win?.total_fee_usd || depth?.modeled_fee_usd);
   const options = [
     ['Sizing basis', priceBasis(depth)],
+    ['Fee model', depth?.fee_basis === 'direct_member_fragmented_fill_bound' ? 'Kalshi direct member · maximum fee across possible fills'
+      : depth?.fee_basis === 'standard_retail_taker_cumulative_cap_no_rebates' ? 'Polymarket US · standard retail fee cap without rebates' : null],
+    ['Required contracts', depth?.price_model ? depth.modeled_native_quantity ?? null : null],
+    ['Displayed contracts', depth?.price_model ? depth.best_level_quantity ?? null : null],
+    ['Purchase cost', depth?.price_model ? amount(depth.modeled_purchase_usd) : null],
     ['Cash committed', amount(depth?.modeled_stake_usd)],
     ['Gross payout on a win', amount(win?.gross_receipt_usd)],
     ['Fees on a win', fee && (depth.fee_is_upper_bound ? 'Up to ' : '') + fee],
@@ -416,6 +421,7 @@ const focusKey = row => row.native_source ? JSON.stringify([betKey(row), row.ven
 const exactKey = row => JSON.stringify([row.market_id, row.pull_id, row.id, row.revision]);
 const instrumentKey = row => JSON.stringify([row.market_id, row.venue, row.id]);
 const cash = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
+const pricingCash = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: 6});
 
 const liveEV = row => hasLiveEV(row, dashboardClock.now(), quoteLanes());
 const compareRankedOffers = (a, b) => compareOffers(a, b, dashboardClock.now(), quoteLanes());
@@ -671,6 +677,15 @@ function quoteAge(row) {
 }
 
 function bookCue(row) {
+  const model = row.liquidity;
+  if (model?.price_model && !row.savedSnapshot && !row.price_is_saved && row.book_status === 'fresh' &&
+      !interruptedPrice(row) && model.best_level_quantity != null) {
+    const cue = node('span', cash.format(number(model.best_level_purchase_usd)), 'dashboard-book-cue');
+    cue.append(node('small', model.best_level_quantity + ' contracts'));
+    if (model.modeled_native_quantity && !model.full_size_supported)
+      cue.append(node('small', model.size_status === 'partial_size' ? 'Thin at ask' : 'More depth unknown'));
+    return cue;
+  }
   if (row.observed_board) {
     if (row.venue === 'novig' && row.book_status === 'fresh' && !row.price_is_saved &&
         row.eligibility_reason === 'confirmed_empty') {
@@ -982,7 +997,9 @@ function offerRow(row, expanded, sharedBasis) {
     ...(row.observed_board && (!row.display.fair_odds || row.fair_is_saved) && row.referenceIssue
       ? [node('small', row.referenceIssue)] : []));
   const value = ev(row);
-  const unavailable = !row.savedSnapshot && !liveEV(row);
+  const belowSize = row.observed_board && row.eligibility_reason === 'below_minimum_size' &&
+    depth?.price_model && !historical && row.book_status === 'fresh' && row.calculation.net_ev_ratio != null;
+  const unavailable = !row.savedSnapshot && !liveEV(row) && !belowSize;
   const history = (row.observed_board || historical) && unavailable ? lastCalculatedEV(row, true) : null;
   const quoted = node('span', unavailable ? 'EV unavailable' : value, 'dashboard-quoted-ev');
   const executionIssue = !row.savedSnapshot && quoteExecutionReason(row.quote_authority, dashboardClock.now());
@@ -996,7 +1013,8 @@ function offerRow(row, expanded, sharedBasis) {
     calculationReason(row.calculation?.reason || row.eligibility_reason));
   if (row.referenceIssue || reason || executionIssue) quoted.title = row.referenceIssue || reason || executionIssue;
   cell(tr, row.savedSnapshot ? 'Saved EV' : row.observed_board ? 'Recorded EV' : 'EV', history || quoted,
-    ...(valuationNote ? [node('small', valuationNote)] : []), ...fee);
+    ...(valuationNote ? [node('small', valuationNote)] : []),
+    ...(belowSize ? [node('small', 'Below rank minimum')] : []), ...fee);
   cell(tr, row.savedSnapshot ? 'Book status' : row.observed_board || productionAuthority(row) ? 'Observed size' : 'Executable size', bookCue(row));
   cell(tr, 'Quote age', ...(showQuoteAge(row) ? [quoteAge(row)] : []));
   return tr;
@@ -1072,7 +1090,8 @@ function amountSummary(modeled) {
   const loss = losses.length ? Math.min(0, ...losses) : null;
   const fee = depthFeeAssumption(depth);
   const ev = fee !== 'Fees unverified' && estimated !== null ? percent(estimated * 100) : '—';
-  const evLabel = fee === 'Fees excluded' ? 'EV before fees' : 'Net EV';
+  const evLabel = (depth.custom_preview ? 'Custom preview · ' : '') +
+    (fee === 'Fees excluded' ? 'EV before fees' : 'Net EV');
   const maxLoss = loss === null ? '—' : cash.format(Math.abs(loss));
   const summary = node('div', undefined, 'dashboard-amount-summary');
   const status = node('p', undefined, 'dashboard-amount-result-status');
@@ -1126,6 +1145,14 @@ function nativeDecision(section, native, row, modeled, archived, quoteUpdates, d
   const offered = venuePrice(preview || original) || 'Unavailable';
   const priceInterrupted = !archived && interruptedPrice(preview || row);
   const referenceInterrupted = !archived && interruptedReference(preview || row);
+  if (preview?.liquidity?.price_model && preview.book_status === 'fresh' &&
+      !priceInterrupted && !modeled.amount_read_failed && !archived && Date.parse(preview.eligible_until) > now) {
+    const stale = referenceInterrupted || preview.fair_is_saved || preview.reference_status === 'last_known';
+    const comparison = {reference: preview.reference, depth: preview.liquidity,
+      fairSaved: stale, recorded: stale, value: ev(preview)};
+    showOddsComparison(preview, comparison);
+    return {quote: preview, comparison};
+  }
   // A Novig target-profit response also carries the exact Dashboard
   // comparison. Never substitute a different stake, its EV, or its deadline.
   if (quoteUpdates && preview && productionAuthority(preview) && preview.book_status === 'fresh' &&
@@ -2576,7 +2603,7 @@ function renderCoverage(packet, scope) {
       .concat(Object.entries(state.leagues || {}).map(([league, reason]) => `${name} · ${league} · ${readable(reason)}`));
   });
   coverageContent.replaceChildren(...gaps.map(gap => node('p', gap)), packet.coverage?.length
-    ? coverageRows(packet.coverage, bookName, packet.liquidity_stake_usd)
+    ? coverageRows(packet.coverage, bookName, packet.liquidity_stake_usd, packet.liquidity_basis)
     : node('p', 'No stored pregame offers for these filters.'));
   coverageContent.dataset.scope = scope;
 }
