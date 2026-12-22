@@ -3,6 +3,7 @@
 import csv
 from collections import Counter, defaultdict
 from datetime import timedelta
+from decimal import Decimal
 from fractions import Fraction as F
 from io import StringIO
 import json
@@ -12,7 +13,7 @@ from tempfile import SpooledTemporaryFile
 from app.collection.runtime_status import HEARTBEAT_SECONDS, read_quote_lanes
 from app.comparison.native_observation import PMUS_STREAM_LANE, REST_LANES
 from app.storage.availability import SETTINGS
-from app.storage.store import stamp
+from app.storage.store import hashed, stamp
 from .workspace import UnknownSelection
 
 PAGE_SIZE = 25
@@ -108,6 +109,7 @@ COLUMNS = (
     "original_receipt",
     "checked_receipt",
     *(f"{prefix}_{k}" for prefix in ("original", "checked") for k in MEASURES),
+    "below_threshold_at",
 )
 
 # Read only the frozen inputs needed for the report. Never hydrate the current
@@ -117,6 +119,13 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
        o.detected_at, o.committed_at, o.claimed_at, o.sent_at, o.response_at, o.persisted_at, o.disposition,
        a.record#>>'{event,sport}' AS sport, r.game,r.canonical_game_id,r.league,r.family,r.selection_label,
        r.line,r.side,r.line_role,r.kickoff,r.liquidity AS original,
+       r.period,
+       -- A later heartbeat can report an interruption that already ended.
+       CASE WHEN a.below_threshold_at IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM public.availability_gap g
+           WHERE g.run_id=o.run_id AND g.venue IN ('all',o.venue) AND g.started_at<=o.detected_at
+             AND (g.ended_at IS NULL OR g.ended_at>=a.below_threshold_at::timestamptz)
+       ) THEN a.below_threshold_at END AS below_threshold_at,
        -- The EV benchmark's exact pair can differ from the priority book
        -- behind main_line_evidence. Both selected sides must agree explicitly.
        COALESCE((SELECT CASE WHEN count(*) FILTER (WHERE p->'alternate'='false'::jsonb)=2 THEN 'main'
@@ -134,9 +143,9 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
        c.reference->>'book' AS checked_reference_book,c.book->>'source_at' AS checked_source_at,
        c.book->>'received_at' AS checked_received_at,c.book#>>'{receipts,0,sha256}' AS checked_receipt
 FROM public.availability_observation o
-CROSS JOIN LATERAL jsonb_to_record(o.original) a("row" jsonb, record jsonb, book jsonb, reference jsonb)
+CROSS JOIN LATERAL jsonb_to_record(o.original) a("row" jsonb, record jsonb, book jsonb, reference jsonb, below_threshold_at text)
 CROSS JOIN LATERAL jsonb_to_record(a."row") r(game text,canonical_game_id text,league text,family text,
-                       selection_label text,line text,side text,line_role text,kickoff text,liquidity jsonb)
+                       selection_label text,line text,side text,line_role text,kickoff text,liquidity jsonb,period text)
 LEFT JOIN LATERAL jsonb_to_record(o.result) c(reason text,flags jsonb,price_available bool,sufficient_depth bool,
                     edge_survives bool,timely bool,liquidity jsonb,original_fair_ev text,reference_sampled_at text,
                     reference jsonb,book jsonb) ON true
@@ -168,12 +177,28 @@ def _records(db, run_id, through):
             yield record
 
 
+def _selection_text(row):
+    """Search labels as displayed, even when the stored line is a fraction."""
+    label = row.get("selection_label") or row.get("side") or ""
+    if row["family"] == "moneyline":
+        return f"{label} ML"
+    if row["line"] is None:
+        return label
+    line = F(row["line"])
+    decimal = format(Decimal(line.numerator) / line.denominator, "f")
+    if row["family"] == "total":
+        return f"{label} {decimal} {label[:1]}{decimal}"
+    return f"{label} {'+' if line > 0 else ''}{decimal}"
+
+
 def _matches(row, filters):
     for field in ("venue", "disposition"):
         if filters.get(field) and row[field] != filters[field]:
             return False
-    text = filters.get("search", "").strip().casefold()
+    text = filters.get("search", "").strip().casefold().replace("−", "-")
     if not text:
+        return True
+    if text in _selection_text(row).casefold():
         return True
     return any(
         text in str(row.get(field) or "").casefold()
@@ -250,6 +275,108 @@ def _percentiles(values):
     )
 
 
+def _pick(row):
+    """The same side of the same game can have multiple tickers and venues."""
+    game, side, family = row["canonical_game_id"], row["side"], row["family"]
+    line = row["line"] if family != "moneyline" else None
+    if not game or not side or (family != "moneyline" and line is None):
+        return ("unresolved", row["selection_id"])
+    return (
+        game,
+        row.get("period"),
+        family,
+        side,
+        str(F(line)) if line is not None else None,
+    )
+
+
+def _new_group(key, row):
+    return dict(
+        key=hashed(key),
+        game=row["game"],
+        league=row["league"],
+        selection_label=row["selection_label"],
+        family=row["family"],
+        line=row["line"],
+        side=row["side"],
+        venues={},
+        count=0,
+        confirmed=0,
+        changes=Counter(),
+        last_at=row["committed_at"],
+        last_ev=row["original_modeled_net_ev"],
+        last_odds=row["original_posted_odds"],
+        high=row["original_modeled_net_ev"],
+        low=row["original_modeled_net_ev"],
+        returns=[],
+    )
+
+
+def _observe(group, row):
+    # Records arrive newest first. For a tied high, show when it first appeared.
+    ev = row["original_modeled_net_ev"]
+    group["first_at"] = row["committed_at"]
+    if F(ev) >= F(group["high"]):
+        group.update(high=ev, high_at=row["committed_at"], high_venue=row["venue"])
+    if F(ev) < F(group["low"]):
+        group["low"] = ev
+    venue = group["venues"].setdefault(row["venue"], dict(count=0, confirmed=0))
+    for stats in (group, venue):
+        stats["count"] += 1
+        stats["confirmed"] += row["disposition"] == "confirmed"
+    change = row["change_reason"] or ""
+    if change.startswith("reentry:"):
+        group["changes"]["reentry"] += 1
+        # Only a captured exit on this contract establishes a below-3% window.
+        # A gap between two qualifying rows alone is not evidence of a dip.
+        if row.get("below_threshold_at"):
+            group["changes"]["measured_returns"] += 1
+        if row.get("below_threshold_at") and len(group["returns"]) < 5:
+            group["returns"].append(
+                dict(
+                    venue=row["venue"],
+                    native_side=row["native_side"],
+                    start=row["below_threshold_at"],
+                    end=row["detected_at"],
+                    id=row["id"],
+                )
+            )
+    elif change:
+        group["changes"].update(change.split("+"))
+
+
+def history(records, key, *, page, filters):
+    """Page a single pick. Compare against the last quote on the *same* contract."""
+    rows, awaiting = [], {}
+    start = (page - 1) * PAGE_SIZE
+    n = 0
+    for row in records:
+        if hashed(_pick(row)) != key:
+            continue
+        contract = row["selection_id"]
+        newer = awaiting.pop(contract, None)
+        if newer is not None:
+            newer["previous"] = {
+                k: row["original_" + k]
+                for k in (
+                    "best_level_quantity",
+                    "posted_odds",
+                    "modeled_net_ev",
+                    "fair_probability",
+                )
+            }
+        if not _matches(row, filters):
+            continue
+        if start <= n < start + PAGE_SIZE:
+            row = row.copy()
+            rows.append(row)
+            awaiting[contract] = row
+        n += 1
+        if n > start + PAGE_SIZE and not awaiting:
+            break
+    return dict(rows=rows, has_next=n > start + PAGE_SIZE, page=page)
+
+
 def summarize(records, *, page=1, filters=None):
     """One denominator for each view, including outstanding and inconclusive checks."""
     summary = Counter()
@@ -260,6 +387,8 @@ def summarize(records, *, page=1, filters=None):
     times = {key: [] for key in TIMINGS}
     selections, episodes, games = set(), set(), set()
     page_rows = []
+    picks = {}
+    visible = {}
     start = (page - 1) * PAGE_SIZE
     all_count = all_confirmed = selected = 0
     through = None
@@ -272,6 +401,14 @@ def summarize(records, *, page=1, filters=None):
             continue
         if start <= selected < start + PAGE_SIZE:
             page_rows.append(row)
+        key = _pick(row)
+        if key not in picks:
+            if start <= len(picks) < start + PAGE_SIZE:
+                visible[key] = _new_group(key, row)
+            picks[key] = False
+        picks[key] |= confirmed
+        if key in visible:
+            _observe(visible[key], row)
         selected += 1
         summary[row["disposition"]] += 1
         if row["reason"] and row["reason"] != "confirmed":
@@ -294,6 +431,10 @@ def summarize(records, *, page=1, filters=None):
         selected=selected,
         selected_confirmed=summary["confirmed"],
         selections=len(selections),
+        unique_selections=len(picks),
+        confirmed_selections=sum(picks.values()),
+        selection_groups=list(visible.values()),
+        has_more_selections=len(picks) > start + PAGE_SIZE,
         episodes=len(episodes),
         games=len(games),
         states=summary,
@@ -362,7 +503,16 @@ def _health(db):
     return result
 
 
-def read(db, *, run_id=None, page=1, filters=None, export=False, through=None):
+def read(
+    db,
+    *,
+    run_id=None,
+    page=1,
+    filters=None,
+    export=False,
+    through=None,
+    history_key=None,
+):
     runs = db.execute("""SELECT id::text,started_at,stopped_at,settings,worker_at,pressure
         FROM public.availability_run ORDER BY started_at DESC""").fetchall()
     for entry in runs:
@@ -375,6 +525,8 @@ def read(db, *, run_id=None, page=1, filters=None, export=False, through=None):
         raise UnknownSelection("This study run is unavailable.")
     run_id = run["id"] if run else None
     records = _records(db, run_id, through)
+    if history_key:
+        return history(records, history_key, page=page, filters=filters or {})
     if export:
         return _export(records, filters or {})
     # The first query fixes the report snapshot, which can include a heartbeat

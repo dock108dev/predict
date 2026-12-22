@@ -146,6 +146,9 @@ class CommittedAvailability(PregameFixture):
             assert len({r['episode'] for r in base}) == 4
             assert base[0]['episode'] == base[5]['episode']
             assert base[6]['episode'] != base[7]['episode']
+            # A price drop and return in one batch survive reconnection.
+            assert base[5]['detected_at'] <= stamp(base[6]['original']['below_threshold_at']) <= base[6]['detected_at']
+            assert 'below_threshold_at' not in base[7]['original']  # Market withdrawal.
             assert all(r['original']['row']['line_role'] == 'alternate' for r in base)
             assert all(r['disposition'] == 'pending' and not r['sent_at'] for r in base)
             for row, cash, quantity in zip(base, ['17.9224', '18.76', '17.4861', '17.9224',
@@ -170,6 +173,9 @@ class CommittedAvailability(PregameFixture):
                 assert len({r['episode'] for r in events}) == 3
                 assert len({r['original']['reference_delivery_revision'] for r in events}) == 4
                 assert events[0]['episode'] == events[1]['episode']
+                # Fair-only transitions are frozen before the ordinary queue coalesces them.
+                assert events[1]['detected_at'] <= stamp(events[2]['original']['below_threshold_at']) <= events[2]['detected_at']
+                assert 'below_threshold_at' not in events[3]['original']  # Missing opposing reference.
             assert len({r['episode'] for r in before}) == 8
             assert len({r['revision'] for r in before}) == 16
             with db.transaction():
@@ -181,6 +187,107 @@ class CommittedAvailability(PregameFixture):
             assert [r['id'] for r in stopped] == [r['id'] for r in before]
             assert {r['disposition'] for r in stopped} == {'stopped'}
             assert not db.execute('SELECT 1 FROM ev_experiment_record').fetchone()
+
+
+class ThresholdTiming(PregameFixture):
+    async def test_gap_reported_later_hides_window_in_reads_without_altering_original(self):
+        from app.research import availability_report
+
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, paired_page())
+            _, seed = native_book(db, START)
+            run = start_run(db)
+            native_trading.publish(db, {1: image(seed, K, 1), 2: image(seed, K, 2, '.51'),
+                                       3: image(seed, K, 3)}, at=when(3))
+            initial, back = ledger(db)
+            saved = back['original']['below_threshold_at']
+            assert list(availability_report._records(db, run, None))[0]['below_threshold_at'] == saved
+            db.execute("""INSERT INTO availability_gap (run_id,venue,reason,started_at,ended_at)
+                VALUES (%s,%s,'rest_interrupted',%s,%s)""",
+                (run, K, stamp(saved), back['detected_at']))
+            assert not list(availability_report._records(db, run, None))[0]['below_threshold_at']
+            assert db.execute('SELECT * FROM availability_observation ORDER BY id').fetchall() == [initial, back]
+
+    async def test_return_before_capture_recovery_does_not_bridge_missing_evidence(self):
+        from unittest.mock import patch
+
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, paired_page())
+            _, seed = native_book(db, START)
+            start_run(db)
+            native_trading.publish(db, {1: image(seed, K, 1), 2: image(seed, K, 2, '.51')}, at=when(2))
+            with patch.object(availability, 'terms', side_effect=ValueError('synthetic')):
+                native_trading.publish(db, {3: image(seed, K, 3)}, at=when(3))
+            assert db.execute('SELECT reason FROM availability_gap').fetchone()['reason'] == 'capture_ValueError'
+            native_trading.publish(db, {4: image(seed, K, 4, '.39')}, at=when(4))
+            before, after = db.execute('SELECT * FROM availability_observation ORDER BY id').fetchall()
+            assert before['episode'] != after['episode']
+            assert 'below_threshold_at' not in after['original']
+            assert after['disposition'] == 'pending'
+
+    async def test_first_below_threshold_time_survives_until_exact_three_percent(self):
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, paired_page())
+            _, seed = native_book(db, START)
+            start_run(db)
+            native_trading.publish(db, {1: image(seed, K, 1)}, at=when(1))
+            native_trading.publish(db, {2: image(seed, K, 2, '.50')}, at=when(2))
+            first = db.execute("SELECT terms->>'below_threshold_at' AS at FROM availability_head").fetchone()['at']
+            assert stamp(first).utcoffset() == timedelta(0)
+            native_trading.publish(db, {3: image(seed, K, 3, '.51')}, at=when(3))
+            initial, = ledger(db)
+            assert 'below_threshold_at' not in initial['original']
+            # 43 contracts costing $17.9224 at 40 cents require .429304
+            # probability for exactly 3% after the .7224 entry fee.
+            src = initial['original']
+            exact = native_trading.projection(
+                src['record'], image(seed, K, 4), src['game_link'], dict(src['reference'], probability='.429304'),
+                when(1000), None, at=when(4), fee_mode=src['fee_mode'])
+            exact['row']['revision'] = 'exact-three'
+            assert F(exact['row']['liquidity']['modeled_net_ev']) == F(3, 100)
+            availability.capture(db, availability.active_run(db), [exact, exact], when(4))
+            initial, returned = ledger(db)
+            assert returned['episode'] != initial['episode']
+            assert returned['original']['below_threshold_at'] == first
+            assert initial['detected_at'] <= stamp(first) <= returned['detected_at']
+            assert returned['disposition'] == 'pending'
+            assert 'below_threshold_at' not in db.execute('SELECT terms FROM availability_head').fetchone()['terms']
+            native_trading.publish(db, {5: image(seed, K, 5, '.39')}, at=when(5))
+            initial, returned, change = ledger(db)
+            assert change['episode'] == returned['episode']
+            assert 'below_threshold_at' not in change['original']
+
+    async def test_no_interval_across_other_exits_or_discontinuous_evidence(self):
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, paired_page())
+            _, seed = native_book(db, START)
+            start_run(db)
+            native_trading.publish(db, {1: image(seed, P, 1)}, at=when(1))
+            initial, = ledger(db)
+            for case in ('odds', 'odds_after_drop', 'withdrawn', 'settlement', 'authority', 'expired', 'recovery', 'gap'):
+                with self.subTest(case=case), db.transaction(force_rollback=True):
+                    if case != 'odds':
+                        native_trading.publish(db, {2: image(seed, P, 2, '.51')}, at=when(2))
+                        assert 'below_threshold_at' in db.execute('SELECT terms FROM availability_head').fetchone()['terms']
+                    if case in ('odds', 'odds_after_drop', 'withdrawn'):
+                        # 10 cents is +900 with favorable EV, outside the study odds range.
+                        native_trading.publish(db, {3: image(seed, P, 3, '.10', withdrawn=case == 'withdrawn')}, at=when(3))
+                    back = deepcopy(initial['original'])
+                    back['row']['revision'] = 'return-' + case
+                    if case == 'gap':
+                        availability.gap(db, availability.active_run(db), P, 'source_paused')
+                        db.execute("UPDATE availability_gap SET ended_at=clock_timestamp()")
+                    if case == 'settlement':
+                        back['book']['contract']['settlement'] = 'different-contract'
+                    if case == 'authority':
+                        back['fee_mode']['revision'] = 'successor-mode'
+                    if case == 'expired':
+                        db.execute('UPDATE availability_head SET valid_until=%s', (when(4),))
+                    availability.capture(db, availability.active_run(db), [back], when(4), recovering=case == 'recovery')
+                    before, after = db.execute('SELECT * FROM availability_observation ORDER BY id').fetchall()
+                    assert before['episode'] != after['episode']
+                    assert 'below_threshold_at' not in after['original']
+                    assert after['disposition'] == ('interrupted' if case == 'recovery' else 'pending')
 
 
 class DashboardReplay(PregameFixture):
