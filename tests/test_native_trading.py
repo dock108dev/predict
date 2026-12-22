@@ -433,8 +433,8 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
 
     async def exercise():
         trader = NativeTrading(None, now=lambda: AT)
-        streamed = dict(venue="polymarket_us", reason=None)
-        rest = dict(venue="polymarket_us", reason=None)
+        streamed = dict(venue="polymarket_us", event_id="game", market_id="stream", reason=None)
+        rest = dict(venue="polymarket_us", event_id="game", market_id="rest", reason=None)
         rest_started, stream_published = asyncio.Event(), asyncio.Event()
         writes, acknowledged = [], []
         cutoff = AT + timedelta(seconds=6)
@@ -465,7 +465,7 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
 
         monkeypatch.setattr(trader, "synchronized", lambda *args, **kwargs: {})
         monkeypatch.setattr(trader, "save", save)
-        stream = SimpleNamespace(read=read_stream, acknowledge=acknowledge)
+        stream = SimpleNamespace(read=read_stream, acknowledge=acknowledge, ready=lambda *a, **kw: {})
         await asyncio.wait_for(trader.publish_exchange_books(
             SimpleNamespace(read_native=read_rest), stream, {"stream": streamed, "rest": rest},
             {"stream": streamed}, cutoff,

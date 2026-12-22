@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter, defaultdict
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -481,16 +481,35 @@ class NativeExperimentDepth:
             return at, 'throttled', None
         return at, None, live
 
-    async def _admit_start(self, venue, waiters, permits, study_check):
+    async def _admit_start(self, venue, waiters, permits, study_check, endpoint):
         pmus = venue == 'polymarket_us'
         study = study_check is not None
         loop = asyncio.get_running_loop()
         while True:
-            async with self.pmus.turn(study) if pmus else nullcontext():
+            async with AsyncExitStack() as turns:
+                if pmus and endpoint == 'book' and self.pmus.next_book(self.now()) > loop.time():
+                    # A recovering book may have to wait several seconds.
+                    # Keep listings, transport slots and budget free meanwhile.
+                    await turns.enter_async_context(self.pmus.turn(study, book=True))
+                    at, reason, _ = self._admission(venue, waiters)
+                    if reason:
+                        return at, reason, None
+                    delay = self.pmus.next_book(at) - loop.time()
+                    if delay >= (max(w.cutoff for w in waiters) - at).total_seconds():
+                        self.pmus.counts['book_window_deferred'] += 1
+                        return at, 'capacity_unavailable', None
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                if pmus:
+                    await turns.enter_async_context(self.pmus.turn(study))
                 sent, reason, waiter = self._admission(venue, waiters)
                 if reason:
                     return sent, reason, None
+                recovery = self.pmus.cooldown
                 if pmus:
+                    # Recovery may have changed since this reader queued.
+                    if endpoint == 'book' and self.pmus.next_book(sent) > loop.time():
+                        continue
                     due = self.pmus.next_start(sent)
                     if study or waiter.paced:
                         previous = self.last_study_dispatch if study else self.last_pmus_dispatch
@@ -503,6 +522,12 @@ class NativeExperimentDepth:
                 semaphore = self.semaphores[venue]
                 await permits.enter_async_context(semaphore)
                 sent, reason, waiter = self._admission(venue, waiters)
+                # A refusal can arrive and its pause can expire while a
+                # permit or control query is pending. Recompute both clocks
+                # even when the last physical start has not changed.
+                if pmus and not reason and recovery is not self.pmus.cooldown:
+                    await permits.aclose()
+                    continue
                 if reason or not study:
                     if reason or semaphore is self.semaphores[venue]:
                         return sent, reason, waiter
@@ -517,18 +542,18 @@ class NativeExperimentDepth:
                     if done:
                         if reason := check.result():
                             return self.now(), reason, None
-                        if semaphore is self.semaphores[venue]:
+                        if semaphore is self.semaphores[venue] and recovery is self.pmus.cooldown:
                             return self._admission(venue, waiters)
             if study:
                 if reason := await asyncio.shield(check):
                     return self.now(), reason, None
-                if (prior == self.pmus.last and not self.pmus.start.locked()
+                if (recovery is self.pmus.cooldown and prior == self.pmus.last and not self.pmus.start.locked()
                         and semaphore is self.semaphores[venue]):
                     return self._admission(venue, waiters)
             await permits.aclose()
 
     @asynccontextmanager
-    async def _slot(self, venue, waiters, *, study_check=None):
+    async def _slot(self, venue, waiters, *, endpoint, study_check=None):
         """Pace actual starts. Retain only the transport permit during I/O."""
         async with AsyncExitStack() as permits:
             sent, reason, waiter = self._admission(venue, waiters)
@@ -538,7 +563,7 @@ class NativeExperimentDepth:
                 timeout = (waiter.cutoff - sent).total_seconds() if study_check else None
                 try:
                     async with asyncio.timeout(timeout):
-                        sent, reason, waiter = await self._admit_start(venue, waiters, permits, study_check)
+                        sent, reason, waiter = await self._admit_start(venue, waiters, permits, study_check, endpoint)
                 except TimeoutError:
                     reason = 'capacity_unavailable'
             # No suspension before the caller's synchronous reservation.
@@ -619,7 +644,8 @@ class NativeExperimentDepth:
         return task, waiters, waiter
 
     async def _read_owned(self, venue, url, waiters, attempt, *, params=None, body_limit=512 * 1024):
-        async with self._slot(venue, waiters) as (sent, reason, waiter):
+        endpoint = 'events' if url.endswith('/events') else 'book'
+        async with self._slot(venue, waiters, endpoint=endpoint) as (sent, reason, waiter):
             if reason:
                 attempt['reason'] = reason
                 return None, None, reason
@@ -629,7 +655,6 @@ class NativeExperimentDepth:
                 return None, None, 'native_dashboard_source_budget'
             if venue == 'polymarket_us':
                 consumer = 'dashboard' if waiter.ordinary else 'checkpoint'
-                endpoint = 'events' if url.endswith('/events') else 'book'
                 self.pmus.sent(consumer, endpoint)
                 if endpoint == 'book':
                     self.last_pmus_dispatch = self.pmus.last

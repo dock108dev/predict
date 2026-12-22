@@ -209,24 +209,27 @@ class DashboardMarketStream:
                     while not slugs <= self.images.keys() and not self.task.done():
                         self.incoming.clear()
                         await self.incoming.wait()
+        result = self.ready(bindings, cutoff, new_only=new_only)
+        if new_only and acknowledge:
+            self.acknowledge(result)
+        return result
+
+    def ready(self, bindings, cutoff, *, new_only):
+        """Snapshot the current subscription without waiting or retargeting it."""
         if not self.allowed():
             return {}
         at = self.now()
         result = {}
         for cid, binding in bindings.items():
-            image = self.images.get(binding['route'])
-            if image is None or binding['route'] not in slugs:
+            if not self.covers(binding):
                 continue
-            if image['market_identity'] is not None and image['market_identity'] != _market_identity(binding):
-                continue
+            image = self.images[binding['route']]
             proof = image['receipt']
             if new_only and self.offered.get(cid) == self._cursor(proof, binding):
                 continue
             if not stamp(image['received_at']) <= at <= cutoff or stamp(binding['scheduled_start']) <= at:
                 continue
             result[cid] = self._book(binding, image, dashboard=True)
-        if new_only and acknowledge:
-            self.acknowledge(result)
         return result
 
     @staticmethod

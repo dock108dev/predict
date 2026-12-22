@@ -704,14 +704,15 @@ def test_polymarket_restart_preserves_the_longer_of_overlapping_refusals(tmp_pat
     asyncio.run(run())
 
 
-def test_polymarket_success_does_not_restart_a_burst_after_recurring_refusals(tmp_path):
+@pytest.mark.parametrize('endpoint', ['book', 'events'])
+def test_polymarket_success_does_not_restart_a_burst_after_recurring_refusals(tmp_path, endpoint):
     from app.collection.pmus_dispatch import Dispatch
 
     path = tmp_path / 'cooldown.json'
     queue = Dispatch(path)
 
     def refuse(sent, wait):
-        return queue.refused(wait, sent, sent=sent, endpoint='book',
+        return queue.refused(wait, sent, sent=sent, endpoint=endpoint,
                              consumer='dashboard', receipt_id='test')
 
     first = refuse(AT, '10')
@@ -723,12 +724,126 @@ def test_polymarket_success_does_not_restart_a_burst_after_recurring_refusals(tm
     assert third == second + timedelta(seconds=2)
     queue = Dispatch(path)
     queue.last = 100
-    assert queue.next_start(third) == 101.01
-    assert queue.next_start(third + timedelta(minutes=10)) == 100.51
+    if endpoint == 'events':
+        assert queue.next_start(third) == 101.01
+        assert queue.next_start(third + timedelta(minutes=10)) == 100.51
+    else:
+        assert queue.next_start(third) == 100.12
+        assert queue.book_limit(third) == 4
+        assert queue.book_limit(third + timedelta(minutes=10)) == 5
+        assert queue.book_limit(third + timedelta(minutes=20)) == 0
     assert queue.next_start(third + timedelta(minutes=20)) == 100.12
     queue.accepted(third + timedelta(minutes=20))
     refuse(third + timedelta(minutes=21), '1')
     assert queue.cooldown['level'] == 1
+
+
+@pytest.mark.parametrize('longest', ['book', 'events'])
+def test_listing_pressure_survives_overlapping_book_refusal_and_restart(tmp_path, longest):
+    from app.collection.pmus_dispatch import Dispatch
+
+    path = tmp_path / 'cooldown.json'
+    queue = Dispatch(path)
+    other = 'events' if longest == 'book' else 'book'
+
+    def refuse(endpoint, sent, wait):
+        return queue.refused(wait, sent + timedelta(milliseconds=50), sent=sent,
+                             endpoint=endpoint, consumer='dashboard', receipt_id=endpoint)
+
+    until = refuse(longest, AT, '10')
+    assert refuse(other, AT + timedelta(milliseconds=5), '1') == until
+    queue = Dispatch(path)
+    assert queue.cooldown['receipt_id'] == longest
+    assert stamp(queue.cooldown['until']) == until
+    queue.last = 100
+    assert queue.next_start(until) == 100.51
+    assert queue.book_limit(until) == 0
+    second = refuse('book', until, '10')
+    assert queue.next_start(second) == 101.01
+    assert queue.book_limit(second) == 0
+    third = refuse('book', second, '10')
+    queue = Dispatch(path)
+    queue.last = 100
+    assert queue.next_start(third) == 101.01
+    assert queue.book_limit(third) == 5
+    assert queue.book_limit(third + timedelta(minutes=10)) == 0
+    assert queue.next_start(third + timedelta(minutes=20)) == 100.12
+    later = refuse('book', third + timedelta(minutes=21), '10')
+    assert queue.next_start(later) == 100.12
+    assert queue.book_limit(later) == 5
+
+
+def test_missing_cooldown_receipt_time_blocks_new_reads_after_restart(tmp_path):
+    path = tmp_path / 'cooldown.json'
+    path.write_text(json.dumps(dict(endpoint='book', level=1, backoff_seconds=1, until=AT.isoformat())))
+    native = NativeExperimentDepth(cooldown_path=path)
+    assert native.pmus.cooldown is None
+    assert native.pmus.counts['recovery_failed'] == 1
+
+
+def test_legacy_book_pause_keeps_its_deadline_and_recovers_in_steps(tmp_path):
+    from app.collection.pmus_dispatch import Dispatch
+
+    path = tmp_path / 'cooldown.json'
+    path.write_text(json.dumps(dict(endpoint='book', level=2, backoff_seconds=1,
+                                    until=AT.isoformat(), received_at=(AT-timedelta(seconds=10)).isoformat())))
+    queue = Dispatch(path)
+    assert stamp(queue.cooldown['until']) == AT
+    queue.books.extend((10, 11, 12, 13, 14))
+    assert queue.next_book(AT) == pytest.approx(21.1)
+    assert queue.next_book(AT + timedelta(minutes=10)) == pytest.approx(20.1)
+    assert queue.next_book(AT + timedelta(minutes=20)) == float('-inf')
+
+
+@pytest.mark.parametrize('stage', ['transport', 'fast_control', 'slow_control'])
+def test_short_refusal_during_admission_invalidates_the_old_book_turn(monkeypatch, stage):
+    from app.collection import availability_worker
+
+    async def run():
+        venue = 'polymarket_us'
+        at = AT
+        calls = []
+        loop = asyncio.get_running_loop()
+
+        def expire_pause():
+            nonlocal at
+            # An earlier in-flight request was refused. By the time this
+            # waiter wakes, the mandatory pause has ended but pacing changed.
+            native._note_throttle(venue, '0', at, sent=at, consumer='dashboard',
+                                  endpoint='book', receipt_id='racing')
+            at += timedelta(seconds=2)
+
+        async def controls(*args, **kwargs):
+            if stage != 'transport':
+                expire_pause()
+                if stage == 'slow_control':
+                    await asyncio.sleep(.16)
+
+        def handler(request):
+            calls.append(request.url.path)
+            return httpx.Response(200, json={})
+
+        monkeypatch.setattr(availability_worker, 'owned_thread', controls)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        async with NativeExperimentDepth(client=http, concurrency=1, now=lambda: at) as native:
+            native.ordinary_budget = dict(request_limit=100, byte_limit=128*1024**2, usage={})
+            native.pmus.books.extend(loop.time() - i * .5 for i in reversed(range(1, 6)))
+            reader = availability_worker.DirectReads(native, None, dict(
+                venue=venue, committed_at=at, deadline=at+timedelta(seconds=5)))
+            if stage == 'transport':
+                async with native.semaphores[venue]:
+                    task = asyncio.create_task(reader.get('https://example.invalid/book'))
+                    await asyncio.sleep(0)
+                    assert native.pmus.start.locked()
+                    expire_pause()
+            else:
+                task = asyncio.create_task(reader.get('https://example.invalid/book'))
+            with pytest.raises(availability_worker.Refused, match='capacity_unavailable'):
+                await task
+            assert not calls and not native.ordinary_budget['usage']
+            assert not native.semaphores[venue].locked()
+
+    asyncio.run(run())
 
 
 def test_synchronized_polymarket_uses_only_exact_outcomes_and_original_clocks():

@@ -44,6 +44,7 @@ IDENTITY_PRIORITY_WINDOW = timedelta(hours=2)
 DASHBOARD_DISCOVERY_WINDOW = timedelta(hours=24)
 COLD_BOOK_INTERVAL = timedelta(seconds=30)
 TURN_PAUSE_SECONDS = 2
+STREAM_BATCH_SECONDS = .5
 PUBLICATION_MAINTENANCE_INTERVAL = timedelta(minutes=1)
 SGO_MONITOR_ADMISSION_PENDING = 'sgo_monitor_admission_pending'
 REST_STALL_TURNS = 2
@@ -96,6 +97,8 @@ class NativeTrading:
         self.catalog = Catalog()
         self.bindings = {}
         self.attempted = {}
+        self.pmus_rotation = 0
+        self.pmus_renewals = set()
         self.planned_books = {}
         self.discovered = {}
         self.references = {}
@@ -219,6 +222,18 @@ class NativeTrading:
                     retry_at=(now + timedelta(seconds=delay)).isoformat())
 
     async def _read_ordinary_rest(self, native, pending, cutoff):
+        # Keep the expiry renewal first. Rotate the starting market among
+        # the remaining selected books, keeping both sides together.
+        # Otherwise a tight book allowance can strand the same last market.
+        if len(pending) > 1 and all(b["venue"] == "polymarket_us" for b in pending.values()):
+            markets = defaultdict(dict)
+            for cid, binding in pending.items():
+                markets[binding["market_id"]][cid] = binding
+            renewals = [group for mid, group in markets.items() if mid in self.pmus_renewals]
+            groups = [group for mid, group in markets.items() if mid not in self.pmus_renewals]
+            offset = self.pmus_rotation % len(groups) if groups else 0
+            order = renewals + groups[offset:] + groups[:offset]
+            pending = {cid: b for group in order for cid, b in group.items()}
         attempts = {}
         with ordinary_book_turn(attempts):
             # Use the same venue pacing as exact checkpoints so a full
@@ -226,6 +241,17 @@ class NativeTrading:
             result = await native.read_native(
                 pending, cutoff, batch=True, pace_polymarket=True, dashboard=True
             )
+        # A locally deferred book remains due. Advance rotation only on a
+        # real request so repeated blocked turns cannot skip a market.
+        dispatched = False
+        for book in result.values():
+            if book["venue"] == "polymarket_us" and book.get("receipts"):
+                key = book["venue"], book["event_id"], book["market_id"]
+                sent = stamp(book["receipts"][0]["requested_at"])
+                self.attempted[key] = max(sent, self.attempted.get(key, sent))
+                dispatched = True
+        if dispatched:
+            self.pmus_rotation += 1
         for venue in {row["venue"] for row in attempts.values()}:
             self._rest_turn_finished(native, venue, attempts)
             if not any(row["venue"] == venue and row.get("status") == 200 for row in attempts.values()):
@@ -1348,6 +1374,8 @@ class NativeTrading:
             # nearing expiry, even if the sportsbook reference is missing.
             renewals = [row for _, _, _, row in sorted(renewal)[:share]]
             renewing = {row[2] for row in renewals}
+            if venue == "polymarket_us":
+                self.pmus_renewals = {market for _, _, market in renewing}
             due = sorted(row for row in ranked if row[0] <= at < row[1] and row[2] not in renewing)
             hot = [row for row in due if row[3]]
             near = [row for row in due if row[4] and not row[3]]
@@ -1370,7 +1398,7 @@ class NativeTrading:
                 # elapsed interval from an ordinary scheduled due time.
                 ordinary_due = due_at if key in self.attempted and key not in renewing else None
                 planned[key[1:]] = (at, ordinary_due)
-                if venue != "novig":
+                if venue not in ("novig", "polymarket_us"):
                     self.attempted[key] = at
                 result.update(bindings)
         return result, stream_pmus
@@ -1513,13 +1541,27 @@ class NativeTrading:
             results[cid] = adopt(results.get(cid), book, dashboard=True)
         pending = {cid: b for cid, b in bindings.items() if cid not in results
                    and (stream is None or cid not in stream_pmus or not stream.covers(b))}
-        if pending and streamed and publish_ready is not None:
-            # A ready stream image need not spend its executable life waiting
-            # for unrelated markets on the fallback HTTP lane. The fallback
-            # keys are disjoint, and both batches still use the normal writer.
+        # Only a fully covered market can yield its slot without an HTTP
+        # request. A synchronized side alone cannot defer its missing peer.
+        def pmus_markets(rows):
+            return {(b["venue"], b["event_id"], b["market_id"]) for b in rows.values()
+                    if b["venue"] == "polymarket_us"}
+
+        for key in pmus_markets(bindings) - pmus_markets(pending):
+            self.attempted[key] = self.now()
+        if pending and stream is not None and stream_pmus and publish_ready is not None:
+            # Start the fallback once. Drain newly arriving images in bounded
+            # batches under the same publisher while the book allowance is
+            # busy. If both paths return a book, SQL orders the two receipts.
             fallback = asyncio.create_task(self._read_ordinary_rest(native, pending, cutoff))
             try:
-                await publish_ready(results)
+                if results and not await publish_ready(results):
+                    return await fallback
+                while not fallback.done() and self.now() < cutoff:
+                    await asyncio.wait({fallback}, timeout=STREAM_BATCH_SECONDS)
+                    updates = stream.ready(stream_pmus, cutoff, new_only=True)
+                    if updates and not await publish_ready(updates):
+                        break
                 return await fallback
             finally:
                 if not fallback.done():
@@ -1531,8 +1573,11 @@ class NativeTrading:
 
     async def publish_exchange_books(self, native, stream, plan, stream_pmus, cutoff):
         async def publish_ready(observations):
-            if observations and await self.save(observations) and stream is not None:
-                stream.acknowledge(observations)
+            if observations and await self.save(observations):
+                if stream is not None:
+                    stream.acknowledge(observations)
+                return True
+            return False
 
         observations = await self.read_exchanges(
             native, stream, plan, stream_pmus, cutoff, publish_ready=publish_ready,
