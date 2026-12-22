@@ -96,3 +96,26 @@ def test_only_operating_tasks_can_restart_in_read_only_mode(monkeypatch):
         runtime.close.assert_awaited_once()
 
     asyncio.run(exercise())
+
+
+def test_direct_entry_points_respect_shared_marker(tmp_path, monkeypatch):
+    import sys
+    import pytest
+    from app.collection import current_policy
+    from app.research import novig_paper_automation, paper_result_worker
+    from app.dashboard import opportunity_board
+
+    monkeypatch.setattr(current_policy, 'ROOT', tmp_path)
+    marker = tmp_path / '.local/novig-ev-only'
+    marker.parent.mkdir()
+    marker.write_bytes(b'novig-ev-only-v1\n')
+    monkeypatch.setattr(sys, 'argv', ['opportunity_board', '--help'])
+    for worker in (novig_paper_automation, paper_result_worker, opportunity_board):
+        monkeypatch.setenv('PREDICT_NOVIG_ONLY', '0')
+        if worker is opportunity_board:
+            with pytest.raises(SystemExit):
+                worker.main()
+        else:
+            monkeypatch.setattr(worker, 'Event', lambda: pytest.fail('worker started'))
+            worker.main()
+        assert current_policy.novig_only()

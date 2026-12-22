@@ -42,6 +42,8 @@ def create_app(sessions=None, **kwargs):
     return preview_app(sessions=sessions, **kwargs)
 
 def main():
+    from app.collection.current_policy import load_operating_mode
+    load_operating_mode()
     p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8783)
     p.add_argument('--host', choices=('127.0.0.1',), default='127.0.0.1')
     p.add_argument('--owner-socket', type=Path)

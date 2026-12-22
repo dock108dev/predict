@@ -1160,6 +1160,10 @@ def read_result(db, campaign_id, ticket_id):
 
 
 def main():
+    from app.collection.current_policy import load_operating_mode, novig_only
+    load_operating_mode()
+    if novig_only():
+        return
     import signal
 
     stop = Event()

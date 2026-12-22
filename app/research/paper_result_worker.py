@@ -184,6 +184,10 @@ def run(stop, *, connector=connect, report=_ignore):
 
 
 def main(*, report=_ignore):
+    from app.collection.current_policy import load_operating_mode, novig_only
+    load_operating_mode()
+    if novig_only():
+        return
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
