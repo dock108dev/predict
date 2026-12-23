@@ -76,6 +76,9 @@ def compare(db, job, book):
         if book.get('reason'):
             return dict(availability_result.unknown(book['reason']), book=book)
         original = job['original']
+        if original.get('verification') == 'combined':
+            # A stored comparison cannot establish post-detection freshness.
+            return dict(availability_result.unknown('sportsbook_unverified'), book=book)
         ref, until, reason = ledger.current_reference(db, original, at)
         sgo = ledger.health(db, at)[2]
         checked = _reference_checked_at(ref)

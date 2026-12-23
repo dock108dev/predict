@@ -166,6 +166,7 @@ class CommittedAvailability(PregameFixture):
             before = ledger(db)
             assert before[:len(base)] == base
             assert len(before) == 16
+            assert all(r['original']['verification'] == 'combined' for r in before)
             for venue, quantity in ((K, 2), (P, 80)):
                 events = [r for r in before[len(base):] if r['venue'] == venue]
                 assert [terms(r) for r in events] == [(venue, F('.4'), quantity, probability)
