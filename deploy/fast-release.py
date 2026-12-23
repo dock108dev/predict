@@ -144,6 +144,8 @@ class Release:
             raise RuntimeError(
                 "Registry login failed: " + registry_failure(details, "")
             )
+        if name.endswith(("-identity", "-restore-cache", "-build")):
+            raise RuntimeError(name + " failed: " + registry_failure(details, ""))
         print(details)
         if (
             name == "server-release"
@@ -377,6 +379,84 @@ class Release:
         digest = self.inspect(image, ref, published=True)
         return dict(image, digest=digest)
 
+    def verify_remote(self, image):
+        """Check GHCR directly. A local Docker pull can reuse every layer."""
+        # Only the preparation runner has the locked HTTP client installed.
+        import httpx
+
+        role = image["role"]
+        event = dict(stage="remote", result="failed", blobs=0)
+        self.registry_events[role].append(event)
+
+        def timeout():
+            if self.schema_maintenance:
+                # Maintenance has no overall fast deadline. Bound each HTTP
+                # operation just as generously as a full preparation.
+                return PREPARATION_BUDGET_SECONDS
+            seconds = remaining(self.started)
+            if seconds <= 0:
+                raise RuntimeError("Release preparation budget exhausted during readback")
+            return seconds
+
+        def require(response, missing):
+            if response.status_code != 200:
+                status = response.status_code
+                event["result"] = {
+                    401: "authentication", 403: "authentication", 404: missing,
+                    429: "rate_limit",
+                }.get(status, "unavailable" if status >= 500 else "unexpected_status")
+                raise RuntimeError(f"{role} remote readback failed: {event['result']}")
+
+        # Never follow a registry redirect with the runner credential. The
+        # exchanged token only asks for pull access to Predict.
+        try:
+            with httpx.Client(base_url="https://ghcr.io", trust_env=False, follow_redirects=False) as client:
+                auth = client.get(
+                    "/token?service=ghcr.io&scope=repository:dock108dev/predict:pull",
+                    auth=(os.environ["GITHUB_ACTOR"], os.environ["GH_TOKEN"]),
+                    timeout=timeout(),
+                )
+                require(auth, "authentication")
+                token = auth.json()["token"]
+                if not isinstance(token, str) or not token:
+                    raise ValueError
+                client.headers["Authorization"] = "Bearer " + token
+                pin = image["digest"].split("@")[1]
+                response = client.get(
+                    "/v2/dock108dev/predict/manifests/" + pin,
+                    headers={"Accept": "application/vnd.docker.distribution.manifest.v2+json, "
+                                       "application/vnd.oci.image.manifest.v1+json"},
+                    timeout=timeout(),
+                )
+                require(response, "missing_manifest")
+                if "sha256:" + sha256(response.content).hexdigest() != pin:
+                    raise ValueError
+                manifest = response.json()
+                config = manifest["config"]
+                if manifest["schemaVersion"] != 2 or not isinstance(manifest["layers"], list):
+                    raise ValueError
+                # Docker's classic store identifies the config. Its containerd
+                # store may instead return the manifest ID for the same image.
+                if image["image_id"] not in (config["digest"], pin):
+                    raise ValueError
+                for part in [config, *manifest["layers"]]:
+                    digest = part["digest"]
+                    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                        raise ValueError
+                    blob = client.head("/v2/dock108dev/predict/blobs/" + digest, timeout=timeout())
+                    require(blob, "missing_blob")
+                    if (blob.headers["Docker-Content-Digest"] != digest
+                            or int(blob.headers["Content-Length"]) != part["size"]):
+                        raise ValueError
+                    event["blobs"] += 1
+        except httpx.HTTPError:
+            event["result"] = "unavailable"
+            raise RuntimeError(role + " registry readback unavailable") from None
+        except (KeyError, TypeError, ValueError):
+            event["result"] = "invalid_identity"
+            raise ValueError(role + " invalid registry response or image identity") from None
+        event["result"] = "ok"
+
     def publish_all(self, pool, images):
         def wave(batch, target):
             results = list(pool.map(lambda item: self.publish(item, target), batch))
@@ -389,6 +469,8 @@ class Release:
 
         published = wave(images, "tag")
         wave([item for item in published if not item["cache_hit"]], "cache")
+        check_role_digests(published)
+        list(pool.map(self.verify_remote, published))
         return published
 
     def execute(self):
@@ -432,7 +514,6 @@ class Release:
             if checks is not None:
                 checks.result()
             proxy.result()
-        check_role_digests(images)
         self.result["images"] = images
         if not self.schema_maintenance:
             require_time(self.started, 0, "checked image publication")

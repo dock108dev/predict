@@ -209,11 +209,17 @@ def test_squash_reuses_validation_and_still_checks_proxy_and_images(
     monkeypatch.setattr(r, "run", run)
     monkeypatch.setattr(r, "inputs", lambda: dict.fromkeys(release["ROLES"], "inputs"))
     monkeypatch.setattr(r, "proxy", lambda: calls.append("proxy"))
-    monkeypatch.setattr(r, "build", lambda role, _: role)
-    monkeypatch.setattr(r, "publish", lambda image: image)
+    monkeypatch.setattr(r, "build", lambda role, _: dict(role=role, cache_hit=True))
+    monkeypatch.setattr(
+        r,
+        "publish",
+        lambda image, target: dict(image, digest="verified-" + image["role"]),
+    )
+    monkeypatch.setattr(r, "verify_remote", lambda image: calls.append(image["digest"]))
     r.execute()
     assert r.result["pr_validation"] == proof
-    assert r.result["images"] == list(release["ROLES"])
+    assert [image["role"] for image in r.result["images"]] == list(release["ROLES"])
+    assert all("verified-" + role in calls for role in release["ROLES"])
     assert "proxy" in calls and "focused-checks" not in calls
     for defect in [dict(tree=BASE), dict(sha=TESTED), dict(attempt=0)]:
         with pytest.raises(ValueError):

@@ -246,6 +246,26 @@ and publishes pinned digests. Only the handoff step receives the restricted
 `hetzner` SSH credential. Publish-only and validation runs use the temporary
 GitHub registry token without entering that environment.
 
+The [publisher](../deploy/fast-release.py) records a separate registry history
+for web, collector and archive in the preparation artifact's
+`release/metrics.json`. A missing input tag permits a build. Authentication
+errors, unavailable registries, throttling and ambiguous failures stop the
+release. Keep raw registry output out of the artifact.
+
+Each role publishes its input tag before the cache aliases are updated.
+After an interrupted upload or a missing-blob error, the runner waits for the
+parallel uploads to finish and checks the affected tags again. It accepts a
+matching published image and retries a missing write once, serially, using
+the original local image ID. An older cache alias can be replaced on retry only
+if it still matches the identity observed before the build.
+
+A Docker pull can use local layers. Before emitting a deployment manifest the
+runner also reads each pinned single-platform manifest from GitHub Container
+Registry, verifies its digest, and checks the reported digest and size of
+each remote configuration and layer. Missing data blocks handoff. These
+checks share the existing 110-second fast preparation budget. Publication
+recovery has no server credentials and cannot repeat deployment.
+
 The host validates managed configuration and protected storage bindings, rolls
 affected roles, checks all configured service health, and installs the matching
 proxy/Compose/release files. Current and previous images remain available for

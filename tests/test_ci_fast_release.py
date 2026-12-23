@@ -71,6 +71,9 @@ def release(tmp_path, monkeypatch):
         def proxy(self):
             pass
 
+        def verify_remote(self, image):
+            pass
+
         def build(self, role, fingerprint):
             return dict(role=role, tag=role, inputs=fingerprint, cache_hit=True)
 
@@ -645,6 +648,7 @@ def test_failed_login_never_echoes_registry_output(release, monkeypatch, capsys)
 @pytest.mark.parametrize("stage", ["prepare", "handoff"])
 def test_duplicate_digest_cannot_authorize_two_roles(release, registry, stage):
     if stage == "prepare":
+
         def duplicate(ref):
             registry.local[ref]["digests"] = registry.identity("collector")["digests"]
 
@@ -693,3 +697,102 @@ def test_only_complete_recovery_emits_the_workflow_manifest(
     report = Path("test-results/release/metrics.json").read_text()
     assert "private-marker" not in report
     assert json.loads(report)["status"] == ("PASS" if recover else "FAIL")
+
+
+@pytest.mark.parametrize(
+    ("fault", "outcome"),
+    [
+        ("none", "ok"),
+        ("missing_layer", "missing_blob"),
+        ("auth", "authentication"),
+        ("outage", "unavailable"),
+        ("changed_manifest", "invalid_identity"),
+        ("wrong_size", "invalid_identity"),
+        ("wrong_digest", "invalid_identity"),
+        ("redirect", "unexpected_status"),
+    ],
+)
+def test_remote_verification_cannot_be_satisfied_by_local_layers(
+    release, registry, monkeypatch, fault, outcome
+):
+    import httpx
+
+    # Docker can still pull a visible tag from its local layer cache after
+    # an interrupted upload. Require independent evidence for all three roles.
+    manifests, blobs = {}, {}
+    for role in module["ROLES"]:
+        row = registry.identity(role)
+        config = dict(digest=row["id"], size=30)
+        layer = dict(digest="sha256:" + sha256(role.encode()).hexdigest(), size=10)
+        data = json.dumps(dict(schemaVersion=2, config=config, layers=[layer])).encode()
+        pin = "sha256:" + sha256(data).hexdigest()
+        manifests[pin] = data
+        for item in (config, layer):
+            blobs[item["digest"]] = item["size"]
+        row["digests"] = [REPOSITORY + "@" + pin]
+        if role == "web":
+            web_pin, web_layer = pin, layer["digest"]
+
+            def lost_response(ref, intended=row):
+                registry.remote[ref] = registry.local[ref] = intended
+                registry.local[REPOSITORY + ":web-build-cache"] = intended
+                return "unknown blob"
+
+            registry.faults["web-tag-push"] = lost_response
+        else:
+            registry.remote[REPOSITORY + ":" + role + "-inputs-" + row["inputs"]] = row
+
+    def respond(request):
+        assert request.url.host == "ghcr.io"
+        if request.url.path == "/token":
+            assert request.headers["Authorization"].startswith("Basic ")
+            assert request.url.params["scope"] == "repository:dock108dev/predict:pull"
+            if fault == "auth":
+                return httpx.Response(401, text="private-marker")
+            return httpx.Response(200, json={"token": "fixture-bearer"})
+        assert request.headers["Authorization"] == "Bearer fixture-bearer"
+        key = request.url.path.split("/")[-1]
+        if request.method == "GET":
+            data = manifests[key]
+            if key == web_pin and fault == "changed_manifest":
+                data += b" "
+            return httpx.Response(200, content=data)
+        assert request.method == "HEAD"
+        headers = {"Docker-Content-Digest": key, "Content-Length": str(blobs[key])}
+        if key == web_layer:
+            if fault == "missing_layer":
+                return httpx.Response(404)
+            if fault == "outage":
+                return httpx.Response(503)
+            if fault == "redirect":
+                return httpx.Response(
+                    307, headers={"Location": "https://other.invalid/"}
+                )
+            if fault == "wrong_size":
+                headers["Content-Length"] = "9"
+            if fault == "wrong_digest":
+                headers["Docker-Content-Digest"] = web_pin
+        return httpx.Response(200, headers=headers)
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: client(transport=httpx.MockTransport(respond), **kw),
+    )
+    release.verify_remote = module["Release"].verify_remote.__get__(release)
+    if fault == "none":
+        release.execute()
+        release.handoff(release.result)
+        assert len(release.requests) == 1
+        assert all(
+            events[-1]["blobs"] == 2 for events in release.registry_events.values()
+        )
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            release.execute()
+        assert release.result["status"] == "FAIL" and not release.requests
+    assert release.registry_events["web"][-1]["result"] == outcome
+    assert "web-tag-retry" not in registry.calls
+    assert "private-marker" not in json.dumps(release.result)
+    assert "fixture-bearer" not in json.dumps(release.result)
