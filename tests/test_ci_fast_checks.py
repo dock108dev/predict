@@ -1087,6 +1087,19 @@ def test_sql_shards_keep_all_targets_and_join_after_failure(monkeypatch, tmp_pat
     ]
 
 
+@pytest.mark.parametrize("extra", [1, 92])
+def test_recovery_separates_maintenance_from_acquisition(extra):
+    module = load("fast_checks")
+    maintenance = "tests/test_storage_maintenance_sql.py"
+    acquisition = "tests/test_experiment_acquisition_sql.py::ExperimentAcquisitionSQL"
+    targets = [maintenance, acquisition, *(f"other_{i}.py" for i in range(extra))]
+    cmd = ["python", "postgres.py", "--report-dir", "reports", "--tests"]
+    batches = [job[len(cmd) :] for job in module.postgres_shards(cmd + targets)]
+    assert [batch for batch in batches if maintenance in batch] == [[maintenance]]
+    assert all(batches)
+    assert sorted(t for batch in batches for t in batch) == sorted(targets)
+
+
 def test_recovery_keeps_the_full_latest_board_module_in_its_own_batch():
     module = load("fast_checks")
     target = "tests/test_latest_board_sql.py"
