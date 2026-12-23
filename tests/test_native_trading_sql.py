@@ -102,6 +102,62 @@ def exchange_book(db, at, venue, *, price=".25", size="1000"):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_wide_projection_reuses_only_reference_free_snapshots(self):
+        """Mutable heads, pending references, closure and new prices win without a wake."""
+        at = stamp(AT)
+        cache = {}
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            books = {venue: exchange_book(db, at, venue) for venue in ("kalshi", "polymarket_us")}
+            with patch("app.storage.native_trading.reference",
+                       return_value=(None, None, "reference_exact_pair_unavailable")):
+                self.assertEqual(native_trading.publish(db, books, at=at)["published"], 2)
+
+            def same(when, stake="25"):
+                options = dict(at=when, until=when+native_trading.HORIZON,
+                               view="upcoming", worktable=True, min_depth_usd=stake)
+                fresh = native_trading.dashboard(db, **options)
+                result = native_trading.dashboard(db, **options, snapshot_cache=cache)
+                self.assertEqual(result, fresh)
+                return result
+
+            original = same(at)
+            self.assertEqual(len(cache), 2)
+            first = original["rows"][0]
+            first["liquidity"]["fee_mode"]["enabled"] = False
+            first["display"]["posted_odds"] = "mutated"
+            self.assertNotEqual(same(at)["rows"][0]["display"]["posted_odds"], "mutated")
+            same(at, "500")
+            db.execute("UPDATE native_trading_offer SET active=false WHERE venue='kalshi'")
+            self.assertEqual(same(at)["valuation_coverage"]["priced"], 1)
+            db.execute("UPDATE native_trading_offer SET active=true WHERE venue='kalshi'")
+            with patch.object(native_trading_dashboard, "_CACHE_VIEW_BYTES", 0):
+                same(at)
+                self.assertFalse(cache)
+            same(at)
+
+            db.execute("""INSERT INTO native_trading_reference_pending
+                (event_id, revision, received_at, receipt_sha256)
+                SELECT native_event_id, repeat('a',64), %s, repeat('b',64) FROM current_event
+                WHERE provider='sportsgameodds'""", (at,))
+            same(at)
+            self.assertFalse(cache)
+            db.execute("DELETE FROM native_trading_reference_pending")
+            same(at)
+            self.assertEqual(len(cache), 2)
+
+            now = at + timedelta(seconds=1)
+            updated = dict(books["kalshi"], sequence=11, received_at=now.isoformat(),
+                           source_at=now.isoformat(), levels=[dict(price=".27", quantity="1000")])
+            self.assertEqual(native_trading.publish(db, {"kalshi": updated}, at=now)["published"], 1)
+            self.assertEqual(same(now)["valuation_coverage"]["modeled"], 1)
+            self.assertEqual(len(cache), 1)
+            same(now)
+            self.assertEqual(same(now + timedelta(hours=1))["valuation_coverage"]["modeled"], 0)
+            db.execute("""UPDATE current_event SET facts=jsonb_set(facts,'{status}','{"live":true}'::jsonb)
+                          WHERE provider='sportsgameodds'""")
+            self.assertEqual(same(now)["rows"], [])
+
     async def test_interrupted_reference_retains_dated_model_without_eligibility(self):
         from app.dashboard.dashboard_snapshot import _apply_deadlines
 

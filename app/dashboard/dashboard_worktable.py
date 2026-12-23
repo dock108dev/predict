@@ -357,7 +357,7 @@ class DashboardWorktable:
             # This process can still serve its own completed frame.
             pass
 
-    async def run(self):
+    async def run(self, notify=None):
         while True:
             self.wake.clear()
             now = monotonic()
@@ -389,6 +389,10 @@ class DashboardWorktable:
                 page.snapshot = snapshot
                 page.projection = None
                 page.failed = False
+                # An evicted custom stake can finish building in the background.
+                # Notify only once the new page is actually available to HTTP.
+                if notify and (page is self.default or any(page is active for active in self.scopes.values())):
+                    notify(snapshot, page is self.default)
             finally:
                 page.started = None
                 due = monotonic() + REFRESH_SECONDS

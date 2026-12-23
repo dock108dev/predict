@@ -99,7 +99,10 @@ def dashboard_row(row, found):
             row.update(book_sequence=found.get("observed_sequence"), reference_keys=found["reference_keys"])
     if found.get("show_saved"):
         row["saved_quote"] = {
-            key: deepcopy(row[key])
+            # Wide views are privately owned. Current eligibility changes
+            # only these dictionaries' direct keys, never nested evidence.
+            key: (dict(row[key]) if isinstance(row[key], dict) else row[key])
+            if found.get("wide_projection") else deepcopy(row[key])
             for key in (
                 "posted",
                 "display",

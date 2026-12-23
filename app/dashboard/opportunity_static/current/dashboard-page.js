@@ -1,10 +1,20 @@
 // Build a page from one committed packet, filter selection and clock sample.
 // The controller owns DOM focus, subscriptions, timers and request generations.
-import {withLiveRanking} from './dashboard-committed.js';
+import {compareReadTimes, withLiveRanking} from './dashboard-committed.js';
 import {gameStart, hasLiveEV, isRankedView, marketDeadline, productionAuthority,
   quoteAgeClock, visibleQuote} from './dashboard-eligibility.js';
 import {number} from './workspace-format.js';
 import {rational} from './comparison-board.js';
+
+// A Novig overlay has its own read clock and appends its version to
+// the wide version. Only the wide publication clock orders these hints.
+export function newerWidePage(hints, packet, amount, defaultAmount) {
+  const hint = hints?.[amount === defaultAmount ? 'default' : 'custom'];
+  if (!hint?.version || hint.cents !== Math.round(Number(amount) * 100)) return false;
+  if (!packet || packet.novig_only) return true;
+  return packet.snapshot_version?.split('-')[0] !== hint.version &&
+    compareReadTimes(hint.built_at, packet.snapshot_built_at) > 0;
+}
 
 function verificationRank(row, now, lanes) {
   return hasLiveEV(row, now, lanes) ? 0 : row.last_seen ? 2 : 1;
