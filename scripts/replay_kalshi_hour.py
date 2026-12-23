@@ -59,10 +59,10 @@ def simulate(demand, *, paper, ordinary, size, confirmations=True):
             # Serialize dedicated reads, keeping ordinary demand independent.
             submit(free, kind, origin, stage)
             continue
-        if kind != "ordinary" and start + 0.2 >= origin + 5:
+        if kind != "ordinary" and start >= origin + 5:
             counts[kind + "_deadline"] += 1
             continue
-        if start + 0.2 >= HOUR:
+        if start >= HOUR:
             counts["censored"] += 1
             continue
         while finishes and finishes[0][0] <= start:
@@ -89,7 +89,12 @@ def simulate(demand, *, paper, ordinary, size, confirmations=True):
         heappush(finishes, (start + delay, size if kind == "ordinary" else 8192))
         if kind != "ordinary":
             free = start + delay
-            if stage == 1:
+            # A timely start consumes a request even if completion is late.
+            if free >= HOUR:
+                counts["censored"] += 1
+            elif free >= origin + 5:
+                counts[kind + "_deadline"] += 1
+            elif stage == 1:
                 submit(free, kind, origin, 2)
             else:
                 counts[kind + "_complete"] += 1
