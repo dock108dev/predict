@@ -35,7 +35,11 @@ def replay(*, smooth, refusal):
         # Six uncovered markets. Four more need fallback during a reconnect.
         markets = range(10 if 608 <= now < 652 else 6)
         if tick % 10 == 0:
-            ages.extend(max(0.0, now - last.get(m, 0)) for m in markets)
+            for market in markets:
+                if market not in last:
+                    counts["unseen_market_seconds"] += 1
+                else:
+                    ages.append(now - last[market])
         if now >= check + 4.5:
             counts["missed_checks"] += 1
             check = next(checks, float("inf"))
@@ -55,7 +59,6 @@ def replay(*, smooth, refusal):
             kind = "verification_book"
         elif outstanding and now >= outstanding[0][0]:
             _, cutoff = outstanding.pop(0)
-
             kind = "verification_events"
         elif now >= listing:
             kind = "dashboard_events"
