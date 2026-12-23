@@ -724,6 +724,8 @@ class NativeExperimentDepth:
                 return None, None, str(error)
             except (httpx.HTTPError, TimeoutError):
                 attempt['reason'] = 'native_book_unavailable'
+                if 'requested_at' not in attempt:
+                    return None, None, attempt['reason']
                 return self._failed_read(url, sent, 'native_book_unavailable', receipt_id)
             finally:
                 self.active_reads[client].discard(task)
