@@ -56,6 +56,12 @@ def test_runtime_role_writes_and_denials(db, monkeypatch, tmp_path):
                 to_regclass('public.native_trading_sgo_work') IS NULL AS queue_removed,
                 to_regclass('public.native_trading_sgo_occurrence') IS NOT NULL AS occurrence_retained
             """).fetchone() == {'queue_removed': True, 'occurrence_retained': True}
+        from app.storage import receipt_audit
+        for role, actor in ((roles.COLLECTOR, collector), (roles.WEB, web), (roles.ARCHIVE, archive)):
+            for table in (*receipt_audit.TABLES, 'receipt_audit_gap', 'native_trading_offer'):
+                assert actor.execute("SELECT has_table_privilege(%s,'TRUNCATE') allowed",
+                                     (table,)).fetchone()['allowed'] == (
+                    role == roles.COLLECTOR and table in receipt_audit.TABLES)
         with monkeypatch.context() as unsafe_socket:
             unsafe_socket.setenv('PREDICT_DB_ROLE', roles.WEB)
             unsafe_socket.setenv('PREDICT_DB_PASSWORD', 'synthetic')

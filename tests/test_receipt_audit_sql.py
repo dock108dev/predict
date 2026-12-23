@@ -396,3 +396,43 @@ class ReceiptAuditSQL(LatestBoardFixture):
             self.assertIsNone(sections["receipt"]["rows"][0]["item_count"])
             self.assertEqual(sections["receipt"]["rows"][0]["accounted_count"], 0)
             self.assertEqual(sections["items"]["rows"], [])
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class ReceiptRotationSQL(LatestBoardFixture):
+    async def test_pressure_reclaims_only_empty_unlocked_tables_and_resumes_distinct_receipts(self):
+        from app.storage import receipt_audit as audit
+
+        now = datetime.now(timezone.utc)
+        with self.connect() as db, self.connect() as reader, patch.object(audit, 'CAP', 1024 * 1024):
+            db.execute('ALTER TABLE receipt_audit_item SET (vacuum_truncate=false)')
+            db.execute("""INSERT INTO receipt_audit_item
+                (receipt_id,locator,disposition,last_stage,destinations,recorded_at)
+                SELECT 'sgo:test',i::text,'admitted','admission',jsonb_build_array(repeat('x',1000)),
+                    now()-interval '8 hours' FROM generate_series(1,2000) i""")
+            db.execute("""INSERT INTO receipt_audit_use VALUES ('live',now(),ARRAY['sgo:test'])""")
+            audit.prune(db, now)
+            self.assertGreater(audit._physical_bytes(db), audit.CAP)
+            def write(key):
+                audit.record_native(db, [dict(receipt_id=key, source='polymarket_us', lane='stream',
+                                              received_at=now.isoformat(), price='0.18')])
+            write('deferred')
+            with reader.transaction():
+                reader.execute('SELECT 1 FROM receipt_audit_item')
+                self.assertNotIn('receipt_audit_item', audit.reclaim_empty(self.connect))
+            self.assertIn('receipt_audit_item', audit.reclaim_empty(self.connect))
+            self.assertLess(audit._physical_bytes(db), audit.CAP)
+            self.assertEqual(db.execute("SELECT revision FROM receipt_audit_use").fetchall(), [dict(revision='live')])
+            for key in ('new-a', 'new-b'):
+                write(key)
+                audit.record_publication(db, [dict(source='polymarket_us', revision=key+'-revision',
+                                                   published_at=now.isoformat(), receipts=[key])], [])
+            self.assertEqual(db.execute("""SELECT revision FROM receipt_audit_use u
+                JOIN receipt_audit_native n ON n.receipt_id=ANY(u.receipts) ORDER BY revision""").fetchall(),
+                [dict(revision='new-a-revision'), dict(revision='new-b-revision')])
+            self.assertEqual(db.execute("""SELECT occurrences FROM receipt_audit_gap
+                WHERE reason='storage_capacity'""").fetchone()['occurrences'], 1)
+            audit.prune(db, now+timedelta(minutes=16))
+            write('next-cycle')
+            self.assertEqual(db.execute("SELECT receipt_id FROM receipt_audit_native").fetchall(),
+                             [dict(receipt_id='next-cycle')])

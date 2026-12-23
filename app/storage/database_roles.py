@@ -139,6 +139,8 @@ def _grant_policy(db):
     if db.execute("SELECT to_regclass('public.receipt_audit_native') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT, UPDATE, DELETE', 'public', ('receipt_audit_native', 'receipt_audit_item',
               'receipt_audit_use', 'receipt_audit_gap'), COLLECTOR)
+        from .receipt_audit import TABLES
+        grant(db, 'TRUNCATE', 'public', TABLES, COLLECTOR)
     if db.execute("SELECT to_regclass('public.native_trading_offer') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT, UPDATE, DELETE', 'public', ('native_trading_offer',), COLLECTOR)
         grant(db, 'INSERT, DELETE', 'public', ('native_trading_snapshot',), COLLECTOR)

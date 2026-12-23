@@ -615,6 +615,11 @@ class NativeTrading:
                         self.maintenance_work.set()
                         self.view_requested = True
                         raise
+                    if self.maintenance_operation == 'prune' and result:
+                        # Release both the publication slot and SQL session
+                        # locks before attempting optional space recovery.
+                        from app.storage.receipt_audit import reclaim_empty
+                        sample['reclaimed_tables'] = await owned_thread(reclaim_empty, self.connector)
                     if result is not None:
                         self.maintenance_work.set()
                     # A useful turn proves there may be more debt. After a
