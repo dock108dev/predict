@@ -590,6 +590,27 @@ def test_polymarket_preparation_cannot_spend_an_expired_turn(monkeypatch, bounda
     asyncio.run(run())
 
 
+def test_polymarket_failed_preparation_has_no_dispatch_receipt():
+    async def run():
+        async def prepare(request):
+            if request.url.path == '/cold':
+                raise httpx.ReadTimeout('fixture setup failed')
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={})),
+                                 event_hooks={'request': [prepare]})
+        async with NativeExperimentDepth(client=http) as native:
+            venue = 'polymarket_us'
+            cutoff = native.now() + timedelta(seconds=2)
+            assert await native._read(venue, 'https://fixture/cold', cutoff) == (
+                None, None, 'native_book_unavailable')
+            assert not native.pmus.starts and native.requests[venue] == 0
+            _, receipt, reason = await native._read(venue, 'https://fixture/events', cutoff)
+            assert receipt['status'] == 200 and not reason
+            assert len(native.pmus.starts) == native.requests[venue] == 1
+
+    asyncio.run(run())
+
+
 def test_polymarket_catalog_fallback_and_verification_share_the_dispatch_clock(monkeypatch):
     """A synthetic burst cap exercises competition, not a claim about account limits."""
     from app.collection import availability_worker, dashboard_pmus
