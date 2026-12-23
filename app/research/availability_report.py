@@ -169,10 +169,14 @@ COLUMNS = (
 # a later correction from an ordinary receipt.
 _CURRENT_GRADE = """
     CASE WHEN (p.grade->>'result_head_id') IS DISTINCT FROM g.outcome_id THEN NULL
-         WHEN p.grade IS NULL AND p.status='filled' THEN
-           (SELECT jsonb_build_object('state','unresolved','reason',COALESCE(t.last_reason,t.state))
-            FROM public.ev_experiment_task t WHERE t.game_id=p.game_id AND t.checkpoint='outcome'
-              AND t.state IN ('excluded','cancelled','exhausted','refused'))
+         WHEN p.status='filled' AND COALESCE(p.grade->>'state','pending')='pending' THEN
+           COALESCE((SELECT COALESCE(p.grade, jsonb_build_object()) ||
+                       jsonb_build_object('state','unresolved','reason',
+                           COALESCE(t.last_reason,t.state,'stopped_before_score_collection'))
+                     FROM public.availability_run run
+                     LEFT JOIN public.ev_experiment_task t ON t.game_id=p.game_id AND t.checkpoint='outcome'
+                     WHERE run.id=p.run_id AND (t.state IN ('excluded','cancelled','exhausted','refused')
+                         OR (t.game_id IS NULL AND run.stopped_at IS NOT NULL))), p.grade)
          ELSE p.grade END
 """
 
