@@ -276,6 +276,9 @@ class NativeTrading:
         # Counts describe physical GETs, including ordinary requests with
         # no study running. Keep this bounded across supervised task restarts.
         self.progress["pmus_requests"] = native.pmus.counts
+        self.progress["kalshi_requests"] = native.kalshi_counts
+        self.progress["last_cooldowns"] = native.cooldown_origins
+        self.progress["last_read_failures"] = native.last_read_failures
         # Keep one HTTP allowance across supervised Dashboard worker restarts.
         async def collect():
             await native.dashboard_call(

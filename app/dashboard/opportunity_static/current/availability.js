@@ -31,6 +31,10 @@ const labels={paper_duplicate:'Already attempted on this exchange',paper_partial
   sportsbook_moved:'Sportsbook moved',price_improved:'Price improved',source_paused:'Source paused',
   reference_interrupted:'Sportsbook interrupted',worker_offline:'Verifier offline',worker_interrupted:'Verifier interrupted',
   rest_interrupted:'REST book requests interrupted',stream_interrupted:'Live stream interrupted',
+  http_429:'HTTP 429',cooldown:'Local cooldown',unknown_rate_limit:'Rate limit · cause unknown',
+  request_limit:'Hourly request limit',byte_limit:'Hourly byte limit',outstanding_reservations:'Bytes reserved in flight',
+  protected_requests:'Requests protected for collection',protected_bytes:'Bytes protected for collection',
+  capacity:'No request capacity',deadline:'Deadline passed',local_budget:'Local budget',
   rate_limited:'Rate limited',timeout:'Timed out',stale:'Stale evidence',truncated:'Incomplete book',
   exchange_rate_limited:'Exchange refused request (HTTP 429)',local_cooldown:'Local cooldown',
   cutoff_passed:'Verification deadline passed',capacity_unavailable:'No request capacity',
@@ -190,6 +194,18 @@ function results(data,scope) {
       node('p',quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,data.paper?'known verification credit':'known credit')+
         (fresh.unknown_charges?' · '+quantity(fresh.unknown_charges,'unknown charge'):'')+'. Shared requests count once in this selection.','experiment-note')));
   }
+  const traffic=Object.entries(data.exchange_traffic||{});
+  if (traffic.length) {
+    const metrics=[['observations','Observations'],['first','First full-size picks'],['unique_429','Distinct direct refusals (HTTP 429)'],
+      ['http_429','Checks refused directly'],['cooldown','Checks blocked by a pause'],['unknown_origin','Pauses with unknown origin'],
+      ['unknown_rate_limit','Rate limit with unknown cause'],['affected_first','First picks refused or paused'],
+      ['local_budget','Local budget stops'],['capacity','No scheduling capacity'],['deadline','Deadline passed'],['stale','Stale data']];
+    sections.push(block('Exchange requests',grid(['Selected observations',...traffic.map(([source])=>title(source))],
+      metrics.map(([key,label])=>[label,...traffic.map(([,stats])=>count(stats[key]||0))])),
+      node('p','One refusal can pause several checks. Distinct refusals count identifiable requests from these checks. Dashboard triggers appear in Inspect. Sportsbook requests are separate.','experiment-note'),
+      node('p',data.paper?'Includes verification and simulated execution. Skipped observations do not count as checks.':
+        'First picks are reconstructed from the first full-size quote per exchange and exact selection across the run.','experiment-note')));
+  }
   if (data.paper) return sections;
   if (fresh.total&&data.breakdowns.verification.exchange_only) sections.push(
     node('p','The remaining results include both rules as recorded. Use the Verification filter in Observations to separate them.','experiment-note'));
@@ -280,35 +296,55 @@ function belowWindow(start,end,format) {
   return `Below 3% from ${format(start)} to ${format(end)}`;
 }
 
-function requestExplanation(row) {
-  if (row.venue!=='polymarket_us') return [];
-  const reason=row.exchange_reason||row.reason;
-  if (reason==='rate_limited') {
-    return [node('p','This earlier result used one label for exchange refusals and local waits. The cause of the cooldown was not recorded separately.','experiment-note')];
-  }
-  const endpoints={book:'order book',events:'event listing'};
-  const stage=endpoints[row.stage];
+function requestExplanation(row,phase) {
+  const execution=phase==='execution';
+  const cause=row[phase+'_cause'];
+  const requests=row[phase+'_requests'];
+  const reason=execution?row.paper_reason:row.exchange_reason||row.reason;
+  const endpoints={book:'order book',events:'event listing',markets:'market listing',milestones:'milestones',
+    series:'series',fees:'fee changes'};
+  const stage=endpoints[execution?row.execution_stage:row.stage];
   const notes=[];
+  if (cause) notes.push(node('strong',(execution?'Simulated execution':'Exchange verification')+' · '+title(cause)));
+  if (cause==='unknown_rate_limit') {
+    notes.push(node('p','This earlier result used one label for exchange refusals and local waits. Request evidence is missing.','experiment-note'));
+  }
   if (stage) {
-    const what=reason==='local_cooldown'?`Predict did not send the ${stage} request.`:
-      reason==='exchange_rate_limited'?`Polymarket US refused the ${stage} request.`:
+    const what=cause==='cooldown'?`Predict did not send the ${stage} request.`:
+      cause==='http_429'?`${title(row.venue)} refused the ${stage} request.`:
       `Last exchange step · ${stage}`;
-    notes.push(node('p',(row.stage==='events'?'The order book arrived. ':'')+what));
+    notes.push(node('p',what));
   }
-  if (row.cooldown_until) {
-    const consumers={dashboard:'Dashboard',checkpoint:'Experiment checkpoint',availability:'Availability study'};
-    const source=consumers[row.cooldown_consumer]||missing;
-    const endpoint=endpoints[row.cooldown_endpoint]||missing;
-    const retry=String(row.cooldown_retry_after??'').slice(0,80);
-    notes.push(block('What started the cooldown',pairs({
-      'Request':source+' · '+endpoint,
-      'Response':row.cooldown_status?'HTTP '+row.cooldown_status:missing,
-      'Received':when(row.cooldown_received_at),
-      'Exchange wait (Retry-After)':/^\d+$/.test(retry)?retry+' s':retry||missing,
-      'Minimum local wait':row.cooldown_backoff_seconds==null?missing:row.cooldown_backoff_seconds+' s',
-      'Cooldown until':when(row.cooldown_until),
+  for (const request of requests||[]) {
+    notes.push(pairs({'Request':endpoints[request.endpoint]||missing,'Sent':when(request.requested_at),
+      'Response':request.status?'HTTP '+request.status:missing,'Received':when(request.received_at),
+      ...(request.retry_after!=null?{'Retry-After':request.retry_after}:{})}));
+  }
+  const budget=name=>row[phase+'_budget_'+name];
+  if (budget('limits')) {
+    notes.push(block('Hourly budget at dispatch',pairs({
+      'Blocked by':budget('limits').map(title).join(' · '),
+      'Requests left':count(budget('requests_left')),'Requests protected':count(budget('protected_requests')),
+      'Bytes left before reservations':count(budget('bytes_left')),'Bytes reserved':count(budget('reserved_bytes')),
+      'Bytes protected':count(budget('protected_bytes')),'Bytes required':count(budget('request_bytes')),
+      'Checked':when(budget('checked_at')),'Window resets':when(budget('reset_at')),
     })));
-  }
+  } else if (reason==='provider_budget') notes.push(node('p','The binding allowance was not recorded.'));
+  const origin=name=>row[(execution?'execution_':'')+'cooldown_'+name];
+  if (origin('until')) {
+    const consumers={dashboard:'Dashboard',checkpoint:'Experiment checkpoint',availability:'Availability study',paper_execution:'Simulated execution'};
+    const source=consumers[origin('consumer')]||missing;
+    const endpoint=endpoints[origin('endpoint')]||missing;
+    const retry=String(origin('retry_after')??'').slice(0,80);
+    notes.push(block('What started the cooldown',pairs({
+      'Request':source+' · '+endpoint,'Receipt':origin('receipt_id')||missing,
+      'Response':origin('status')?'HTTP '+origin('status'):missing,
+      'Sent':when(origin('requested_at')),'Received':when(origin('received_at')),
+      'Exchange wait (Retry-After)':/^\d+$/.test(retry)?retry+' s':retry||missing,
+      'Minimum local wait':origin('backoff_seconds')==null?missing:origin('backoff_seconds')+' s',
+      'Cooldown until':when(origin('until')),
+    })));
+  } else if (cause==='cooldown') notes.push(node('p','The request that started the pause is unknown.'));
   return notes;
 }
 
@@ -359,7 +395,8 @@ async function inspect(button,row) {
     node('strong',(row.paper_status?'Verification · ':'Overall · ')+evidenceLabels.map(title).join(' · ')),
     combined?pairs(checks(row)):node('p','Earlier check · Exchange + stored odds. Sportsbook prices were not independently rechecked.'),
     ...paperFacts(row,{block,title,when,latency}),
-    ...requestExplanation(row),
+    ...requestExplanation(row,'verification'),
+    ...requestExplanation(row,'execution'),
     pairs(Object.fromEntries(Object.entries(conditions).map(([key,label])=>[label,verdict(row[key])]))),
     terms(row),node('p','Rechecked exchange prices with the original fair probability · '+evPercent(row.original_fair_ev,row.original_fair_ev_pct)+' EV'),
     node('p',combined?'The 3.00% threshold uses EV rounded to two percentage decimals, with halves rounded up.':'This earlier check applied the 3% threshold before rounding.','experiment-note'),
@@ -473,7 +510,9 @@ function historyRow(row) {
   if (row.verification==='combined') {
     for (const [source,value] of Object.entries(checks(row))) ev.append(node('small',source+' · '+value));
   } else ev.append(node('small',title(row.verification)));
+  if (row.verification_cause) ev.append(node('small','Exchange · '+title(row.verification_cause)));
   if (row.paper_status) ev.append(node('strong','Paper · '+paperLabel(row,title)));
+  if (row.execution_cause) ev.append(node('small','Execution · '+title(row.execution_cause)));
   const button=action('Inspect #'+row.id,()=>inspect(button,row));
   item.append(time,change,ev,button);
   return item;
