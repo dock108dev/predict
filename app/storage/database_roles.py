@@ -118,6 +118,12 @@ def _grant_policy(db):
         grant_updates(db, 'public', 'availability_observation', terminal, WEB)
         grant_updates(db, 'public', 'availability_observation',
                       (*terminal, 'committed_at', 'claimed_at', 'sent_at', 'response_at'), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.verified_paper_attempt') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT', 'public', ('verified_paper_attempt',), COLLECTOR)
+        terminal = ('status', 'reason', 'finished_at')
+        grant_updates(db, 'public', 'verified_paper_attempt', terminal, WEB)
+        grant_updates(db, 'public', 'verified_paper_attempt',
+                      (*terminal, 'claimed_at', 'execution', 'game_id', 'schedule_id', 'grade'), COLLECTOR)
     if db.execute("SELECT to_regclass('public.ev_experiment_depth') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('ev_experiment_depth',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.ev_experiment_checkpoint_commit') IS NOT NULL AS present").fetchone()['present']:
