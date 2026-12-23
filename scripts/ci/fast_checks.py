@@ -1001,6 +1001,12 @@ def postgres_shards(command):
     # runner shares CPUs with other lanes. Aim for one third of the 900 s
     # process limit per batch, keeping the unit of selection intact.
     weights = {
+        # Recovery 51391720909 exercises more cases in these modules than
+        # the registered shards. Use elapsed spans from that job instead.
+        "tests/test_latest_board_sql.py": 450,
+        "tests/test_current_publication_repair.py": 180,
+        "tests/test_da_separation_sql.py": 55,
+        "tests/test_latest_board_capacity_sql.py": 45,
         "tests/test_consistent_slate_reads_sql.py": 181,
         "tests/test_ordinary_publication_sql.py": 148,
         "tests/test_multisport_pipeline_sql.py": 131,
