@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from fractions import Fraction
 import json
+import time
 from types import SimpleNamespace
 from unittest import skipUnless
 
@@ -447,10 +448,23 @@ def test_polymarket_checkpoint_rest_limit_counts_markets_and_honors_dispatch_cut
     assert books['deferred']['reason'] == 'native_book_capacity'
 
 
-@pytest.mark.parametrize('boundary', ['ordinary', 'retry_after', 'source_paused'])
+@pytest.mark.parametrize('boundary', ['ordinary', 'delayed', 'retry_after', 'source_paused'])
 def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
     async def run():
-        calls = []
+        calls, scheduled = [], []
+
+        class ColdTransport(httpx.MockTransport):
+            async def handle_async_request(self, request):
+                if boundary == 'delayed' and not calls:
+                    # Synchronous startup cost on the way into the mock network.
+                    time.sleep(.025)
+                return await super().handle_async_request(request)
+
+        async def prepare(request):
+            if boundary == 'delayed' and not calls:
+                # Client preparation can also yield while other readers queue.
+                await asyncio.sleep(.025)
+
         active = peak_active = 0
         paused = False
         venue = 'polymarket_us'
@@ -466,7 +480,7 @@ def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
             headers = {'Date': format_datetime(now, usegmt=True)}
             if too_soon or boundary == 'retry_after':
                 return httpx.Response(429, headers=headers | {'Retry-After': '9'})
-            if boundary == 'ordinary':
+            if boundary in ('ordinary', 'delayed'):
                 active += 1
                 peak_active = max(peak_active, active)
                 await asyncio.sleep(PMUS_CHECKPOINT_REQUEST_INTERVAL * 1.25)
@@ -480,8 +494,15 @@ def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
                 bids=[dict(px=dict(value='0.50', currency='USD'), qty='100')],
                 offers=[dict(px=dict(value='0.51', currency='USD'), qty='100')])})
 
-        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
-                                         allowed=lambda _venue: not paused) as native:
+        http = httpx.AsyncClient(transport=ColdTransport(serve), event_hooks={'request': [prepare]})
+        async with NativeExperimentDepth(client=http, allowed=lambda _venue: not paused) as native:
+            record = native.pmus.sent
+
+            def capture(*args):
+                record(*args)
+                scheduled.append(native.pmus.last)
+
+            native.pmus.sent = capture
             trader = NativeTrading(None, now=native.now)
             markets = {f'slug-{i}': binding(venue, f'slug-{i}', 'Long', 'Short')
                        for i in range(BOOKS_PER_TURN[venue])}
@@ -489,8 +510,10 @@ def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
             cutoff = start + timedelta(seconds=READ_SECONDS)
             books = await trader._read_ordinary_rest(native, markets, cutoff)
             lane = trader.progress['quote_lanes']['polymarket_us_rest']
-            if boundary == 'ordinary':
-                assert len(calls) == len(markets) == 6
+            if boundary in ('ordinary', 'delayed'):
+                assert len(calls) == len(scheduled) == len(markets) == 6
+                assert PMUS_CHECKPOINT_REQUEST_INTERVAL == .5
+                assert min(b-a for a, b in zip(scheduled, scheduled[1:])) >= .495
                 gaps = [later[1] - first[1] for first, later in zip(calls, calls[1:])]
                 assert min(gaps) >= PMUS_CHECKPOINT_REQUEST_INTERVAL * .99
                 assert 1 < peak_active <= native.concurrency
