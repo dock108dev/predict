@@ -124,8 +124,10 @@ def test_zero_fee_exact_threshold_and_shortage(venue):
     assert value['qualifies'] and F(value['modeled_net_ev']) == F(3, 100)
     assert F(value['modeled_entry_fee_usd']) == 0 and F(value['modeled_win_profit_usd']) == 25
     assert F(value['modeled_native_quantity']) == 50 and not value['full_size_supported']
-    below = priced(image, '.5149995')
-    assert not below['qualifies'] and F(below['modeled_net_ev']) == F('.029999')
+    tie = priced(image, '.514975')
+    assert tie['qualifies'] and F(tie['modeled_net_ev']) == F('.02995')
+    below = priced(image, '.5149745')
+    assert not below['qualifies'] and F(below['modeled_net_ev']) == F('.029949')
     image['levels'][0]['quantity'] = '50'
     assert priced(image, '.515', price_limit='.50')['full_size_supported']
 
@@ -135,7 +137,8 @@ def test_odds_and_ev_inclusive_exact_endpoints():
 
     for price in [F(1, 6), F('.17'), F(1, 2), F('.83'), F(5, 6)]:
         assert qualifies(price, '3/100')
-        assert not qualifies(price, '.029999')
+        assert qualifies(price, '.02995')
+        assert not qualifies(price, '.029949')
     for price in [F('.16'), F(100, 601), F(501, 601), F('.84')]:
         assert not qualifies(price, '1/10')
 

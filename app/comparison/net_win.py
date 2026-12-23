@@ -11,7 +11,7 @@ from .cashflows import exact_wire as wire
 from .experiment_depth_execution import (
     _availability, _book, _execution_values, _native_fee_curve, _result_fields, _size_value, _StakePath,
 )
-from .pregame_valuation import american
+from .pregame_valuation import _rounded, american
 
 VERSION = 'native-net-win-1'
 VENUES = frozenset(('kalshi', 'polymarket_us'))
@@ -19,10 +19,15 @@ TARGET = F(25)
 MINIMUM_EV = F(3, 100)
 
 
+def rounded_ev(ev):
+    """One basis point is 0.01 percentage points. Round half up on the exact ratio."""
+    return F(_rounded(F(ev), 4), 10000)
+
+
 def qualifies(price, ev):
-    """A detection rule only. Never compare rounded American prices or percentages."""
+    """Round only the availability EV decision. Keep the posted price exact."""
     return (price is not None and ev is not None and F(1, 6) <= F(price) <= F(5, 6)
-            and F(ev) >= MINIMUM_EV)
+            and rounded_ev(ev) >= MINIMUM_EV)
 
 
 def _fee_terms(receipt, at):

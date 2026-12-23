@@ -546,3 +546,220 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                     with self.assertRaisesRegex(Refused, 'capacity_unavailable|cutoff_passed'):
                         await study
         assert calls == ['/events']
+
+
+def combined_row(db, run, at, venue='kalshi'):
+    from tests.test_availability_sportsbook import detection
+
+    frozen = dict(detection(at), verification='combined')
+    return db.execute("""INSERT INTO availability_observation
+        (run_id,selection_id,episode,venue,revision,original,change_reason,deadline)
+        VALUES (%s,'a',%s,%s,'receipt',%s,'initial',%s) RETURNING id""",
+        (run, uuid4(), venue, Jsonb(frozen), at+timedelta(hours=2))).fetchone()['id']
+
+
+def live_book(original, sent):
+    receipt = dict(requested_at=sent.isoformat(), received_at=now().isoformat(), status=200)
+    return dict(original, receipts=[receipt], received_at=receipt['received_at'],
+                valid_until=(sent+timedelta(seconds=10)).isoformat(), levels=[dict(price='.50', quantity=50)])
+
+
+class CombinedChecksTest(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            db.execute('TRUNCATE availability_run CASCADE')
+            self.run_id = availability.control(db, 'start', None)['run_id']
+
+    async def test_parallel_listeners_persist_independent_results_before_combining(self):
+        from dataclasses import replace
+        from app.collection import availability_worker as worker
+        from tests.test_availability_sportsbook import fresh_page
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        sent = []
+
+        async def fetch(service, *, allowed, starts_at, **kwargs):
+            assert not await allowed()
+            sent.append(now().isoformat())
+            started.set()
+            await release.wait()
+            prices = {'fanduel': ('-128', '-113'), 'draftkings': ('-155', '+155')}
+            page = fresh_page(now(), kickoff=datetime.fromisoformat(starts_at), prices=prices)
+            return dict(request_id='one', credits=1), replace(page, request_started_at=sent[0])
+
+        async def exchange(original, *, trigger_at, get):
+            await started.wait()
+            return live_book(original, now())
+
+        with self.connect() as db, patch.object(worker.availability_sgo, 'fetch', fetch), \
+                patch.dict(worker.READERS, kalshi=exchange), patch.object(availability, 'current_reference',
+                side_effect=AssertionError('stored reference reused')):
+            identity = combined_row(db, self.run_id, now())
+            async with transport(response) as native, asyncio.timeout(8):
+                owner = AvailabilityWorker(native, connector=self.connect, service=object())
+                owner.start()
+                try:
+                    while 'exchange' not in (lookup(db, identity)['result'] or {}):
+                        await asyncio.sleep(.01)
+                    partial = lookup(db, identity)
+                    assert partial['disposition'] == 'checking' and partial['persisted_at'] is None
+                    assert partial['result']['exchange']['disposition'] == 'confirmed', partial
+                    release.set()
+                    while not (row := lookup(db, identity))['persisted_at']:
+                        await asyncio.sleep(.01)
+                finally:
+                    release.set()
+                    await owner.close()
+            assert row['disposition'] == 'edge_below_threshold', row
+            assert row['original'] == partial['original'] and len(sent) == 1
+            result = row['result']
+            assert result['exchange'] == partial['result']['exchange']
+            assert result['sportsbook']['status'] == 'confirmed'
+            assert result['sportsbook']['price_change'] == 'changed'
+            assert result['timely'] and not result['edge_survives']
+
+    async def test_one_get_per_committed_event_and_no_second_chance(self):
+        from dataclasses import replace
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+        from tests.test_availability_sportsbook import fresh_page
+
+        at = now()
+        calls = []
+
+        async def fetch(service, *, allowed, **kwargs):
+            assert not await allowed()
+            sent = now()
+            if not calls:
+                calls.append(combined_row(db, self.run_id, at))
+                page = fresh_page(now(), kickoff=at+timedelta(hours=2))
+                return dict(request_id='one', credits=1), replace(page, request_started_at=sent.isoformat())
+            calls.append(None)
+            return dict(credits=0, reason='sgo_verification_daily_budget'), None
+
+        with self.connect() as db, patch.object(worker.availability_sgo, 'fetch', fetch):
+            first = combined_row(db, self.run_id, at)
+            peer = combined_row(db, self.run_id, at, 'polymarket_us')
+            async with transport(response) as native:
+                await worker.verify_event(db, native, None, checks.claim_event(db))
+                for key in (first, peer):
+                    row = lookup(db, key)
+                    assert row['disposition'] == 'pending'
+                    assert row['result']['sportsbook']['request_id'] == 'one'
+                    assert row['result']['sportsbook']['price_change'] == 'unchanged'
+                assert lookup(db, calls[0])['result'] is None
+                await worker.verify_event(db, native, None, checks.claim_event(db))
+                assert not checks.claim_event(db) and len(calls) == 2
+            for key, outcome in ((first, 'confirmed'), (calls[0], 'inconclusive')):
+                job = jobs.claim(db, 'kalshi')
+                book = live_book(job['original']['book'], now())
+                jobs.finish(db, job, jobs.compare(db, job, book), book['receipts'])
+                row = lookup(db, key)
+                assert row['disposition'] == outcome, row
+                assert row['result']['exchange']['disposition'] == 'confirmed'
+                assert row['sent_at'] < row['persisted_at']
+                checks.save(db, job, 'sportsbook', dict(status='confirmed'))
+                assert lookup(db, key) == row
+            assert row['result']['reason'] == 'sgo_verification_daily_budget'
+
+    async def test_expiration_restart_and_stop_keep_independent_evidence(self):
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+
+        with self.connect() as db, patch.object(worker.availability_sgo, 'fetch') as fetch:
+            first = combined_row(db, self.run_id, now())
+            db.execute("UPDATE availability_observation SET committed_at=now()-interval '6 seconds'")
+            async with transport(response) as native:
+                await worker.verify_event(db, native, None, checks.claim_event(db))
+            fetch.assert_not_awaited()
+            jobs.maintain(db)
+            row = lookup(db, first)
+            assert row['disposition'] == 'late' and not row['result']['sportsbook']['timely']
+            second = combined_row(db, self.run_id, now())
+            checks.claim_event(db)
+            job = jobs.claim(db, 'kalshi')
+            jobs.finish(db, job, worker.unknown('timeout'), [])
+            db.execute("UPDATE availability_observation SET claimed_at=now()-interval '1 minute'")
+            jobs.maintain(db)
+            assert not checks.claim_event(db)
+            row = lookup(db, second)
+            assert row['disposition'] == 'interrupted' and row['result']['exchange']['reason'] == 'timeout'
+            third = combined_row(db, self.run_id, now())
+            job, = checks.claim_event(db)
+            checks.save(db, job, 'sportsbook', dict(status='unverified', reason='sgo_timeout'))
+            claimed = jobs.claim(db, 'kalshi')
+            availability.control(db, 'stop', self.run_id)
+            jobs.finish(db, claimed, worker.unknown('stopped'), [])
+            row = lookup(db, third)
+            assert row['disposition'] == 'stopped' and row['result']['reason'] == 'owner_stop'
+            assert row['result']['sportsbook']['reason'] == 'sgo_timeout'
+            assert row['result']['exchange']['reason'] == 'stopped'
+
+    async def test_real_guarded_provider_and_saved_export_agree(self):
+        from tempfile import TemporaryDirectory
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+        from app.research import availability_report
+        from tests.test_availability_sgo import setup
+
+        with self.connect() as db, TemporaryDirectory() as directory:
+            source, args, _ = await setup(Path(directory))
+            identity = combined_row(db, self.run_id, args['starts_at']-timedelta(hours=2))
+            job = jobs.claim(db, 'kalshi')
+            book = live_book(job['original']['book'], now())
+            jobs.finish(db, job, jobs.compare(db, job, book), book['receipts'])
+            async with transport(response) as native:
+                await worker.verify_event(db, native, source.service, checks.claim_event(db))
+            row = lookup(db, identity)
+            assert row['disposition'] == 'confirmed', row
+            with db.transaction():
+                exported, = availability_report._records(db, self.run_id, None, export=True)
+            assert exported['sportsbook_request_id'] == row['result']['sportsbook']['request_id']
+            assert exported['sportsbook_credits'] == 1 and exported['sportsbook_price_change'] == 'unchanged'
+            assert exported['checked_input_prices'] == row['result']['sportsbook']['reference']['required_input_prices']
+            assert exported['checked_modeled_net_ev'] == row['result']['liquidity']['modeled_net_ev']
+            assert exported['checked_modeled_net_ev_pct'] == '6.78'
+
+    async def test_crossing_cutoff_during_pricing_cannot_save_a_combined_pass(self):
+        import time
+        from app.storage import availability_checks as checks
+
+        with self.connect() as db:
+            identity = combined_row(db, self.run_id, now())
+            job = jobs.claim(db, 'kalshi')
+            checks.save(db, job, 'sportsbook', dict(status='confirmed', reference=dict(probability='.54')))
+            book = live_book(job['original']['book'], now())
+            decision = jobs.compare(db, job, book)
+            original = checks._verdict
+
+            def delay(*args):
+                result = original(*args)
+                assert result['disposition'] == 'confirmed'
+                time.sleep(.3)
+                return result
+
+            with patch.object(checks, '_verdict', delay):
+                job['committed_at'] = now()-timedelta(seconds=4.8)
+                jobs.finish(db, job, decision, book['receipts'])
+            row = lookup(db, identity)
+            result = row['result']
+            assert row['disposition'] == result['disposition'] == 'late'
+            assert not result['timely'] and result['edge_survives'] is None
+            assert result['reason'] == 'exchange_late' and result['exchange']['disposition'] == 'confirmed'
+
+    async def test_shutdown_keeps_unsettled_attempt_and_does_not_resend(self):
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+
+        evidence = dict(request_id='interrupted', credits=None, status='unverified', requested_at=now().isoformat())
+        with self.connect() as db, patch.object(worker.availability_sgo, 'fetch',
+                side_effect=worker.availability_sgo.Interrupted(evidence)):
+            identity = combined_row(db, self.run_id, now())
+            async with transport(response) as native:
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker.verify_event(db, native, None, checks.claim_event(db))
+            assert not checks.claim_event(db)
+            saved = lookup(db, identity)['result']['sportsbook']
+            assert saved['request_id'] == 'interrupted' and saved['credits'] is None
+            assert saved['reason'] == 'collector_interrupted'

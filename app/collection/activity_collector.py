@@ -385,6 +385,10 @@ class ActivityCollector:
             return
         if self.monitor and at >= self.monitor['expires_at']:
             await self.end_monitor('discovery_turn_expired')
+        if getattr(self.worker, 'availability_in_progress', False):
+            # Do not cache zero headroom from the study's temporary hold or
+            # consume a discovery slot. Reconsider both on the next tick.
+            return
         plan = self.planning(status, at)
         if plan is not None and plan['reason'] in ('sgo_ordinary_account_planning_limit',
                                                    'sgo_ordinary_daily_planning_limit'):

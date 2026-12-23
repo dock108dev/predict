@@ -11,7 +11,7 @@ def unknown(reason):
                 else 'inconclusive')
 
 
-def assess(original, book, reference, *, at, trigger_at, reference_reason=None):
+def assess(original, book, reference, *, at, trigger_at, reference_reason=None, round_ev=False):
     if book.get('reason'):
         return dict(unknown(book['reason']), book=book)
     previous = original['book']
@@ -41,7 +41,8 @@ def assess(original, book, reference, *, at, trigger_at, reference_reason=None):
         price = Fraction(execution['best_price']) <= limit
         if status in ('full_size', 'partial_size'):
             size = status == 'full_size'
-    survives = None if ev is None else Fraction(ev) >= net_win.MINIMUM_EV
+    decision = net_win.rounded_ev if round_ev else Fraction
+    survives = None if ev is None else decision(ev) >= net_win.MINIMUM_EV
     flags = []
     if price is False:
         flags.append('price_moved')

@@ -6,8 +6,8 @@ from psycopg.types.json import Jsonb
 from app.collection.current_storage_policy import require_sql_runway
 from app.collection.odds_http import BudgetStop
 from app.collection.runtime_status import HEARTBEAT_SECONDS
-from app.comparison import availability_result, fee_mode
-from . import availability as ledger
+from app.comparison import availability_result, availability_sportsbook, fee_mode
+from . import availability as ledger, availability_checks as checks
 from .native_trading_values import _reference_checked_at
 from .store import stamp
 
@@ -42,11 +42,12 @@ def claim_peers(db, job):
     return sorted(peers, key=lambda row: row['id'])
 
 
-def allowed(db, job, *, dispatch=False):
+def allowed(db, job, *, dispatch=False, sportsbook=False):
     """Check both persisted owner controls and the exact claimed run."""
     status = db.execute("""SELECT clock_timestamp() AS at,r.pressure
         FROM public.availability_run r JOIN public.availability_observation o ON o.run_id=r.id
-        WHERE o.id=%s AND o.disposition='checking' AND r.stopped_at IS NULL""", (job['id'],)).fetchone()
+        WHERE o.id=%s AND (o.disposition='checking' OR (%s AND o.disposition='pending'))
+          AND r.stopped_at IS NULL""", (job['id'], sportsbook)).fetchone()
     if not status:
         return 'stopped'
     at = status['at']
@@ -62,7 +63,12 @@ def allowed(db, job, *, dispatch=False):
         return 'source_paused'
     if not fee_mode.read(db)['enabled']:
         return 'fees_disabled'
-    if dispatch and sgo['interrupted']:
+    if checks.combined(job):
+        # A provider outage can invalidate fresh odds. The exchange can
+        # still independently verify its price and size while feeds are enabled.
+        if sportsbook and (sgo['interrupted'] or sgo['through'] and sgo['through'] > job['detected_at']):
+            return 'reference_interrupted'
+    elif dispatch and sgo['interrupted']:
         return 'reference_interrupted'
     return None
 
@@ -73,12 +79,12 @@ def compare(db, job, book):
         at = db.execute("SELECT statement_timestamp() AS at").fetchone()['at']
         if reason := allowed(db, job):
             return availability_result.unknown(reason)
+        original = job['original']
+        if checks.combined(job):
+            return availability_sportsbook.exchange_result(
+                original, book, trigger_at=job['committed_at'], at=at)
         if book.get('reason'):
             return dict(availability_result.unknown(book['reason']), book=book)
-        original = job['original']
-        if original.get('verification') == 'combined':
-            # A stored comparison cannot establish post-detection freshness.
-            return dict(availability_result.unknown('sportsbook_unverified'), book=book)
         ref, until, reason = ledger.current_reference(db, original, at)
         sgo = ledger.health(db, at)[2]
         checked = _reference_checked_at(ref)
@@ -104,12 +110,16 @@ def interrupt(db, job, requests, stage):
     """Retain partial transport evidence on orderly collector shutdown."""
     with db.transaction():
         db.execute("""UPDATE public.availability_observation SET disposition='interrupted',
-            persisted_at=clock_timestamp(),result=%s WHERE id=%s AND disposition='checking'""",
+            persisted_at=clock_timestamp(),result=COALESCE(result,'{}') || %s WHERE id=%s AND disposition='checking'""",
             (Jsonb(dict(reason='worker_interrupted', stage=stage)), job['id']))
         _attach_requests(db, job, requests)
 
 
 def finish(db, job, result, requests):
+    if checks.combined(job):
+        return checks.save(db, job, 'exchange', dict(result, requests=requests,
+            sent_at=requests[0]['requested_at'] if requests else None,
+            response_at=requests[-1].get('received_at') if requests else None))
     with db.transaction():
         reason = allowed(db, job)
         if reason == 'stopped':
@@ -149,11 +159,11 @@ def maintain(db):
         if at - since > timedelta(seconds=HEARTBEAT_SECONDS):
             ledger.gap(db, run, 'all', 'worker_offline', since=since)
         db.execute("""UPDATE public.availability_observation SET disposition='interrupted',
-            persisted_at=%s,result='{"reason":"worker_interrupted","timely":false}'::jsonb
+            persisted_at=%s,result=COALESCE(result,'{}') || '{"reason":"worker_interrupted","timely":false}'::jsonb
             WHERE run_id=%s AND disposition='checking' AND claimed_at < %s""",
             (at, rid, at - ledger.WINDOW - timedelta(seconds=HEARTBEAT_SECONDS)))
         db.execute("""UPDATE public.availability_observation SET disposition='late',
-            persisted_at=%s,result='{"reason":"dispatch_late","timely":false}'::jsonb
+            persisted_at=%s,result=COALESCE(result,'{}') || '{"reason":"dispatch_late","timely":false}'::jsonb
             WHERE run_id=%s AND disposition='pending' AND committed_at < %s""", (at, rid, at-ledger.WINDOW))
         db.execute("""UPDATE public.availability_head SET episode=NULL,ended_reason='expired'
             WHERE run_id=%s AND episode IS NOT NULL AND valid_until<=%s""", (rid, at))

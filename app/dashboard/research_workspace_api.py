@@ -88,7 +88,7 @@ def mount(app):
                 raise PublicRequestError('Choose Start or Stop for this study.')
             return _response(await work(availability.control, body['action'], study_run(body['expected_run']),
                                         read_only=False, lane=study_controls))
-        filters = {key:query[key] for key in ('venue','disposition','search') if key in query}
+        filters = {key:query[key] for key in ('venue','disposition','verification','search') if key in query}
         page = query.get('page','1')
         through = query.get('through')
         history = query.get('history')
@@ -97,6 +97,7 @@ def mount(app):
                                             or not query.get('run') or not through)
                 or query.get('venue') not in (None,*availability.VENUES)
                 or query.get('disposition') not in (None,*availability_report.DISPOSITIONS)
+                or query.get('verification') not in (None,*availability_report.VERIFICATIONS)
                 or len(query.get('search','')) > 200 or query.get('export') not in (None,'1')
                 or not re.fullmatch(r'[1-9][0-9]{0,8}',page)
                 or through is not None and not re.fullmatch(r'[1-9][0-9]{0,17}',through)):

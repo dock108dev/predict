@@ -194,6 +194,10 @@ class NativeReferenceRefresh:
         controls = worker.controls()
         if controls['stopped'] or controls['source_paused']:
             return False
+        if getattr(worker, 'availability_in_progress', False):
+            # No ordinary attempt happened. Keep the due events and scan
+            # clocks intact even if a check began while reading the schedule.
+            return False
         manual = worker.metrics.get('manual_reference_refresh') or {}
         if manual.get('state') in ('queued','running'):
             return await self._manual_turn(status, at, manual)
