@@ -225,6 +225,9 @@ def capture(db, run, payloads, at, *, recovering=False):
                              terms=material, ended_reason=None)
         original = {k: payload.get(k) for k in ('version','row','record','book','reference','game_link',
                                                  'fee_mode','reference_delivery_revision','sgo_delivery')}
+        # The active run spans multiple rule sets. Pin the rule to each
+        # detection without reclassifying a single historical observation.
+        original['verification'] = 'combined'
         if same and not continuous and not recovering and (below_at := prior['terms'].get('below_threshold_at')):
             # A pause or missing feed can hide an earlier return. Even a closed
             # gap invalidates the interval if it overlaps the measured drop.
