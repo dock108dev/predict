@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 from app.collection.runtime_status import LATEST_HTTP_PAUSES_SQL
 from app.comparison import fee_mode
 from app.comparison.net_win import MINIMUM_EV, rounded_ev
+from . import verified_paper
 from .store import encoded, hashed, stamp
 
 VENUES = ('kalshi', 'polymarket_us')
@@ -29,26 +30,30 @@ def control(db, action, expected_run):
         prior = db.execute("""SELECT id::text,stopped_at FROM public.availability_run
             ORDER BY started_at DESC LIMIT 1 FOR UPDATE""").fetchone()
         active = prior and prior['stopped_at'] is None
-        if (prior and prior['id']) != expected_run or action not in ('start', 'stop'):
+        if (prior and prior['id']) != expected_run or action not in ('start', 'start_paper', 'stop'):
             raise SelectionError('Study changed. Refresh before changing the run.')
-        if action == 'start' and not active:
+        if action in ('start', 'start_paper') and not active:
             run = str(uuid4())
-            db.execute('INSERT INTO public.availability_run(id,settings) VALUES (%s,%s)', (run, Jsonb(SETTINGS)))
+            settings = SETTINGS
+            if action == 'start_paper':
+                settings = dict(SETTINGS, paper_policy=verified_paper.POLICY, execution_window_ms=5000)
+            db.execute('INSERT INTO public.availability_run(id,settings) VALUES (%s,%s)', (run, Jsonb(settings)))
         elif action == 'stop' and active:
             run = prior['id']
             db.execute('UPDATE public.availability_run SET stopped_at=clock_timestamp() WHERE id=%s', (run,))
             db.execute("""UPDATE public.availability_observation SET disposition='stopped',
                 persisted_at=clock_timestamp(),result=COALESCE(result,'{}') || jsonb_build_object('reason','owner_stop')
                 WHERE run_id=%s AND disposition IN ('pending','checking')""", (run,))
+            verified_paper.stop(db, run)
         else:
             raise SelectionError('This study is already in the requested state.')
         db.execute("SELECT pg_notify('predict_availability','control')")
-        return dict(run_id=run, running=action == 'start')
+        return dict(run_id=run, running=action != 'stop')
 
 
 def active_run(db):
     # Never hold a control lock over HTTP.
-    return db.execute("""SELECT id,started_at,pressure FROM public.availability_run
+    return db.execute("""SELECT id,started_at,pressure,settings->>'paper_policy' AS paper_policy FROM public.availability_run
         WHERE stopped_at IS NULL""").fetchone()
 
 
@@ -235,15 +240,20 @@ def capture(db, run, payloads, at, *, recovering=False):
                 WHERE run_id=%s AND venue IN ('all',%s) AND (ended_at IS NULL OR ended_at>=%s) LIMIT 1""",
                 (run['id'], venue, stamp(below_at))).fetchone():
                 original['below_threshold_at'] = below_at
-        db.execute("""INSERT INTO public.availability_observation
+        identity = db.execute("""INSERT INTO public.availability_observation
             (run_id,selection_id,episode,venue,revision,original,change_reason,deadline)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (run['id'], selection, episode, venue, revision, Jsonb(original), change, expiry))
-        if recovering:
-            # Recovery cannot recreate a contemporaneous order book.
-            db.execute("""UPDATE public.availability_observation SET disposition='interrupted',
-                persisted_at=clock_timestamp(), result='{"reason":"recovered_after_gap","timely":false}'::jsonb
-                WHERE id=currval('public.availability_observation_id_seq')""")
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+            (run['id'], selection, episode, venue, revision, Jsonb(original), change, expiry)).fetchone()['id']
+        skip = None
+        if run.get('paper_policy') == verified_paper.POLICY:
+            skip = verified_paper.enroll(db, run, row, identity)
+        if recovering or skip:
+            # Recovery cannot recreate a contemporaneous order book. A recovered
+            # first full-size pick still consumes its attempt, even after restart.
+            db.execute("""UPDATE public.availability_observation SET disposition=%s,
+                persisted_at=clock_timestamp(),result=%s WHERE id=%s""",
+                ('inconclusive' if skip else 'interrupted',
+                 Jsonb(dict(reason=skip or 'recovered_after_gap', timely=False)), identity))
         else:
             db.execute("SELECT pg_notify('predict_availability',%s)", (venue,))
 

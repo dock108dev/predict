@@ -9,10 +9,10 @@ from uuid import uuid4
 import anyio
 import httpx
 
-from app.comparison import availability_sportsbook
+from app.comparison import availability_result, availability_sportsbook
 from app.comparison.availability_result import unknown
 from app.diagnostics import failure
-from app.storage import availability_checks as checks, availability_jobs as jobs
+from app.storage import availability_checks as checks, availability_jobs as jobs, verified_paper
 from app.storage.availability import VENUES, WINDOW
 from app.storage.store import connect, stamp
 
@@ -53,6 +53,8 @@ class DirectReads:
         self.cooldown = None
 
     async def _allowed(self):
+        if self.job.get('paper_execution'):
+            return await owned_thread(verified_paper.allowed, self.db, self.job)
         return await owned_thread(jobs.allowed, self.db, self.job, dispatch=True)
 
     def _blocked(self):
@@ -101,6 +103,8 @@ class DirectReads:
                 raise Refused('source_paused')
             if native.blocked_until.get(venue, sent) > sent:
                 self._blocked()
+            if self.job.get('paper_execution') and sent <= self.job['committed_at']:
+                raise Refused('execution_pre_decision')
             if sent >= until:
                 raise Refused('cutoff_passed')
             limit = DOCUMENT_BYTES if '/events?' in url else 512 * 1024
@@ -214,16 +218,32 @@ async def verify(db, native, job):
 
 async def _verify_one(db, native, job, group=None):
     reads = DirectReads(native, db, job)
+    paper = job.get('paper_execution')
     try:
         options = dict(get=reads.get)
         if group is not None:
             options.update(get=lambda url: group.get(reads, url), request_id=group.request_id)
-        book = await READERS[job['venue']](job['original']['book'], trigger_at=job['committed_at'], **options)
+        receipt = job['original']['book']
+        if paper:
+            # No shared or cached response. Enforce Polymarket's source
+            # clock against the latest verified book, not the detection.
+            receipt = verified_paper.decision_book(job)
+            if not receipt:
+                raise Refused('decision_invalid')
+            if job['venue'] == 'polymarket_us':
+                options.update(get=lambda url: reads.get(url, needs_listing=True))
+        book = await READERS[job['venue']](receipt, trigger_at=job['committed_at'], **options)
         if not book.get('reason'):
             reads.stage = None
-        result = await owned_thread(jobs.compare, db, job, book)
+        if paper:
+            result = await owned_thread(availability_result.assess, job['original'], book,
+                job['result']['reference'], at=native.now(), trigger_at=job['committed_at'], round_ev=True)
+        else:
+            result = await owned_thread(jobs.compare, db, job, book)
     except asyncio.CancelledError:
-        if job['venue'] == 'polymarket_us' or checks.combined(job):
+        if paper:
+            await owned_thread(verified_paper.finish, db, job, unknown('execution_interrupted'), reads.requests)
+        elif job['venue'] == 'polymarket_us' or checks.combined(job):
             await owned_thread(jobs.interrupt, db, job, reads.requests, reads.stage)
         raise
     except Refused as error:
@@ -239,7 +259,7 @@ async def _verify_one(db, native, job, group=None):
         result['stage'] = reads.stage
     if reads.cooldown:
         result['cooldown'] = reads.cooldown
-    await owned_thread(jobs.finish, db, job, result, reads.requests)
+    await owned_thread(verified_paper.finish if paper else jobs.finish, db, job, result, reads.requests)
 
 
 async def verify_event(db, native, service, group):
@@ -306,11 +326,16 @@ class AvailabilityWorker:
             try:
                 db = await owned_thread(self.connector)
                 try:
+                    last_grade = None
                     if venue != 'maintenance':
                         await owned_thread(db.execute, 'LISTEN predict_availability')
                     while True:
                         if venue == 'maintenance':
                             await owned_thread(jobs.maintain, db)
+                            if last_grade is None or monotonic() - last_grade >= 10:
+                                from app.research.verified_grades import grade_batch
+                                last_grade = monotonic()
+                                await owned_thread(grade_batch, db)
                             await asyncio.sleep(1)
                         elif venue == 'sportsgameodds':
                             if group := await owned_thread(checks.claim_event, db):
@@ -319,6 +344,8 @@ class AvailabilityWorker:
                                 await owned_thread(_wait, db)
                         elif job := await owned_thread(jobs.claim, db, venue):
                             await verify(db, self.native, job)
+                        elif job := await owned_thread(verified_paper.claim, db, venue):
+                            await _verify_one(db, self.native, job)
                         else:
                             await owned_thread(_wait, db)
                 finally:

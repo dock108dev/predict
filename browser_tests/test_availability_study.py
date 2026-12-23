@@ -858,3 +858,211 @@ class AvailabilityStudy(LatestBoardFixture):
                     )
                 self.assertFalse(errors)
             await browser.close()
+
+
+def seed_paper(db, run):
+    """One filled Kalshi selection, a repeat, and a missed Polymarket US fill."""
+    ids = seed(db, run)
+    source = db.execute(
+        "SELECT original,result,persisted_at FROM availability_observation WHERE id=%s",
+        (ids["confirmed"],),
+    ).fetchone()
+    saved = source["persisted_at"]
+    at = lambda ms: (saved + timedelta(milliseconds=ms)).isoformat()
+    original, result = source["original"], source["result"]
+    original.update(verification="combined")
+    original["row"]["liquidity"].update(size_status="full_size")
+    result.update(
+        exchange=dict(disposition="confirmed", timely=True),
+        sportsbook=dict(status="confirmed", timely=True, reference=result["reference"]),
+    )
+    db.execute(
+        """UPDATE availability_observation SET original=%s,result=%s,
+        disposition='confirmed',persisted_at=%s WHERE id=ANY(%s)""",
+        (Jsonb(original), Jsonb(result), saved, [ids["confirmed"], ids["pending"]]),
+    )
+    for key, reason in [
+        ("edge_below_threshold", "paper_duplicate"),
+        ("inconclusive", "paper_partial"),
+    ]:
+        db.execute(
+            """UPDATE availability_observation SET original=%s,result=%s,
+            disposition='inconclusive' WHERE id=%s""",
+            (Jsonb(original), Jsonb(dict(reason=reason)), ids[key]),
+        )
+    db.execute(
+        """INSERT INTO ev_experiment_record(id,kind,payload_bytes,payload) VALUES
+        ('policy','policy',2,'{}'),('schedule','schedule',2,'{}'),
+        ('final','outcome',2,'{}'),('correction','outcome',2,'{}')"""
+    )
+    db.execute(
+        """INSERT INTO ev_experiment_game(id,policy_id,provider,source_event_id,event,
+        discovered_at,first_observed_at,schedule_id,outcome_id)
+        VALUES ('game','policy','sportsgameodds','sgo-game','{}',now(),now(),'schedule','final')"""
+    )
+    for key, status, reason in (
+        ("confirmed", "filled", "filled"),
+        ("pending", "unfilled", "price_moved"),
+    ):
+        execution = dict(
+            requests=[dict(requested_at=at(23))],
+            book=dict(received_at=at(204), receipts=[dict(sha256="execution-proof")]),
+            reference=result["reference"],
+            liquidity=result["liquidity"]
+            if status == "filled"
+            else dict(best_price="0.51"),
+        )
+        grade = (
+            dict(
+                state="loss",
+                result_head_id="final",
+                outcome_id="final",
+                staked_usd="27",
+                expected_usd="1107/1000",
+                pnl_usd="-27",
+            )
+            if status == "filled"
+            else None
+        )
+        db.execute(
+            """INSERT INTO verified_paper_attempt(observation_id,run_id,pick,status,reason,
+               claimed_at,finished_at,execution,game_id,schedule_id,grade)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                ids[key],
+                run,
+                key,
+                status,
+                reason,
+                at(5),
+                at(225),
+                Jsonb(execution),
+                "game" if grade else None,
+                "schedule" if grade else None,
+                Jsonb(grade) if grade else None,
+            ),
+        )
+    return ids["confirmed"]
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class VerifiedPaperStudy(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+
+    async def test_opt_in_compare_execution_and_ignore_superseded_grade(self):
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        errors = []
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as pw,
+        ):
+            browser = await pw.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            page = await browser.new_page(viewport=dict(width=390, height=844))
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.set_default_timeout(6500)
+            api = str(server.make_url("/api/research/workspace/availability"))
+            home = str(server.make_url("/experiments?view=availability"))
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+                await page.goto(home)
+                review = page.get_by_role("button", name="Review paper trading")
+                dialog = page.get_by_role("dialog")
+                await review.press("Enter")
+                await expect(dialog).to_contain_text("No orders are sent")
+                await expect(dialog).to_contain_text("five postgame score requests")
+                await check_layout(page, "paper-confirm")
+                await page.keyboard.press("Escape")
+                await expect(review).to_be_focused()
+                self.assertIsNone((await (await page.request.get(api)).json())["run"])
+                await review.click()
+                await dialog.get_by_role(
+                    "button", name="Start paper experiment"
+                ).click()
+                stop = page.get_by_role("button", name="Stop paper experiment")
+                await expect(stop).to_be_visible()
+                await expect(review).to_have_count(0)
+                data = await (await page.request.get(api)).json()
+                self.assertEqual(data["settings"]["paper_policy"], "first-full-v1")
+                self.assertEqual(data["paper"]["run_attempts"], 0)
+                self.assertEqual(
+                    (await page.request.get(api + "?paper_status=unknown")).status, 422
+                )
+                with self.connect() as db:
+                    oid = seed_paper(db, data["run"]["id"])
+                data = await (await page.request.get(api)).json()
+                self.assertEqual(data["selected_combined"]["total"], 2)
+                self.assertEqual(data["breakdowns"]["venue"]["kalshi"]["total"], 1)
+                skipped = await (
+                    await page.request.get(api + "?paper_status=skipped")
+                ).json()
+                self.assertEqual(skipped["selected"], 2)
+                self.assertEqual(skipped["paper"]["run_attempts"], 2)
+                self.assertEqual(skipped["paper"]["results"]["overall"]["attempts"], 0)
+                self.assertFalse(skipped["breakdowns"])
+                self.assertEqual(
+                    data["paper"]["statuses"], dict(filled=1, unfilled=1, skipped=2)
+                )
+                self.assertEqual(
+                    data["paper"]["results"]["overall"]["pnl_usd"], "-27.0000"
+                )
+                exported = await page.request.get(api + "?export=1&paper_status=filled")
+                (row,) = list(csv.DictReader(StringIO(await exported.text())))
+                self.assertEqual(row["paper_status"], "filled")
+                self.assertEqual(row["grade_pnl_usd"], "-27")
+                self.assertEqual(row["execution_modeled_net_ev_pct"], "4.10")
+                self.assertEqual(row["execution_receipt"], "execution-proof")
+                self.assertEqual(float(row["execution_dispatch_ms"]), 23)
+                for width in (390, 540, 820, 1366):
+                    await page.set_viewport_size(dict(width=width, height=900))
+                    await page.goto(home)
+                    await expect(
+                        page.get_by_text("1 simulated fill / 2 first attempts")
+                    ).to_be_visible()
+                    await expect(page.get_by_text("-$27.00").first).to_be_visible()
+                    await check_layout(page, "paper-results-" + str(width))
+                    if width in (540, 820):
+                        continue
+                    await page.get_by_role("link", name="Inspect observations").click()
+                    await page.get_by_label("Paper outcome").select_option("filled")
+                    await page.get_by_role("button", name="Apply").click()
+                    await expect(page.locator(".study-group-tools h3")).to_contain_text(
+                        "1 selection · 1 observation"
+                    )
+                    await page.locator(".study-pick summary").first.click()
+                    inspect = page.get_by_role("button", name=f"Inspect #{oid}")
+                    await inspect.press("Enter")
+                    await expect(dialog).to_contain_text("Simulated fill · Loss")
+                    await expect(dialog).to_contain_text("23 ms")
+                    await expect(
+                        dialog.get_by_text("Frozen evidence", exact=True)
+                    ).to_be_visible()
+                    await check_layout(page, "paper-detail-" + str(width))
+                    await page.keyboard.press("Escape")
+                    await expect(inspect).to_be_focused()
+                with self.connect() as db:
+                    db.execute(
+                        "UPDATE ev_experiment_game SET outcome_id='correction' WHERE id='game'"
+                    )
+                data = await (await page.request.get(api)).json()
+                self.assertEqual(data["paper"]["results"]["overall"]["pending"], 1)
+                self.assertIsNone(data["paper"]["results"]["overall"]["pnl_usd"])
+                detail = await (await page.request.get(api + "/" + str(oid))).json()
+                self.assertIsNone(detail["paper"]["grade"])
+                await stop.click()
+                await expect(review).to_be_visible()
+                self.assertFalse(errors)
+            await browser.close()

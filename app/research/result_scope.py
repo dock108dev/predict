@@ -7,6 +7,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from app.storage.store import stamp
+from app.storage.verified_paper import POLICY as VERIFIED_POLICY
 
 VERSION = 'durable-experiment-ticket-results-1'
 EXCLUDED = 'no_durable_experiment_bet_for_provider_occurrence'
@@ -41,9 +42,12 @@ def _field(db, identity, key):
     return None
 
 
-def schedules(db, *, game_id=None, game_ids=None, day=None):
+def schedules(db, *, game_id=None, game_ids=None, day=None, verified=None):
     """Unique frozen schedules with recorded modeled or signed execution tickets."""
-    params = dict(game=game_id, games=game_ids, day=day)
+    # Only the SportsGameOdds result path consumes verified fills. After
+    # Stop they may receive ordinary scores but cannot authorize paid reads.
+    params = dict(game=game_id, games=game_ids, day=day, paper_policy=VERIFIED_POLICY,
+                  verified=verified in ('receipt', 'active'), receipt=verified == 'receipt')
     rows = db.execute('''SELECT DISTINCT d.game_id,d.schedule_id,NULL::text checkpoint_id
         FROM public.paper_first_decision d JOIN public.ev_experiment_game g ON g.id=d.game_id
         WHERE d.state='trade' AND jsonb_array_length(COALESCE(d.payload->'tickets','[]'::jsonb))>0
@@ -72,6 +76,14 @@ def schedules(db, *, game_id=None, game_ids=None, day=None):
         WHERE public.paper_result_is_run(r.payload)
           AND (%(game)s::text IS NULL OR g.id=%(game)s)
           AND (%(games)s::text[] IS NULL OR g.id=ANY(%(games)s))
+        UNION
+        SELECT a.game_id,a.schedule_id,NULL::text
+        FROM public.verified_paper_attempt a
+        JOIN public.availability_run r ON r.id=a.run_id
+        WHERE %(verified)s AND a.status='filled' AND a.game_id IS NOT NULL
+          AND r.settings->>'paper_policy'=%(paper_policy)s AND (%(receipt)s OR r.stopped_at IS NULL)
+          AND (%(game)s::text IS NULL OR a.game_id=%(game)s)
+          AND (%(games)s::text[] IS NULL OR a.game_id=ANY(%(games)s))
         ''', params).fetchall()
     found = set()
     for row in rows:
@@ -81,10 +93,10 @@ def schedules(db, *, game_id=None, game_ids=None, day=None):
     return found
 
 
-def events(db, *, game_id=None, game_ids=None, day=None):
+def events(db, *, game_id=None, game_ids=None, day=None, verified=None):
     from . import experiment
 
-    frozen = schedules(db, game_id=game_id, game_ids=game_ids, day=day)
+    frozen = schedules(db, game_id=game_id, game_ids=game_ids, day=day, verified=verified)
     if not frozen:
         return []
     index = experiment._closure(db, [identity for _, identity in frozen])
@@ -102,7 +114,7 @@ def occurrence(event):
 
 
 def reason(db, game):
-    targets = events(db, game_id=game.get('id') or game['game_id'])
+    targets = events(db, game_id=game.get('id') or game['game_id'], verified='active')
     if any(occurrence(target['event']) == occurrence(game['event']) for target in targets):
         return None
     return CHANGED if targets else EXCLUDED
@@ -253,7 +265,7 @@ def _reconcile_locked(db, *, at):
     # One ticket lookup regardless of unbet roster size. Decode only the
     # small frozen schedules of actual durable tickets, never snapshots.
     eligible = {}
-    for target in events(db, game_ids=ids):
+    for target in events(db, game_ids=ids, verified='active'):
         eligible.setdefault(target['game_id'], set()).add(occurrence(target['event']))
     changed = 0
     for row in rows:
@@ -282,7 +294,7 @@ def matching_target(db, source):
                       (source['event_id'],)).fetchone()
     if not game:
         return None
-    return match(events(db, game_id=game['id']), source)
+    return match(events(db, game_id=game['id'], verified='receipt'), source)
 
 
 def match(targets, source):
@@ -306,7 +318,7 @@ def receipt_targets(db, sources):
         return []
     games = db.execute("""SELECT id FROM public.ev_experiment_game
         WHERE provider='sportsgameodds' AND source_event_id=ANY(%s)""", (ids,)).fetchall()
-    return events(db, game_ids=[game['id'] for game in games]) if games else []
+    return events(db, game_ids=[game['id'] for game in games], verified='receipt') if games else []
 
 
 def frame_scores(db, frames):
