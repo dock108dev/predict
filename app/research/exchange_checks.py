@@ -119,7 +119,15 @@ def project(row, prefix, reason, attempts, budget, cooldown):
         [_request(item, caller) for item in attempts] if attempts is not None else None
     )
     row[prefix + "_requests"] = requests
-    row[prefix + "_cause"] = _cause(reason, requests)
+    # A successful response can miss its persistence window. Keep a known
+    # transport failure primary and never charge sportsbook delay to the venue.
+    expired = (
+        row.get("paper_reason") == "execution_expired"
+        if prefix == "execution"
+        else row.get("exchange_timely") is False
+        or row.get("reason") in ("dispatch_late", "exchange_late")
+    )
+    row[prefix + "_cause"] = _cause(reason, requests) or ("deadline" if expired else None)
     row.update({prefix + "_budget_" + k: (budget or {}).get(k) for k in BUDGET})
     origin = "execution_cooldown_" if prefix == "execution" else "cooldown_"
     row.update({origin + k: (cooldown or {}).get(k) for k in COOLDOWN})

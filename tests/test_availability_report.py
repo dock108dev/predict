@@ -403,3 +403,22 @@ def test_local_hour_limits_record_binding_constraints_without_charging():
         assert evidence.get("limits", []) == limits
         assert window == before
         assert _ordinary_reserve(window, budget, 3, 100, DOCUMENT_BYTES)
+
+
+def test_saved_deadline_after_success_preserves_direct_refusals_and_sportsbook_origin():
+    from app.research.exchange_checks import project
+
+    for phase, facts, expected in (
+        ("verification", dict(reason="exchange_late"), "deadline"),
+        ("verification", dict(exchange_timely=False), "deadline"),
+        ("verification", dict(reason="sportsbook_late", exchange_timely=True), None),
+        ("execution", dict(paper_reason="execution_expired"), "deadline"),
+    ):
+        row = dict(facts)
+        project(row, phase, "confirmed", [{"status": 200}], None, None)
+        assert row[phase + "_cause"] == expected
+        project(row, phase, "exchange_rate_limited", [{"status": 429}], None, None)
+        assert row[phase + "_cause"] == "http_429"
+    row = {"paper_reason": "execution_expired"}
+    project(row, "execution", None, [], None, None)
+    assert row["execution_cause"] == "deadline" and not row["execution_requests"]

@@ -316,13 +316,9 @@ def _records(db, run_id, through, *, export=False, paper=False):
             record["first_full_pick"] = bool(record.get("paper_pick")) if paper else record["id"] in first
             prior = record.pop("prior_reason")
             reason = record["exchange_reason"] if record["verification"] == "combined" else prior or record["reason"]
-            if not reason and record["reason"] == "dispatch_late":
-                reason = record["reason"]
             exchange_checks.project(record, "verification", reason, record.pop("attempts"),
                                     record.pop("budget_stop"), record.pop("cooldown"))
             execution = record.pop("execution_reason")
-            if not execution and record.get("paper_reason") == "execution_expired":
-                execution = "execution_expired"
             exchange_checks.project(record, "execution", execution, record.pop("execution_attempts"),
                                     record.pop("execution_budget"), record.pop("execution_cooldown"))
             yield record
