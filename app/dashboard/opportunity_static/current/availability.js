@@ -199,7 +199,9 @@ function results(data,scope) {
     const metrics=[['observations','Observations'],['first','First full-size picks'],['unique_429','Distinct direct refusals (HTTP 429)'],
       ['http_429','Checks refused directly'],['cooldown','Checks blocked by a pause'],['unknown_origin','Pauses with unknown origin'],
       ['unknown_rate_limit','Rate limit with unknown cause'],['affected_first','First picks refused or paused'],
-      ['local_budget','Local budget stops'],['capacity','No scheduling capacity'],['deadline','Deadline passed'],['stale','Stale data']];
+      ['local_budget','Local budget stops'],['capacity','No scheduling capacity'],['deadline','Deadline passed'],['stale','Stale data'],
+      ['timeout','Request timed out'],['transport_error','Connection failed'],['exchange_unavailable','Exchange unavailable'],
+      ['response_capacity','Response too large']];
     sections.push(block('Exchange requests',grid(['Selected observations',...traffic.map(([source])=>title(source))],
       metrics.map(([key,label])=>[label,...traffic.map(([,stats])=>count(stats[key]||0))])),
       node('p','One refusal can pause several checks. Distinct refusals count identifiable requests from these checks. Dashboard triggers appear in Inspect. Sportsbook requests are separate.','experiment-note'),
