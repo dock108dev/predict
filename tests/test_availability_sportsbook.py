@@ -292,3 +292,70 @@ def test_single_requested_event_can_have_cursor_without_relaxing_identity_or_lin
     assert recheck(replace(page, physical_event_ids=('game', 'other')))['reason'] == 'occurrence_changed'
     one_side = tuple(q for q in page.quotes if q['side'] == 'over')
     assert recheck(replace(page, quotes=one_side))['sportsbook']['status'] == 'unverified'
+
+
+@pytest.mark.parametrize("venue", ["kalshi", "polymarket_us"])
+def test_offline_fixed_target_requires_an_independent_executable_receipt(venue):
+    from tests.paper_verification_replay import CASES, replay
+
+    for simple in (True, False):
+        results = {case: replay(venue, case, simplified=simple) for case in CASES}
+        expected = {"normal", "leading_book", "improved"}
+        if simple:
+            expected.update(("pre_stale", "pre_late", "pre_capacity"))
+            if venue == "kalshi":
+                expected.add("early_expiry")
+        else:
+            expected.update(("feed_gap", "restart", "feed_missing", "feed_stale"))
+        assert {case for case, row in results.items() if row["fill"]} == expected
+        assert results["leading_book"]["book"] == "caesars"
+        assert results["below_threshold"]["reason"] == "edge_below_threshold"
+        assert results["worse"]["reason"] == "price_moved"
+        assert results["unproven_depth"]["reason"] == "truncated"
+        assert results["missing_size"]["reason"] == "insufficient_depth"
+        assert results["wrong_contract"]["reason"] == "mismatched_receipt"
+        assert results["pre_decision"]["reason"] == "pre_decision_or_trigger"
+        assert results["execution_capacity"]["exchange_gets"] == (0 if simple else 2)
+        assert results["late_execution"]["exchange_gets"] == (1 if simple else 3)
+        improved = results["improved"]
+        assert F(improved["execution_quantity"]) < F(improved["quantity"])
+        assert F(improved["fee"]) > 0
+        assert improved["starts_ms"][-2] > improved["decision_ms"]
+        for row in results.values():
+            assert row["sports_gets"] == 1
+            starts = row["starts_ms"]
+            assert row["exchange_gets"] == len(starts)
+            if venue == "polymarket_us":
+                assert all(b-a >= 500 for a, b in zip(starts, starts[1:]))
+
+
+def test_offline_selection_exhausted_even_on_restart_and_inclusive_threshold():
+    from app.comparison.net_win import qualifies
+    from tests.paper_verification_replay import replay
+
+    assert qualifies(F(".45"), F(".03"))
+    assert qualifies(F(".45"), F(".02995"))
+    assert not qualifies(F(".45"), F(".029949"))
+    seen = set()
+    assert not replay("kalshi", "restart", simplified=True, seen=seen)["fill"]
+    repeat = replay("kalshi", "normal", simplified=True, seen=seen)
+    assert repeat["reason"] == "duplicate" and not repeat["exchange_gets"] and not repeat["sports_gets"]
+    assert replay("polymarket_us", "normal", simplified=True, seen=seen)["fill"]
+
+
+@pytest.mark.parametrize("family", ["moneyline", "spread"])
+def test_offline_team_identity_survives_two_independent_kalshi_checks(family):
+    from tests.test_availability_kalshi import fixture, check
+
+    original, market = fixture(family=family)
+    decision, _ = check(original, market)
+    assert decision["reason"] is None
+    # Offline control. Preserve exactly the discovery binding required by
+    # the second listing, alongside the newly verified listing evidence.
+    preserved = [r for r in original["identity_receipts"] if "native_team_ids" in r]
+    listing = [r for r in decision["identity_receipts"] if "native_team_ids" not in r]
+    restored = dict(decision, identity_receipts=preserved + listing)
+    execution, calls = check(restored, market)
+    assert execution["reason"] is None and len(calls) == 2
+    changed = dict(market, custom_strike=dict(basketball_team="wrong"))
+    assert check(restored, changed)[0]["reason"] == "mismatched_receipt"
