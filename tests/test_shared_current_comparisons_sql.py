@@ -40,6 +40,7 @@ def confirmed(book,at,sequence=1):
 class SharedCurrentComparisonsSQL(NativeMatrixFixture):
     async def test_ordinary_owner_reads_last_good_and_commits_after_child_exit(self):
         from app.collection import coverage_worker
+        from app.collection.runtime_status import HEARTBEAT_SECONDS
         from app.collection.background_work import BACKGROUND
         from app.storage import ordinary_owner
         from tests.latest_board_fixture import SOCKET
@@ -108,9 +109,16 @@ raise SystemExit(main())
                 self.assertEqual(after['facts']['pending_components'],0)
                 self.assertNotEqual(after['result_id'],before['result_id'])
                 self.at=datetime.now(timezone.utc)
+                # The collector stays alive while its calculation child restarts.
+                # Synchronize the fixture heartbeat when returning to wall time.
+                self.state.write(self.service)
                 current=await self.coherent()
                 self.assertEqual(current['display_result_id'],after['result_id'])
-                self.assertEqual(current['publication_state'],'published')
+                self.assertEqual(current['publication_state'],'published',current['publication_reasons'])
+                with self.connect() as db:
+                    expired=read(db,at=(self.at+timedelta(seconds=HEARTBEAT_SECONDS+1)).isoformat())
+                self.assertEqual(expired['publication_state'],'stale')
+                self.assertIn('data_runtime_unhealthy',expired['publication_reasons'])
             finally:
                 recover.set()
                 await owner.close()
