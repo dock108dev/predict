@@ -763,3 +763,22 @@ class CombinedChecksTest(LatestBoardFixture):
             saved = lookup(db, identity)['result']['sportsbook']
             assert saved['request_id'] == 'interrupted' and saved['credits'] is None
             assert saved['reason'] == 'collector_interrupted'
+
+    async def test_cancel_pricing_retains_one_paid_request_without_rewriting_first_result(self):
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+
+        proof = dict(request_id='settled', credits=1, status='received', requested_at=now().isoformat())
+        priced = dict(proof, status='unverified', reason='reference_line_missing')
+        with self.connect() as db, patch.object(worker.availability_sgo, 'fetch', return_value=(proof, object())), \
+                patch.object(worker.availability_sportsbook, 'verify', side_effect=[priced, asyncio.CancelledError()]):
+            first, second = [combined_row(db, self.run_id, now()) for _ in range(2)]
+            async with transport(response) as native:
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker.verify_event(db, native, None, checks.claim_event(db))
+            assert not checks.claim_event(db)
+            before, after = [lookup(db, i)['result']['sportsbook'] for i in (first, second)]
+            assert before['reason'] == 'reference_line_missing'
+            assert after['reason'] == 'collector_interrupted' and after['status'] == 'unverified'
+            assert before['request_id'] == after['request_id'] == 'settled'
+            assert before['credits'] == after['credits'] == 1

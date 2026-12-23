@@ -261,22 +261,28 @@ async def verify_event(db, native, service, group):
     latest = group[-1]
     event = latest['original']['game_link']
     deadline = max(min(j['deadline'], j['committed_at'] + WINDOW) for j in group)
-    reason = await allowed()
-    if reason:
-        proof, page = dict(status='unverified', reason=reason, credits=0), None
-    else:
-        try:
+    proof = dict(status='unverified', credits=0)
+    try:
+        if reason := await allowed():
+            proof.update(reason=reason)
+            page = None
+        else:
             proof, page = await availability_sgo.fetch(
                 service, event_id=event['sgo_event_id'], league=latest['original']['row']['league'],
                 starts_at=event['sgo_start'], deadline=deadline, allowed=allowed)
-        except availability_sgo.Interrupted as exc:
-            for job in group:
-                await owned_thread(checks.save, db, job, 'sportsbook', exc.evidence)
-            raise
-    for job in group:
-        result = await owned_thread(availability_sportsbook.verify, job['original'], page,
-                                    trigger_at=job['committed_at'], at=native.now(), evidence=proof)
-        await owned_thread(checks.save, db, job, 'sportsbook', result)
+        for job in group:
+            result = await owned_thread(availability_sportsbook.verify, job['original'], page,
+                                        trigger_at=job['committed_at'], at=native.now(), evidence=proof)
+            await owned_thread(checks.save, db, job, 'sportsbook', result)
+    except asyncio.CancelledError as exc:
+        # Cancellation can arrive during the GET or while a paid receipt
+        # is being priced. Save its ledger link without replacing a verdict.
+        if isinstance(exc, availability_sgo.Interrupted):
+            proof = exc.evidence
+        interrupted = dict(proof, status='unverified', reason='collector_interrupted')
+        for job in group:
+            await owned_thread(checks.save, db, job, 'sportsbook', interrupted)
+        raise
 
 
 def _wait(db):
