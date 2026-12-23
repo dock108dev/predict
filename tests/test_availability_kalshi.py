@@ -147,3 +147,34 @@ def test_retired_fractional_flag_does_not_round_current_active_markets_to_whole_
     result, _ = check(receipt, market, book=dict(BOOK, no_dollars=[['0.4800', '2884.26']]))
     assert F(result['levels'][0]['quantity']) == F('2884.26')
     assert F(result['quantity_increment']) == F('.01')
+
+
+def test_busy_hour_protects_collection_and_preserves_first_attempts():
+    from scripts.replay_kalshi_hour import BUDGET, simulate
+
+    demand = [(i*14, 'first' if i % 21 == 0 else 'other') for i in range(241)]
+    old, paper = [simulate(demand, paper=flag, ordinary=9800, size=16384) for flag in (False, True)]
+    assert old['requests'] == BUDGET['request_limit'] and old['ordinary_blocked'] > 0
+    assert paper['requests'] == 9800 + 12*4
+    assert paper['first_complete'] == paper['execution_complete'] == 12
+    assert paper['ordinary_sent'] == 9800
+    assert paper['tail'] < old['tail']
+    pressure = simulate([(3598, 'first')], paper=True, ordinary=6400, size=42000)
+    assert pressure['first_blocked'] == 1 and not pressure.get('first_sent')
+    assert pressure['bytes'] <= BUDGET['byte_limit']
+    assert pressure['requests'] < BUDGET['request_limit']
+
+
+def test_verification_rechecks_outstanding_reservations_and_rollover():
+    from app.collection.availability_worker import _ordinary_reserve
+    from app.collection.dashboard_pmus import DOCUMENT_BYTES
+    from scripts.replay_kalshi_hour import BUDGET, HOUR, READ
+
+    window = dict(until=HOUR, requests=BUDGET['request_limit']-2, reserved=READ,
+                  bytes=BUDGET['byte_limit']-DOCUMENT_BYTES-READ)
+    assert not _ordinary_reserve(window, BUDGET, 3, HOUR-.1, READ)
+    window['reserved'] = 0
+    assert _ordinary_reserve(window, BUDGET, 3, HOUR-.1, READ)
+    window['requests'] += 1
+    assert not _ordinary_reserve(window, BUDGET, 3, HOUR-.1, READ)
+    assert _ordinary_reserve(window, BUDGET, 3, HOUR, READ)
