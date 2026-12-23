@@ -1040,7 +1040,9 @@ def test_sql_shards_keep_all_targets_and_join_after_failure(monkeypatch, tmp_pat
     tests_index = sql.index("--tests") + 1
     sql[report_index] = str(tmp_path / "postgres")
     targets = sql[tests_index:].copy()
-    reports = {tmp_path / "postgres" / name for name in ("shard-1", "shard-2")}
+    shards = module.postgres_shards(sql)
+    assert len(shards) > 2
+    reports = {tmp_path / "postgres" / f"shard-{i + 1}" for i in range(len(shards))}
     started, failed, release, returned = (Event() for _ in range(4))
     observed = {}
     result = []
@@ -1081,8 +1083,47 @@ def test_sql_shards_keep_all_targets_and_join_after_failure(monkeypatch, tmp_pat
     assert code == 7
     assert [(row["name"], row["status"]) for row in checks] == [
         ("postgres-1", "FAIL"),
-        ("postgres-2", "PASS"),
+        *((f"postgres-{i + 1}", "PASS") for i in range(1, len(shards))),
     ]
+
+
+def test_broad_sql_recovery_queues_batches_without_starving_other_lanes(
+    monkeypatch, tmp_path
+):
+    from threading import Event, Lock
+    from types import SimpleNamespace
+
+    module = load("fast_checks")
+    sql = command(module.plan(ROOT, ["tests/latest_board_fixture.py"]), "postgres")
+    sql[sql.index("--report-dir") + 1] = str(tmp_path / "postgres")
+    batches = module.postgres_shards(sql)
+    assert len(batches) > 2
+    assert module.postgres_shards(sql) == batches
+    second, browser = Event(), Event()
+    lock = Lock()
+    peak = active = 0
+
+    def run(args, *, cwd):
+        nonlocal peak, active
+        if args == ["browser"]:
+            assert second.wait(timeout=5)
+            browser.set()
+        else:
+            with lock:
+                active += 1
+                peak = max(active, peak)
+                if active == 2:
+                    second.set()
+            assert browser.wait(timeout=5)
+            with lock:
+                active -= 1
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    checks, code = module.run_checks([("postgres", sql), ("browser", ["browser"])])
+    assert code == 0
+    assert len(checks) == len(batches) + 1
+    assert peak == 2
 
 
 def test_candidate_preflight_reuses_the_exact_selected_sql_targets(

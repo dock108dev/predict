@@ -168,7 +168,12 @@ handoff, the deployment job waits for the
 host's health checks and any rollback under the host's existing Compose wait limits.
 
 The candidate job runs browser, SQL and portable checks concurrently. Larger
-SQL selections use two isolated clusters with separate reports. The preparation
+SQL selections are split by estimated module cost. Each batch uses its own
+disposable cluster, 900-second process limit and report directory. At most
+two SQL batches run at once alongside the other lanes. The planner aims for
+300 seconds of standalone module work per batch to allow for contention
+with the other checks. The estimates only determine grouping. They cannot
+omit a target or change which cases must pass. The preparation
 job verifies the portable, browser, system replay and SQL proofs selected for its SHA and runs lint,
 workflow and publishable source checks before SSH handoff. Local focused
 validation runs SQL alongside portable checks.
