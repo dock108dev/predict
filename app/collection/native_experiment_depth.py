@@ -487,6 +487,9 @@ class NativeExperimentDepth:
         loop = asyncio.get_running_loop()
         while True:
             async with AsyncExitStack() as turns:
+                if pmus:
+                    # Don't choose the recovery queue from an unfinished start.
+                    await self.pmus.ready.wait()
                 if pmus and endpoint == 'book' and self.pmus.next_book(self.now()) > loop.time():
                     # A recovering book may have to wait several seconds.
                     # Keep listings, transport slots and budget free meanwhile.
@@ -547,7 +550,8 @@ class NativeExperimentDepth:
             if study:
                 if reason := await asyncio.shield(check):
                     return self.now(), reason, None
-                if (recovery is self.pmus.cooldown and prior == self.pmus.last and not self.pmus.start.locked()
+                if (recovery is self.pmus.cooldown and prior == self.pmus.last
+                        and self.pmus.ready.is_set() and not self.pmus.start.locked()
                         and semaphore is self.semaphores[venue]):
                     return self._admission(venue, waiters)
             await permits.aclose()
@@ -643,35 +647,57 @@ class NativeExperimentDepth:
         waiters[waiter] = None
         return task, waiters, waiter
 
+    @contextmanager
+    def _outbound(self, venue, client, begin, consumer, endpoint):
+        def record():
+            self.pmus.sent(consumer, endpoint)
+            if consumer == 'availability':
+                self.last_study_dispatch = self.pmus.last
+            elif endpoint == 'book':
+                self.last_pmus_dispatch = self.pmus.last
+
+        if venue == 'polymarket_us':
+            with self.pmus.outbound(client, begin, record) as extensions:
+                yield extensions
+        else:
+            begin()
+            yield None
+
     async def _read_owned(self, venue, url, waiters, attempt, *, params=None, body_limit=512 * 1024):
         endpoint = 'events' if url.endswith('/events') else 'book'
         async with self._slot(venue, waiters, endpoint=endpoint) as (sent, reason, waiter):
             if reason:
                 attempt['reason'] = reason
                 return None, None, reason
-            window, deferred = self._reserve_dashboard_read(venue, body_limit, waiter.budget)
-            if deferred:
-                attempt['reason'] = 'native_dashboard_source_budget'
-                return None, None, 'native_dashboard_source_budget'
-            if venue == 'polymarket_us':
-                consumer = 'dashboard' if waiter.ordinary else 'checkpoint'
-                self.pmus.sent(consumer, endpoint)
-                if endpoint == 'book':
-                    self.last_pmus_dispatch = self.pmus.last
-            self.requests[venue] += 1
+            window = None
+            consumer = 'dashboard' if waiter.ordinary else 'checkpoint'
+            client = self.client if self.client is not None else self.clients[venue]
             size = 0
             receipt_id = f'{venue}:{uuid4().hex}'
-            attempt.update(requested_at=sent.isoformat(), sequence=self.requests[venue], receipt_id=receipt_id,
-                           ordinary_dispatch=waiter.ordinary,
-                           response_deadline=asyncio.get_running_loop().time() + self.timeout)
-            client = self.client if self.client is not None else self.clients[venue]
+
+            def begin():
+                nonlocal sent, window
+                if venue == 'polymarket_us':
+                    sent, blocked, _ = self._admission(venue, waiters)
+                    if blocked:
+                        raise pmus_dispatch.NotDispatched(blocked)
+                window, deferred = self._reserve_dashboard_read(venue, body_limit, waiter.budget)
+                if deferred:
+                    raise pmus_dispatch.NotDispatched('native_dashboard_source_budget')
+                self.requests[venue] += 1
+                attempt.update(requested_at=sent.isoformat(), sequence=self.requests[venue], receipt_id=receipt_id,
+                               ordinary_dispatch=waiter.ordinary,
+                               response_deadline=asyncio.get_running_loop().time() + self.timeout)
+
             task = asyncio.current_task()
             self.active_reads[client].add(task)
             try:
                 # httpcore shields pool cleanup with AnyIO. A task-level
                 # cancellation here can leave a dead connection in the pool.
-                with anyio.fail_after(self.timeout):
-                    async with client.stream('GET', url, params=params, timeout=self.timeout) as response:
+                outbound = self._outbound(venue, client, begin, consumer, endpoint)
+                with anyio.fail_after(self.timeout), outbound as extensions:
+                    async with client.stream('GET', url, params=params, timeout=self.timeout,
+                                             extensions=extensions) as response:
                         response_at = self.now()
                         attempt.update(status=response.status_code, response_at=response_at.isoformat())
                         if response.status_code == 429:
@@ -693,6 +719,9 @@ class NativeExperimentDepth:
                         evidence = dict(requested_at=sent.isoformat(), received_at=received.isoformat(),
                             path=response.url.path, url=str(response.url), status=status, headers=headers,
                             date=headers.get('date'), sha256=sha256(body).hexdigest(), receipt_id=receipt_id)
+            except pmus_dispatch.NotDispatched as error:
+                attempt['reason'] = str(error)
+                return None, None, str(error)
             except (httpx.HTTPError, TimeoutError):
                 attempt['reason'] = 'native_book_unavailable'
                 return self._failed_read(url, sent, 'native_book_unavailable', receipt_id)

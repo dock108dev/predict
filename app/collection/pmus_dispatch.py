@@ -1,7 +1,7 @@
 """Coordinate the collector's retail Polymarket US GETs on one event loop."""
 import asyncio
 from collections import Counter, deque
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import timedelta
 from email.utils import parsedate_to_datetime
 import json
@@ -31,11 +31,24 @@ BOOK_WINDOW = 10.1
 QUIET = timedelta(minutes=10)
 
 
+class NotDispatched(Exception):
+    """Admission expired while HTTPX prepared the request."""
+
+
+async def _before_transport(request):
+    # This is the final HTTPX request hook. Do not suspend between this
+    # check and entry into the transport.
+    if start := request.extensions.pop('pmus_start', None):
+        start()
+
+
 class Dispatch:
     def __init__(self, path=None):
         self.path = path
         self.ordinary = asyncio.Lock()
         self.start = asyncio.Lock()
+        self.ready = asyncio.Event()
+        self.ready.set()
         self.ordinary_book = asyncio.Lock()
         self.book = asyncio.Lock()
         self.books = deque(maxlen=max(BOOK_LIMITS))
@@ -67,7 +80,45 @@ class Dispatch:
         ordinary, gate = (self.ordinary_book, self.book) if book else (self.ordinary, self.start)
         async with nullcontext() if study else ordinary:
             async with gate:
+                if not book:
+                    await self.ready.wait()
                 yield
+
+    @contextmanager
+    def outbound(self, client, check, record):
+        """Keep the next turn behind HTTP setup, never behind a slow response."""
+        hooks = client.event_hooks['request']
+        if _before_transport not in hooks:
+            hooks.append(_before_transport)
+        self.ready.clear()
+        pending = None
+        started = False
+
+        def finish():
+            nonlocal pending
+            pending = None
+            try:
+                record()
+            finally:
+                self.ready.set()
+
+        def start():
+            nonlocal pending, started
+            check()
+            started = True
+            # Include synchronous transport startup in the pacing clock.
+            # The next loop turn runs even while response I/O is outstanding.
+            pending = asyncio.get_running_loop().call_soon(finish)
+
+        try:
+            yield {'pmus_start': start}
+        finally:
+            if pending is not None:
+                # A synchronous response (or failure) beat the callback.
+                pending.cancel()
+                finish()
+            elif not started:
+                self.ready.set()
 
     def _level(self, at):
         if not self.cooldown:

@@ -539,6 +539,57 @@ def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize('boundary', ['pause', 'deadline', 'cancel'])
+def test_polymarket_preparation_cannot_spend_an_expired_turn(monkeypatch, boundary):
+    from app.collection import availability_worker
+
+    async def run():
+        venue = 'polymarket_us'
+        calls = []
+        paused = False
+        at = AT
+
+        async def controls(*args, **kwargs):
+            return None
+
+        async def prepare(request):
+            nonlocal paused, at
+            if request.url.path == '/first':
+                if boundary == 'pause':
+                    paused = True
+                elif boundary == 'deadline':
+                    at += timedelta(seconds=5)
+                else:
+                    raise asyncio.CancelledError
+
+        def serve(request):
+            calls.append(request.url.path)
+            return httpx.Response(200, json={})
+
+        monkeypatch.setattr(availability_worker, 'owned_thread', controls)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve), event_hooks={'request': [prepare]})
+        async with NativeExperimentDepth(client=http, now=lambda: at, allowed=lambda _: not paused) as native:
+            native.ordinary_budget = dict(request_limit=100, byte_limit=128*1024**2, usage={})
+            job = dict(venue=venue, committed_at=at, deadline=at+timedelta(seconds=5))
+            reader = availability_worker.DirectReads(native, None, job)
+            if boundary == 'cancel':
+                with pytest.raises(asyncio.CancelledError):
+                    await reader.get('https://fixture/first')
+            else:
+                reason = 'source_paused' if boundary == 'pause' else 'cutoff_passed'
+                with pytest.raises(availability_worker.Refused, match=reason):
+                    await reader.get('https://fixture/first')
+            assert not reader.requests and not calls and not native.ordinary_budget['usage']
+            assert not native.pmus.starts and native.requests[venue] == 0
+            paused = False
+            async with asyncio.timeout(1):
+                _, proof, reason = await native._read(venue, 'https://fixture/events', at+timedelta(seconds=2))
+            assert proof['status'] == 200 and not reason and calls == ['/events']
+            assert len(native.pmus.starts) == 1
+
+    asyncio.run(run())
+
+
 def test_polymarket_catalog_fallback_and_verification_share_the_dispatch_clock(monkeypatch):
     """A synthetic burst cap exercises competition, not a claim about account limits."""
     from app.collection import availability_worker, dashboard_pmus
