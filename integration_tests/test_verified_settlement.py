@@ -69,6 +69,14 @@ class VerifiedSettlement(LatestBoardFixture):
             grade = detail(db, identity)['paper']['grade']
             self.assertEqual(grade['state'], 'unresolved')
             self.assertEqual(grade['reason'], result_scope.EXCLUDED)
+            # Earlier nonfinal evidence cannot leave a closed task pending.
+            db.execute("UPDATE verified_paper_attempt SET grade=%s WHERE observation_id=%s",
+                       (Jsonb(dict(state='pending', reason='sporting_result_not_final')), identity))
+            self.assertEqual(detail(db, identity)['paper']['grade'], grade)
+            with db.transaction(force_rollback=True):
+                db.execute("UPDATE verified_paper_attempt SET grade=NULL, game_id=NULL, schedule_id=NULL WHERE observation_id=%s",
+                           (identity,))
+                self.assertEqual(detail(db, identity)['paper']['grade']['reason'], 'stopped_before_score_collection')
             source, = sgo_game_results.observations(page, known_at=now.isoformat())
             self.assertFalse(result_scope.admits(db, dict(source, starts_at=now.isoformat())))
             for state, changes in (('win', {}), ('unresolved', dict(final=False, reason='sporting_result_score_conflict')),
