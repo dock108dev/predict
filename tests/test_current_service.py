@@ -162,7 +162,9 @@ class ServiceLifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_resource_pressure_stops_without_cap_increase(self):
         self.service.config['rss_bytes']=1
         await self.service.start(self.store)
-        await asyncio.sleep(.05)
+        # Dispatch stops before workers and ingress drain. Observe the whole
+        # watchdog shutdown, including exceptions, within the existing budget.
+        await asyncio.wait_for(asyncio.shield(self.service.watchdog), self.service.config['cleanup_seconds'])
         self.assertFalse(self.service.dispatch);self.assertTrue(self.service.cleanup_complete)
         self.assertTrue(any(i['code']=='rss_cap' for i in self.service.issues))
 
