@@ -995,7 +995,13 @@ def postgres_shards(command):
         return [command]
     start = command.index("--tests") + 1
     targets = command[start:]
-    if len(targets) < 8:
+    # Maintenance followed by experiment acquisition in the same process
+    # loses the sportsbook trail timestamp. Keep both test suites intact.
+    maintenance = "tests/test_storage_maintenance_sql.py"
+    acquisition = "tests/test_experiment_acquisition_sql.py"
+    modules = {target.partition("::")[0] for target in targets}
+    isolate = {maintenance, acquisition} <= modules
+    if len(targets) < 8 and not isolate:
         return [command]
     # Rounded module seconds from Full validation 51382512738. The recovery
     # runner shares CPUs with other lanes. Aim for one third of the 900 s
@@ -1036,6 +1042,13 @@ def postgres_shards(command):
         index = min(range(count), key=costs.__getitem__)
         shards[index].append(target)
         costs[index] += cost(target)
+    if isolate:
+        for i, group in enumerate(shards):
+            isolated = [t for t in group if t.partition("::")[0] == maintenance]
+            if isolated and len(isolated) < len(group):
+                shards[i] = [t for t in group if t.partition("::")[0] != maintenance]
+                shards.append(isolated)
+                break
     prefix = command[:start]
     report_index = prefix.index("--report-dir") + 1
     commands = []

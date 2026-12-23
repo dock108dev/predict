@@ -173,7 +173,9 @@ disposable cluster, 900-second process limit and report directory. At most
 two SQL batches run at once alongside the other lanes. The planner aims for
 300 seconds of standalone module work per batch to allow for contention
 with the other checks. The estimates only determine grouping. They cannot
-omit a target or change which cases must pass. The preparation
+omit a target or change which cases must pass. When both storage maintenance
+and experiment acquisition are selected, maintenance runs separately to
+keep its process state out of the acquisition tests. The preparation
 job verifies the portable, browser, system replay and SQL proofs selected for its SHA and runs lint,
 workflow and publishable source checks before SSH handoff. Local focused
 validation runs SQL alongside portable checks.
