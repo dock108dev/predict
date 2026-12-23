@@ -128,8 +128,8 @@ RANKED_BASELINE=0 RANKED_MODELED=1045 RANKED_WIDTH=390 RANKED_PAPER=1 PYTEST_ADD
   .venv/bin/python scripts/ci/postgres.py --report-dir "$(mktemp -d)" --tests scripts/ranked_refresh_benchmark.py
 ```
 
-The baseline switch (1) disables snapshot reuse and the wide notification
-in the same build. Both arms retain per-game phase lookup. Set width to
+The baseline switch (1) disables snapshot reuse, per-game phase lookup,
+the optimized display copy and wide notification. Set width to
 1360 with paper off (0) or 390 with disposable paper enabled (1).
 The fixture sends three bursts at 6.5, 18 and 29.5 seconds after initial
 publication. All launches landed within 11 ms of their targets. It matches
@@ -144,7 +144,7 @@ the actual prepared page and a visible DOM revision after two animation frames.
 | 1,045 | 390 | 6.88 → 1.35 s | 6.96 → 1.45 s |
 
 Across six updates per arm per slate, median time from publication to
-visible fell from 1.83 to 0.41 seconds and from 3.81 to 0.42 seconds.
+visible fell from 1.83 to 0.41 seconds and from 3.80 to 0.42 seconds.
 The slowest commit to visible fell from 7.90 to 5.37 and 7.92 to 5.90 seconds.
 With six measurements nearest-rank p95 is the maximum. Browser automation
 samples visibility and adds its own delay. These are controlled timings
