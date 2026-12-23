@@ -16,6 +16,8 @@ from app.comparison.net_win import rounded_ev
 from app.comparison.pregame_valuation import decimal_display
 from app.storage.availability import SETTINGS
 from app.storage.store import hashed, stamp
+from app.storage.verified_paper import POLICY
+from . import verified_report
 from .workspace import UnknownSelection
 
 PAGE_SIZE = 25
@@ -162,11 +164,30 @@ COLUMNS = (
     "original_fair_ev_pct",
 )
 
+# A superseded score drops out of both profit columns immediately. A closed
+# score task explains missing grades without inventing a result or blocking
+# a later correction from an ordinary receipt.
+_CURRENT_GRADE = """
+    CASE WHEN (p.grade->>'result_head_id') IS DISTINCT FROM g.outcome_id THEN NULL
+         WHEN p.grade IS NULL AND p.status='filled' THEN
+           (SELECT jsonb_build_object('state','unresolved','reason',COALESCE(t.last_reason,t.state))
+            FROM public.ev_experiment_task t WHERE t.game_id=p.game_id AND t.checkpoint='outcome'
+              AND t.state IN ('excluded','cancelled','exhausted','refused'))
+         ELSE p.grade END
+"""
+
 # Only the export needs both sets of sportsbook prices. The paginated report
 # reads scalar evidence and Inspect loads the full snapshot for just one row.
 _ROWS = """
 SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.revision, o.change_reason,
        o.detected_at, o.committed_at, o.claimed_at, o.sent_at, o.response_at, o.persisted_at, o.disposition,
+       CASE WHEN p.observation_id IS NOT NULL THEN jsonb_build_object(
+            'status',p.status,'reason',p.reason,'pick',p.pick,'claimed_at',p.claimed_at,'finished_at',p.finished_at,
+            'requested_at',COALESCE(p.execution#>>'{requests,0,requested_at}',p.execution#>>'{book,receipts,0,requested_at}'),
+            'received_at',p.execution#>>'{book,received_at}','receipt',p.execution#>>'{book,receipts,0,sha256}',
+            'liquidity',p.execution->'liquidity','grade',
+            """ + _CURRENT_GRADE + """,
+            'probability',p.execution#>>'{reference,probability}','book',p.execution#>>'{reference,book}') END AS paper,
        a.record#>>'{event,sport}' AS sport, r.game,r.canonical_game_id,r.league,r.family,r.selection_label,
        r.line,r.side,r.line_role,r.kickoff,r.liquidity AS original,
        r.period,
@@ -213,6 +234,8 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
                                   v.reference->'prices') END AS checked_input_prices,
        CASE WHEN %s THEN c.sportsbook->'attempted_prices' END AS sportsbook_attempted_prices
 FROM public.availability_observation o
+LEFT JOIN public.verified_paper_attempt p ON %s AND p.observation_id=o.id AND p.run_id=o.run_id
+LEFT JOIN public.ev_experiment_game g ON g.id=p.game_id
 CROSS JOIN LATERAL jsonb_to_record(o.original) a("row" jsonb, record jsonb, book jsonb, reference jsonb,
                                                 below_threshold_at text,verification text)
 CROSS JOIN LATERAL jsonb_to_record(a."row") r(game text,canonical_game_id text,league text,family text,
@@ -257,11 +280,11 @@ def _display_ev(record):
         )
 
 
-def _records(db, run_id, through, *, export=False):
+def _records(db, run_id, through, *, export=False, paper=False):
     if not run_id:
         return
     with db.cursor(name="study_report") as cursor:
-        cursor.execute(_ROWS, (export, export, export, run_id, through, through))
+        cursor.execute(_ROWS, (export, export, export, paper, run_id, through, through))
         for record in cursor:
             if not export:
                 del record["original_input_prices"], record["checked_input_prices"]
@@ -281,6 +304,10 @@ def _records(db, run_id, through, *, export=False):
             for prefix in ("original", "checked"):
                 terms = record.pop(prefix) or {}
                 record.update({f"{prefix}_{key}": terms.get(key) for key in MEASURES})
+            if paper:
+                verified_report.fields(record, MEASURES, _ms)
+            else:
+                del record["paper"]
             _display_ev(record)
             # A local refusal refers to another request. Its clocks and status
             # must never become the observation's own transport evidence.
@@ -304,8 +331,8 @@ def _selection_text(row):
 
 
 def _matches(row, filters):
-    for field in ("venue", "disposition", "verification"):
-        if filters.get(field) and row[field] != filters[field]:
+    for field in ("venue", "disposition", "verification", "paper_status"):
+        if filters.get(field) and row.get(field) != filters[field]:
             return False
     text = filters.get("search", "").strip().casefold().replace("−", "-")
     if not text:
@@ -319,6 +346,9 @@ def _matches(row, filters):
             "exchange_reason",
             "sportsbook_reason",
             "sportsbook_price_change",
+            "paper_reason",
+            "grade_reason",
+            "grade_state",
         )
     ):
         return True
@@ -342,6 +372,9 @@ def _matches(row, filters):
             "exchange_reason",
             "sportsbook_reason",
             "sportsbook_price_change",
+            "paper_reason",
+            "grade_reason",
+            "grade_state",
             "sportsbook_event_id",
             "sportsbook_request_id",
             "stage",
@@ -465,6 +498,9 @@ def _observe(group, row):
         )
     if F(ev) < F(group["low"]):
         group.update(low=ev, low_pct=row["original_modeled_net_ev_pct"])
+    if row.get("paper_status"):
+        paper = group.setdefault("paper", Counter())
+        paper[row["paper_status"]] += 1
     venue = group["venues"].setdefault(row["venue"], dict(count=0, confirmed=0))
     rule = group["rules"].setdefault(row["verification"], dict(count=0, confirmed=0))
     for stats in (group, venue, rule):
@@ -524,8 +560,9 @@ def history(records, key, *, page, filters):
     return dict(rows=rows, has_next=n > start + PAGE_SIZE, page=page)
 
 
-def summarize(records, *, page=1, filters=None):
+def summarize(records, *, page=1, filters=None, paper=False):
     """One denominator for each view, including outstanding and inconclusive checks."""
+    attempts = verified_report.PaperReport() if paper else None
     summary = Counter()
     reasons = Counter()
     flags = Counter()
@@ -548,7 +585,31 @@ def summarize(records, *, page=1, filters=None):
         all_count += 1
         all_confirmed += confirmed
         rules[row["verification"]].update(total=1, confirmed=int(confirmed))
-        if not _matches(row, filters or {}):
+        matched = _matches(row, filters or {})
+        if attempts:
+            attempts.observe(row, matched)
+        if not matched:
+            continue
+        selections.add(row["selection_id"])
+        episodes.add(row["episode"])
+        games.add(row["canonical_game_id"])
+        if start <= selected < start + PAGE_SIZE:
+            page_rows.append(row)
+        key = _pick(row)
+        if key not in picks:
+            if start <= len(picks) < start + PAGE_SIZE:
+                visible[key] = _new_group(key, row)
+            picks[key] = False
+        picks[key] |= confirmed
+        if key in visible:
+            _observe(visible[key], row)
+        selected += 1
+        summary[row["disposition"]] += 1
+        if row["reason"] and row["reason"] != "confirmed":
+            reasons[row["reason"]] += 1
+        # A skipped quote remains inspectable. It has no verification timing,
+        # and neither a skip nor a missing ledger entry is an attempt.
+        if row.get("paper_status") in ("skipped", "missing"):
             continue
         if row["verification"] == "combined":
             if request_id := row["sportsbook_request_id"]:
@@ -567,32 +628,16 @@ def summarize(records, *, page=1, filters=None):
                 ),
                 confirmed=int(confirmed),
             )
-        if start <= selected < start + PAGE_SIZE:
-            page_rows.append(row)
-        key = _pick(row)
-        if key not in picks:
-            if start <= len(picks) < start + PAGE_SIZE:
-                visible[key] = _new_group(key, row)
-            picks[key] = False
-        picks[key] |= confirmed
-        if key in visible:
-            _observe(visible[key], row)
-        selected += 1
-        summary[row["disposition"]] += 1
-        if row["reason"] and row["reason"] != "confirmed":
-            reasons[row["reason"]] += 1
         flags.update(set(row["flags"] or []))
         for key, values in checks.items():
             values[{True: "yes", False: "no", None: "unknown"}[row[key]]] += 1
         for key, values in times.items():
             if row[key] is not None:
                 values.append(row[key])
-        selections.add(row["selection_id"])
-        episodes.add(row["episode"])
-        games.add(row["canonical_game_id"])
         for dimension, label in _bands(row).items():
             groups[dimension][label].update(total=1, confirmed=int(confirmed))
     return dict(
+        paper=attempts.summary() if attempts else None,
         total=all_count,
         confirmed=all_confirmed,
         rules=rules,
@@ -637,15 +682,18 @@ def _csv_value(value):
     return value
 
 
-def _export(records, filters):
+def _export(records, filters, *, paper=False):
+    columns = COLUMNS
+    if paper:
+        columns += verified_report.COLUMNS + tuple("execution_" + key for key in MEASURES)
     output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
     try:
         line = StringIO(newline="")
         writer = csv.writer(line)
-        writer.writerow(COLUMNS)
+        writer.writerow(columns)
         for row in records:
             if _matches(row, filters):
-                writer.writerow(_csv_value(row[key]) for key in COLUMNS)
+                writer.writerow(_csv_value(row[key]) for key in columns)
                 output.write(line.getvalue().encode("utf-8"))
                 line.seek(0)
                 line.truncate()
@@ -699,11 +747,12 @@ def read(
     if run_id and not run:
         raise UnknownSelection("This study run is unavailable.")
     run_id = run["id"] if run else None
-    records = _records(db, run_id, through, export=export)
+    paper = bool(run and run["settings"].get("paper_policy") == POLICY)
+    records = _records(db, run_id, through, export=export, paper=paper)
     if history_key:
         return history(records, history_key, page=page, filters=filters or {})
     if export:
-        return _export(records, filters or {})
+        return _export(records, filters or {}, paper=paper)
     # The first query fixes the report snapshot, which can include a heartbeat
     # committed after BEGIN. Sample health before processing the full run.
     at = db.execute("SELECT clock_timestamp() AS at").fetchone()["at"]
@@ -725,7 +774,7 @@ def read(
         > timedelta(seconds=HEARTBEAT_SECONDS)
     )
     return dict(
-        summarize(records, page=page, filters=filters),
+        summarize(records, page=page, filters=filters, paper=paper),
         run=run,
         current=latest,
         runs=runs,
@@ -734,6 +783,7 @@ def read(
         gaps=gaps,
         verifier_overdue=overdue,
         dispositions=DISPOSITIONS,
+        paper_statuses=verified_report.STATUSES if paper else (),
         health=health,
     )
 
@@ -741,8 +791,12 @@ def read(
 def detail(db, observation_id):
     row = db.execute(
         """SELECT id::text,run_id::text,revision,selection_id,episode::text,original,result,
-              change_reason,disposition,detected_at,committed_at,claimed_at,sent_at,response_at,persisted_at
-              FROM public.availability_observation WHERE id=%s""",
+              change_reason,disposition,detected_at,committed_at,claimed_at,sent_at,response_at,persisted_at,
+              (SELECT (to_jsonb(p) - 'observation_id' - 'run_id' - 'grade') || jsonb_build_object(
+                 'grade',""" + _CURRENT_GRADE + """)
+                FROM public.verified_paper_attempt p LEFT JOIN public.ev_experiment_game g ON g.id=p.game_id
+                WHERE p.observation_id=o.id AND p.run_id=o.run_id) AS paper
+              FROM public.availability_observation o WHERE o.id=%s""",
         (observation_id,),
     ).fetchone()
     if not row:

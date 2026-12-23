@@ -1,9 +1,14 @@
 import {count,details,link,node,pairs,pct,readJSON,stack,table,usd} from './workspace-ui.js';
 import {number,readable,selection,venue} from './workspace-format.js';
 
+import {paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
+
 const api='/api/research/workspace/availability';
 const missing='Unavailable';
-const labels={confirmed:'Confirmed',price_moved:'Price moved',insufficient_depth:'Insufficient depth',
+const labels={paper_duplicate:'Already attempted on this exchange',paper_partial:'Partial size at detection',
+  paper_identity_unverified:'Selection identity unverified',missing:'Missing attempt record',filled:'Simulated fill',
+  unfilled:'Unfilled',abstained:'Abstained',skipped:'Skipped',waiting:'Awaiting verification',
+  confirmed:'Confirmed',price_moved:'Price moved',insufficient_depth:'Insufficient depth',
   combined:'Combined',exchange_only:'Exchange + stored odds',unchanged:'Odds unchanged',
   changed:'Odds changed',coverage_changed:'Eligible books changed',reference_line_missing:'Exact line missing',
   reference_period_unverified:'Game period unverified',sportsbook_pre_trigger:'Sportsbook request started too early',
@@ -100,34 +105,41 @@ function controls(data,navigate,setStatus) {
   const heading=node('div');
   const run=data.run, active=run&&!run.stopped_at;
   const state=active?'Running':run?'Stopped':'Off';
-  heading.append(node('h2','3% After-Fee EV — Availability Study'),
+  heading.append(node('h2',data.paper?'Verified paper trading':'3% After-Fee EV — Availability Study'),
     node('p',state+(run?' · '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):''):' · Starts with fresh quotes')));
   const bar=node('div',undefined,'workspace-links');
   if (run?.id===data.current?.id) {
-    const button=action(active?'Stop study':'Start study',async()=>{
-      button.disabled=true;
-      setStatus(active?'Stopping the study…':'Starting a new study run…');
+    const change=async command=>{
+      if (!bar.isConnected) return;
+      for (const button of bar.querySelectorAll('button')) button.disabled=true;
+      setStatus(active?'Stopping the run…':'Starting a new run…');
       try {
         await readJSON(api,{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({action:active?'stop':'start',expected_run:run?.id??null})});
-        if (button.isConnected) navigate({view:'availability'});
+          body:JSON.stringify({action:command,expected_run:run?.id??null})});
+        if (bar.isConnected) navigate({view:'availability'});
       } catch(error) {
-        if (button.isConnected) setStatus('Could not confirm the change. Refresh to check the current run. '+error.message);
+        if (bar.isConnected) {
+          setStatus('Could not confirm the change. Refresh to check the current run. '+error.message);
+          refresh.disabled=false;
+        }
       }
-    },active?'study-stop':'control-primary');
-    bar.append(button);
+    };
+    if (active) bar.append(action(data.paper?'Stop paper experiment':'Stop study',()=>change('stop'),'study-stop'));
+    else bar.append(action('Start study',()=>change('start'),'control-primary'),
+      action('Review paper trading',()=>reviewPaper(()=>change('start_paper'))));
   } else {
     bar.append(link('Current study',url({}),'research-button'));
   }
-  bar.append(action('Refresh',()=>{
+  const refresh=action('Refresh',()=>{
     const params=new URLSearchParams(location.search);
     params.delete('through');
     params.delete('page');
     navigate({view:'availability',...Object.fromEntries(params)});
-  }));
+  });
+  bar.append(refresh);
   header.append(heading,bar);
   if (data.runs.length>1) {
-    const period=choose('Study run',data.runs.map(r=>[r.id,when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
+    const period=choose('Study run',data.runs.map(r=>[r.id,(r.settings.paper_policy?'Paper · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
     period.select.onchange=()=>navigate({view:'availability',run:period.select.value});
     header.append(period.label);
   }
@@ -135,6 +147,7 @@ function controls(data,navigate,setStatus) {
 }
 
 function headline(data) {
+  if (data.paper) return paperHeadline(data.paper,quantity);
   const panel=node('div',undefined,'study-headline');
   const result=node('div');
   const {combined,exchange_only:earlier}=data.rules;
@@ -153,28 +166,31 @@ function headline(data) {
 
 function results(data,scope) {
   const states=data.states;
+  const inspect=link('Inspect observations',url({...scope,panel:'observations'}),'research-button');
   const location=node('div');
-  if (data.selected) {
+  if (data.selected&&!data.paper) {
     location.append(measures([['Selections',data.unique_selections],['Contract sides',data.selections],['Episodes',data.episodes],['Games',data.games],
       ['Outstanding',(states.pending||0)+(states.checking||0)],['Inconclusive',states.inconclusive||0],
       ['Late',states.late||0],['Interrupted',states.interrupted||0],['Stopped',states.stopped||0]]),
-      link('Inspect observations',url({...scope,panel:'observations'}),'research-button'));
-  } else {
+      inspect);
+  } else if (!data.selected) {
     location.append(node('p',data.total?'No observations match these filters.':
       data.run&&!data.run.stopped_at?'Waiting for a fresh qualifying quote. Check Coverage for any gaps.':
       'Start a run to measure fresh qualifying quotes. The study stays off until you start it.'));
   }
-  const sections=[block('Study population',location)];
+  const sections=data.paper&&data.selected?
+    paperResults(data.paper,{block,title,grid,quantity,inspect}):[block('Study population',location)];
   if (!data.selected) return sections;
   const fresh=data.selected_combined;
   if (fresh.total) {
     const checked=[['Exchange price and size',fresh.exchange],['Fresh sportsbook pairs',fresh.sportsbook],['Overall, including EV',fresh.confirmed]];
     sections.push(block('Combined checks',grid(['Confirmed on time','Count','Total','Share'],
       checked.map(([label,n])=>[label,count(n),count(fresh.total),rate(n,fresh.total)])),
-      node('p','Only observations under the combined rule count here. Both checks can pass even if EV falls below 3%.','experiment-note'),
-      node('p',quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,'known credit')+
+      node('p',data.paper?'Only first attempts count here. Both checks can pass even if EV falls below 3%.':'Only observations under the combined rule count here. Both checks can pass even if EV falls below 3%.','experiment-note'),
+      node('p',quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,data.paper?'known verification credit':'known credit')+
         (fresh.unknown_charges?' · '+quantity(fresh.unknown_charges,'unknown charge'):'')+'. Shared requests count once in this selection.','experiment-note')));
   }
+  if (data.paper) return sections;
   if (fresh.total&&data.breakdowns.verification.exchange_only) sections.push(
     node('p','The remaining results include both rules as recorded. Use the Verification filter in Observations to separate them.','experiment-note'));
   const checks=Object.entries(conditions).map(([key,label])=>{
@@ -209,18 +225,20 @@ function coverage(data) {
 
 function breakdowns(data) {
   if (!data.selected) return [node('p','No observations in this selection.')];
+  if (data.paper&&!data.paper.results.overall.attempts) return [node('p','No first attempts match these filters.')];
   const dimensions={verification:'Verification rule',venue:'Exchange',sport:'Sport',league:'League',family:'Market',line_role:'Exchange line',
     sportsbook_line_role:'Selected sportsbook line',
     odds:'Posted American odds',ev:'Original after-fee EV',kickoff:'Time to kickoff',latency:'Time to result'};
   const panels=Object.entries(dimensions).map(([key,name])=>block(name,grid(['Group','Confirmed','Total','Rate'],
     Object.entries(data.breakdowns[key]).map(([label,value])=>[title(label),count(value.confirmed),
       count(value.total),rate(value.confirmed,value.total)]))));
-  panels.unshift(node('p','Results follow the rule recorded for each observation. Filter by verification rule in Observations to compare like checks. Main and alternate labels belong to each source. Both sides at the original selected sportsbook must agree. Unknown labels still count in the study.','experiment-note'));
+  panels.unshift(node('p',data.paper?'Confirmation rates use the first full-size attempt per exchange and selection. A combined pass can still go unfilled.':'Results follow the rule recorded for each observation. Filter by verification rule in Observations to compare like checks. Main and alternate labels belong to each source. Both sides at the original selected sportsbook must agree. Unknown labels still count in the study.','experiment-note'));
   return panels;
 }
 
 function rules(settings) {
-  return [block('Qualifying quotes',
+  const paper=settings.paper_policy?[block('Verified paper trading',...paperRules.map(text=>node('p',text)))]:[];
+  return [...paper,block('Qualifying quotes',
     node('p','Kalshi and Polymarket US are checked independently throughout pregame. All supported leagues, both directions and full-game moneylines, spreads and totals are included, across main and alternate lines.'),
     node('p','Posted American odds from −500 through +500 qualify at 3.00% after-fee EV or higher. Thin quotes count. SportsGameOdds provides paired sportsbook prices for the exact selection.'),
     node('p','Combined checks round after-fee EV to two percentage decimals at detection and verification. Half rounds up. For example, 2.995% passes at 3.00% and 2.9949% falls short at 2.99%. Earlier checks used the exact unrounded value.'),
@@ -246,7 +264,12 @@ function terms(row) {
     ['Fair probability','fair_probability',pct],
     ['Sportsbook','reference_book',v=>v?venue(v):missing],['Expected profit','modeled_expected_profit_usd',money],
     ['Exact EV ratio','modeled_net_ev',v=>v??missing]];
-  return grid(['Measure','Original','Recheck'],fields.map(([label,key,format])=>[label,...['original','checked'].map(prefix=>{
+  const columns=['original','checked'], headings=['Measure','Original','Recheck'];
+  if (row.execution_requested_at) {
+    columns.push('execution');
+    headings.push('Execution');
+  }
+  return grid(headings,fields.map(([label,key,format])=>[label,...columns.map(prefix=>{
     const field=prefix+'_'+key;
     const value=format(row[field],row[field+'_pct']);
     return key==='available_native_quantity'&&row[prefix+'_availability_is_lower_bound']?'≥ '+value:value;
@@ -333,8 +356,9 @@ async function inspect(button,row) {
   const evidenceLabels=[...new Set([row.disposition,row.reason,...(row.flags||[])].filter(Boolean))];
   const combined=row.verification==='combined';
   dialog.append(heading,node('h3',row.game),node('p',[title(row.venue),title(row.family),selection(row)].join(' · ')),
-    node('strong','Overall · '+evidenceLabels.map(title).join(' · ')),
+    node('strong',(row.paper_status?'Verification · ':'Overall · ')+evidenceLabels.map(title).join(' · ')),
     combined?pairs(checks(row)):node('p','Earlier check · Exchange + stored odds. Sportsbook prices were not independently rechecked.'),
+    ...paperFacts(row,{block,title,when,latency}),
     ...requestExplanation(row),
     pairs(Object.fromEntries(Object.entries(conditions).map(([key,label])=>[label,verdict(row[key])]))),
     terms(row),node('p','Rechecked exchange prices with the original fair probability · '+evPercent(row.original_fair_ev,row.original_fair_ev_pct)+' EV'),
@@ -360,7 +384,10 @@ async function inspect(button,row) {
   dialog.showModal();
   try {
     const saved=await readJSON(api+'/'+row.id);
-    const changed=saved.disposition!==row.disposition||combined&&(
+    const paperChanged=saved.paper&&(saved.paper.status!==row.paper_status||
+      (saved.paper.grade?.state??(saved.paper.status==='filled'?'pending':null))!==row.grade_state||
+      (saved.paper.grade?.result_head_id??null)!==row.grade_result_head_id);
+    const changed=paperChanged||saved.disposition!==row.disposition||combined&&(
       (saved.result?.exchange?.persisted_at??null)!==row.exchange_persisted_at||
       (saved.result?.sportsbook?.persisted_at??null)!==row.sportsbook_persisted_at);
     if (changed) {
@@ -392,17 +419,19 @@ function filters(data,params,navigate) {
   icon.append(search);
   field.append(icon);
   const source=choose('Exchange',[['','All exchanges'],...data.settings.venues.map(k=>[k,title(k)])],params.venue);
-  const state=choose('Outcome',[['','All outcomes'],...data.dispositions.map(k=>[k,title(k)])],params.disposition);
+  const state=choose(data.paper?'Verification outcome':'Outcome',[['','All outcomes'],...data.dispositions.map(k=>[k,title(k)])],params.disposition);
   const rule=choose('Verification',[['','All rules'],['combined',title('combined')],['exchange_only',title('exchange_only')]],params.verification);
+  const execution=choose('Paper outcome',[['','All paper outcomes'],...data.paper_statuses.map(k=>[k,title(k)])],params.paper_status);
   const apply=node('button','Apply','control-primary');
-  form.append(field,source.label,state.label,rule.label,apply,link('Reset',url({run:data.run.id,panel:'observations'})));
+  form.append(field,source.label,state.label,data.paper?execution.label:rule.label,apply,link('Reset',url({run:data.run.id,panel:'observations'})));
   form.onsubmit=event=>{
     event.preventDefault();
     const target={view:'availability',run:data.run.id,panel:'observations'};
     if (search.value.trim()) target.search=search.value.trim();
     if (source.select.value) target.venue=source.select.value;
     if (state.select.value) target.disposition=state.select.value;
-    if (rule.select.value) target.verification=rule.select.value;
+    if (!data.paper&&rule.select.value) target.verification=rule.select.value;
+    if (data.paper&&execution.select.value) target.paper_status=execution.select.value;
     navigate(target);
   };
   return form;
@@ -444,6 +473,7 @@ function historyRow(row) {
   if (row.verification==='combined') {
     for (const [source,value] of Object.entries(checks(row))) ev.append(node('small',source+' · '+value));
   } else ev.append(node('small',title(row.verification)));
+  if (row.paper_status) ev.append(node('strong','Paper · '+paperLabel(row,title)));
   const button=action('Inspect #'+row.id,()=>inspect(button,row));
   item.append(time,change,ev,button);
   return item;
@@ -520,8 +550,10 @@ function selectionRow(group,pinned,signal) {
   const {combined,exchange_only:earlier}=group.rules;
   const primary=combined||earlier;
   const fraction=checks=>count(checks.confirmed)+' / '+count(checks.count);
+  const decisions=group.count-(group.paper?.skipped||0)-(group.paper?.missing||0);
   summary.append(heading,
-    metric(combined?'Combined confirmed':'Earlier confirmed',fraction(primary),
+    group.paper?metric('Simulated fills',count(group.paper.filled||0)+' / '+count(decisions),
+      count(group.confirmed)+' combined passes'):metric(combined?'Combined confirmed':'Earlier confirmed',fraction(primary),
       combined&&earlier?'Earlier '+fraction(earlier):rate(primary.confirmed,primary.count)),
     metric('Last EV',evText(group.last_ev,group.last_ev_pct),signed(group.last_odds)+' posted'),
     metric('Peak EV',evText(group.high,group.high_pct),moment(group.high_at)),
@@ -547,7 +579,7 @@ function observations(data,params,navigate,signal) {
   if (!data.selection_groups.length) return [...children,node('p','No selections on this page. Reset filters to see the full run.')];
   const list=node('div',undefined,'study-picks');
   list.append(...data.selection_groups.map(group=>selectionRow(group,pinned,signal)));
-  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once under the recorded rules. Expand a selection for changes and checks. Earlier checks used stored odds. Times are Eastern.','experiment-note'),
+  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once under the recorded rules. Expand a selection for changes and checks. '+(data.paper?'Fills use first attempts on each exchange.':'Earlier checks used stored odds.')+' Times are Eastern.','experiment-note'),
     list,
     node('p','CSV includes all matching observations through #'+data.through+'. Pending outcomes can change before export.','experiment-note'));
   return children;
@@ -556,7 +588,7 @@ function observations(data,params,navigate,signal) {
 export async function showAvailability(root,query,{signal,navigationSignal,navigate,setStatus}) {
   const params={};
   const active=tabs.find(([key])=>key===query.get('panel'))?.[0]||'results';
-  for (const key of ['run','venue','search','disposition','verification','page','through']) {
+  for (const key of ['run','venue','search','disposition','verification','paper_status','page','through']) {
     if (query.get(key)) params[key]=query.get(key);
   }
   if (active!=='observations') {
@@ -583,8 +615,10 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
       url({...params,panel:'coverage'}),'study-warning'));
   }
   if (pinned) body.append(node('p','Showing observations through #'+pinned+'. Refresh for the latest quotes.'));
-  if (data.run&&(params.search||params.venue||params.disposition||params.verification)) {
-    const subset=node('p','Filtered results · '+data.selected_confirmed+' confirmed / '+data.selected+' matching observations · '+
+  if (data.run&&(params.search||params.venue||params.disposition||params.verification||params.paper_status)) {
+    const subset=node('p',data.paper?'Filtered results · '+quantity(data.selected,'observation')+' · '+
+      quantity(data.paper.results.overall.attempts,'first attempt')+' · '+quantity(data.paper.results.overall.filled,'simulated fill')+'. ':
+      'Filtered results · '+data.selected_confirmed+' confirmed / '+data.selected+' matching observations · '+
       (params.verification?title(params.verification):'All rules as recorded')+'. ');
     subset.append(link('Show full run',url({run:data.run.id,panel:active})));
     body.append(subset);

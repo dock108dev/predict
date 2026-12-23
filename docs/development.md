@@ -90,6 +90,43 @@ The ordinary database launcher selects tools for the existing cluster's
 A cluster major upgrade requires a data migration. Test scripts create their own
 clusters.
 
+## Verified paper trading
+
+Experiments offers **Review paper trading** when no availability run is active.
+Starting requires owner confirmation. Deployment creates an empty ledger and
+never starts a run. The Dashboard works without either experiment.
+
+1. The first full-size quote for an exchange, game, period, market, side and
+   exact line reserves that attempt inside the publication transaction.
+   Partial and repeated quotes stay visible without another verification.
+   Failure, expiry or a restart cannot give the same selection a second chance.
+2. Both independent price checks must pass within five seconds. The after-fee
+   expected value (EV) decision rounds half up to two percentage decimals.
+   For example, 2.995% passes and 2.9949% falls short. Cashflows stay exact.
+3. After the saved decision, the same guarded exchange reader requests a new
+   book and corroborates the market. Starting with that book, Predict models
+   the smallest supported quantity to win $25 net at the original price or
+   better. It applies the same EV test with the verified sportsbook probability.
+   The execution result has at most five additional seconds and must precede
+   the original expiry, kickoff and book expiry. A 27¢ limit and a new 28¢
+   ask produce an unfilled attempt even when both earlier checks passed.
+4. Each filled game can add up to five shared SportsGameOdds score requests
+   under the ordinary limits. Stop ends new requests for this run. Matching
+   scores from ordinary collection can still settle or correct a result.
+   A missing score never implies a loss. Only matching decisive grades enter
+   both expected and actual return. The denominator is total modeled cost
+   including fees for those same fills.
+
+The fill rate includes failed and outstanding first attempts. Distinct lines
+and exchanges can share game risk. This is a visible-depth simulation and
+cannot establish queue priority, actual execution, or provider settlement.
+Use Observations, Inspect and CSV to trace a decision. Reproduce the workflow
+with the disposable SQL harness and these modules.
+
+- `integration_tests/test_verified_paper.py`
+- `integration_tests/test_verified_settlement.py`
+- `browser_tests/test_availability_study.py`
+
 ## Frozen replay
 
 Open saved capture and quote bookmarks in Data. For a dated paper run, use
