@@ -1087,6 +1087,18 @@ def test_sql_shards_keep_all_targets_and_join_after_failure(monkeypatch, tmp_pat
     ]
 
 
+def test_recovery_keeps_the_full_latest_board_module_in_its_own_batch():
+    module = load("fast_checks")
+    target = "tests/test_latest_board_sql.py"
+    others = [f"tests/test_other_{i}.py" for i in range(93)]
+    cmd = ["python", "postgres.py", "--report-dir", "reports", "--tests"]
+    batches = module.postgres_shards([*cmd, *others, target])
+    assert [batch[len(cmd) :] for batch in batches if target in batch] == [[target]]
+    assert sorted(t for batch in batches for t in batch[len(cmd) :]) == sorted(
+        [*others, target]
+    )
+
+
 def test_broad_sql_recovery_queues_batches_without_starving_other_lanes(
     monkeypatch, tmp_path
 ):
