@@ -2211,3 +2211,61 @@ def test_renewal_does_not_join_busy_catalog_queue(monkeypatch):
             assert not worker.pending_publications
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("venue", ["kalshi", "polymarket_us"])
+@pytest.mark.parametrize("label,team_id,canonical,role,other", [
+    ("Idaho Vandals", "IDAHO_NCAAB", "NCAAB:M:D1:NCAA295", "away", "NCAAB:M:D1:NCAA28"),
+    ("Dayton Flyers", "DAYTON_NCAAB", "NCAAB:M:D1:NCAA175", "home", "NCAAB:M:D1:NCAA655"),
+])
+def test_sgo_college_recovery_requires_reviewed_team_role_id_and_game(venue, label, team_id, canonical, role, other):
+    kickoff = "2026-12-24T01:00:00Z"
+    opposite = "home" if role == "away" else "away"
+    ordered = {role: canonical, opposite: other}
+    native = native_event(venue, "native", "NCAAB", kickoff, ordered, {role: label, opposite: "Other"}, proof={})
+    raw = f"sportsgameodds:NCAAB:source:{role}"
+    evidence = dict(label=label, typed_id=team_id)
+    source = dict(id="source", competition="NCAAB", scheduled_start=kickoff,
+                  participants={label: raw, "Other": other}, participant_evidence={role: evidence},
+                  **{role: raw, opposite: other})
+    anchor = dict(event=source, canonical_game_id="source:sportsgameodds:source")
+    match = link(native, [anchor])
+    assert match["sgo_event_id"] == "source" and match["roles"] == ordered
+    assert source[role] == raw
+    assert link(dict(native, home=native["away"], away=native["home"]), [anchor])["reason"] == "occurrence_identity_conflict"
+    assert link(dict(native, scheduled_start="2026-12-24T02:00:00Z"), [anchor])["status"] == "unresolved"
+    from app.collection.native_trading_identity import team_evidence
+
+    for wrong in (None, "NOT_THIS_TEAM", "MONTANA_NCAAB", "COLORADO_STATE_NCAAB"):
+        result = team_evidence(label, wrong, "NCAAB", "sportsgameodds", kickoff)
+        assert result["canonical"] is None and result["status"] == "conflicting"
+        evidence["typed_id"] = wrong
+        assert link(native, [anchor])["status"] == "unresolved"
+    assert team_evidence("Montana", team_id, "NCAAB", "sportsgameodds", kickoff)["status"] == "conflicting"
+
+
+@pytest.mark.parametrize("venue", ["kalshi", "polymarket_us"])
+def test_exchange_main_total_requires_two_complete_exact_pairs_with_a_fresh_conservative_choice(venue):
+    event = dict(native(), provider=venue)
+    quoted = record(venue, event, "m", "o", "buy", "total", "over", "227.5", settlement={}, main=True)
+    game = dict(status="matched", sgo_event_id="game")
+    rows = []
+
+    def add(book, side, line, odds):
+        rows.append(dict(id=f"{book}-{side}-{line}", revision="one", facts=dict(
+            venue=book, phase="pregame", market="total", period="game", side=side, line=line,
+            available=True, source_at=AT.isoformat(), received_at=AT.isoformat(), alternate=True,
+            price_american=odds, odd_id=side, opposing_odd_id="under" if side == "over" else "over")))
+
+    add("fanduel", "over", "227.5", "-110")
+    add("fanduel", "under", "227.5", "-110")
+    add("caesars", "over", "227.5", "+120")
+    add("caesars", "under", "228.5", "-110")
+    assert native_trading.reference(quoted, game, rows, at=AT)[2] == "reference_two_trusted_books_required"
+    add("caesars", "under", "227.5", "-110")
+    ref, _, reason = native_trading.reference(quoted, game, rows, at=AT)
+    assert reason is None and ref["book"] == "caesars" and ref["trusted_book_count"] == 2
+    assert all(price["line"] == "227.5" for price in ref["required_input_prices"])
+    assert F(ref["probability"]) == F(5, 11) / (F(5, 11) + F(11, 21))
+    rows[2]["facts"]["price_american"] = "-130"
+    assert native_trading.reference(quoted, game, rows, at=AT)[0]["book"] == "fanduel"

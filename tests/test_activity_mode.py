@@ -1826,3 +1826,64 @@ def test_refresh_priority_covers_between_pages_but_cannot_starve_background(monk
     assert owner.acquisition_due()
     worker.finish_manual_reference_refresh('interrupted')
     assert not owner.acquisition_due()
+
+
+def test_distant_alternates_keep_object_pacing_and_restore_batches_after_a_slow_turn():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh, REQUEST_SPACING
+    from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+    from app.comparison.reference_scope import REQUEST_BOOKS
+
+    async def scenario():
+        worker = Worker()
+        worker.event_in_scope = lambda *_: True
+        worker.page_limit = 3
+        worker.params = SportsGameOddsWorker.params.__get__(worker)
+        worker.events = {
+            str(i): dict(league="NFL", starts_at=(AT + timedelta(hours=12)).isoformat(),
+                         received_at=(AT - timedelta(minutes=30 - i)).isoformat())
+            for i in range(10)
+        }
+        lane = NativeReferenceRefresh(worker)
+        plan = dict(available=10, working_objects_per_day=1440)
+        status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=plan)
+        calls = []
+
+        async def fetch(params):
+            calls.append(params)
+            if len(calls) == 1:
+                worker.at += timedelta(seconds=50)
+            return Page(tuple(dict(event_id=eid) for eid in params["eventIDs"].split(",")),
+                        (), None, received_at=worker.at.isoformat())
+
+        worker._fetch = fetch
+        worker.paused = True
+        assert not await lane(status) and not calls
+        worker.paused = False
+        assert await lane(status)
+        first, = calls
+        assert first["eventIDs"] == "0" and first["limit"] == 1
+        assert first["includeAltLines"] and first["includeOpposingOdds"]
+        assert first["bookmakerID"].split(",") == list(REQUEST_BOOKS)
+        assert lane.next_scan == worker.at + REQUEST_SPACING
+        assert not await lane(status)
+        worker.at = lane.next_scan
+        assert await lane(status)
+        assert calls[1]["eventIDs"] == "1,2,3" and "includeAltLines" not in calls[1]
+        assert lane.next_scan == worker.at + timedelta(minutes=3)
+        worker.at = lane.next_scan
+        assert await lane(status)
+        assert calls[2]["eventIDs"] == "4" and calls[2]["includeAltLines"]
+        assert lane.next_scan == worker.at + timedelta(minutes=1)
+        # Keep the batch in front of a due near-start game intact.
+        worker.events["8"]["starts_at"] = (AT + timedelta(hours=1)).isoformat()
+        worker.at = lane.next_scan
+        assert await lane(status)
+        assert calls[3]["eventIDs"] == "5,6,7" and "includeAltLines" not in calls[3]
+        worker.at = lane.next_scan
+        assert await lane(status)
+        assert calls[4]["eventIDs"] == "8" and calls[4]["includeAltLines"]
+        worker.stopped = True
+        worker.at = lane.next_scan
+        assert not await lane(status) and len(calls) == 5
+
+    asyncio.run(scenario())

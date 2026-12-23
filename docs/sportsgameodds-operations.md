@@ -80,8 +80,14 @@ keeps the last valid cursor for the next scheduled attempt. A rejected cursor
 restarts the affected traversal. Exact event-ID refresh can span leagues.
 Restart seeding applies phase, kickoff and terminal status before the schedule
 limit. The truncation flag reports whether more eligible retained events exist.
-Event refresh and discovery share the object budget. Near-start refresh can
-request alternate lines for one event at a time. Only the supported book and
+Event refresh and discovery share the object budget. Scheduled refresh requests
+alternate lines for one event at a time within two hours of kickoff. Earlier,
+it does so when the daily allocation's per-event interval exceeds the last
+working request duration plus the 15-second gap and no nearer game is due.
+Otherwise it keeps main-line batches of up to three. A venue's main line
+can be an alternate at every trusted book. The request may return neither
+side of the exact line. Check `dashboard_reference_refresh.include_alternates`
+to identify the requested scope. Only the supported book and
 market inputs are eligible for the desk. [Coverage limits](broad-coverage.md)
 
 ## Minute-poll measurement
