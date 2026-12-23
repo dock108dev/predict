@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -996,22 +997,39 @@ def postgres_shards(command):
     targets = command[start:]
     if len(targets) < 8:
         return [command]
-    # Relative costs from hosted fixture timings. Single selected methods
-    # remain light even when their entire module would be expensive.
+    # Rounded module seconds from Full validation 51382512738. The recovery
+    # runner shares CPUs with other lanes. Aim for one third of the 900 s
+    # process limit per batch, keeping the unit of selection intact.
     weights = {
-        "tests/test_experiment_acquisition_sql.py": 28,
-        "tests/test_data_workspace_sql.py": 14,
-        "tests/test_native_trading_sql.py": 7,
-        "tests/test_market_board_sql.py": 2,
-        "tests/test_dashboard_pair_sql.py": 3,
-        "tests/test_research_catalog_sql.py": 4,
+        "tests/test_consistent_slate_reads_sql.py": 181,
+        "tests/test_ordinary_publication_sql.py": 148,
+        "tests/test_multisport_pipeline_sql.py": 131,
+        "tests/test_result_dependencies_sql.py": 125,
+        "tests/test_source_local_observations_sql.py": 115,
+        "tests/test_selected_input_latency_sql.py": 97,
+        "tests/test_shared_current_comparisons_sql.py": 97,
+        "tests/test_sc03_sql.py": 95,
+        "tests/test_storage_maintenance_sql.py": 85,
+        "tests/test_broad_coverage_sql.py": 68,
+        "tests/test_sgo_monitor_admission_sql.py": 65,
+        "tests/test_paper_first_decision_wave_sql.py": 55,
+        "tests/test_d03_current_rows.py": 47,
+        "tests/test_sgo_delivery_sql.py": 36,
+        "integration_tests/test_capture_diagnostics.py": 33,
+        "tests/test_financial_worker_sql.py": 32,
+        "tests/test_selected_input_guards_sql.py": 32,
     }
-    shards = [[], []]
-    costs = [0, 0]
-    for target in sorted(targets, key=lambda item: -weights.get(item, 1)):
-        index = min(range(len(shards)), key=costs.__getitem__)
+
+    def cost(target):
+        return weights.get(target, 10)
+
+    count = max(2, math.ceil(sum(map(cost, targets)) / 300))
+    shards = [[] for _ in range(count)]
+    costs = [0] * count
+    for target in sorted(targets, key=cost, reverse=True):
+        index = min(range(count), key=costs.__getitem__)
         shards[index].append(target)
-        costs[index] += weights.get(target, 1)
+        costs[index] += cost(target)
     prefix = command[:start]
     report_index = prefix.index("--report-dir") + 1
     commands = []
@@ -1072,8 +1090,18 @@ def run_checks(commands, *, root=ROOT):
     independent = [item for item in commands if item[0] in validation_names]
     if independent:
         jobs = validation_jobs(independent)
-        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-            futures = [pool.submit(measured, item) for item in jobs]
+        # Keep SQL concurrency at two even for a broad selection. Queue the
+        # remaining batches without delaying browser or portable checks.
+        with (
+            ThreadPoolExecutor(max_workers=2) as sql_pool,
+            ThreadPoolExecutor(max_workers=len(independent)) as other_pool,
+        ):
+            futures = [
+                (sql_pool if name.startswith("postgres") else other_pool).submit(
+                    measured, (name, command)
+                )
+                for name, command in jobs
+            ]
             # Keep report order deterministic and await every submitted owner.
             checks.extend(future.result() for future in futures)
     return checks, next((row["returncode"] for row in checks if row["returncode"]), 0)
