@@ -29,6 +29,7 @@ class NativeReferenceRefresh:
         self.next_scan = None
         self.due_at = None
         self.next_due_at = None
+        self.last_turn_duration = timedelta(0)
 
     def _manual_eligible(self, at, horizon):
         worker = self.worker
@@ -131,7 +132,7 @@ class NativeReferenceRefresh:
                                                              if self.next_due_at else None)
         return True
 
-    def plan(self, at, horizon, *, object_limit=DISTANT_EVENT_BATCH):
+    def plan(self, at, horizon, *, object_limit=DISTANT_EVENT_BATCH, expand_distant=False):
         worker = self.worker
         until = at + timedelta(seconds=horizon) if horizon is not None else None
         leagues = aggregate_scope(worker.service.config)
@@ -159,7 +160,7 @@ class NativeReferenceRefresh:
         self.next_due_at = min(deadlines, default=None)
         if not due_events:
             return [], False
-        if due_events[0][-1]:
+        if due_events[0][-1] or (expand_distant and not any(near for _, _, near in due_events)):
             return [due_events[0][-2]], True
         # Batch only consecutive oldest main-line requests. An alternate-line
         # request retains its turn and never changes which event is due first.
@@ -206,8 +207,15 @@ class NativeReferenceRefresh:
         plan = status.get('ordinary_poll_plan')
         maximum = min(DISTANT_EVENT_BATCH, max(1, plan['available'])) if plan is not None else DISTANT_EVENT_BATCH
         horizon = status['settings']['monitor_horizon_seconds']
-        event_ids, include_alternates = self.plan(at, horizon, object_limit=maximum)
-        self.next_scan = at + self.spacing(plan, 1)
+        spacing = self.spacing(plan, 1)
+        # A distant venue main line can be an alternate at every sportsbook.
+        # Spend a single working-event slot on its full ladder when the paced
+        # interval covers the last turn plus the mandatory post-request gap.
+        # Keep batching under pressure, including an overdue near-start game
+        # behind this batch. Never expand a multi-event response.
+        expand = bool(plan and plan['working_objects_per_day'] and spacing > REQUEST_SPACING + self.last_turn_duration)
+        event_ids, include_alternates = self.plan(at, horizon, object_limit=maximum, expand_distant=expand)
+        self.next_scan = at + spacing
         try:
             if not event_ids:
                 self.skip('no_due_active_events', dict(attempted_at=at.isoformat()), update_status=False)
@@ -228,7 +236,7 @@ class NativeReferenceRefresh:
         from psycopg import Error as DatabaseError
 
         worker = self.worker
-        timing = dict(due_at=self.due_at.isoformat(), attempted_at=at.isoformat(),
+        timing = dict(due_at=self.due_at.isoformat(), attempted_at=at.isoformat(), include_alternates=include_alternates,
                       overdue=at > self.due_at)
         if plan is not None and (not plan['available'] or not plan['working_objects_per_day']):
             self.skip(plan['reason'] or 'sgo_ordinary_daily_planning_limit', timing)
@@ -279,5 +287,7 @@ class NativeReferenceRefresh:
         finally:
             # A slow exact request must still leave turns for daily discovery.
             # The two lanes share one serial provider worker.
-            self.next_scan = max(self.next_scan, worker.now() + REQUEST_SPACING)
+            finished = worker.now()
+            self.last_turn_duration = max(timedelta(0), finished - at)
+            self.next_scan = max(self.next_scan, finished + REQUEST_SPACING)
         return True

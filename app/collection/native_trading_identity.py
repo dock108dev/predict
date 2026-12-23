@@ -205,13 +205,35 @@ def team_evidence(label, typed_id, league, venue, start, *, registry=None):
         alias = _sgo_d1_alias(label, day)
         if alias:
             named.add(alias["canonical"])
+    # Both halves of a reviewed provider binding must agree. A known
+    # conflicting ID must not win merely because the label was unmapped.
+    binding_conflict = False
+    if league == "NCAAB" and venue == "sportsgameodds":
+        from app.normalization.mens_d1_membership import load_membership
+
+        for reviewed_label, review in college_reviews()["sgo_school_bindings"].items():
+            required = review["sgo_team_id"]
+            if label != reviewed_label and typed_id != required:
+                continue
+            membership = load_membership(day)
+            if membership.season != review["season"]:
+                continue
+            if label != reviewed_label or typed_id != required:
+                binding_conflict = True
+                continue
+            proof = membership.lookup(name=label, canonical_id=review["canonical"])
+            if proof["division"] != "d1":
+                binding_conflict = True
+                continue
+            typed.add(review["canonical"])
+            sources.extend([*proof["sources"], review["school_source"]])
     retained = _college_aliases().get((league, venue, typed_id if venue == "novig" else label))
     if retained:
         if venue == "novig":
             typed.add(retained["canonical"])
         else:
             named.add(retained["canonical"])
-    conflict = len(typed) > 1 or bool(typed and named and not typed <= named)
+    conflict = binding_conflict or len(typed) > 1 or bool(typed and named and not typed <= named)
     candidates = typed or named
     canonical = next(iter(candidates)) if len(candidates) == 1 and not conflict else None
     method = ("typed_source_id" if typed else (alias or {}).get("method") or

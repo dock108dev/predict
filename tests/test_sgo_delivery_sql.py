@@ -1047,6 +1047,62 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(marks[self.target]["quote"]["calculation"]["reason"], "native_reference_publication_pending")
         self.assertEqual(marks[unrelated_id]["quote"]["calculation"], unrelated["snapshot"]["dashboard_calculation"])
 
+    def test_distant_sportsbook_alternate_reaches_both_exchanges_once_after_complete_pairs(self):
+        target = deepcopy(self.events[TARGET])
+        target["eventID"] = "distant-target"
+        target["status"]["startsAt"] = (clock() + timedelta(hours=8)).isoformat()
+        self.ingest_page([target])
+        offers = {}
+        with self.connect() as db:
+            source = db.execute("""SELECT facts FROM current_event
+                WHERE native_event_id='distant-target' AND provider='sportsgameodds'""").fetchone()["facts"]
+            for venue, model, rate in (("kalshi", "kalshi_direct_taker_order", ".07"),
+                                       ("polymarket_us", "polymarket_us_standard_taker_bound", ".11")):
+                book = self.exact_book(source, venue, at=clock(), line="-2.5")
+                row = book["_record"]
+                row["event"].update(provider=venue, id=f"{venue}-event")
+                row["quote"]["venue"] = venue
+                row["quote"]["source"].update(provider=venue, native_event_id=row["event"]["id"])
+                row["comparison_source_metadata"]["alternate"] = venue != "polymarket_us"
+                book.update(venue=venue, event_id=row["event"]["id"], payout_usd="1", quantity_increment=".01",
+                            price_bands=[[".01", ".99", ".01"]],
+                            fee=dict(model=model, coefficient=rate, schedule_revision="reviewed-fixture"))
+                book["contract"].update(expected(row))
+                book["contract"]["settlement"].update(shortened_game="void", forfeit="void", void="refund")
+                offers[contract_id(row)] = book
+            self.assertEqual(native_trading.publish(db, offers, at=clock())["published"], 2)
+
+        def ranked_groups():
+            with self.connect() as db:
+                at = clock()
+                board = native_trading.dashboard(db, at=at, until=at + native_trading.HORIZON, view="ranked")
+                return [row for row in board["rows"] if row["id"] in offers]
+
+        self.assertEqual(ranked_groups(), [])
+        for market in target["odds"].values():
+            home = market["sideID"] == "home"
+            for name in ("fanduel", "draftkings"):
+                if not home and name == "draftkings":
+                    continue
+                market["byBookmaker"][name]["altLines"] = [dict(
+                    odds="-110", spread="-2.5" if home else "2.5", available=True, lastUpdatedAt=clock().isoformat())]
+        self.ingest_page([target])
+        self.assertEqual(ranked_groups(), [])
+        for oid in offers:
+            self.assertEqual(self.snapshot(oid)["snapshot"]["reference_reason"], "reference_two_trusted_books_required")
+        target["odds"]["points-away-game-sp-away"]["byBookmaker"]["draftkings"]["altLines"] = [
+            dict(odds="-110", spread="2.5", available=True, lastUpdatedAt=clock().isoformat())]
+        self.ingest_page([target])
+        group, = ranked_groups()
+        members = [group, *group["other_quotes"]]
+        self.assertCountEqual([row["id"] for row in members], offers)
+        for row in members:
+            saved = self.snapshot(row["id"])["snapshot"]
+            self.assertEqual(row["calculation"]["net_ev_ratio"], saved["row"]["calculation"]["net_ev_ratio"])
+            self.assertEqual(saved["reference"]["trusted_book_count"], 2)
+            self.assertEqual(saved["reference"]["probability"], "0.5")
+            self.assertEqual(saved["row"]["line_role"], "main" if row["venue"] == "polymarket_us" else "alternate")
+
     async def test_reference_delivery_preserves_exact_spread_sides_and_alternate_book(self):
         at = clock()
         with self.connect() as db:

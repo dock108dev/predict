@@ -1,6 +1,20 @@
 {
   "version": "native-trading-college-occurrences-20261127-1",
   "novig_role_documentation": "https://docs.novig.com/api/catalog",
+  "sgo_school_bindings": {
+    "Dayton Flyers": {
+      "canonical": "NCAAB:M:D1:NCAA175",
+      "sgo_team_id": "DAYTON_NCAAB",
+      "season": "2026-2027",
+      "school_source": "https://daytonflyers.com/sports/mens-basketball"
+    },
+    "Idaho Vandals": {
+      "canonical": "NCAAB:M:D1:NCAA295",
+      "sgo_team_id": "IDAHO_NCAAB",
+      "season": "2026-2027",
+      "school_source": "https://govandals.com/sports/mens-basketball"
+    }
+  },
   "sgo_school_aliases": {
     "Maine Black Bears": {
       "canonical": "NCAAB:M:D1:NCAA380",
