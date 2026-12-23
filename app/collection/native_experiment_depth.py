@@ -111,6 +111,8 @@ def budget_fits(window, budget, limit, now, *, requests=0, size=0, evidence=None
                         protected_requests=requests, protected_bytes=size,
                         reset_in_seconds=window['until']-now)
     return not limits
+
+
 def polymarket_ladders(data):
     """Validate one advertised two-sided image before selecting either side."""
     native = {}
@@ -723,7 +725,9 @@ class NativeExperimentDepth:
             for key in ('receipt_id', 'requested_at', 'response_at', 'status', 'budget_stop'):
                 if key in attempt:
                     failure[key] = attempt[key]
-            if reason in ('cooldown', 'http_429'):
+            if attempt.get('status') == 429:
+                failure.update(retry_after=attempt.get('retry_after'), cooldown=attempt.get('cooldown'))
+            elif reason == 'cooldown':
                 failure['cooldown'] = self.cooldown_origins.get(venue)
             self.last_read_failures[f'{venue}_{caller}_{endpoint}'] = failure
         return result
@@ -771,8 +775,11 @@ class NativeExperimentDepth:
                         response_at = self.now()
                         attempt.update(status=response.status_code, response_at=response_at.isoformat())
                         if response.status_code == 429:
-                            self._note_throttle(venue, response.headers.get('retry-after'), response_at,
-                                sent=sent, consumer=consumer, endpoint=endpoint, receipt_id=receipt_id)
+                            retry = response.headers.get('retry-after')
+                            self._note_throttle(venue, retry, response_at, sent=sent, consumer=consumer,
+                                                endpoint=endpoint, receipt_id=receipt_id)
+                            attempt.update(retry_after=retry[:128] if retry else None,
+                                           cooldown=self.cooldown_origins.get(venue))
                         elif venue == 'polymarket_us' and response.status_code == 200:
                             self.pmus.accepted(sent)
                         chunks = []
