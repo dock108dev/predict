@@ -98,40 +98,44 @@ class DirectReads:
                 raise Refused(reason)
             if not pmus and (reason := await self._allowed()):
                 raise Refused(reason)
-            sent = native.now()
-            if native.closed or not native.allowed(venue) or not native.allowed('sportsgameodds'):
-                raise Refused('source_paused')
-            if native.blocked_until.get(venue, sent) > sent:
-                self._blocked()
-            if self.job.get('paper_execution') and sent <= self.job['committed_at']:
-                raise Refused('execution_pre_decision')
-            if sent >= until:
-                raise Refused('cutoff_passed')
+            sent = window = None
             limit = DOCUMENT_BYTES if '/events?' in url else 512 * 1024
-            window = budget['usage'].get(venue)
-            if not _ordinary_reserve(window, budget, native.concurrency, loop.time(), limit):
-                raise Refused('provider_budget')
-            window, deferred = native._reserve_dashboard_read(venue, limit, budget)
-            if deferred:
-                raise Refused('provider_budget')
-            if pmus:
-                native.pmus.sent('availability', self.stage)
-                native.last_study_dispatch = native.pmus.last
-            native.requests[venue] += 1
             client = native.client if native.client is not None else native.clients[venue]
             # Rotation must wait for just this request, not the lifetime
             # of the collector worker that issued it.
             completion = loop.create_future()
             native.active_reads[client].add(completion)
-            evidence = dict(requested_at=sent.isoformat(), url=str(url))
+            evidence = dict(url=str(url))
             if pmus:
                 evidence.update(receipt_id=f'{venue}:{uuid4().hex}', endpoint=self.stage)
-            self.requests.append(evidence)
+
+            def begin():
+                nonlocal sent, window
+                sent = native.now()
+                if native.closed or not native.allowed(venue) or not native.allowed('sportsgameodds'):
+                    raise Refused('source_paused')
+                if native.blocked_until.get(venue, sent) > sent:
+                    self._blocked()
+                if self.job.get('paper_execution') and sent <= self.job['committed_at']:
+                    raise Refused('execution_pre_decision')
+                if sent >= until:
+                    raise Refused('cutoff_passed')
+                usage = budget['usage'].get(venue)
+                if not _ordinary_reserve(usage, budget, native.concurrency, loop.time(), limit):
+                    raise Refused('provider_budget')
+                window, deferred = native._reserve_dashboard_read(venue, limit, budget)
+                if deferred:
+                    raise Refused('provider_budget')
+                evidence['requested_at'] = sent.isoformat()
+                native.requests[venue] += 1
+                self.requests.append(evidence)
+
             start, size = monotonic(), 0
             try:
-                with anyio.fail_after(native.timeout):
+                outbound = native._outbound(venue, client, begin, 'availability', self.stage)
+                with anyio.fail_after(native.timeout), outbound as extensions:
                     async with client.stream('GET', url, headers={'Cache-Control': 'no-cache'},
-                                             timeout=native.timeout) as response:
+                                             timeout=native.timeout, extensions=extensions) as response:
                         evidence['status'] = response.status_code
                         if response.status_code == 429:
                             retry = response.headers.get('retry-after')
@@ -174,8 +178,9 @@ class DirectReads:
                 native.active_reads[client].discard(completion)
                 if not completion.done():
                     completion.set_result(None)
-                window['reserved'] -= limit
-                window['bytes'] += size
+                if window is not None:
+                    window['reserved'] -= limit
+                    window['bytes'] += size
 
 
 class _PendingReads:
