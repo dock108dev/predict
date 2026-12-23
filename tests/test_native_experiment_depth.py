@@ -886,7 +886,8 @@ def test_legacy_book_pause_keeps_its_deadline_and_recovers_in_steps(tmp_path):
     assert stamp(queue.cooldown['until']) == AT
     queue.books.extend((10, 11, 12, 13, 14))
     assert queue.next_book(AT) == pytest.approx(21.1)
-    assert queue.next_book(AT + timedelta(minutes=10)) == pytest.approx(20.1)
+    assert queue.next_book(AT + timedelta(minutes=10)) == pytest.approx(21.1)
+    assert queue.next_book(AT + timedelta(minutes=11)) == pytest.approx(20.1)
     assert queue.next_book(AT + timedelta(minutes=20)) == float('-inf')
 
 
@@ -1234,3 +1235,26 @@ class NativeReplacementSQL(ResearchWorkspaceFixture):
         assert comparison['picks']['quoted']['venue'] == 'novig'
         assert comparison['picks']['quoted']['depth']['status'] == 'partial_size'
         assert report['depth_analysis']['scenarios']['depth']['replacements'] == 1
+
+
+def test_repeated_book_refusal_spreads_the_first_five_start_windows():
+    from app.collection.pmus_dispatch import Dispatch, QUIET, BOOK_RAMP
+
+    queue = Dispatch()
+    queue.cooldown = dict(endpoint='book', level=2, until=AT.isoformat())
+    queue.books.extend((100.,101.1,102.2,103.3))
+    transition = AT + QUIET
+    assert queue.next_book(transition) == pytest.approx(110.1)
+    assert queue.next_book(transition + BOOK_RAMP/2) == pytest.approx(109.09)
+    assert queue.next_book(transition + BOOK_RAMP) == pytest.approx(108.08)
+    # Even where the ramp allows an earlier send the rolling cap wins.
+    queue.books.append(104.4)
+    assert queue.next_book(transition + BOOK_RAMP) == pytest.approx(110.1)
+    assert queue.next_start(transition) == float('-inf')
+    # No book-only slowdown on first or shared recovery.
+    queue.books.clear()
+    queue.books.append(100.)
+    queue.cooldown.update(level=1)
+    assert queue.next_book(AT) == pytest.approx(101.01)
+    queue.cooldown.update(level=2, shared=True)
+    assert queue.next_book(transition) == float('-inf')
