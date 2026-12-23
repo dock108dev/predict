@@ -34,9 +34,13 @@ def _has_room(db, estimated):
     # Leave available shared runway for the existing collection owners.
     # Postgres can reuse retired pages, but this margin also accounts for
     # indexes, TOAST and concurrent allocation between checks.
-    physical = db.execute('''SELECT sum(pg_total_relation_size(('public.'||name)::regclass)) AS n
-                            FROM unnest(%s::text[]) AS name''', (list(TABLES),)).fetchone()['n']
+    physical = _physical_bytes(db)
     return physical + estimated < CAP and sql_usage(db) + estimated + CAP < SQL_BYTE_CAP
+
+
+def _physical_bytes(db):
+    return db.execute('''SELECT sum(pg_total_relation_size(('public.'||name)::regclass)) AS n
+                            FROM unnest(%s::text[]) AS name''', (list(TABLES),)).fetchone()['n']
 
 
 def optional_write(boundary, *, concurrent_errors=(), unavailable_errors=()):
@@ -195,3 +199,46 @@ def prune(db, at):
         db.execute(sql.SQL('''DELETE FROM public.{table} WHERE ({keys}) IN
             (SELECT {keys} FROM public.{table} WHERE {clock}<%s ORDER BY {clock} LIMIT 4096)''').format(
             table=sql.Identifier(table), keys=columns, clock=sql.Identifier(clock)), (at-age,))
+
+
+def reclaim_empty(connector):
+    """After pruning commits, return stranded heap and index space to the cap.
+
+    Never upgrade a lock inside the publisher's repeatable-read snapshot.
+    A receipt committed between that snapshot and the exclusive lock must
+    be visible to the emptiness check. No lock waits or live-table rewrites.
+    """
+    from psycopg import Error
+    from app.diagnostics import failure
+
+    reclaimed = []
+    try:
+        with connector() as db:
+            with db.transaction():
+                db.execute("SET LOCAL lock_timeout = '10ms'")
+                db.execute("SET LOCAL statement_timeout = '100ms'")
+                if _physical_bytes(db) < CAP * 9 // 10:
+                    return reclaimed
+            for name in TABLES:
+                table = sql.Identifier('public', name)
+                try:
+                    with db.transaction():
+                        db.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+                        db.execute("SET LOCAL lock_timeout = '10ms'")
+                        db.execute("SET LOCAL statement_timeout = '100ms'")
+                        # Skip small relations and avoid exclusive locks on live data.
+                        probe = sql.SQL('SELECT 1 FROM {} LIMIT 1').format(table)
+                        if db.execute(probe).fetchone() or db.execute(
+                                "SELECT pg_total_relation_size(%s::regclass) AS size",
+                                ('public.' + name,)).fetchone()['size'] < 128 * 1024:
+                            continue
+                        db.execute(sql.SQL('LOCK TABLE {} IN ACCESS EXCLUSIVE MODE NOWAIT').format(table))
+                        if db.execute(probe).fetchone():
+                            continue
+                        db.execute(sql.SQL('TRUNCATE TABLE {}').format(table))
+                    reclaimed.append(name)
+                except (errors.LockNotAvailable, errors.QueryCanceled):
+                    continue
+    except Error as error:
+        failure(__name__, 'receipt_audit_reclaim', error)
+    return reclaimed
