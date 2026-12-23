@@ -1,6 +1,7 @@
 """Kalshi GET-only study reads, independent native bids and expected asks."""
 
 import asyncio
+import json
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
@@ -10,6 +11,7 @@ import httpx
 import pytest
 
 from app.collection.availability_kalshi import read_book
+from app.storage.verified_paper import decision_book
 
 AT = datetime(2026, 12, 22, 4, 0, 0, 300000, tzinfo=timezone.utc)
 KICKOFF = (AT + timedelta(hours=2)).isoformat()
@@ -43,7 +45,7 @@ def fixture(native='yes', family='total'):
     return receipt, market
 
 
-def check(receipt, market, *, book=BOOK, ticker=None, headers=None, status=200, early=False):
+def check(receipt, market, *, book=BOOK, ticker=None, headers=None, status=200, early=False, trigger=AT):
     seen = []
 
     async def get(url):
@@ -55,14 +57,14 @@ def check(receipt, market, *, book=BOOK, ticker=None, headers=None, status=200, 
         else:
             assert f'/markets/{receipt["market_id"]}?request_id=' in url
             body = dict(market=market)
-        sent = AT + timedelta(milliseconds=-1 if early else 50 * len(seen))
-        h = {'date': format_datetime(AT, usegmt=True)}
+        sent = trigger + timedelta(milliseconds=-1 if early else 50 * len(seen))
+        h = {'date': format_datetime(trigger, usegmt=True)}
         h.update((headers or {}) if is_book else {'x-kalshi-cache-hits': '1'})
         return httpx.Response(status, request=httpx.Request('GET', url), headers=h, json=body,
                               extensions=dict(requested_at=sent, received_at=sent + timedelta(milliseconds=25)))
 
     before = deepcopy(receipt)
-    result = asyncio.run(read_book(receipt, get=get, trigger_at=AT))
+    result = asyncio.run(read_book(receipt, get=get, trigger_at=trigger))
     assert before == receipt
     return result, seen
 
@@ -186,3 +188,78 @@ def test_inflight_at_hour_end_is_charged_but_not_completed():
     result = simulate([(HOUR - .1, 'first')], paper=True, ordinary=0, size=0)
     assert result['requests'] == result['first_sent'] == result['censored'] == 1
     assert not result.get('first_complete') and not result.get('execution_sent')
+
+
+def saved_decision(book):
+    """Round-trip the saved exchange result before the independent read."""
+    reference = {'book': 'fanduel'}
+    result = dict(timely=True, disposition='confirmed', reference=reference,
+                  exchange=dict(disposition='confirmed', timely=True, book=book,
+                                sent_at=book['receipts'][0]['requested_at'],
+                                response_at=book['identity_receipts'][0]['received_at']),
+                  sportsbook=dict(status='confirmed', timely=True, reference=reference,
+                                  requested_at=(AT + timedelta(milliseconds=10)).isoformat(),
+                                  received_at=(AT + timedelta(milliseconds=150)).isoformat()))
+    saved = AT + timedelta(milliseconds=200)
+    job = dict(observed_at=AT, committed_at=saved, result=json.loads(json.dumps(result)),
+               original=dict(verification='combined', row=dict(liquidity=dict(size_status='full_size'))))
+    return decision_book(job), saved
+
+
+@pytest.mark.parametrize('ticker,league,native,side,line,named', [
+    ('KXNBAGAME-26DEC23SASBKN-SAS', 'NBA', 'no', 'home', None, 'away'),
+    ('KXNCAAMBSPREAD-26DEC23OHIORMU-OHIO18', 'NCAAB', 'yes', 'away', '-35/2', 'away'),
+    ('KXNBASPREAD-26DEC23OKCNOP-NOP2', 'NBA', 'yes', 'home', '-3/2', 'home'),
+    ('KXNBAGAME-26DEC23OKCNOP-NOP', 'NBA', 'yes', 'home', None, 'home'),
+    ('KXNCAAMBSPREAD-26DEC23SELADAY-DAY25', 'NCAAB', 'yes', 'home', '-49/2', 'home'),
+])
+def test_saved_team_contract_rechecks_fresh_book_and_listing(ticker, league, native, side, line, named):
+    # Observed contract shapes with synthetic discovery IDs, clocks and liquidity.
+    receipt, market = fixture(native, 'spread' if line else 'moneyline')
+    event = ticker.rsplit('-', 1)[0]
+    receipt.update(event_id=event, route=ticker, market_id=ticker)
+    receipt['contract'].update(league=league, selected_side=side, signed_line=line)
+    occurrence = dict(receipt['identity_receipts'][0], source_sha256='a'*64, milestone='fixture')
+    receipt['identity_receipts'] = [dict(sha256='old-listing'), occurrence]
+    market.update(event_ticker=event, ticker=ticker,
+                  custom_strike=dict(basketball_team=occurrence['native_team_ids'][named]))
+    if line:
+        market['floor_strike'] = float(-F(line))
+    verified, first = check(receipt, market)
+    assert verified['reason'] is None
+    frozen, decision = saved_decision(verified)
+    fresh = dict(BOOK, no_dollars=[['0.4100', '8.00']], yes_dollars=[['0.3900', '7.00']])
+    executed, second = check(frozen, market, book=fresh, trigger=decision)
+    assert executed['reason'] is None
+    assert len(set(first + second)) == 4
+    assert executed['native_book'] == fresh and executed['levels'] != verified['levels']
+    for result in (verified, executed):
+        listing, identity = result['identity_receipts']
+        assert identity == occurrence and identity is not occurrence
+        assert listing['url'] == (second if result is executed else first)[1]
+    wrong = dict(market, custom_strike=dict(basketball_team='xyz' if named == 'home' else 'abc'))
+    for changed, reason in [(wrong, 'mismatched_receipt'), (dict(market, ticker='other'), 'mismatched_receipt'),
+                            (dict(market, rules_primary='different'), 'market_terms_changed'),
+                            (dict(market, status='closed'), 'market_unavailable')]:
+        assert check(frozen, changed, trigger=decision)[0]['reason'] == reason
+    if line:
+        assert check(frozen, dict(market, floor_strike=market['floor_strike'] + 1),
+                     trigger=decision)[0]['reason'] == 'mismatched_receipt'
+    assert check(frozen, market, trigger=decision, early=True)[0]['reason'] == 'stale'
+    assert check(frozen, market, trigger=decision, headers={'age': '1'})[0]['reason'] == 'stale'
+
+
+def test_execution_cannot_infer_ambiguous_discovery_or_reuse_an_old_listing():
+    receipt, market = fixture('yes', 'moneyline')
+    verified, _ = check(receipt, market)
+    frozen, decision = saved_decision(verified)
+    team = receipt['identity_receipts'][0]
+    for evidence in ([], [team, team], [dict(native_team_ids=dict(home='abc', away='abc'))]):
+        rejected, _ = check(dict(frozen, identity_receipts=evidence), market, trigger=decision)
+        assert rejected['reason'] and 'levels' not in rejected
+    total, listing = fixture()
+    total.pop('identity_receipts')
+    verified, _ = check(total, listing)
+    assert len(verified['identity_receipts']) == 1
+    frozen, decision = saved_decision(verified)
+    assert check(frozen, listing, trigger=decision)[0]['reason'] is None

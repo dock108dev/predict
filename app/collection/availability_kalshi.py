@@ -7,6 +7,7 @@ https://docs.kalshi.com/api-reference/market/get-multiple-market-orderbooks
 https://docs.kalshi.com/getting_started/fixed_point_migration
 """
 
+from copy import deepcopy
 from datetime import timedelta
 from email.utils import parsedate_to_datetime
 from fractions import Fraction as F
@@ -57,7 +58,7 @@ def _proof(response, url, after, *, book):
     return proof, None
 
 
-def _selection(receipt, market):
+def _selection(receipt, market, identity):
     contract = receipt['contract']
     league, family, side = contract['league'], contract['family'], contract['selected_side']
     yes = receipt['native_side'] == 'yes'
@@ -82,11 +83,14 @@ def _selection(receipt, market):
     if side not in ('home', 'away'):
         return False
     named = side if yes else ('away' if side == 'home' else 'home')
-    ids, = [r['native_team_ids'] for r in receipt['identity_receipts'] if 'native_team_ids' in r]
-    return bool(ids[named]) and market['custom_strike'][TEAM_KEYS[league]] == ids[named]
+    team, = identity
+    ids = team['native_team_ids']
+    if not ids['home'] or not ids['away'] or ids['home'] == ids['away']:
+        return False
+    return market['custom_strike'][TEAM_KEYS[league]] == ids[named]
 
 
-def _market_reason(receipt, market, proof):
+def _market_reason(receipt, market, proof, identity):
     if (market.get('ticker'), market.get('event_ticker')) != (receipt['market_id'], receipt['event_id']):
         return 'mismatched_receipt'
     if market.get('status') != 'active':
@@ -97,7 +101,7 @@ def _market_reason(receipt, market, proof):
     at = stamp(proof['received_at'])
     if not stamp(market['open_time']) <= at < stamp(market['close_time']) or market.get('result'):
         return 'market_unavailable'
-    if not _selection(receipt, market):
+    if not _selection(receipt, market, identity):
         return 'mismatched_receipt'
     # Match discovery's canonical string representation of decimal strikes.
     if market.get('fractional_trading_enabled', True) is not True:
@@ -191,7 +195,12 @@ async def read_book(receipt, *, get, trigger_at):
         if reason:
             return dict(reason=reason, receipts=proofs)
         market = kalshi.decode(status.content)['market']
-        if reason := _market_reason(receipt, market, witness):
+        # Execution checks the saved decision again. Carry only the discovery
+        # mapping that binds this team's strike, never a previous listing or book.
+        identity = []
+        if receipt['contract']['family'] in ('moneyline', 'spread'):
+            identity = [r for r in receipt['identity_receipts'] if 'native_team_ids' in r]
+        if reason := _market_reason(receipt, market, witness, identity):
             return dict(reason=reason, receipts=proofs)
         expiry = min(expiry, stamp(market['close_time']))
         if stamp(witness['received_at']) >= expiry:
@@ -199,7 +208,8 @@ async def read_book(receipt, *, get, trigger_at):
     except ERRORS:
         return dict(reason='native_market_open_unverified', receipts=proofs)
     result = dict(receipt, levels=levels, native_book=book, complete=True, truncated=False,
-                  receipts=[proof], identity_receipts=[witness], market_revision=witness['market_revision'],
+                  receipts=[proof], identity_receipts=[witness, *deepcopy(identity)],
+                  market_revision=witness['market_revision'],
                   reason=None, source_at=None, received_at=received.isoformat(), valid_until=expiry.isoformat(),
                   terms_valid_until=expiry.isoformat(), market_status=market['status'])
     for field in ('book_confirmation', 'sequence', 'selected_best_bid_probability', 'continuity_lost_at'):
