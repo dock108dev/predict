@@ -379,6 +379,9 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                     native._read(venue, 'https://gateway.polymarket.us/v1/events', now()+timedelta(seconds=2)),
                     dict(requests_per_source=100, source_bytes=128*1024**2))
                 assert reason == 'throttled'
+                failure = native.last_read_failures['polymarket_us_dashboard_events']
+                assert failure['reason'] == 'http_429' and failure['receipt_id'] == proof['receipt_id']
+                assert 'url' not in failure
                 await verify(db, native, jobs.claim(db, venue))
                 row = lookup(db, identity)
                 result = row['result']

@@ -340,3 +340,66 @@ def test_displayed_label_search_includes_signed_decimals_and_total_direction():
     total = dict(row, family="total", selection_label="Over", line="281/2")
     assert report._matches(total, {"search": "o140.5"})
     assert not report._matches(total, {"search": "u140.5"})
+
+
+def test_refusal_wait_unknown_and_execution_reconcile_with_export():
+    import json
+    from app.research import exchange_checks
+
+    rows = []
+    sent = dict(
+        status=429,
+        requested_at="2026-12-23T00:00:00Z",
+        url="https://example.invalid/markets/orderbooks?private=secret",
+        retry_after="10",
+    )
+    for index, attempts in enumerate(
+        ([sent], [sent], [], [dict(sent, status=200)], None)
+    ):
+        row = dict(next(ledger()), id=str(index), first_full_pick=index in (0, 2))
+        exchange_checks.project(
+            row, "verification", "rate_limited", attempts, None, None
+        )
+        rows.append(row)
+    exchange_checks.project(
+        rows[-1], "execution", "local_cooldown", [], None, dict(receipt_id="trigger")
+    )
+    traffic = report.summarize(rows)["exchange_traffic"]["kalshi"]
+    assert traffic["unique_429"] == 1 and traffic["http_429"] == 2
+    assert traffic["cooldown"] == 3 and traffic["unknown_origin"] == 2
+    assert traffic["unknown_rate_limit"] == 1 and traffic["affected_first"] == 2
+    with TextIOWrapper(report._export(rows, {})) as src:
+        exported = list(csv.DictReader(src))
+    assert "private" not in str(exported)
+    assert json.loads(exported[0]["verification_requests"])[0]["endpoint"] == "book"
+    assert exported[2]["verification_requests"] == "[]"
+    assert exported[-1]["verification_requests"] == ""
+    assert exported[-1]["execution_cooldown_receipt_id"] == "trigger"
+
+
+def test_local_hour_limits_record_binding_constraints_without_charging():
+    from app.collection.availability_worker import _ordinary_reserve
+    from app.collection.dashboard_pmus import DOCUMENT_BYTES
+
+    budget = dict(request_limit=100, byte_limit=10 * DOCUMENT_BYTES)
+    for requests, used, reserved, limits in [
+        (100, 10, 0, ["request_limit", "byte_limit"]),
+        (99, 0, 0, ["protected_requests"]),
+        (0, 9, 1, ["outstanding_reservations"]),
+        (0, 9, 0, ["protected_bytes"]),
+        (0, 8, 0, []),
+    ]:
+        window = dict(
+            until=100,
+            requests=requests,
+            bytes=used * DOCUMENT_BYTES,
+            reserved=reserved * DOCUMENT_BYTES,
+        )
+        before = window.copy()
+        evidence = {}
+        assert _ordinary_reserve(
+            window, budget, 3, 99, DOCUMENT_BYTES, evidence=evidence
+        ) == (not limits)
+        assert evidence.get("limits", []) == limits
+        assert window == before
+        assert _ordinary_reserve(window, budget, 3, 100, DOCUMENT_BYTES)
