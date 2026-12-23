@@ -46,11 +46,11 @@ no evidence of a particular offer appearing on screen.
 
 ## Controlled comparison
 
-Run the [PostgreSQL benchmark](../../tests/dashboard_refresh_benchmark.py)
+Run the [PostgreSQL benchmark](../../scripts/dashboard_refresh_benchmark.py)
 in the ordinary checkout with PostgreSQL 16.
 
 ```sh
-.venv/bin/python scripts/ci/postgres.py --report-dir "$(mktemp -d)" --tests tests/dashboard_refresh_benchmark.py
+.venv/bin/python scripts/ci/postgres.py --report-dir "$(mktemp -d)" --tests scripts/dashboard_refresh_benchmark.py
 ```
 
 The fixture repeats spread images for volume, paired groups and ties. Each
@@ -117,3 +117,42 @@ burst appeared on the following read. This small replay cannot establish
 production contention, provider latency, browser paint or a hosted percentile.
 Verify the installed revision and compare exact signed-in rows with storage
 after an authorized release.
+
+## From a committed change to a visible price
+
+Use the [Chromium benchmark](../../scripts/ranked_refresh_benchmark.py) with
+the same PostgreSQL runner. For example, run this from the checkout.
+
+```sh
+RANKED_BASELINE=0 RANKED_MODELED=1045 RANKED_WIDTH=390 RANKED_PAPER=1 PYTEST_ADDOPTS=-s \
+  .venv/bin/python scripts/ci/postgres.py --report-dir "$(mktemp -d)" --tests scripts/ranked_refresh_benchmark.py
+```
+
+The baseline switch (1) disables snapshot reuse and the wide notification
+in the same build. Both arms retain per-game phase lookup. Set width to
+1360 with paper off (0) or 390 with disposable paper enabled (1).
+The fixture sends three bursts at 6.5, 18 and 29.5 seconds after initial
+publication. All launches landed within 11 ms of their targets. It matches
+one changed Kalshi leader from each burst against the committed SQL snapshot,
+the actual prepared page and a visible DOM revision after two animation frames.
+
+| EV offers | Width | Commit to visible median | Receipt to visible median |
+| --- | --- | ---: | ---: |
+| 245 | 1360 | 5.36 → 1.34 s | 5.46 → 1.41 s |
+| 245 | 390 | 5.38 → 1.33 s | 5.45 → 1.44 s |
+| 1,045 | 1360 | 6.39 → 1.34 s | 6.48 → 1.43 s |
+| 1,045 | 390 | 6.88 → 1.35 s | 6.96 → 1.45 s |
+
+Across six updates per arm per slate, median time from publication to
+visible fell from 1.83 to 0.41 seconds and from 3.81 to 0.42 seconds.
+The slowest commit to visible fell from 7.90 to 5.37 and 7.92 to 5.90 seconds.
+With six measurements nearest-rank p95 is the maximum. Browser automation
+samples visibility and adds its own delay. These are controlled timings
+on a synthetic slate, with neither a real feed nor a hosted network.
+
+Scheduling still matters. In a separate desktop trial at 245 comparisons
+each paint triggered the next burst immediately. Earlier notification then
+left a longer wait for the next scheduled build. Median commit to visible
+rose from 4.87 to 5.87 seconds even as publication to visible fell from
+1.76 to 0.12 seconds. That trial answers a different question. Keep the
+arrival schedule independent of display time when comparing versions.

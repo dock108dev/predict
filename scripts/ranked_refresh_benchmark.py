@@ -19,7 +19,7 @@ from app.storage import availability, native_trading
 from app.storage.current_rows import contract_id
 from browser_tests import test_dashboard_win_target as targets
 from tests.current_fixture import InjectedTestProvider
-from tests.dashboard_refresh_benchmark import burst_books, expand_board
+from scripts.dashboard_refresh_benchmark import burst_books, expand_board
 from tests.pregame_fixture import PregameFixture
 from tests.test_current_state import owner
 

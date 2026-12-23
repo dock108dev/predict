@@ -1,6 +1,6 @@
 """Controlled wide-board replay for the disposable PostgreSQL 16 harness.
 
-Use scripts/ci/postgres.py --report-dir <empty> --tests tests/dashboard_refresh_benchmark.py.
+Use scripts/ci/postgres.py --report-dir <empty> --tests scripts/dashboard_refresh_benchmark.py.
 The two witnessed exchange offers and burst go through normal native publication.
 The background repeats actual spread projections with distinct identities and
 paired group keys to measure volume and ties. It does not simulate a provider.
