@@ -178,3 +178,11 @@ def test_verification_rechecks_outstanding_reservations_and_rollover():
     window['requests'] += 1
     assert not _ordinary_reserve(window, BUDGET, 3, HOUR-.1, READ)
     assert _ordinary_reserve(window, BUDGET, 3, HOUR, READ)
+
+
+def test_inflight_at_hour_end_is_charged_but_not_completed():
+    from scripts.replay_kalshi_hour import HOUR, simulate
+
+    result = simulate([(HOUR - .1, 'first')], paper=True, ordinary=0, size=0)
+    assert result['requests'] == result['first_sent'] == result['censored'] == 1
+    assert not result.get('first_complete') and not result.get('execution_sent')
