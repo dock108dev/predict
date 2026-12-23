@@ -71,6 +71,46 @@ class ReadWaiter:
     budget: dict | None
 
 
+def request_endpoint(url, venue=None):
+    path = str(url).partition('?')[0]
+    if venue == 'polymarket_us':
+        return 'events' if path.endswith('/events') else 'book'
+    if path.endswith(('/orderbooks', '/orderbook', '/book')):
+        return 'book'
+    if path.endswith('/milestones'):
+        return 'milestones'
+    if path.endswith('/fee_changes'):
+        return 'fees'
+    if '/series/' in path:
+        return 'series'
+    if '/events/' in path or path.endswith('/events'):
+        return 'events'
+    if '/markets/' in path or path.endswith('/markets'):
+        return 'markets'
+    return 'other'
+
+
+def budget_fits(window, budget, limit, now, *, requests=0, size=0, evidence=None):
+    """Only verification reserves ordinary headroom. Charge neither on refusal."""
+    count_left = budget['request_limit'] - window['requests']
+    bytes_left = budget['byte_limit'] - window['bytes']
+    limits = []
+    if count_left < 1:
+        limits.append('request_limit')
+    elif count_left < 1 + requests:
+        limits.append('protected_requests')
+    if bytes_left < limit:
+        limits.append('byte_limit')
+    elif bytes_left - window['reserved'] < limit:
+        limits.append('outstanding_reservations')
+    elif bytes_left - window['reserved'] < limit + size:
+        limits.append('protected_bytes')
+    if evidence is not None and limits:
+        evidence.update(limits=limits, requests_left=count_left, bytes_left=bytes_left,
+                        reserved_bytes=window['reserved'], request_bytes=limit,
+                        protected_requests=requests, protected_bytes=size,
+                        reset_in_seconds=window['until']-now)
+    return not limits
 def polymarket_ladders(data):
     """Validate one advertised two-sided image before selecting either side."""
     native = {}
@@ -394,9 +434,13 @@ class NativeExperimentDepth:
         self.semaphores = defaultdict(lambda: asyncio.Semaphore(concurrency))
         self.timeout = timeout
         self.blocked_until = {}
+        self.last_read_failures = {}
+        self.cooldown_origins = {}
         self.pmus = pmus_dispatch.Dispatch(cooldown_path)
         if self.pmus.cooldown:
             self.blocked_until['polymarket_us'] = stamp(self.pmus.cooldown['until'])
+            self.cooldown_origins['polymarket_us'] = self.pmus.cooldown
+        self.kalshi_counts = Counter()
         self.requests = Counter()
         self.allowed = allowed or (lambda _venue: True)
         self.inflight = {}
@@ -416,7 +460,7 @@ class NativeExperimentDepth:
         finally:
             DASHBOARD_BUDGET.reset(token)
 
-    def _reserve_dashboard_read(self, venue, body_limit, budget):
+    def _reserve_dashboard_read(self, venue, body_limit, budget, *, evidence=None):
         if budget is None:
             return None, False
         at = asyncio.get_running_loop().time()
@@ -424,8 +468,7 @@ class NativeExperimentDepth:
         if venue not in usage or usage[venue]['until'] <= at:
             usage[venue] = dict(until=at+SOURCE_WINDOW_SECONDS, requests=0, bytes=0, reserved=0)
         window = usage[venue]
-        if (window['requests'] >= budget['request_limit']
-                or window['bytes'] + window['reserved'] + body_limit > budget['byte_limit']):
+        if not budget_fits(window, budget, body_limit, at, evidence=evidence):
             return None, True
         window['requests'] += 1
         window['reserved'] += body_limit
@@ -651,7 +694,7 @@ class NativeExperimentDepth:
     def _outbound(self, venue, client, begin, consumer, endpoint):
         def record():
             self.pmus.sent(consumer, endpoint)
-            if consumer == 'availability':
+            if consumer in ('availability', 'paper_execution'):
                 self.last_study_dispatch = self.pmus.last
             elif endpoint == 'book':
                 self.last_pmus_dispatch = self.pmus.last
@@ -661,16 +704,39 @@ class NativeExperimentDepth:
                 yield extensions
         else:
             begin()
+            self.kalshi_counts[f'{consumer}_{endpoint}_sent'] += 1
             yield None
 
     async def _read_owned(self, venue, url, waiters, attempt, *, params=None, body_limit=512 * 1024):
-        endpoint = 'events' if url.endswith('/events') else 'book'
+        # Count one physical task, not each reader waiting on it. Keep only
+        # the latest failure per venue, caller and endpoint in the heartbeat.
+        endpoint = request_endpoint(url, venue)
+        result = await self._dispatch(venue, url, waiters, attempt, endpoint, params, body_limit)
+        if reason := result[2]:
+            caller = attempt.get('consumer', 'unknown')
+            if reason == 'throttled':
+                reason = 'http_429' if attempt.get('status') == 429 else 'cooldown'
+            counts = self.pmus.counts if venue == 'polymarket_us' else self.kalshi_counts
+            counts[f'{caller}_{endpoint}_failed_{reason}'] += 1
+            failure = dict(venue=venue, consumer=caller, endpoint=endpoint, reason=reason,
+                           at=self.now().isoformat())
+            for key in ('receipt_id', 'requested_at', 'response_at', 'status', 'budget_stop'):
+                if key in attempt:
+                    failure[key] = attempt[key]
+            if reason in ('cooldown', 'http_429'):
+                failure['cooldown'] = self.cooldown_origins.get(venue)
+            self.last_read_failures[f'{venue}_{caller}_{endpoint}'] = failure
+        return result
+
+    async def _dispatch(self, venue, url, waiters, attempt, endpoint, params, body_limit):
+        if waiters:
+            attempt['consumer'] = 'dashboard' if next(iter(waiters)).ordinary else 'checkpoint'
         async with self._slot(venue, waiters, endpoint=endpoint) as (sent, reason, waiter):
             if reason:
                 attempt['reason'] = reason
                 return None, None, reason
             window = None
-            consumer = 'dashboard' if waiter.ordinary else 'checkpoint'
+            consumer = attempt['consumer'] = 'dashboard' if waiter.ordinary else 'checkpoint'
             client = self.client if self.client is not None else self.clients[venue]
             size = 0
             receipt_id = f'{venue}:{uuid4().hex}'
@@ -681,8 +747,12 @@ class NativeExperimentDepth:
                     sent, blocked, _ = self._admission(venue, waiters)
                     if blocked:
                         raise pmus_dispatch.NotDispatched(blocked)
-                window, deferred = self._reserve_dashboard_read(venue, body_limit, waiter.budget)
+                budget_stop = {}
+                window, deferred = self._reserve_dashboard_read(venue, body_limit, waiter.budget,
+                                                               evidence=budget_stop)
                 if deferred:
+                    reset = sent + timedelta(seconds=budget_stop['reset_in_seconds'])
+                    attempt['budget_stop'] = dict(budget_stop, checked_at=sent.isoformat(), reset_at=reset.isoformat())
                     raise pmus_dispatch.NotDispatched('native_dashboard_source_budget')
                 self.requests[venue] += 1
                 attempt.update(requested_at=sent.isoformat(), sequence=self.requests[venue], receipt_id=receipt_id,
@@ -702,8 +772,7 @@ class NativeExperimentDepth:
                         attempt.update(status=response.status_code, response_at=response_at.isoformat())
                         if response.status_code == 429:
                             self._note_throttle(venue, response.headers.get('retry-after'), response_at,
-                                sent=sent, consumer=consumer if venue == 'polymarket_us' else None,
-                                endpoint=endpoint if venue == 'polymarket_us' else None, receipt_id=receipt_id)
+                                sent=sent, consumer=consumer, endpoint=endpoint, receipt_id=receipt_id)
                         elif venue == 'polymarket_us' and response.status_code == 200:
                             self.pmus.accepted(sent)
                         chunks = []
@@ -744,7 +813,9 @@ class NativeExperimentDepth:
     def _note_throttle(self, venue, retry_after, at, **origin):
         if venue == 'polymarket_us':
             self.blocked_until[venue] = self.pmus.refused(retry_after, at, **origin)
+            self.cooldown_origins[venue] = self.pmus.cooldown
             return
+        self.kalshi_counts[f"{origin['consumer']}_{origin['endpoint']}_429"] += 1
         try:
             until = at + timedelta(seconds=int(retry_after))
         except (TypeError, ValueError, OverflowError):
@@ -754,6 +825,17 @@ class NativeExperimentDepth:
                     raise ValueError('Retry-After date needs timezone')
             except (TypeError, ValueError):
                 until = at + timedelta(seconds=1)
+        # Keep the original one-second minimum for a dedicated verification
+        # read. A shorter concurrent wait must not steal the longer one's ID.
+        dedicated = origin['consumer'] in ('availability', 'paper_execution')
+        if dedicated:
+            until = max(until, at + timedelta(seconds=1))
+        if until > self.blocked_until.get(venue, at):
+            self.cooldown_origins[venue] = dict(
+                consumer=origin['consumer'], endpoint=origin['endpoint'], receipt_id=origin['receipt_id'],
+                requested_at=origin['sent'].isoformat(), received_at=at.isoformat(), status=429,
+                until=until.isoformat(), retry_after=retry_after[:128] if retry_after else None,
+                backoff_seconds=1 if dedicated else None)
         self.blocked_until[venue] = max(until, self.blocked_until.get(venue, at))
 
     @staticmethod

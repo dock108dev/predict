@@ -19,7 +19,7 @@ from app.storage.store import connect, stamp
 from . import availability_kalshi, availability_poly, availability_sgo
 from .bulk_checkpoint import owned_thread
 from .dashboard_pmus import DOCUMENT_BYTES
-from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter
+from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter, budget_fits, request_endpoint
 
 READERS = {'kalshi': availability_kalshi.read_book, 'polymarket_us': availability_poly.read_book}
 
@@ -28,7 +28,7 @@ class Refused(Exception):
     pass
 
 
-def _ordinary_reserve(window, budget, slots, now, limit):
+def _ordinary_reserve(window, budget, slots, now, limit, *, evidence=None):
     """Protect the remaining ordinary readers even under sustained study load."""
     # One serial verifier shares the pool. Hold the other slots' share for
     # the remaining fraction of the hour. Ordinary traffic has no such cap.
@@ -38,8 +38,7 @@ def _ordinary_reserve(window, budget, slots, now, limit):
     fraction = remaining * (slots - 1) / slots
     requests = max(1, ceil(budget['request_limit'] * fraction))
     size = max(DOCUMENT_BYTES, ceil(budget['byte_limit'] * fraction))
-    return (window['requests'] + 1 + requests <= budget['request_limit']
-            and window['bytes'] + window['reserved'] + limit + size <= budget['byte_limit'])
+    return budget_fits(window, budget, limit, now, requests=requests, size=size, evidence=evidence)
 
 
 class DirectReads:
@@ -51,6 +50,8 @@ class DirectReads:
         self.requests = []
         self.stage = None
         self.cooldown = None
+        self.budget_stop = {}
+        self.consumer = 'paper_execution' if job.get('paper_execution') else 'availability'
 
     async def _allowed(self):
         if self.job.get('paper_execution'):
@@ -58,16 +59,14 @@ class DirectReads:
         return await owned_thread(jobs.allowed, self.db, self.job, dispatch=True)
 
     def _blocked(self):
-        if self.job['venue'] == 'polymarket_us':
-            self.cooldown = self.native.pmus.cooldown
-            raise Refused('local_cooldown')
-        raise Refused('rate_limited')
+        venue = self.job['venue']
+        self.cooldown = self.native.cooldown_origins.get(venue)
+        raise Refused('local_cooldown')
 
     async def get(self, url, *, needs_listing=False):
         native, venue = self.native, self.job['venue']
         pmus = venue == 'polymarket_us'
-        if pmus:
-            self.stage = 'events' if '/events?' in url else 'book'
+        self.stage = request_endpoint(url, venue)
         until = min(self.job['deadline'], self.job['committed_at'] + WINDOW)
         if pmus and needs_listing and self.stage == 'book':
             # A book alone cannot establish availability. The listing cannot
@@ -105,9 +104,8 @@ class DirectReads:
             # of the collector worker that issued it.
             completion = loop.create_future()
             native.active_reads[client].add(completion)
-            evidence = dict(url=str(url))
-            if pmus:
-                evidence.update(receipt_id=f'{venue}:{uuid4().hex}', endpoint=self.stage)
+            evidence = dict(url=str(url), consumer=self.consumer,
+                            receipt_id=f'{venue}:{uuid4().hex}', endpoint=self.stage)
 
             def begin():
                 nonlocal sent, window
@@ -121,7 +119,10 @@ class DirectReads:
                 if sent >= until:
                     raise Refused('cutoff_passed')
                 usage = budget['usage'].get(venue)
-                if not _ordinary_reserve(usage, budget, native.concurrency, loop.time(), limit):
+                if not _ordinary_reserve(usage, budget, native.concurrency, loop.time(), limit,
+                                         evidence=self.budget_stop):
+                    reset = sent + timedelta(seconds=self.budget_stop['reset_in_seconds'])
+                    self.budget_stop.update(checked_at=sent.isoformat(), reset_at=reset.isoformat())
                     raise Refused('provider_budget')
                 window, deferred = native._reserve_dashboard_read(venue, limit, budget)
                 if deferred:
@@ -132,7 +133,7 @@ class DirectReads:
 
             start, size = monotonic(), 0
             try:
-                outbound = native._outbound(venue, client, begin, 'availability', self.stage)
+                outbound = native._outbound(venue, client, begin, self.consumer, self.stage)
                 with anyio.fail_after(native.timeout), outbound as extensions:
                     async with client.stream('GET', url, headers={'Cache-Control': 'no-cache'},
                                              timeout=native.timeout, extensions=extensions) as response:
@@ -140,16 +141,11 @@ class DirectReads:
                         if response.status_code == 429:
                             retry = response.headers.get('retry-after')
                             now = native.now()
-                            if pmus:
-                                native._note_throttle(venue, retry, now, sent=sent, consumer='availability',
-                                    endpoint=self.stage, receipt_id=evidence['receipt_id'])
-                                self.cooldown = native.pmus.cooldown
-                                evidence.update(retry_after=retry[:128] if retry else None, received_at=now.isoformat())
-                                raise Refused('exchange_rate_limited')
-                            native._note_throttle(venue, retry, now)
-                            native.blocked_until[venue] = max(native.blocked_until[venue], now + timedelta(seconds=1))
-                            evidence['retry_after'] = retry
-                            raise Refused('rate_limited')
+                            native._note_throttle(venue, retry, now, sent=sent, consumer=self.consumer,
+                                endpoint=self.stage, receipt_id=evidence['receipt_id'])
+                            self.cooldown = native.cooldown_origins.get(venue)
+                            evidence.update(retry_after=retry[:128] if retry else None, received_at=now.isoformat())
+                            raise Refused('exchange_rate_limited')
                         if response.status_code not in (200, 404):
                             raise Refused('exchange_unavailable')
                         if pmus and response.status_code == 200:
@@ -262,6 +258,8 @@ async def _verify_one(db, native, job, group=None):
         result = unknown('verification_error')
     if reads.stage and result['disposition'] == 'inconclusive':
         result['stage'] = reads.stage
+    if reads.budget_stop:
+        result['budget_stop'] = reads.budget_stop
     if reads.cooldown:
         result['cooldown'] = reads.cooldown
     await owned_thread(verified_paper.finish if paper else jobs.finish, db, job, result, reads.requests)

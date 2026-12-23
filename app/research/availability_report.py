@@ -17,7 +17,7 @@ from app.comparison.pregame_valuation import decimal_display
 from app.storage.availability import SETTINGS
 from app.storage.store import hashed, stamp
 from app.storage.verified_paper import POLICY
-from . import verified_report
+from . import exchange_checks, verified_report
 from .workspace import UnknownSelection
 
 PAGE_SIZE = 25
@@ -79,17 +79,7 @@ MEASURES = (
     "version",
     "size_status",
 )
-COOLDOWN_FIELDS = (
-    "consumer",
-    "endpoint",
-    "receipt_id",
-    "status",
-    "requested_at",
-    "received_at",
-    "until",
-    "retry_after",
-    "backoff_seconds",
-)
+COOLDOWN_FIELDS = exchange_checks.COOLDOWN
 COLUMNS = (
     "id",
     "run_id",
@@ -162,6 +152,7 @@ COLUMNS = (
     "original_modeled_net_ev_pct",
     "checked_modeled_net_ev_pct",
     "original_fair_ev_pct",
+    *exchange_checks.COLUMNS,
 )
 
 # A superseded score drops out of both profit columns immediately. A closed
@@ -213,7 +204,14 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
        a.book->>'source_at' AS original_source_at, a.book->>'received_at' AS original_received_at,
        COALESCE(a.book#>>'{receipts,0,sha256}',a.book#>>'{receipts,0,receipt_id}',a.book#>>'{receipts,0,book_id}') AS original_receipt,
        a.reference->>'probability' AS original_fair_probability,a.reference->>'book' AS original_reference_book,
-       c.reason,c.flags,COALESCE(c.stage,x.stage) AS stage,COALESCE(c.cooldown,x.cooldown) AS cooldown,
+       c.reason,c.flags,COALESCE(c.stage,x.stage,c.prior_result->>'stage') AS stage,
+       COALESCE(c.cooldown,x.cooldown,c.prior_result->'cooldown') AS cooldown,
+       COALESCE(c.requests,c.exchange->'requests') AS attempts,
+       COALESCE(c.budget_stop,c.exchange->'budget_stop',c.prior_result->'budget_stop') AS budget_stop,
+       c.prior_result->>'reason' AS prior_reason,
+       p.execution->'requests' AS execution_attempts,p.execution->'budget_stop' AS execution_budget,
+       p.execution->'cooldown' AS execution_cooldown,p.execution->>'stage' AS execution_stage,
+       p.execution->>'reason' AS execution_reason,
        COALESCE(c.price_available,x.price_available) AS price_available,
        COALESCE(c.sufficient_depth,x.sufficient_depth) AS sufficient_depth,c.edge_survives,c.timely,
        -- A stopped or interrupted check can have exchange size and fees.
@@ -246,7 +244,8 @@ CROSS JOIN LATERAL jsonb_to_record(a."row") r(game text,canonical_game_id text,l
                        selection_label text,line text,side text,line_role text,kickoff text,liquidity jsonb,period text)
 LEFT JOIN LATERAL jsonb_to_record(o.result) c(reason text,flags jsonb,stage text,cooldown jsonb,price_available bool,sufficient_depth bool,
                     edge_survives bool,timely bool,liquidity jsonb,original_fair_ev text,reference_sampled_at text,
-                    reference jsonb,book jsonb,exchange jsonb,sportsbook jsonb) ON true
+                    reference jsonb,book jsonb,exchange jsonb,sportsbook jsonb,
+                    requests jsonb,budget_stop jsonb,prior_result jsonb) ON true
 LEFT JOIN LATERAL jsonb_to_record(c.exchange) x(disposition text,reason text,timely bool,
                     stage text,cooldown jsonb,price_available bool,sufficient_depth bool,
                     liquidity jsonb,book jsonb,original_fair_ev text,
@@ -287,6 +286,7 @@ def _display_ev(record):
 def _records(db, run_id, through, *, export=False, paper=False):
     if not run_id:
         return
+    first = None if paper else set(exchange_checks.first_picks(db, run_id))
     with db.cursor(name="study_report") as cursor:
         cursor.execute(_ROWS, (export, export, export, paper, run_id, through, through))
         for record in cursor:
@@ -313,10 +313,18 @@ def _records(db, run_id, through, *, export=False, paper=False):
             else:
                 del record["paper"]
             _display_ev(record)
-            # A local refusal refers to another request. Its clocks and status
-            # must never become the observation's own transport evidence.
-            cooldown = record.pop("cooldown") or {}
-            record.update({f"cooldown_{k}": cooldown.get(k) for k in COOLDOWN_FIELDS})
+            record["first_full_pick"] = bool(record.get("paper_pick")) if paper else record["id"] in first
+            prior = record.pop("prior_reason")
+            reason = record["exchange_reason"] if record["verification"] == "combined" else prior or record["reason"]
+            if not reason and record["reason"] == "dispatch_late":
+                reason = record["reason"]
+            exchange_checks.project(record, "verification", reason, record.pop("attempts"),
+                                    record.pop("budget_stop"), record.pop("cooldown"))
+            execution = record.pop("execution_reason")
+            if not execution and record.get("paper_reason") == "execution_expired":
+                execution = "execution_expired"
+            exchange_checks.project(record, "execution", execution, record.pop("execution_attempts"),
+                                    record.pop("execution_budget"), record.pop("execution_cooldown"))
             yield record
 
 
@@ -382,6 +390,11 @@ def _matches(row, filters):
             "sportsbook_event_id",
             "sportsbook_request_id",
             "stage",
+            "verification_cause",
+            "execution_cause",
+            "verification_budget_limits",
+            "execution_budget_limits",
+            "execution_cooldown_receipt_id",
             "cooldown_consumer",
             "cooldown_endpoint",
             "cooldown_receipt_id",
@@ -567,6 +580,7 @@ def history(records, key, *, page, filters):
 def summarize(records, *, page=1, filters=None, paper=False):
     """One denominator for each view, including outstanding and inconclusive checks."""
     attempts = verified_report.PaperReport() if paper else None
+    traffic = exchange_checks.Traffic()
     summary = Counter()
     reasons = Counter()
     flags = Counter()
@@ -594,6 +608,7 @@ def summarize(records, *, page=1, filters=None, paper=False):
             attempts.observe(row, matched)
         if not matched:
             continue
+        traffic.observe(row)
         selections.add(row["selection_id"])
         episodes.add(row["episode"])
         games.add(row["canonical_game_id"])
@@ -642,6 +657,7 @@ def summarize(records, *, page=1, filters=None, paper=False):
             groups[dimension][label].update(total=1, confirmed=int(confirmed))
     return dict(
         paper=attempts.summary() if attempts else None,
+        exchange_traffic=traffic.stats,
         total=all_count,
         confirmed=all_confirmed,
         rules=rules,

@@ -205,7 +205,22 @@ def seed_limits(db, original_id):
             backoff_seconds=1,
         )
         result = dict(
-            reason=reason, flags=[reason], timely=True, stage=stage, cooldown=cooldown
+            reason=reason,
+            flags=[reason],
+            timely=True,
+            stage=stage,
+            cooldown=cooldown,
+            requests=[
+                dict(
+                    endpoint="book",
+                    requested_at=at.isoformat(),
+                    received_at=(
+                        at + timedelta(milliseconds=500 if index else 1000)
+                    ).isoformat(),
+                    receipt_id="shared-book" if index else cooldown["receipt_id"],
+                    status=200 if index else 429,
+                )
+            ],
         )
         row = db.execute(
             """INSERT INTO public.availability_observation
@@ -674,6 +689,9 @@ class AvailabilityStudy(LatestBoardFixture):
                     await expect(
                         page.get_by_text("25.00%", exact=True).first
                     ).to_be_visible()
+                    await expect(
+                        page.get_by_role("heading", name="Exchange requests")
+                    ).to_be_visible()
                     await check_layout(page, "results-" + str(width))
                     nav = page.get_by_role("navigation", name="Availability study")
                     await nav.get_by_role("link", name="Observations").click()
@@ -756,6 +774,8 @@ class AvailabilityStudy(LatestBoardFixture):
                         "id",
                         "reason",
                         "stage",
+                        "first_full_pick",
+                        "verification_cause",
                         "cooldown_consumer",
                         "cooldown_endpoint",
                         "cooldown_status",
@@ -770,6 +790,11 @@ class AvailabilityStudy(LatestBoardFixture):
                         self.assertEqual(
                             exported_row[field], "" if value is None else str(value)
                         )
+                traffic = data["exchange_traffic"]["polymarket_us"]
+                self.assertEqual((traffic["unique_429"], traffic["cooldown"]), (1, 1))
+                self.assertEqual(rows[0]["verification_cause"], "cooldown")
+                self.assertEqual(rows[1]["verification_cause"], "http_429")
+                self.assertEqual(rows[3]["verification_cause"], "unknown_rate_limit")
                 self.assertEqual(rows[0]["reason"], "local_cooldown")
                 self.assertEqual(rows[0]["cooldown_consumer"], "dashboard")
                 until = datetime.fromisoformat(rows[0]["cooldown_until"]).astimezone(
@@ -801,6 +826,7 @@ class AvailabilityStudy(LatestBoardFixture):
                         await button.press("Enter")
                         await expect(detail).to_contain_text(text)
                         if oid == local:
+                            await expect(detail).to_contain_text("HTTP 200")
                             await expect(detail).to_contain_text(
                                 "Dashboard · event listing"
                             )

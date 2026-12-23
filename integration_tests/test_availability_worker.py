@@ -237,6 +237,9 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                 await study.get(url)
                 with self.assertRaisesRegex(Refused, 'provider_budget'):
                     await study.get(url)
+                assert study.budget_stop['limits'] == ['protected_requests']
+                assert study.budget_stop['requests_left'] == study.budget_stop['protected_requests'] == 4
+                assert study.budget_stop['reset_at'] > study.budget_stop['checked_at']
                 # All four remaining reservations are available to the
                 # two ordinary slots, even when the verifier is backlogged.
                 for _ in range(4):
@@ -288,11 +291,11 @@ class AvailabilityWorkerTest(LatestBoardFixture):
 
     async def test_throttling_timeout_pause_and_capacity_do_not_look_like_price_changes(self):
         with self.connect() as db:
-            for failure in ('rate_limited', 'timeout', 'source_paused', 'provider_budget'):
+            for failure in ('exchange_rate_limited', 'timeout', 'source_paused', 'provider_budget'):
                 def handler(request):
                     if failure == 'timeout':
                         raise httpx.ReadTimeout('fixture')
-                    assert failure == 'rate_limited'
+                    assert failure == 'exchange_rate_limited'
                     return httpx.Response(429, headers={'Retry-After':'9'})
 
                 identity = insert(db, self.run_id)
@@ -302,13 +305,64 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                     if failure == 'provider_budget':
                         native.ordinary_budget['byte_limit'] = 0
                     await verify(db, native, jobs.claim(db, 'kalshi'))
-                    if failure == 'rate_limited':
+                    if failure == 'exchange_rate_limited':
                         assert native.blocked_until['kalshi'] > now()+timedelta(seconds=7)
                 row = lookup(db, identity)
                 assert row['disposition'] == 'inconclusive'
                 assert row['result']['reason'] == failure
+                if failure == 'provider_budget':
+                    assert row['result']['budget_stop']['limits'] == ['byte_limit']
+                    assert row['result']['budget_stop']['bytes_left'] == 0
                 assert row['result']['price_available'] is None
-                assert bool(row['sent_at']) == (failure in ('rate_limited', 'timeout'))
+                assert bool(row['sent_at']) == (failure in ('exchange_rate_limited', 'timeout'))
+
+    async def test_kalshi_refusal_blocks_multiple_checks_but_not_polymarket(self):
+        from app.research import availability_report
+
+        def handler(request):
+            if request.url.host == 'external-api.kalshi.com':
+                return httpx.Response(429, headers={'Retry-After': '10'})
+            return httpx.Response(200, json={})
+
+        with self.connect() as db:
+            identities = [insert(db, self.run_id) for _ in range(3)]
+            async with transport(handler) as native:
+                for _ in identities:
+                    await verify(db, native, jobs.claim(db, 'kalshi'))
+                _, proof, _ = await native._read('polymarket_us', 'https://gateway.polymarket.us/v1/events',
+                                                 now()+timedelta(seconds=2))
+                assert proof['status'] == 200
+                assert native.requests == dict(kalshi=1, polymarket_us=1)
+                assert native.kalshi_counts['availability_book_429'] == 1
+            with db.transaction():
+                last, middle, first = availability_report._records(db, self.run_id, None)
+            request, = first['verification_requests']
+            assert 'url' not in request and request['status'] == 429
+            assert first['verification_cause'] == 'http_429'
+            for row in (middle, last):
+                assert row['verification_requests'] == [] and row['verification_cause'] == 'cooldown'
+                assert row['cooldown_receipt_id'] == request['receipt_id']
+                assert row['cooldown_retry_after'] == '10'
+                assert row['sent_at'] is None and row['response_at'] is None
+
+    async def test_kalshi_success_then_ordinary_pause_preserves_both_causes(self):
+        def handler(request):
+            when = now()
+            native._note_throttle('kalshi', '10', when, sent=when, endpoint='milestones',
+                                  consumer='dashboard', receipt_id='listing')
+            native._note_throttle('kalshi', '3', when, sent=when, endpoint='book',
+                                  consumer='dashboard', receipt_id='shorter')
+            return response(request)
+
+        with self.connect() as db:
+            identity = insert(db, self.run_id)
+            async with transport(handler) as native:
+                await verify(db, native, jobs.claim(db, 'kalshi'))
+                result = lookup(db, identity)['result']
+                assert result['stage'] == 'markets' and result['reason'] == 'local_cooldown'
+                assert result['cooldown']['receipt_id'] == 'listing'
+                request, = result['requests']
+                assert request['status'] == 200 and request['endpoint'] == 'book'
 
     async def test_ordinary_429_explains_local_block_without_a_study_request(self):
         calls = []
