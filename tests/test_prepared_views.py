@@ -122,7 +122,13 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
 
         prepared = PreparedViews(tmp_path)
         worktable = DashboardWorktable(prepared, build)
-        publisher = asyncio.create_task(worktable.run())
+        publications = []
+
+        def notify(snapshot, default):
+            assert default and snapshot is worktable.default.snapshot
+            publications.append(snapshot.packet["snapshot_version"])
+
+        publisher = asyncio.create_task(worktable.run(notify))
         try:
             assert json.loads(response(worktable).body)['snapshot_state'] == 'preparing'
             await asyncio.wait_for(attempt.get(), 1)
@@ -132,6 +138,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             await asyncio.wait_for(attempt.get(), 1)
             old = response(worktable)
             old_body = json.loads(old.body)
+            assert publications == [old_body["snapshot_version"]]
             assert [row['id'] for row in old_body['rows']] == ['nhl', 'old']
             assert response(worktable, old.headers['ETag']).status == 304
             restarted = response(DashboardWorktable(prepared, build))
@@ -165,6 +172,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             delayed = response(worktable, old.headers['ETag'])
             assert delayed.status == 200
             assert json.loads(delayed.body)['snapshot_state'] == 'delayed'
+            assert publications == [old_body["snapshot_version"]]
             assert json.loads(delayed.body)['rows'] == old_body['rows']
             observed_at = NOW + timedelta(seconds=VIEW_TTL['dashboard'])
             expired = response(worktable, old.headers['ETag'])
@@ -178,6 +186,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             latest = response(worktable, old.headers['ETag'])
             assert latest.headers['ETag'] != old.headers['ETag']
             latest_body = json.loads(latest.body)
+            assert publications == [old_body["snapshot_version"], latest_body["snapshot_version"]]
             assert latest_body['snapshot_state'] == 'ready'
             assert latest_body['publication_revision'] > old_body['publication_revision']
             assert [row['id'] for row in latest_body['rows']] == ['new']
@@ -1242,3 +1251,35 @@ def test_global_order_survives_execution_expiry_and_an_off_page_reference_change
             else:
                 assert ordered[-2][0] == changed['id']
                 assert updated == [ordered[-2], *ordered[:-2], ordered[-1]]
+
+
+def test_wide_ready_preserves_commits_narrow_updates_and_stake_scopes():
+    from app.dashboard.dashboard_updates import DashboardUpdates
+
+    updates = DashboardUpdates(None)
+    queue = asyncio.Queue(maxsize=1)
+    updates.clients[queue] = None, {}
+    notice = dict(sport='NBA', family='spread', venue='kalshi', revision='a'*64)
+
+    def publish(amount, version):
+        snapshot = DashboardSnapshot(dict(rows=[], read_at=NOW.isoformat(),
+            snapshot_built_at=NOW.isoformat(), snapshot_version=version, filters=dict(min_depth_usd=amount)))
+        updates.wide_board_ready(snapshot, amount == '25')
+
+    updates.publish([notice])
+    publish('25', 'previous')
+    updates.novig_board_ready(dict(version='narrow', ready_at=NOW.isoformat()))
+    publish('50.25', 'old-custom')
+    publish('25', 'current')
+    publish('12.34', 'active-custom')
+    updates.publish([dict(notice, revision='b'*64)])
+    message = json.loads(queue.get_nowait().removeprefix(b'data: '))
+    assert message['revision'] == 'b'*64
+    assert message['novig_version'] == 'narrow'
+    assert message['wide_ready'] == {
+        'default': dict(cents=2500, version='current', built_at=NOW.isoformat()),
+        'custom': dict(cents=1234, version='active-custom', built_at=NOW.isoformat()),
+    }
+    updates.stopping.set()
+    publish('25', 'stopped')
+    assert queue.empty()

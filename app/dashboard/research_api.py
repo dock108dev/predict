@@ -323,6 +323,10 @@ def mount(app, *, prepared=None):
         from app.owned_work import joined_thread
         return await joined_thread(__name__, 'catalog_read_after_cancellation', fn, *args)
 
+    # Only the serial wide publisher owns this cache. A narrow Novig read,
+    # an action, or a direct HTTP request never consults it.
+    snapshot_cache = {}
+
     async def publish_dashboard(stake, *, novig_board=False, previous_novig=None, changed_ids=(), continuation=None):
         view_ids = (*changed_ids, *visible_ids()) if novig_board else ()
         requested = monotonic()
@@ -331,6 +335,7 @@ def mount(app, *, prepared=None):
             timings = dict(worker_wait=(monotonic() - requested) * 1000)
             packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue='novig' if novig_board else None),
                                        dict(view='upcoming', worktable=True, min_depth_usd=stake,
+                                            snapshot_cache=None if novig_board else snapshot_cache,
                                             include_schedule=not novig_board, recent_novig=novig_board,
                                             previous_novig=previous_novig, view_ids=view_ids, novig_continuation=continuation),
                                        timings=timings, publication=True, novig_board=novig_board)
@@ -382,7 +387,7 @@ def mount(app, *, prepared=None):
         tasks = [asyncio.create_task(cleanup())]
         if worktable is not None:
             updates.start()
-            tasks.extend([asyncio.create_task(worktable.run()), asyncio.create_task(worktable.refresh_availability())])
+            tasks.extend([asyncio.create_task(worktable.run(updates.wide_board_ready)), asyncio.create_task(worktable.refresh_availability())])
             tasks.append(asyncio.create_task(worktable.run_novig(updates.novig_board_ready)))
         yield
         for task in tasks:

@@ -5,7 +5,7 @@ import {current, currentArrival, ev, gameStart, hasLiveEV, interruptedPrice, int
   isRankedView, marketDeadline, productionAuthority, quoteAgeClock, resolvePinned as projectPin,
   retainedCalculation, savedLiveRow} from './dashboard-eligibility.js';
 import {boardPublishedAt, compareOffers, eligibilityDeadline, nextDisplayChange,
-  pastFreshnessNotice, selectPage} from './dashboard-page.js';
+  newerWidePage, pastFreshnessNotice, selectPage} from './dashboard-page.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, pricingCash, quoteDeadlineReason, quoteExecutionReason, referenceExpired,
   referenceComparisons, novigDepth, savedNovigFeeBasis} from './dashboard-price-evidence.js';
@@ -2527,7 +2527,11 @@ function connectUpdates(resume = false) {
     }
     const novigBoardReady = notice?.novig_board_ready && (!venue || venue === 'novig');
     if (usingWorktable) {
-      if (resumed || novigBoardReady) requestRefresh();
+      const basis = rankedView() ? requestedThresholds.min_depth_usd : liveDefaults.min_depth_usd;
+      if (resumed || novigBoardReady || newerWidePage(notice?.wide_ready, snapshot, basis, liveDefaults.min_depth_usd)) {
+        requestRefresh();
+      }
+      if (notice?.wide_ready && !notice.sport && !novigBoardReady && !resumed) return;
       if (updateBatchTimer === undefined) {
         updateBatchTimer = setTimeout(() => {
           cancelUpdateBatch();
@@ -2537,7 +2541,7 @@ function connectUpdates(resume = false) {
       return;
     }
     if (novigBoardReady) requestRefresh();
-    if (notice?.novig_board_ready && !notice.sport) return;
+    if ((notice?.novig_board_ready || (notice?.wide_ready && !notice.ready)) && !notice.sport) return;
     const ready = notice?.ready && !notice.sport;
     if ((ready || resumed) && !snapshot) return;
     const recovery = ready && snapshot?.snapshot_built_at;

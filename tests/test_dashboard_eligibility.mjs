@@ -6,7 +6,7 @@ import {
   currentArrival, hasLiveEV, resolvePinned, visibleQuote,
 } from '../app/dashboard/opportunity_static/current/dashboard-eligibility.js';
 import {
-  eligibilityDeadline, nextDisplayChange, pastFreshnessNotice, selectPage,
+  eligibilityDeadline, newerWidePage, nextDisplayChange, pastFreshnessNotice, selectPage,
 } from '../app/dashboard/opportunity_static/current/dashboard-page.js';
 
 const now = Date.parse('2026-12-21T12:00:00Z');
@@ -22,6 +22,21 @@ const row = {
 };
 const original = structuredClone(row);
 const packet = {worktable: true, read_at: at(0), rows: [row]};
+// Readiness is a wake only. A newer Novig overlay does not mean the
+// wide page has already applied the new exchange revision.
+const hints = {
+  default: {cents: 2500, version: 'next', built_at: at(100)},
+  custom: {cents: 5025, version: 'nextCustom', built_at: at(100)},
+};
+const wide = {...packet, snapshot_version: 'prev-overlay', snapshot_built_at: at(50), read_at: at(200)};
+assert.equal(newerWidePage(hints, wide, '25', '25'), true);
+assert.equal(newerWidePage(hints, {...wide, snapshot_version: 'next-overlay'}, '25', '25'), false);
+assert.equal(newerWidePage(hints, {...wide, snapshot_built_at: at(101)}, '25', '25'), false);
+assert.equal(newerWidePage(hints, wide, '50.25', '25'), true);
+assert.equal(newerWidePage(hints, wide, '50.24', '25'), false);
+assert.equal(newerWidePage(undefined, wide, '25', '25'), false);
+assert.equal(newerWidePage(hints, undefined, '25', '25'), true);
+assert.equal(newerWidePage(hints, {...wide, novig_only: true, snapshot_built_at: at(200)}, '25', '25'), true);
 const options = {now, view: '', offset: 0, limit: 1, sort: '', lanes: {}};
 const deadline = eligibilityDeadline(packet, '');
 assert.equal(deadline, now + 30000);

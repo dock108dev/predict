@@ -4,6 +4,8 @@ from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction as F
+import json
+from sys import getsizeof
 from time import monotonic
 
 from psycopg.types.json import Jsonb
@@ -175,9 +177,9 @@ def _book_lifecycle_deadline(book, kickoff):
 
 # The same negative authority applies to the board, the detail/amount route,
 # and the coverage report. The historical evidence stays replayable as saved.
-def _reference_current(game_link, reference="(s.payload->'reference')", *, exact_lookup=False, check_witnesses=True):
+def _reference_current(game_link, reference="(s.payload->'reference')", *, exact_lookup=False, check_witnesses=True, phase=None):
     current = (
-        "NOT COALESCE(" + phase_closed("source_event") + ",false)"
+        "NOT COALESCE(" + (phase or phase_closed("source_event")) + ",false)"
         " AND (source_event.scheduled_start IS NULL OR source_event.scheduled_start::timestamptz"
         f" = ({game_link}->>'sgo_start')::timestamptz)"
     )
@@ -279,10 +281,10 @@ def _schedule_changed(game_link):
     )
 
 
-def _game_closed(game_link=None, clock_parameter="%s"):
+def _game_closed(game_link=None, clock_parameter="%s", *, phase=None):
     start = f"{game_link}->>'sgo_start'" if game_link else "o.sgo_start::text"
     return (
-        "COALESCE(" + phase_closed("source_event") + " OR "
+        "COALESCE(" + (phase or phase_closed("source_event")) + " OR "
         f"COALESCE(source_event.scheduled_start,{start})::timestamptz"
         f"<={clock_parameter},false)"
     )
@@ -763,11 +765,47 @@ def _head_reference_checks(db, rows, *, at, hydrated):
                 row["reference_checked_at"] = check["checked"]
 
 
+# Only frozen snapshot projections. Never retain authority from a previous
+# read, a reference verdict, a saved witness link, or a mutable display row.
+# Extra heads above the cache budget take the regular uncached path.
+_CACHE_COLUMNS = (
+    "view", "period", "committed_reference_checked_at", "bet_id", "kickoff", "net_ev_ratio",
+    "valuation_reason", "posted_odds", "fee_mode",
+    "posted_probability", "best_level_purchase_usd", "source_event_id", "has_http_book",
+    "snapshot_book_reason", "observed_quantity", "observed_sequence",
+)
+_CACHE_LIMIT = 8192
+_CACHE_VIEW_BYTES = 32 * 1024 * 1024
+
+
+def _hydrate_snapshots(rows, cache):
+    following = {}
+    remaining = _CACHE_VIEW_BYTES
+    for row in rows:
+        revision = row["snapshot_id"]
+        cacheable = row.pop("cacheable")
+        previous = cache[revision] if row.pop("cache_hit") else None
+        if previous:
+            row.update(previous)
+        if row["view"] is None:
+            continue
+        if cacheable and len(following) < _CACHE_LIMIT:
+            size = getsizeof(row["view"])
+            if size <= remaining:
+                remaining -= size
+                following[revision] = previous or {key: row[key] for key in _CACHE_COLUMNS}
+        # dashboard_row mutates this view. Keep the original JSON text
+        # for the next stake, expiry or change in source authority.
+        row["view"] = json.loads(row["view"])
+    cache.clear()
+    cache.update(following)
+
+
 def _current_market_heads(
     db, *, parameters, at, timings, event=None, games=None, members=None, ids=None, pins=(),
     search=None, update_scope=None, focused=False, compact=None,
     qualified=True, stake=None, shortest=None, longest=None, filter_odds=False, priced_only=False, main_only=False,
-    paper=False, observed=False, include_recheck=False, worktable=False, by_member=False,
+    paper=False, observed=False, include_recheck=False, worktable=False, by_member=False, snapshot_cache=None,
 ):
     """Read and classify the committed offer, book and valuation together.
 
@@ -920,10 +958,28 @@ def _current_market_heads(
     # before either JSON join, even for an all-lines detail request.
     hydrated = worktable or by_member
     inline_witnesses = worktable and parameters["show_upcoming"] and not paper
+    source_join = _source_event("o.game_link")
+    phase = None
+    scoped_events = event_id = ""
+    source_id = "o.game_link->>'sgo_event_id'"
+    if inline_witnesses and snapshot_cache is not None:
+        # A game can have hundreds of offers. Resolve lifecycle once per
+        # current event in this batch, in the same SQL snapshot as its prices.
+        event_id = ", o.game_link->>'sgo_event_id' sgo_event_id"
+        source_id = "o.sgo_event_id"
+        scoped_events = f"""scoped_events AS MATERIALIZED (
+            SELECT event.scheduled_start,event.native_event_id,event.facts,
+                   {phase_closed("event")} closed
+            FROM public.current_event event
+            WHERE event.provider='sportsgameodds' AND event.native_event_id IN (
+                SELECT sgo_event_id FROM scoped_heads)
+        ),"""
+        source_join = " LEFT JOIN scoped_events source_event ON source_event.native_event_id=o.sgo_event_id"
+        phase = "source_event.closed"
     if inline_witnesses:
         witness_join = _worktable_reference_sql()
         witnesses = "verdict.checked reference_checked_at, verdict.reference_keys"
-        reference_current = (_reference_current("o.game_link", "snap.reference", check_witnesses=False)
+        reference_current = (_reference_current("o.game_link", "snap.reference", check_witnesses=False, phase=phase)
                              + " AND NOT COALESCE(verdict.unavailable, false)")
         reference_changed = "COALESCE(verdict.changed, false)"
     else:
@@ -932,7 +988,7 @@ def _current_market_heads(
                            END reference_inputs"""
         reference_current = _reference_current("o.game_link", "snap.reference", exact_lookup=hydrated)
         reference_changed = _reference_changed("snap.reference")
-    head_strategy = "MATERIALIZED" if focused or compact or paper or main_only or by_member else "NOT MATERIALIZED"
+    head_strategy = "MATERIALIZED" if focused or compact or paper or main_only or by_member or scoped_events else "NOT MATERIALIZED"
     book_strategy = "MATERIALIZED" if priced_only else "NOT MATERIALIZED"
     book_reason = f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)"
     snapshot_payload = "s.payload" if worktable else f"""CASE WHEN %(show_all)s OR %(show_upcoming)s
@@ -942,8 +998,8 @@ def _current_market_heads(
     publication_reason = _reference_publication_reason(reference_delivery_revision='snap.reference_delivery_revision')
     worktable_fields = ""
     if worktable:
-        pending_join = """LEFT JOIN public.native_trading_reference_pending pending
-            ON pending.event_id=o.game_link->>'sgo_event_id' AND NOT (o.id=ANY(pending.unaffected_ids))"""
+        pending_join = f"""LEFT JOIN public.native_trading_reference_pending pending
+            ON pending.event_id={source_id} AND NOT (o.id=ANY(pending.unaffected_ids))"""
         publication_reason = """CASE WHEN pending.event_id IS NOT NULL
             AND pending.revision IS DISTINCT FROM snap.reference_delivery_revision
             THEN 'native_reference_publication_pending' ELSE o.game_link->>'reference_publication_reason' END"""
@@ -957,8 +1013,25 @@ def _current_market_heads(
             SELECT COALESCE(o.book_reason, CASE WHEN {interruption} THEN '{BOOK_GAP}' END) reason
             OFFSET 0
         ) checked_book ON true"""
+    cache_fields = ""
+    view = 'snap."row"'
+    reuse = (snapshot_cache is not None and inline_witnesses and ids is None and not search
+             and not parameters["sort_age"] and not (focused or main_only or priced_only))
+    if reuse:
+        # A hit still joins the current head, book, snapshot, schedule and
+        # pending publication in this transaction. Suppress only JSON
+        # expansion for unchanged, priced, reference-free exchange offers.
+        # Require a priced book so book_observed needs no snapshot fallback.
+        cacheable = """o.venue IN ('kalshi','polymarket_us') AND o.priced IS TRUE
+            AND o.reference_valid_until IS NULL AND pending.event_id IS NULL"""
+        hit = f"({cacheable} AND o.snapshot_id=ANY(%(cached)s::text[]))"
+        snapshot_payload = f"CASE WHEN {hit} THEN NULL ELSE s.payload END"
+        cache_fields = f""", {hit} cache_hit, ({cacheable}
+            AND snap.reference IS NULL AND snap.dashboard_last_known IS NULL
+            AND snap.dashboard_calculation IS NULL AND snap.dashboard_depth IS NULL) cacheable"""
+        view += "::text"
     if hydrated:
-        worktable_fields = f""",snap."row" AS view, snap.game_link->>'sgo_event_id' source_event_id,
+        worktable_fields = f""",{view} AS view{cache_fields}, snap.game_link->>'sgo_event_id' source_event_id,
             snap.reference->'main_line_evidence' reference_main_line,
             snap.reference->>'book' reference_book,
             CASE WHEN o.venue<>'novig' THEN {sportsbook_role} END sportsbook_line_role,
@@ -999,13 +1072,13 @@ def _current_market_heads(
     query = (
         f"""WITH scoped_heads AS {head_strategy} (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,o.starts_at,o.line_role,
-                 o.game_link,o.native_event_id,o.league,o.family,o.venue,o.book
+                 o.game_link,o.native_event_id,o.league,o.family,o.venue,o.book{event_id}
           FROM {head_source}
-        ), book_heads AS {book_strategy} (
+        ), {scoped_events} book_heads AS {book_strategy} (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,o.starts_at,o.line_role,
                  o.game_link,o.native_event_id,o.league,o.family,o.venue,
                  o.book, book.lifecycle_until, book.priced,book.receipt_source,book.received_at,
-                 {book_reason} book_reason
+                 {book_reason} book_reason{',o.sgo_event_id' if scoped_events else ''}
           FROM scoped_heads o {book_summary_join}
           {priced_filter}
         )
@@ -1055,11 +1128,11 @@ def _current_market_heads(
         + reference_changed
         + """ ELSE false END reference_changed,
         """
-        + _game_closed("o.game_link", "%(at)s")
+        + _game_closed("o.game_link", "%(at)s", phase=phase)
         + """ game_closed,
         o.starts_at<=%(at)s OR o.starts_at>%(until)s outside_window
         """ + in_scope + paper_fields + worktable_fields + " FROM book_heads o " + snapshot_join
-        + _source_event("o.game_link")
+        + source_join
         + f""" {pending_join} LEFT JOIN LATERAL jsonb_to_record({snapshot_payload})
         snap("row" jsonb, fee_mode jsonb, reference jsonb, reference_delivery_revision text,
              {'book_evidence jsonb,book jsonb,game_link jsonb,dashboard_last_known jsonb,' if hydrated else ''}
@@ -1076,20 +1149,33 @@ def _current_market_heads(
     if worktable:
         # Fix membership in the caller's repeatable-read snapshot, then
         # hydrate bounded sets regardless of how large any venue grows.
-        heads = list(ids) if ids is not None else [row["id"] for row in db.execute(
-            f"""SELECT o.id FROM public.native_trading_offer o
-            WHERE o.published_at<=%(at)s AND ({candidate_heads})
-            ORDER BY o.venue,o.league,o.native_event_id,o.id""", parameters)]
+        if ids is not None:
+            heads = list(ids)
+        else:
+            heads = db.execute(
+                f"""SELECT o.id{',o.snapshot_id' if reuse else ''} FROM public.native_trading_offer o
+                WHERE o.published_at<=%(at)s AND ({candidate_heads})
+                ORDER BY o.venue,o.league,o.native_event_id,o.id""", parameters).fetchall()
         batch = NOVIG_HEAD_BATCH if ids is not None else DASHBOARD_WORKTABLE_HEAD_BATCH
         rows = []
         executing = decoding = 0
         for offset in range(0, len(heads), batch):
             began = monotonic()
-            cursor = db.execute(query, dict(parameters, worktable_heads=heads[offset:offset + batch]))
+            group = heads[offset:offset + batch]
+            if ids is None:
+                if reuse:
+                    parameters["cached"] = [head["snapshot_id"] for head in group
+                                            if head["snapshot_id"] in snapshot_cache]
+                group = [head["id"] for head in group]
+            cursor = db.execute(query, dict(parameters, worktable_heads=group))
             received = monotonic()
             rows.extend(cursor.fetchall())
             executing += received - began
             decoding += monotonic() - received
+        if reuse:
+            began = monotonic()
+            _hydrate_snapshots(rows, snapshot_cache)
+            decoding += monotonic() - began
         timings['head_execute'] = executing * 1000
         timings['head_decode'] = decoding * 1000
     else:
@@ -1320,6 +1406,7 @@ def dashboard(
     focused=False,
     compact=False,
     worktable=False,
+    snapshot_cache=None,
     include_schedule=True,
     recent_novig=False,
     previous_novig=None,
@@ -1379,7 +1466,7 @@ def dashboard(
         ids=recent_heads,
         update_scope=update_scope, focused=focused, compact=first_page_heads,
         qualified=qualified, stake=stake, shortest=shortest, longest=longest, filter_odds=filter_odds,
-        observed=True, worktable=worktable,
+        observed=True, worktable=worktable, snapshot_cache=snapshot_cache,
     )
     if recent_novig:
         hydrated_at = datetime.now(timezone.utc).isoformat()
@@ -1568,7 +1655,8 @@ def dashboard(
             saved = displayed[row["snapshot_id"]]
             quote = dashboard_row(
                 saved["view"] if worktable else deepcopy(saved["view"]),
-                {**row, **saved, "show_saved": parameters["show_all"] or worktable, "show_upcoming": upcoming,
+                {**row, **saved, "wide_projection": snapshot_cache is not None,
+                 "show_saved": parameters["show_all"] or worktable, "show_upcoming": upcoming,
                  "reference_interrupted": reference_interrupted or row.get("reference_interrupted")},
             )
             if parameters["qualified"]:

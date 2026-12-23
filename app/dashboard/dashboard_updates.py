@@ -159,11 +159,29 @@ class DashboardUpdates:
                 event["ready"] = True
             if previous.get("resumed"):
                 event["resumed"] = True
+            if previous.get("wide_ready"):
+                event["wide_ready"] = previous["wide_ready"]
             if previous.get("novig_board_ready"):
                 event["novig_board_ready"] = True
                 event["novig_version"] = previous.get("novig_version")
                 event["novig_ready_at"] = previous.get("novig_ready_at")
             self.offer(queue, b"data: " + json.dumps(event).encode() + b"\n\n")
+
+    def wide_board_ready(self, snapshot, default):
+        """Coalesce readiness hints independently of commit and Novig notices.
+
+        Each tab applies its own filter to the whole page. Keep at most one
+        default and one custom publication, matching the publisher's scopes.
+        """
+        if self.stopping.is_set():
+            return
+        packet = snapshot.packet
+        hint = dict(cents=int(snapshot.stake * 100), version=packet['snapshot_version'],
+                    built_at=packet['snapshot_built_at'])
+        for queue in self.clients:
+            event = json.loads(queue.get_nowait().removeprefix(b'data: ')) if queue.full() else {}
+            event.setdefault('wide_ready', {})['default' if default else 'custom'] = hint
+            self.offer(queue, b'data: ' + json.dumps(event).encode() + b'\n\n')
 
     def novig_board_ready(self, delivery):
         if self.stopping.is_set():
