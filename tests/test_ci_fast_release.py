@@ -72,10 +72,11 @@ def release(tmp_path, monkeypatch):
             pass
 
         def build(self, role, fingerprint):
-            return dict(role=role, tag=role, inputs=fingerprint)
+            return dict(role=role, tag=role, inputs=fingerprint, cache_hit=True)
 
-        def publish(self, image):
-            return dict(image, digest=REPOSITORY + "@sha256:" + "c" * 64)
+        def publish(self, image, target):
+            key = "123"[module["ROLES"].index(image["role"])]
+            return dict(image, digest=REPOSITORY + "@sha256:" + key * 64)
 
     return Fixture()
 
@@ -415,3 +416,280 @@ def test_only_one_exact_repository_digest_can_authorize_a_role(values):
 
 def test_elapsed_budget_uses_runner_start_including_setup():
     assert module["remaining"](100, now=125) == 85
+
+
+@pytest.fixture
+def registry(release):
+    """Run the real publisher against isolated local tags and registry state."""
+    base = module["Release"]
+    release.build = base.build.__get__(release)
+    release.publish = base.publish.__get__(release)
+    original = release.run
+    remote, local, faults, calls = {}, {}, {}, []
+
+    def identity(role):
+        key = "123"[module["ROLES"].index(role)]
+        return {
+            "id": "sha256:" + key * 64,
+            "role": role,
+            "inputs": "b" * 64,
+            "digests": [REPOSITORY + "@sha256:" + key * 64],
+        }
+
+    def run(command, *, name, **kwargs):
+        if command[0] != "docker" or command[1] == "login":
+            return original(command, name=name, **kwargs)
+        calls.append(name)
+        role = name.split("-")[0]
+        ref = command[-1]
+        action = command[1]
+        error = faults.get(name)
+        if callable(error):
+            error = error(ref)
+        stdout = ""
+        if not error:
+            if action == "build":
+                tag, cache = command[-4], command[-2]
+                local[tag] = local[cache] = identity(role)
+            elif action == "image":
+                row = local[ref]
+                stdout = " ".join(
+                    [row["id"], row["role"], row["inputs"], json.dumps(row["digests"])]
+                )
+            elif action == "tag":
+                local[ref] = next(
+                    row for row in local.values() if row["id"] == command[2]
+                )
+            elif action == "push":
+                remote[ref] = dict(local[ref])
+            elif action == "pull":
+                if ref in remote:
+                    local[ref] = dict(remote[ref])
+                else:
+                    error = f'failed to resolve reference "{ref}": {ref}: not found'
+            else:
+                pytest.fail("unexpected Docker operation")
+        if error:
+            assert kwargs["check"] is False
+            (release.directory / (name + ".log")).write_text("private-marker\n" + error)
+        return SimpleNamespace(returncode=int(bool(error)), stdout=stdout)
+
+    release.run = run
+    return SimpleNamespace(
+        remote=remote, local=local, calls=calls, faults=faults, identity=identity
+    )
+
+
+def test_partial_publication_recovers_only_missing_tags_before_one_handoff(
+    release, registry, capsys
+):
+    registry.faults["web-tag-push"] = "error from registry: unknown blob"
+    registry.faults["archive-tag-push"] = "unexpected EOF"
+    release.execute()
+    calls = registry.calls
+    assert all(calls.count(role + "-build") == 1 for role in module["ROLES"])
+    assert [name for name in calls if name.endswith("-retry")] == [
+        "web-tag-retry",
+        "archive-tag-retry",
+    ]
+    assert calls.index("collector-tag-readback") < calls.index("web-tag-retry")
+    assert calls.index("web-tag-readback") < calls.index("archive-tag-retry")
+    assert len(registry.remote) == 6
+    assert not release.requests
+    release.handoff(dict(release.result))
+    assert len(release.requests) == 1 and release.result["deployed"]
+    for image in release.result["images"]:
+        assert [image["digest"]] == registry.remote[image["tag"]]["digests"]
+    events = release.result["registry"]
+    assert any(e.get("result") == "missing_blob" for e in events["web"])
+    assert any(e.get("result") == "interrupted" for e in events["archive"])
+    assert "private-marker" not in json.dumps(release.result) + capsys.readouterr().out
+
+
+def test_interrupted_response_after_commit_and_existing_role_are_reused(
+    release, registry
+):
+    ref = REPOSITORY + ":collector-inputs-" + "b" * 64
+    registry.remote[ref] = registry.identity("collector")
+
+    def lost_reply(ref):
+        registry.remote[ref] = registry.local[ref]
+        return "connection reset by peer"
+
+    registry.faults["web-tag-push"] = lost_reply
+    registry.faults["archive-cache-push"] = "unknown blob"
+    release.execute()
+    assert "web-tag-recheck" in registry.calls
+    assert "web-tag-retry" not in registry.calls
+    assert "collector-build" not in registry.calls
+    assert "collector-tag-push" not in registry.calls
+    assert "collector-cache-push" not in registry.calls
+    assert "archive-cache-retry" in registry.calls
+    assert registry.calls.count("archive-tag-push") == 1
+    assert "archive-tag-retry" not in registry.calls
+    assert release.result["images"][1]["cache_hit"]
+
+
+@pytest.mark.parametrize(
+    ("stage", "detail", "classification"),
+    [
+        ("lookup", "unauthorized: manifest unknown", "authentication"),
+        ("lookup", "503 Service Unavailable", "unavailable"),
+        ("lookup", "unknown blob", "missing_blob"),
+        ("lookup", "other: not found", "unknown"),
+        ("tag-push", "denied: unknown blob", "authentication"),
+        ("tag-push", "429 Too Many Requests", "rate_limit"),
+        ("tag-push", "connection refused", "unavailable"),
+        ("tag-push", "opaque error", "unknown"),
+        ("tag-readback", "manifest unknown", "absent"),
+        ("tag-readback", "BLOB_UNKNOWN", "missing_blob"),
+        ("cache-push", "forbidden", "authentication"),
+    ],
+)
+def test_ambiguous_or_permanent_failures_block_recovery_and_handoff(
+    release, registry, stage, detail, classification, capsys
+):
+    registry.faults["web-" + stage] = detail
+    with pytest.raises(RuntimeError, match=classification):
+        release.execute()
+    assert not any(name.endswith("-retry") for name in registry.calls)
+    assert not release.requests and release.result["status"] == "FAIL"
+    assert "private-marker" not in json.dumps(release.result) + capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("id", "sha256:" + "f" * 64),
+        ("role", "collector"),
+        ("inputs", "d" * 64),
+        ("digests", []),
+        ("digests", [REPOSITORY + "@sha256:" + c * 64 for c in "ab"]),
+    ],
+)
+def test_changed_identity_after_lost_reply_is_never_overwritten(
+    release, registry, field, value
+):
+    def changed(ref):
+        registry.remote[ref] = {**registry.local[ref], field: value}
+        return "unexpected EOF"
+
+    registry.faults["web-tag-push"] = changed
+    with pytest.raises(ValueError, match="identity mismatch|exactly one"):
+        release.execute()
+    assert "web-tag-retry" not in registry.calls
+    assert not release.requests and release.result["status"] == "FAIL"
+
+
+def test_second_missing_blob_stops_without_server_handoff(release, registry):
+    registry.faults["web-tag-push"] = registry.faults["web-tag-retry"] = "unknown blob"
+    with pytest.raises(RuntimeError, match="missing_blob"):
+        release.execute()
+    assert registry.calls.count("web-tag-retry") == 1
+    assert not release.requests and release.result["status"] == "FAIL"
+
+
+def test_subsecond_preparation_budget_is_not_rounded_up(release, monkeypatch):
+    def run(command, *, timeout, **_):
+        assert timeout == 0.25
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr("subprocess.run", run)
+    monkeypatch.setattr(time, "time", lambda: release.started + 109.75)
+    module["Release"].run(release, ["docker"], name="web-tag-recheck")
+    monkeypatch.setattr(time, "time", lambda: release.started + 110)
+    with pytest.raises(RuntimeError, match="budget"):
+        module["Release"].run(release, ["docker"], name="web-tag-retry")
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_cache_retry_restores_only_the_known_previous_alias(release, registry, changed):
+    cache = REPOSITORY + ":web-build-cache"
+    registry.remote[cache] = {
+        **registry.identity("web"),
+        "id": "sha256:" + "f" * 64,
+        "inputs": "a" * 64,
+        "digests": [REPOSITORY + "@sha256:" + "f" * 64],
+    }
+
+    def interrupted(ref):
+        if changed:
+            registry.remote[ref]["digests"] = [REPOSITORY + "@sha256:" + "e" * 64]
+        return "unknown blob"
+
+    registry.faults["web-cache-push"] = interrupted
+    if changed:
+        with pytest.raises(ValueError, match="identity mismatch"):
+            release.execute()
+        assert "web-cache-retry" not in registry.calls
+        assert not release.requests
+    else:
+        release.execute()
+        assert registry.calls.count("web-restore-cache") == 1
+        assert registry.calls.count("web-cache-retry") == 1
+        assert registry.remote[cache] == registry.identity("web")
+    assert registry.calls.count("web-tag-push") == 1
+
+
+def test_failed_login_never_echoes_registry_output(release, monkeypatch, capsys):
+    def run(command, *, stderr, **kwargs):
+        stderr.write(b"unauthorized: private-marker")
+        return SimpleNamespace(returncode=1, stdout="")
+
+    monkeypatch.setattr("subprocess.run", run)
+    with pytest.raises(RuntimeError, match="authentication") as failure:
+        module["Release"].run(release, ["docker", "login"], name="registry-login")
+    assert "private-marker" not in str(failure.value) + capsys.readouterr().out
+
+
+@pytest.mark.parametrize("stage", ["prepare", "handoff"])
+def test_duplicate_digest_cannot_authorize_two_roles(release, registry, stage):
+    if stage == "prepare":
+        def duplicate(ref):
+            registry.local[ref]["digests"] = registry.identity("collector")["digests"]
+
+        registry.faults["web-tag-push"] = duplicate
+        with pytest.raises(ValueError, match="distinct"):
+            release.execute()
+        assert release.result["status"] == "FAIL"
+    else:
+        release.execute()
+        images = release.result["images"]
+        images[0]["digest"] = images[1]["digest"]
+        with pytest.raises(ValueError, match="distinct"):
+            release.handoff(release.result)
+    assert not release.requests
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_only_complete_recovery_emits_the_workflow_manifest(
+    release, registry, monkeypatch, tmp_path, recover
+):
+    # Exercise the same output boundary that enables the separate SSH job.
+    output = tmp_path / "output"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(sys, "argv", ["fast-release.py"])
+    monkeypatch.setitem(module["main"].__globals__, "Release", lambda _: release)
+    registry.faults["web-tag-push"] = "unknown blob"
+    if not recover:
+        registry.faults["web-tag-retry"] = "unknown blob"
+    mask = os.umask(0o077)
+    try:
+        if recover:
+            module["main"]()
+            (line,) = output.read_text().splitlines()
+            assert line.startswith("manifest=")
+            manifest = json.loads(line.removeprefix("manifest="))
+            assert not release.requests
+            release.handoff(manifest)
+            assert len(release.requests) == 1
+        else:
+            with pytest.raises(RuntimeError, match="missing_blob"):
+                module["main"]()
+            assert not output.exists() and not release.requests
+    finally:
+        os.umask(mask)
+    report = Path("test-results/release/metrics.json").read_text()
+    assert "private-marker" not in report
+    assert json.loads(report)["status"] == ("PASS" if recover else "FAIL")
