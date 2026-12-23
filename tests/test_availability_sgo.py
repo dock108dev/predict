@@ -348,3 +348,26 @@ async def test_ninth_check_is_locally_blocked_before_any_network_activity(tmp_pa
     assert blocked['reason'] == 'sgo_verification_cycle_budget'
     assert blocked['request_id'] is None and blocked['credits'] == 0
     assert worker.transport.fetch.await_count == worker.usage_reader.await_count == len(request_ids) == 8
+
+
+@run_async
+async def test_exact_event_with_next_cursor_costs_one_read_and_still_requires_complete_pairs(tmp_path):
+    from app.comparison.availability_sportsbook import verify
+    from tests.test_availability_sportsbook import detection
+
+    worker, args, _ = await setup(tmp_path)
+    at = args['starts_at'] - timedelta(hours=2)
+    frozen = detection(at)
+    trigger = now()
+    data = json.loads(body(at, kickoff=args['starts_at']))
+    data['nextCursor'] = 'synthetic-page-token'
+    raw = json.dumps(data).encode()
+    worker.transport.fetch.side_effect = lambda *_: PageResponse(200, raw, now().isoformat(), None)
+    evidence, page = await sgo.fetch(worker.service, **args)
+    assert evidence['status'] == 'received', evidence['reason']
+    assert page.next_cursor == data['nextCursor']
+    result = verify(frozen, page, trigger_at=trigger, at=now(), evidence=evidence)
+    assert result['status'] == 'confirmed' and result['price_change'] == 'unchanged', result['reason']
+    assert len(result['reference']['required_input_prices']) == 4
+    assert evidence['credits'] == worker.ledger.status(worker.window_id)['charged'] == 1
+    worker.transport.fetch.assert_awaited_once()

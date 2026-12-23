@@ -142,6 +142,18 @@ class Page:
     receipt_timings: dict[str, float] | None = None
 
 
+def matches_single_event(page, event_id):
+    """A full one-event response may include nextCursor even for an explicit ID.
+
+    Only the requested event can contribute. Never follow the response cursor
+    or accept an incoming cursor, discovery page or projected batch member.
+    """
+    scope = page.request_scope or {}
+    return (bool(event_id) and scope.get('eventIDs') == event_id and scope.get('limit') == 1
+            and 'cursor' not in scope and 'leagueID' not in scope and page.physical_event_ids is None
+            and len(page.events) == 1 and page.events[0]['event_id'] == event_id)
+
+
 def exact_event_retrieval(requested, events, next_cursor):
     """Describe explicit event membership independently of odds and pagination."""
     returned = {event['event_id'] for event in events}
