@@ -29,6 +29,7 @@ RECOVERY_GAPS = (START_INTERVAL, .51, 1.01)
 BOOK_LIMITS = (0, 5, 4)
 BOOK_WINDOW = 10.1
 QUIET = timedelta(minutes=10)
+BOOK_RAMP = timedelta(seconds=45)
 
 
 class NotDispatched(Exception):
@@ -142,6 +143,16 @@ class Dispatch:
         if not limit or not self.books:
             return float('-inf')
         due = float('-inf') if self._shared() else self.books[-1] + TURN_SECONDS
+        if not self._shared() and limit == BOOK_LIMITS[1] and self.cooldown.get('level') == 2:
+            # On the four-to-five transition, spread starts across the old
+            # window first. Ease toward the new spacing across the observed 45-second cluster.
+            elapsed = at - stamp(self.cooldown['until']) - QUIET
+            if len(self.books) >= limit - 1:
+                progress = min(1., elapsed / BOOK_RAMP)
+                # Four gaps between five starts. Permit uneven arrivals
+                # inside that span instead of slowing every individual read.
+                span = BOOK_WINDOW * (1 - progress / limit)
+                due = max(due, self.books[1 - limit] + span)
         if len(self.books) >= limit:
             due = max(due, self.books[-limit] + BOOK_WINDOW)
         return due
