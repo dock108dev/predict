@@ -638,6 +638,8 @@
       "tests/test_liquidity_execution.py",
       "tests/test_net_win.py",
       "tests/test_availability_report.py",
+      "tests/test_availability_sgo.py",
+      "tests/test_availability_sportsbook.py",
       "tests/test_availability_result.py",
       "tests/test_availability_kalshi.py",
       "tests/test_availability_poly.py",

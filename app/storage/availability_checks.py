@@ -1,0 +1,113 @@
+"""Two durable, single-attempt checks in the existing observation journal.
+
+The exchange owns disposition pending -> checking. Sportsbook claims have
+a separate marker. A short row lock joins their results, never network I/O.
+"""
+
+from psycopg.types.json import Jsonb
+
+from app.comparison import availability_result, availability_sportsbook
+from . import availability as ledger
+
+
+def combined(job):
+    return job['original'].get('verification') == 'combined'
+
+
+def claim_event(db):
+    """Freeze the eligible set before dispatch, including the other venue."""
+    from .native_trading import PUBLICATION_BATCH
+
+    with db.transaction():
+        # One sportsbook reader. SKIP LOCKED also lets a finishing exchange
+        # release its row without blocking unrelated events or Stop.
+        rows = db.execute("""WITH candidates AS MATERIALIZED (
+                SELECT o.id, o.original#>>'{game_link,sgo_event_id}' AS event_id
+                FROM public.availability_observation o
+                JOIN public.availability_run r ON r.id=o.run_id
+                WHERE o.disposition IN ('pending','checking') AND r.stopped_at IS NULL
+                  AND o.original->>'verification'='combined'
+                  AND NOT (COALESCE(o.result,'{}') ? 'sportsbook_claimed_at')
+            ), batch AS (
+                SELECT o.id FROM public.availability_observation o
+                JOIN candidates c ON c.id=o.id
+                WHERE c.event_id IS NOT DISTINCT FROM
+                    (SELECT event_id FROM candidates ORDER BY id LIMIT 1)
+                  AND o.disposition IN ('pending','checking')
+                  AND NOT (COALESCE(o.result,'{}') ? 'sportsbook_claimed_at')
+                ORDER BY o.id LIMIT %s FOR UPDATE OF o SKIP LOCKED
+            )
+            UPDATE public.availability_observation o SET result=COALESCE(o.result,'{}') ||
+                jsonb_build_object('sportsbook_claimed_at',clock_timestamp())
+            FROM batch WHERE o.id=batch.id RETURNING o.*""", (PUBLICATION_BATCH,)).fetchall()
+    return sorted(rows, key=lambda row: row['id'])
+
+
+def _verdict(job, evidence, at, reason):
+    exchange, sportsbook = evidence['exchange'], evidence['sportsbook']
+    if reason:
+        return availability_result.unknown(reason)
+    try:
+        return availability_sportsbook.combine(
+            job['original'], exchange, sportsbook, trigger_at=job['committed_at'], at=at)
+    except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+        return availability_result.unknown('combined_evidence_invalid')
+
+
+def save(db, job, leg, value):
+    """Write one independent verdict even when its peer failed or Stop won."""
+    from .availability_jobs import allowed
+
+    with db.transaction():
+        row = db.execute("""SELECT disposition, result FROM public.availability_observation
+            WHERE id=%s FOR UPDATE""", (job['id'],)).fetchone()
+        evidence = row['result'] or {}
+        if leg in evidence:
+            return
+        terminal = row['disposition'] not in ('pending', 'checking')
+        at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
+        value = dict(value, persisted_at=at.isoformat(), timely=at <= job['committed_at'] + ledger.WINDOW)
+        if leg == 'exchange':
+            evidence.update(requests=value['requests'])
+        if not terminal:
+            reason = allowed(db, job, sportsbook=leg == 'sportsbook')
+            if reason:
+                # A control changed after dispatch. Keep the returned evidence
+                # for audit without turning it into a successful verification.
+                if leg == 'exchange':
+                    value.update(availability_result.unknown(reason))
+                else:
+                    value.update(status='unverified', reason=reason)
+        evidence[leg] = value
+        complete = not terminal and 'exchange' in evidence and 'sportsbook' in evidence
+        disposition = None
+        if complete:
+            verdict = _verdict(job, evidence, at, reason)
+            disposition = verdict['disposition']
+            evidence = dict(verdict, **{k: v for k, v in evidence.items()
+                                        if k in ('exchange', 'sportsbook', 'sportsbook_claimed_at', 'requests')})
+            for field in ('stage', 'cooldown'):
+                if field in evidence['exchange']:
+                    evidence[field] = evidence['exchange'][field]
+        # Sample after pricing, inside the write itself. Keep both leg
+        # verdicts but make the stored overall verdict agree with the row.
+        db.execute("""WITH sample AS MATERIALIZED (
+                SELECT clock_timestamp() AS at, %s::timestamptz AS cutoff,
+                       %s::text AS leg, %s::text AS verdict, %s::jsonb AS evidence
+            ), marked AS (
+                SELECT *, jsonb_set(evidence,ARRAY[leg], (evidence->leg) ||
+                    jsonb_build_object('persisted_at',at,'timely',at<=cutoff)) AS saved
+                FROM sample
+            )
+            UPDATE public.availability_observation o SET
+                sent_at=COALESCE(o.sent_at,(m.saved#>>'{exchange,sent_at}')::timestamptz),
+                response_at=COALESCE(o.response_at,(m.saved#>>'{exchange,response_at}')::timestamptz),
+                persisted_at=CASE WHEN verdict IS NULL THEN o.persisted_at ELSE at END,
+                disposition=CASE WHEN verdict IS NULL THEN o.disposition
+                    WHEN at>cutoff THEN 'late' ELSE verdict END,
+                result=CASE WHEN verdict IS NULL THEN saved
+                    WHEN at>cutoff THEN saved || jsonb_build_object(
+                        'timely',false,'disposition','late','reason',leg || '_late','edge_survives',NULL)
+                    ELSE saved || jsonb_build_object('timely',true) END
+            FROM marked m WHERE o.id=%s""",
+            (job['committed_at'] + ledger.WINDOW, leg, disposition, Jsonb(evidence), job['id']))

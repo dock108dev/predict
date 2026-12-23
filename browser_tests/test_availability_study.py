@@ -4,6 +4,7 @@ import csv
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from io import StringIO
+import json
 import os
 from pathlib import Path
 from unittest import skipUnless
@@ -54,6 +55,7 @@ def seed(db, run):
                 canonical_game_id="test-game",
                 league="NBA",
                 family="moneyline",
+                period="full_game",
                 selection_label="Toronto",
                 line_role="unknown" if i < 2 else "main",
                 side="away",
@@ -228,6 +230,235 @@ def seed_limits(db, original_id):
         (ids,),
     )
     return ids
+
+
+def seed_combined(db, ids):
+    """One selection crosses the release. A fourth check stops after the book."""
+    saved = {}
+    for outcome in ("confirmed", "edge_below_threshold", "inconclusive", "interrupted"):
+        moved = outcome == "edge_below_threshold"
+        at = datetime.now(timezone.utc)
+
+        def iso(ms):
+            return (at + timedelta(milliseconds=ms)).isoformat()
+
+        source = db.execute(
+            "SELECT original,result FROM public.availability_observation WHERE id=%s",
+            (ids["edge_below_threshold" if moved else "confirmed"],),
+        ).fetchone()
+        original, result = source["original"], source["result"]
+        original["verification"] = "combined"
+        old = [
+            dict(
+                venue=venue,
+                side=side,
+                price_american=odds,
+                source_at=iso(-900000),
+                received_at=iso(-600000),
+            )
+            for venue in ("fanduel", "draftkings")
+            for side, odds in (("away", -130), ("home", 110))
+        ]
+        original["reference"]["required_input_prices"] = old
+        fresh = [dict(p, received_at=iso(160)) for p in old]
+        if moved:
+            fresh[0].update(price_american=-125, source_at=iso(100))
+        result["reference"]["required_input_prices"] = fresh
+        if outcome == "confirmed":
+            # Exercise display rounding at the exact half-cent percentage boundary.
+            for terms in (original["row"]["liquidity"], result["liquidity"]):
+                terms.update(
+                    modeled_net_ev="599/20000",
+                    modeled_expected_profit_usd="16173/20000",
+                )
+            for reference in (original["reference"], result["reference"]):
+                reference.update(probability="556173/1040000")
+            result["original_fair_ev"] = "599/20000"
+        exchange = dict(
+            disposition="confirmed",
+            reason="confirmed",
+            timely=True,
+            price_available=True,
+            sufficient_depth=True,
+            liquidity=result["liquidity"],
+            sent_at=iso(17),
+            response_at=iso(201),
+            persisted_at=iso(230),
+        )
+        sportsbook = dict(
+            status="confirmed",
+            reason="confirmed",
+            timely=True,
+            requested_at=iso(30),
+            received_at=iso(160),
+            persisted_at=iso(190),
+            event_id="sgo-game",
+            receipt_sha256="abc123",
+            request_id="request-" + outcome,
+            credits=1,
+            http_status=200,
+            reference=result["reference"],
+            price_change="changed" if moved else "unchanged",
+        )
+        if outcome == "interrupted":
+            result = dict(exchange=exchange, reason="worker_interrupted")
+        elif outcome == "inconclusive":
+            reason = "reference_two_trusted_books_required"
+            sportsbook.update(
+                status="unverified",
+                reason=reason,
+                reference=None,
+                price_change=None,
+                attempted_prices=fresh[:-1],
+            )
+            result = dict(
+                exchange=exchange, sportsbook=sportsbook, reason=reason, timely=True
+            )
+        else:
+            result.update(exchange=exchange, sportsbook=sportsbook)
+        saved[outcome] = db.execute(
+            """INSERT INTO public.availability_observation
+                (run_id,selection_id,episode,venue,revision,original,change_reason,deadline,
+                 detected_at,sent_at,response_at,persisted_at,disposition,result)
+               SELECT run_id,selection_id,episode,venue,%s,%s,'quantity',deadline,
+                      %s,%s,%s,%s,%s,%s
+               FROM public.availability_observation WHERE id=%s RETURNING id""",
+            (
+                "both-" + outcome,
+                Jsonb(original),
+                at,
+                iso(17),
+                iso(201),
+                iso(250),
+                outcome,
+                Jsonb(result),
+                ids["confirmed"],
+            ),
+        ).fetchone()["id"]
+    db.execute(
+        "UPDATE public.availability_observation SET committed_at=detected_at WHERE id=ANY(%s)",
+        (list(saved.values()),),
+    )
+    return saved
+
+
+async def check_combined(page, api, home, ids):
+    assert (await page.request.get(api + "?verification=other")).status == 422
+    data = await (await page.request.get(api)).json()
+    assert data["rules"] == dict(
+        exchange_only=dict(total=6, confirmed=1), combined=dict(total=4, confirmed=1)
+    )
+    assert data["selected_combined"] == dict(
+        total=4,
+        exchange=4,
+        sportsbook=2,
+        confirmed=1,
+        requests=3,
+        known_credits=3,
+        unknown_charges=0,
+    )
+    assert data["timings"]["sportsbook_upstream_ms"] == dict(n=3, p50=130, p95=130)
+    assert data["rows"][0]["checked_modeled_net_ev"] is None
+    assert data["rows"][0]["sufficient_depth"] is True
+    assert data["rows"][0]["sportsbook_status"] == "unverified"
+    assert data["rows"][4]["verification"] == "exchange_only"
+    assert data["rows"][4]["sportsbook_status"] is None
+    assert "original_input_prices" not in data["rows"][0]
+    for width in (1360, 390, 320):
+        await page.set_viewport_size(dict(width=width, height=900))
+        await page.emulate_media(color_scheme="dark" if width == 390 else "light")
+        await page.goto(home + "?view=availability")
+        await expect(page.locator(".study-headline")).to_contain_text(
+            "1 confirmed / 4 combined checks"
+        )
+        await expect(page.locator(".study-headline")).to_contain_text(
+            "Earlier checks · 1 / 6"
+        )
+        await expect(
+            page.get_by_text("Fresh sportsbook pairs", exact=True)
+        ).to_be_visible()
+        await check_layout(page, "combined-" + str(width))
+        await page.get_by_role("link", name="Inspect observations").click()
+        summary = page.locator(".study-pick > summary")
+        await expect(summary).to_contain_text("Earlier 1 / 6")
+        await page.get_by_label("Verification", exact=True).select_option("combined")
+        await page.get_by_role("button", name="Apply", exact=True).click()
+        await expect(page.get_by_text("Filtered results", exact=False)).to_contain_text(
+            "1 confirmed / 4 matching"
+        )
+        await summary.press("Enter")
+        await expect(page.locator(".study-check")).to_have_count(4)
+        await expect(page.locator(".study-history")).to_contain_text("Odds unchanged")
+        await expect(page.locator(".study-history")).to_contain_text("+3.00% → +3.00%")
+        await check_layout(page, "both-history-" + str(width))
+        dialog = page.get_by_role("dialog")
+        for state, check in (
+            ("edge_below_threshold", "EV below 3%"),
+            ("confirmed", "Confirmed · Odds unchanged"),
+            ("inconclusive", "Fewer than two trusted reference pairs"),
+            ("interrupted", "Unverified"),
+        ):
+            button = page.get_by_role(
+                "button", name=f"Inspect #{ids[state]}", exact=True
+            )
+            await button.press("Enter")
+            await expect(dialog).to_contain_text(check)
+            await expect(dialog).to_contain_text("both-" + state)
+            if state == "edge_below_threshold":
+                await expect(dialog).to_contain_text("Confirmed · Odds changed")
+                await expect(dialog).to_contain_text("2.60%")
+                await check_layout(page, "both-detail-" + str(width))
+                inputs = dialog.get_by_role(
+                    "heading", name="Sportsbook inputs"
+                ).locator("..")
+                await expect(inputs).to_contain_text("−125")
+                await expect(inputs).to_contain_text("DraftKings")
+                await inputs.scroll_into_view_if_needed()
+                assert await inputs.locator("td").evaluate_all(
+                    "cells=>cells.every(cell=>cell.scrollWidth<=cell.clientWidth+1)"
+                )
+                await check_layout(page, "both-pairs-" + str(width))
+            elif state == "confirmed":
+                await expect(dialog).to_contain_text("599/20000")
+                await expect(dialog).to_contain_text("3.00%")
+                await expect(dialog).to_contain_text("HTTP 200")
+            else:
+                await expect(dialog).not_to_contain_text("2.60%")
+            assert await dialog.evaluate("d=>d.scrollWidth<=d.clientWidth")
+            await page.keyboard.press("Escape")
+            await expect(button).to_be_focused()
+    async with page.expect_download() as download:
+        await page.get_by_role("link", name="Export CSV").click()
+    path = await (await download.value).path()
+    with path.open() as src:
+        rows = list(csv.DictReader(src))
+    assert len(rows) == 4
+    for item, record in zip(rows, data["rows"][:4], strict=True):
+        for key in (
+            "id",
+            "verification",
+            "exchange_disposition",
+            "exchange_timely",
+            "sportsbook_status",
+            "sportsbook_price_change",
+            "sportsbook_reason",
+            "sportsbook_requested_at",
+            "sportsbook_received_at",
+            "sportsbook_request_id",
+            "sportsbook_credits",
+            "sportsbook_http_status",
+            "disposition",
+            "checked_modeled_net_ev",
+            "original_modeled_net_ev_pct",
+            "checked_modeled_net_ev_pct",
+        ):
+            assert item[key] == ("" if record[key] is None else str(record[key]))
+    assert json.loads(rows[2]["original_input_prices"])[0]["price_american"] == -130
+    assert json.loads(rows[2]["checked_input_prices"])[0]["price_american"] == -125
+    assert rows[1]["checked_input_prices"] == ""
+    assert len(json.loads(rows[1]["sportsbook_attempted_prices"])) == 3
+    assert rows[3]["checked_modeled_net_ev"] == "599/20000"
+    assert rows[3]["checked_modeled_net_ev_pct"] == "3.00"
 
 
 async def check_layout(page, name):
@@ -592,6 +823,9 @@ class AvailabilityStudy(LatestBoardFixture):
                         )
                         await page.keyboard.press("Escape")
                         await expect(button).to_be_focused()
+                with self.connect() as db:
+                    combined_ids = seed_combined(db, ids)
+                await check_combined(page, api, home, combined_ids)
                 await stop.click()
                 await expect(start).to_be_visible()
                 data = await read()

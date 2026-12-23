@@ -4,6 +4,17 @@ import {number,readable,selection,venue} from './workspace-format.js';
 const api='/api/research/workspace/availability';
 const missing='Unavailable';
 const labels={confirmed:'Confirmed',price_moved:'Price moved',insufficient_depth:'Insufficient depth',
+  combined:'Combined',exchange_only:'Exchange + stored odds',unchanged:'Odds unchanged',
+  changed:'Odds changed',coverage_changed:'Eligible books changed',reference_line_missing:'Exact line missing',
+  reference_period_unverified:'Game period unverified',sportsbook_pre_trigger:'Sportsbook request started too early',
+  sportsbook_invalid_receipt:'Sportsbook response could not be verified',sportsbook_late:'Sportsbook response late',
+  sgo_verification_cycle_budget:'Verification credit limit for 15 minutes reached',
+  sgo_verification_daily_budget:'Daily verification credit limit reached',
+  sgo_request_headroom:'Request capacity reserved for collection',sgo_ordinary_busy:'Regular collection in progress',
+  sgo_request_in_flight:'Another sportsbook request in progress',sgo_checkpoint_due:'Scheduled check takes priority',
+  sgo_event_missing:'Event missing from response',sgo_event_mismatch:'Sportsbook event mismatch',
+  sgo_event_unavailable:'Sportsbook event unavailable',sgo_timeout:'Sportsbook request timed out',
+  sgo_http_error:'Sportsbook request refused',sgo_not_ready:'Sportsbook collection unavailable',
   edge_below_threshold:'EV below 3%',market_unavailable:'Market unavailable',inconclusive:'Inconclusive',
   late:'Late',interrupted:'Interrupted',stopped:'Stopped',pending:'Queued',checking:'Checking',
   sportsbook_moved:'Sportsbook moved',price_improved:'Price improved',source_paused:'Source paused',
@@ -18,7 +29,7 @@ const labels={confirmed:'Confirmed',price_moved:'Price moved',insufficient_depth
   economics:'Economics changed',kalshi:'Kalshi',polymarket_us:'Polymarket US',sportsgameodds:'SportsGameOdds',all:'All sources'};
 const laneNames={kalshi_rest:'Kalshi books',polymarket_us_rest:'Polymarket US books',
   polymarket_us_stream:'Polymarket US stream',sportsgameodds:'SportsGameOdds'};
-const title=value=>labels[value]||readable(value).replace(/^./,letter=>letter.toUpperCase());
+const title=value=>labels[value]||readable(value).replace(/^sgo /,'SportsGameOdds ').replace(/^./,letter=>letter.toUpperCase());
 const signed=value=>value==null?missing:String(value).replace(/^-/, '−');
 const money=value=>number(value)==null?missing:usd(value);
 const units=value=>number(value)?.toLocaleString('en-US',{maximumFractionDigits:6})??missing;
@@ -31,7 +42,9 @@ const when=value=>value?clock.format(new Date(value)):missing;
 const url=params=>'/experiments?'+new URLSearchParams({view:'availability',...params});
 const tabs=[['results','Results'],['observations','Observations'],['breakdowns','Breakdowns'],['coverage','Coverage'],['rules','Rules']];
 const conditions={price_available:'Same price or better',sufficient_depth:'Enough for $25 net',edge_survives:'EV ≥3% after fees',timely:'Result saved within 5 seconds'};
-const timingNames={queue_ms:'Queue to claim',dispatch_ms:'Commit to dispatch',upstream_ms:'Dispatch to response',result_ms:'Commit to result'};
+const timingNames={queue_ms:'Queue to claim',dispatch_ms:'Commit to exchange request',upstream_ms:'Exchange response',
+  exchange_result_ms:'Commit to exchange result',sportsbook_dispatch_ms:'Commit to sportsbook request',
+  sportsbook_upstream_ms:'Sportsbook response',sportsbook_result_ms:'Commit to sportsbook result',result_ms:'Commit to overall result'};
 
 function action(label,call,style) {
   const button=node('button',label,style);
@@ -118,11 +131,16 @@ function controls(data,navigate,setStatus) {
 function headline(data) {
   const panel=node('div',undefined,'study-headline');
   const result=node('div');
-  result.append(node('strong',rate(data.confirmed,data.total)),
-    node('p',count(data.confirmed)+' confirmed / '+count(data.total)+' qualifying observations'));
+  const {combined,exchange_only:earlier}=data.rules;
+  const primary=combined||earlier||{confirmed:0,total:0};
+  result.append(node('strong',rate(primary.confirmed,primary.total)),
+    node('p',count(primary.confirmed)+' confirmed / '+count(primary.total)+(combined||!earlier?' combined checks':' earlier checks')));
   const text=node('div');
-  text.append(node('p','A fresh exchange book must show the same price or better, enough size to win $25 net and at least 3% EV after fees within 5 seconds.'),
-    node('p','All logged quotes count, including pending and inconclusive checks. Quotes may share liquidity. No orders or fills.','experiment-note'));
+  if (combined||!earlier) text.append(node('p','Within 5 seconds, the exchange must offer the same price or better for $25 net and fresh sportsbook odds must support at least 3% EV after fees.'));
+  if (earlier) text.append(node('p',combined?
+    'Earlier checks · '+count(earlier.confirmed)+' / '+count(earlier.total)+' confirmed using stored sportsbook odds.':
+    'Earlier checks used stored sportsbook odds. Only combined checks independently refresh both sources.'));
+  text.append(node('p','Run totals include pending and inconclusive checks. Quotes may share liquidity. No orders or fills.','experiment-note'));
   panel.append(result,text);
   return panel;
 }
@@ -142,6 +160,17 @@ function results(data,scope) {
   }
   const sections=[block('Study population',location)];
   if (!data.selected) return sections;
+  const fresh=data.selected_combined;
+  if (fresh.total) {
+    const checked=[['Exchange price and size',fresh.exchange],['Fresh sportsbook pairs',fresh.sportsbook],['Overall, including EV',fresh.confirmed]];
+    sections.push(block('Combined checks',grid(['Confirmed on time','Count','Total','Share'],
+      checked.map(([label,n])=>[label,count(n),count(fresh.total),rate(n,fresh.total)])),
+      node('p','Only observations under the combined rule count here. Both checks can pass even if EV falls below 3%.','experiment-note'),
+      node('p',quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,'known credit')+
+        (fresh.unknown_charges?' · '+quantity(fresh.unknown_charges,'unknown charge'):'')+'. Shared requests count once in this selection.','experiment-note')));
+  }
+  if (fresh.total&&data.breakdowns.verification.exchange_only) sections.push(
+    node('p','The remaining results include both rules as recorded. Use the Verification filter in Observations to separate them.','experiment-note'));
   const checks=Object.entries(conditions).map(([key,label])=>{
     const values=data.conditions[key];
     return [label,...['yes','no','unknown'].map(k=>count(values[k]))];
@@ -174,31 +203,36 @@ function coverage(data) {
 
 function breakdowns(data) {
   if (!data.selected) return [node('p','No observations in this selection.')];
-  const dimensions={venue:'Exchange',sport:'Sport',league:'League',family:'Market',line_role:'Exchange line',
+  const dimensions={verification:'Verification rule',venue:'Exchange',sport:'Sport',league:'League',family:'Market',line_role:'Exchange line',
     sportsbook_line_role:'Selected sportsbook line',
     odds:'Posted American odds',ev:'Original after-fee EV',kickoff:'Time to kickoff',latency:'Time to result'};
   const panels=Object.entries(dimensions).map(([key,name])=>block(name,grid(['Group','Confirmed','Total','Rate'],
     Object.entries(data.breakdowns[key]).map(([label,value])=>[title(label),count(value.confirmed),
       count(value.total),rate(value.confirmed,value.total)]))));
-  panels.unshift(node('p','Main and alternate labels belong to each source. Both sides at the original selected sportsbook must agree. Unknown labels still count in the study.','experiment-note'));
+  panels.unshift(node('p','Results follow the rule recorded for each observation. Filter by verification rule in Observations to compare like checks. Main and alternate labels belong to each source. Both sides at the original selected sportsbook must agree. Unknown labels still count in the study.','experiment-note'));
   return panels;
 }
 
 function rules(settings) {
   return [block('Qualifying quotes',
     node('p','Kalshi and Polymarket US are checked independently throughout pregame. All supported leagues, both directions and full-game moneylines, spreads and totals are included, across main and alternate lines.'),
-    node('p','Posted American odds from −500 through +500 qualify at exactly 3% after-fee EV or higher, before rounding. Thin quotes count. SportsGameOdds provides paired sportsbook prices for the exact selection.'),
+    node('p','Posted American odds from −500 through +500 qualify at 3.00% after-fee EV or higher. Thin quotes count. SportsGameOdds provides paired sportsbook prices for the exact selection.'),
+    node('p','Combined checks round after-fee EV to two percentage decimals at detection and verification. Half rounds up. For example, 2.995% passes at 3.00% and 2.9949% falls short at 2.99%. Earlier checks used the exact unrounded value.'),
     node('p','The smallest legal contract quantity must win at least $25 after fees. EV is expected profit divided by cash committed. The model uses Kalshi direct taker terms and the Polymarket US standard retail fee cap without rebates.')),
     block('Counting and verification',
       node('p','A selection is one game, market, side and exact line. Each exchange contract keeps its own checks. Last and peak EV use the qualifying quote before verification. A below-3% window needs a measured drop and return on the same contract.'),
       node('p','A qualifying episode starts on entry. Changes in price, size, fair probability or economics count separately. Unchanged refreshes do not. Regaining eligibility starts a new episode.'),
-      node('p','Only eligible asks at the original price or better count on recheck. A new SportsGameOdds reference can remove the edge even when enough size remains. A short partial book can leave size unknown.'),
+      node('p','Combined checks request an exchange book and SportsGameOdds data after saving the observation. Both checks and the overall result must finish within 5 seconds. Only asks at the original price or better count. A partial book can leave size unknown.'),
+      node('p','The fresh response must include both sides of the exact game, period, market and line at two or more eligible sportsbooks. Predict removes the margin from each pair, then uses the lowest fair probability for this selection. Unchanged odds can pass. Missing sides stay unverified.'),
+      node('p','A confirmed exchange and confirmed sportsbook prices can still produce an overall EV below 3%. Earlier checks used stored odds and keep their original outcomes. One request can serve several observations already saved when it began.'),
       node('p','The study runs until Stop. Starting again creates a separate run. Existing source pauses and collection controls still apply.'),
       details('Saved settings',settings))];
 }
 
+const evPercent=(ratio,rounded)=>rounded==null?pct(ratio):rounded+'%';
+
 function terms(row) {
-  const fields=[['After-fee EV','modeled_net_ev',pct],['Profit if won','modeled_win_profit_usd',money],
+  const fields=[['After-fee EV','modeled_net_ev',evPercent],['Profit if won','modeled_win_profit_usd',money],
     ['Best ask','best_price',units],['Posted American odds','posted_odds',signed],['After-fee odds','effective_odds',signed],
     ['At best ask','best_level_quantity',units],['Eligible contracts','available_native_quantity',units],
     ['Required contracts','modeled_native_quantity',units],['Average price','modeled_average_price',units],
@@ -206,8 +240,9 @@ function terms(row) {
     ['Fair probability','fair_probability',pct],
     ['Sportsbook','reference_book',v=>v?venue(v):missing],['Expected profit','modeled_expected_profit_usd',money],
     ['Exact EV ratio','modeled_net_ev',v=>v??missing]];
-  return grid(['Measure','Original','Verified'],fields.map(([label,key,format])=>[label,...['original','checked'].map(prefix=>{
-    const value=format(row[prefix+'_'+key]);
+  return grid(['Measure','Original','Recheck'],fields.map(([label,key,format])=>[label,...['original','checked'].map(prefix=>{
+    const field=prefix+'_'+key;
+    const value=format(row[field],row[field+'_pct']);
     return key==='available_native_quantity'&&row[prefix+'_availability_is_lower_bound']?'≥ '+value:value;
   })]));
 }
@@ -218,15 +253,16 @@ function belowWindow(start,end,format) {
 
 function requestExplanation(row) {
   if (row.venue!=='polymarket_us') return [];
-  if (row.reason==='rate_limited') {
+  const reason=row.exchange_reason||row.reason;
+  if (reason==='rate_limited') {
     return [node('p','This earlier result used one label for exchange refusals and local waits. The cause of the cooldown was not recorded separately.','experiment-note')];
   }
   const endpoints={book:'order book',events:'event listing'};
   const stage=endpoints[row.stage];
   const notes=[];
   if (stage) {
-    const what=row.reason==='local_cooldown'?`Predict did not send the ${stage} request.`:
-      row.reason==='exchange_rate_limited'?`Polymarket US refused the ${stage} request.`:
+    const what=reason==='local_cooldown'?`Predict did not send the ${stage} request.`:
+      reason==='exchange_rate_limited'?`Polymarket US refused the ${stage} request.`:
       `Last exchange step · ${stage}`;
     notes.push(node('p',(row.stage==='events'?'The order book arrived. ':'')+what));
   }
@@ -247,6 +283,38 @@ function requestExplanation(row) {
   return notes;
 }
 
+function checkText(status,reason,timely,change) {
+  const parts=[status,reason,timely===false?'late':null,change].filter(Boolean);
+  return [...new Set(parts.map(title))].join(' · ')||'Unverified';
+}
+
+function checks(row) {
+  return {
+    Exchange:checkText(row.exchange_disposition,row.exchange_reason,row.exchange_timely),
+    Sportsbooks:checkText(row.sportsbook_status,row.sportsbook_reason,row.sportsbook_timely,row.sportsbook_price_change),
+  };
+}
+
+function sportsbookPrices(saved) {
+  const original=saved.original.reference;
+  const checked=saved.result?.sportsbook?.reference||saved.result?.reference;
+  const prices=r=>r?.required_input_prices||r?.prices||[];
+  const rows=new Map();
+  for (const [column,reference] of [[1,original],[2,checked]]) {
+    for (const price of prices(reference)) {
+      const key=JSON.stringify([price.venue,price.side,number(price.line)]);
+      const name=stack(venue(price.venue),selection(price));
+      if (!rows.has(key)) rows.set(key,[name,missing,missing]);
+      const odds=price.price_american;
+      const label=Number(odds)>0?'+'+Number(odds):signed(odds);
+      rows.get(key)[column]=stack(label,when(price.source_at));
+    }
+  }
+  if (!rows.size) return [];
+  return [block('Sportsbook inputs',node('p','American odds and source update times. A fresh response can repeat an older price. Only complete eligible pairs contribute to EV.','experiment-note'),
+    grid(['Book and side','Original','Recheck'],[...rows.values()]))];
+}
+
 async function inspect(button,row) {
   const dialog=node('dialog',undefined,'study-detail');
   dialog.setAttribute('aria-labelledby','study-detail-title');
@@ -257,27 +325,50 @@ async function inspect(button,row) {
   heading.append(name,close);
   const evidence=node('div','Reading frozen evidence…','experiment-section');
   const evidenceLabels=[...new Set([row.disposition,row.reason,...(row.flags||[])].filter(Boolean))];
+  const combined=row.verification==='combined';
   dialog.append(heading,node('h3',row.game),node('p',[title(row.venue),title(row.family),selection(row)].join(' · ')),
-    node('p',evidenceLabels.map(title).join(' · ')),
+    node('strong','Overall · '+evidenceLabels.map(title).join(' · ')),
+    combined?pairs(checks(row)):node('p','Earlier check · Exchange + stored odds. Sportsbook prices were not independently rechecked.'),
     ...requestExplanation(row),
     pairs(Object.fromEntries(Object.entries(conditions).map(([key,label])=>[label,verdict(row[key])]))),
-    terms(row),node('p','Verified prices with the original fair probability · '+pct(row.original_fair_ev)+' EV'),
-    node('p','Original required size is modeled at the posted ask. Verified size uses observed eligible levels. Monetary amounts are rounded for display.','experiment-note'),
-    block('Timing',pairs(Object.fromEntries(Object.entries(timingNames).map(([key,label])=>[label,latency(row[key])])))),evidence);
+    terms(row),node('p','Rechecked exchange prices with the original fair probability · '+evPercent(row.original_fair_ev,row.original_fair_ev_pct)+' EV'),
+    node('p',combined?'The 3.00% threshold uses EV rounded to two percentage decimals, with halves rounded up.':'This earlier check applied the 3% threshold before rounding.','experiment-note'),
+    node('p','Original required size is modeled at the posted ask. Rechecked size uses observed eligible levels. Monetary amounts are rounded for display.','experiment-note'),
+    block('Timing',pairs(Object.fromEntries(Object.entries(timingNames).filter(([key])=>combined||row[key]!=null)
+      .map(([key,label])=>[label,latency(row[key])])))));
+  if (combined) dialog.append(block('SportsGameOdds request',pairs({
+    'Event':row.sportsbook_event_id,'Requested':when(row.sportsbook_requested_at),'Received':when(row.sportsbook_received_at),
+    ...(row.sportsbook_http_status?{'Response':'HTTP '+row.sportsbook_http_status}:{}),
+    ...(row.sportsbook_retry_at?{'Blocked until':when(row.sportsbook_retry_at)}:{}),
+    'Saved':when(row.sportsbook_persisted_at),'Request ID':row.sportsbook_request_id,'Credits for this request':count(row.sportsbook_credits),
+  }),node('p','Several observations may share one request ID. Count its credits once.','experiment-note')));
+  dialog.append(evidence);
   if (row.below_threshold_at) evidence.before(node('p',belowWindow(row.below_threshold_at,row.detected_at,when)));
-  dialog.onclose=()=>{dialog.remove();button.focus();};
+  dialog.onclose=()=>{
+    dialog.remove();
+    // Native close restores focus before this event. Don't steal it back if
+    // the owner has already moved to the next observation.
+    if (document.activeElement===document.body) button.focus();
+  };
   document.body.append(dialog);
   dialog.showModal();
   try {
     const saved=await readJSON(api+'/'+row.id);
-    evidence.replaceChildren(node('h3','Frozen evidence'),
+    const changed=saved.disposition!==row.disposition||combined&&(
+      (saved.result?.exchange?.persisted_at??null)!==row.exchange_persisted_at||
+      (saved.result?.sportsbook?.persisted_at??null)!==row.sportsbook_persisted_at);
+    if (changed) {
+      evidence.replaceChildren(node('p','The result changed after this report was read. Close and refresh to update the comparison.'));
+      return;
+    }
+    evidence.replaceChildren(...(combined?sportsbookPrices(saved):[]),node('h3','Frozen evidence'),
       pairs({'Observation revision':saved.revision,'Episode':saved.episode,'Change':title(saved.change_reason),
         'Exchange line':title(row.line_role||'unknown'),'Selected sportsbook line':title(row.sportsbook_line_role||'unknown'),
         'Exchange market':row.market_id,'Outcome':row.outcome_id,'Direction':row.native_side}),
-      details('Original and verified sportsbook prices',{original:saved.original.reference,checked:saved.result?.reference}),
-      details('Exchange levels, fees and modeled allocations',{original:saved.original.row.liquidity,checked:saved.result?.liquidity,
-        levels:saved.result?.book?.levels}),details('Complete observation and verification',saved));
-    if (saved.disposition!==row.disposition) evidence.prepend(node('p','The result changed after this report was read. Close and refresh to update the comparison.'));
+      details('Original and rechecked sportsbook prices',{original:saved.original.reference,checked:saved.result?.sportsbook?.reference||saved.result?.reference}),
+      details('Exchange levels, fees and modeled allocations',{original:saved.original.row.liquidity,
+        checked:saved.result?.liquidity||saved.result?.exchange?.liquidity,
+        levels:(saved.result?.book||saved.result?.exchange?.book)?.levels}),details('Complete observation and verification',saved));
   } catch {
     evidence.replaceChildren(node('p','Could not read the saved evidence. Close and reopen to retry.'));
   }
@@ -296,14 +387,16 @@ function filters(data,params,navigate) {
   field.append(icon);
   const source=choose('Exchange',[['','All exchanges'],...data.settings.venues.map(k=>[k,title(k)])],params.venue);
   const state=choose('Outcome',[['','All outcomes'],...data.dispositions.map(k=>[k,title(k)])],params.disposition);
+  const rule=choose('Verification',[['','All rules'],['combined',title('combined')],['exchange_only',title('exchange_only')]],params.verification);
   const apply=node('button','Apply','control-primary');
-  form.append(field,source.label,state.label,apply,link('Reset',url({run:data.run.id,panel:'observations'})));
+  form.append(field,source.label,state.label,rule.label,apply,link('Reset',url({run:data.run.id,panel:'observations'})));
   form.onsubmit=event=>{
     event.preventDefault();
     const target={view:'availability',run:data.run.id,panel:'observations'};
     if (search.value.trim()) target.search=search.value.trim();
     if (source.select.value) target.venue=source.select.value;
     if (state.select.value) target.disposition=state.select.value;
+    if (rule.select.value) target.verification=rule.select.value;
     navigate(target);
   };
   return form;
@@ -316,7 +409,7 @@ const quantity=(n,single,plural=single+'s')=>count(n)+' '+(n===1?single:plural);
 const pickName=row=>selection(row)+(row.family==='moneyline'?' ML':'');
 const sideLabel=side=>['yes','no'].includes(side)?side.toUpperCase():side;
 const origin=row=>[title(row.venue),sideLabel(row.native_side)].filter(Boolean).join(' · ');
-const evText=value=>number(value)>0?'+'+pct(value):pct(value);
+const evText=(value,rounded)=>(number(value)>0?'+':'')+evPercent(value,rounded);
 
 function changeText(row) {
   const reason=row.change_reason||'';
@@ -327,8 +420,9 @@ function changeText(row) {
     if (!fields[key]) return title(key);
     const [field,label,format]=fields[key];
     const prior=row.previous?.[field], current=row['original_'+field];
-    if (prior==null||current==null||format(prior)===format(current)) return title(key);
-    return label+' '+format(prior)+' → '+format(current);
+    const before=format(prior,row.previous?.[field+'_pct']), after=format(current,row['original_'+field+'_pct']);
+    if (prior==null||current==null||before===after) return title(key);
+    return label+' '+before+' → '+after;
   }).join(' · ');
 }
 
@@ -338,8 +432,12 @@ function historyRow(row) {
   const change=stack(changeText(row),signed(row.original_posted_odds)+' posted · '+units(row.original_best_level_quantity)+' contracts');
   if (row.below_threshold_at) change.append(node('small','Returned after drop at '+moment(row.below_threshold_at)));
   else if (row.change_reason==='reentry:outside_rule') change.append(node('small','Earlier exit time unavailable'));
-  const result=row.disposition==='inconclusive'&&row.reason?title(row.reason):title(row.disposition);
-  const ev=stack(evText(row.original_modeled_net_ev)+' → '+evText(row.checked_modeled_net_ev),result);
+  const result=row.disposition==='inconclusive'&&row.reason&&row.verification!=='combined'?title(row.reason):title(row.disposition);
+  const ev=stack(evText(row.original_modeled_net_ev,row.original_modeled_net_ev_pct)+' → '+
+    evText(row.checked_modeled_net_ev,row.checked_modeled_net_ev_pct),result);
+  if (row.verification==='combined') {
+    for (const [source,value] of Object.entries(checks(row))) ev.append(node('small',source+' · '+value));
+  } else ev.append(node('small',title(row.verification)));
   const button=action('Inspect #'+row.id,()=>inspect(button,row));
   item.append(time,change,ev,button);
   return item;
@@ -352,9 +450,9 @@ function historyPanel(group,pinned,navigationSignal) {
   const events=Object.entries(changes).filter(([k])=>group.changes[k]).map(([k,label])=>count(group.changes[k])+' '+label);
   const overview=node('div',undefined,'study-overview');
   overview.append(stack('First seen',moment(group.first_at)),
-    stack('Qualifying EV',group.low===group.high?evText(group.high):evText(group.low)+' to '+evText(group.high)),
+    stack('Qualifying EV',group.low===group.high?evText(group.high,group.high_pct):evText(group.low,group.low_pct)+' to '+evText(group.high,group.high_pct)),
     stack('First peak · '+title(group.high_venue),moment(group.high_at)),
-    stack('Confirmed by exchange',counts.join(' · ')));
+    stack('Confirmed as recorded',counts.join(' · ')));
   panel.append(overview);
   if (events.length) panel.append(node('p','Changes · '+events.join(' · ')));
   if (group.changes.reentry) {
@@ -397,7 +495,7 @@ function historyPanel(group,pinned,navigationSignal) {
   };
   const button=action('Show older observations',()=>load(1));
   more.append(status,button);
-  panel.append(node('p','Newest first · Original EV → verified EV · Eastern time','experiment-note'),eventsList,more);
+  panel.append(node('p','Newest first · Original EV → rechecked EV · Eastern time','experiment-note'),eventsList,more);
   load(1);
   return panel;
 }
@@ -413,10 +511,14 @@ function selectionRow(group,pinned,signal) {
     cell.append(node('small',label),node('strong',primary),node('small',secondary));
     return cell;
   };
+  const {combined,exchange_only:earlier}=group.rules;
+  const primary=combined||earlier;
+  const fraction=checks=>count(checks.confirmed)+' / '+count(checks.count);
   summary.append(heading,
-    metric('Confirmed',count(group.confirmed)+' / '+count(group.count),rate(group.confirmed,group.count)),
-    metric('Last EV',evText(group.last_ev),signed(group.last_odds)+' posted'),
-    metric('Peak EV',evText(group.high),moment(group.high_at)),
+    metric(combined?'Combined confirmed':'Earlier confirmed',fraction(primary),
+      combined&&earlier?'Earlier '+fraction(earlier):rate(primary.confirmed,primary.count)),
+    metric('Last EV',evText(group.last_ev,group.last_ev_pct),signed(group.last_odds)+' posted'),
+    metric('Peak EV',evText(group.high,group.high_pct),moment(group.high_at)),
     metric('Last seen',moment(group.last_at),quantity(group.count,'observation')));
   entry.append(summary);
   entry.ontoggle=()=>{
@@ -439,7 +541,7 @@ function observations(data,params,navigate,signal) {
   if (!data.selection_groups.length) return [...children,node('p','No selections on this page. Reset filters to see the full run.')];
   const list=node('div',undefined,'study-picks');
   list.append(...data.selection_groups.map(group=>selectionRow(group,pinned,signal)));
-  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once. Expand a selection for changes and exchange checks. Times are Eastern.','experiment-note'),
+  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once under the recorded rules. Expand a selection for changes and checks. Earlier checks used stored odds. Times are Eastern.','experiment-note'),
     list,
     node('p','CSV includes all matching observations through #'+data.through+'. Pending outcomes can change before export.','experiment-note'));
   return children;
@@ -448,7 +550,7 @@ function observations(data,params,navigate,signal) {
 export async function showAvailability(root,query,{signal,navigationSignal,navigate,setStatus}) {
   const params={};
   const active=tabs.find(([key])=>key===query.get('panel'))?.[0]||'results';
-  for (const key of ['run','venue','search','disposition','page','through']) {
+  for (const key of ['run','venue','search','disposition','verification','page','through']) {
     if (query.get(key)) params[key]=query.get(key);
   }
   if (active!=='observations') {
@@ -475,8 +577,9 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
       url({...params,panel:'coverage'}),'study-warning'));
   }
   if (pinned) body.append(node('p','Showing observations through #'+pinned+'. Refresh for the latest quotes.'));
-  if (data.run&&(params.search||params.venue||params.disposition)) {
-    const subset=node('p','Filtered results · '+data.selected_confirmed+' confirmed / '+data.selected+' matching observations. ');
+  if (data.run&&(params.search||params.venue||params.disposition||params.verification)) {
+    const subset=node('p','Filtered results · '+data.selected_confirmed+' confirmed / '+data.selected+' matching observations · '+
+      (params.verification?title(params.verification):'All rules as recorded')+'. ');
     subset.append(link('Show full run',url({run:data.run.id,panel:active})));
     body.append(subset);
   }

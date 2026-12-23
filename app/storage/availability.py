@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 
 from app.collection.runtime_status import LATEST_HTTP_PAUSES_SQL
 from app.comparison import fee_mode
-from app.comparison.net_win import MINIMUM_EV
+from app.comparison.net_win import MINIMUM_EV, rounded_ev
 from .store import encoded, hashed, stamp
 
 VENUES = ('kalshi', 'polymarket_us')
@@ -38,7 +38,7 @@ def control(db, action, expected_run):
             run = prior['id']
             db.execute('UPDATE public.availability_run SET stopped_at=clock_timestamp() WHERE id=%s', (run,))
             db.execute("""UPDATE public.availability_observation SET disposition='stopped',
-                persisted_at=clock_timestamp(),result=jsonb_build_object('reason','owner_stop')
+                persisted_at=clock_timestamp(),result=COALESCE(result,'{}') || jsonb_build_object('reason','owner_stop')
                 WHERE run_id=%s AND disposition IN ('pending','checking')""", (run,))
         else:
             raise SelectionError('This study is already in the requested state.')
@@ -142,7 +142,7 @@ def _end_episode(db, run, prior, payload, reason, controls, at, *, interrupted):
     expiry = prior['valid_until']
     ev = (payload['row'].get('liquidity') or {}).get('modeled_net_ev')
     below = False
-    if not interrupted and reason == 'outside_rule' and ev is not None and Fraction(ev) < MINIMUM_EV:
+    if not interrupted and reason == 'outside_rule' and ev is not None and rounded_ev(ev) < MINIMUM_EV:
         _, _, expiry, below = _identity(payload, controls, prior, at)
     if below:
         if prior['episode']:

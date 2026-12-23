@@ -53,7 +53,7 @@ class PregameOwner:
         if self.service.config.get('requests_per_source'):
             from .availability_worker import AvailabilityWorker
 
-            self.availability = AvailabilityWorker(native)
+            self.availability = AvailabilityWorker(native, service=self.service)
             self.availability.start()
         if self.service.config.get('experiment_capture_enabled', True):
             from app.research.experiment import VERSION

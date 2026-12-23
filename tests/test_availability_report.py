@@ -26,6 +26,7 @@ def ledger():
         row = dict.fromkeys(report.COLUMNS)
         row.update(
             id=str(20 - i),
+            verification="exchange_only",
             venue="kalshi" if i < 4 else "polymarket_us",
             game="=EXAMPLE()" if i == 0 else "Toronto at Washington",
             canonical_game_id=str(i % 2),
@@ -76,6 +77,24 @@ def test_reconcile_all_attempts_and_independent_conditions():
     ) == (2, 4, 7)
 
 
+def test_percentages_follow_saved_rule_and_preserve_exact_evidence():
+    row = dict(
+        next(ledger()),
+        original_modeled_net_ev="599/20000",
+        checked_modeled_net_ev="0.029949",
+        original_fair_ev="-599/20000",
+    )
+    report._display_ev(row)
+    assert row["original_modeled_net_ev_pct"] is None
+    row.update(verification="combined")
+    report._display_ev(row)
+    assert row["original_modeled_net_ev_pct"] == "3.00"
+    assert row["checked_modeled_net_ev_pct"] == "2.99"
+    assert row["original_fair_ev_pct"] == "-3.00"
+    assert row["original_modeled_net_ev"] == "599/20000"
+    assert row["checked_modeled_net_ev"] == "0.029949"
+
+
 def test_search_does_not_replace_primary_denominator_or_drop_pending():
     subset = dict(venue="kalshi", search="tOrOnTo")
     result = report.summarize(ledger(), filters=subset)
@@ -102,6 +121,69 @@ def test_search_does_not_replace_primary_denominator_or_drop_pending():
     assert len(rows) == 11
     assert rows[0]["game"] == "'=EXAMPLE()" and rows[0]["line"] == "-7/2"
     assert rows[6]["disposition"] == "pending" and rows[6]["price_available"] == ""
+
+
+def test_mixed_checks_count_shared_requests_once_and_keep_unknowns():
+    earlier = next(ledger())
+    fresh = dict(
+        earlier,
+        verification="combined",
+        exchange_disposition="confirmed",
+        exchange_timely=True,
+        sportsbook_status="confirmed",
+        sportsbook_timely=True,
+        sportsbook_price_change="unchanged",
+        sportsbook_credits=1,
+        sportsbook_request_id="shared",
+    )
+    rows = [
+        earlier,
+        fresh,
+        dict(
+            fresh,
+            disposition="price_moved",
+            venue="polymarket_us",
+            exchange_disposition="price_moved",
+        ),
+        dict(
+            fresh,
+            disposition="late",
+            sportsbook_status="late",
+            sportsbook_timely=False,
+            sportsbook_request_id="slow",
+            sportsbook_credits=None,
+        ),
+        dict(
+            fresh,
+            disposition="interrupted",
+            sportsbook_status="unverified",
+            sportsbook_reason="source_paused",
+            sportsbook_request_id=None,
+            sportsbook_credits=0,
+            sportsbook_timely=None,
+        ),
+    ]
+    result = report.summarize(rows)
+    assert result["rules"] == dict(
+        combined=dict(total=4, confirmed=1), exchange_only=dict(total=1, confirmed=1)
+    )
+    assert result["selected_combined"] == dict(
+        total=4,
+        confirmed=1,
+        exchange=3,
+        sportsbook=2,
+        requests=2,
+        known_credits=1,
+        unknown_charges=1,
+    )
+    assert result["selection_groups"][0]["rules"]["combined"] == dict(
+        count=4, confirmed=1
+    )
+    matched = report.summarize(
+        rows, filters={"verification": "combined", "search": "source paused"}
+    )
+    assert matched["selected"] == 1 and matched["rules"] == result["rules"]
+    assert matched["selected_combined"]["requests"] == 0
 
 
 def test_empty_and_page_boundaries():

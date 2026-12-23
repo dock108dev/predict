@@ -309,6 +309,8 @@ dialog.study-detail {
 .study-detail .workspace-table { min-width:0; width:100%; table-layout:fixed; }
 .study-detail .workspace-table :is(th,td) { padding:8px; white-space:normal; }
 .study-detail .workspace-table :is(th,td):not(:first-child) { text-align:end; }
+.study-detail .workspace-table small { display:block; color:var(--muted); font-weight:400; white-space:normal; }
+.study-detail .experiment-section { margin-top:16px; }
 .study-detail .research-detail-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:4px 12px; }
 .study-detail .research-detail-grid dd { margin:0; }
 .study-detail pre { max-width:100%; font-size:.8rem; }
@@ -316,6 +318,8 @@ dialog.study-detail {
   .study-headline { grid-template-columns:minmax(0,1fr); }
   .availability-study .experiment-nav { grid-template-columns:repeat(auto-fit,minmax(7rem,1fr)); }
   .study-detail .workspace-table :is(th,td) { padding:8px 4px; font-size:.85rem; }
+  .availability-study .experiment-filters label { flex-basis:10rem; }
+  .availability-study .experiment-filters label:last-of-type { flex-basis:13rem; }
 }
 
 /* One expandable row per game, side and exact line. */

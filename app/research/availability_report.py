@@ -12,11 +12,14 @@ from tempfile import SpooledTemporaryFile
 
 from app.collection.runtime_status import HEARTBEAT_SECONDS, read_quote_lanes
 from app.comparison.native_observation import PMUS_STREAM_LANE, REST_LANES
+from app.comparison.net_win import rounded_ev
+from app.comparison.pregame_valuation import decimal_display
 from app.storage.availability import SETTINGS
 from app.storage.store import hashed, stamp
 from .workspace import UnknownSelection
 
 PAGE_SIZE = 25
+VERIFICATIONS = ("combined", "exchange_only")
 CONDITIONS = ("price_available", "sufficient_depth", "edge_survives", "timely")
 DISPOSITIONS = (
     "confirmed",
@@ -44,6 +47,12 @@ TIMINGS = dict(
     dispatch_ms=("committed_at", "sent_at"),
     upstream_ms=("sent_at", "response_at"),
     result_ms=("committed_at", "persisted_at"),
+)
+CHECK_TIMINGS = dict(
+    exchange_result_ms=("committed_at", "exchange_persisted_at"),
+    sportsbook_dispatch_ms=("committed_at", "sportsbook_requested_at"),
+    sportsbook_upstream_ms=("sportsbook_requested_at", "sportsbook_received_at"),
+    sportsbook_result_ms=("committed_at", "sportsbook_persisted_at"),
 )
 MEASURES = (
     "best_price",
@@ -123,10 +132,38 @@ COLUMNS = (
     "below_threshold_at",
     "stage",
     *(f"cooldown_{field}" for field in COOLDOWN_FIELDS),
+    "period",
+    "verification",
+    "exchange_disposition",
+    "exchange_reason",
+    "exchange_timely",
+    "exchange_sent_at",
+    "exchange_response_at",
+    "exchange_persisted_at",
+    "sportsbook_status",
+    "sportsbook_reason",
+    "sportsbook_timely",
+    "sportsbook_requested_at",
+    "sportsbook_received_at",
+    "sportsbook_persisted_at",
+    "sportsbook_event_id",
+    "sportsbook_request_id",
+    "sportsbook_receipt_sha256",
+    "sportsbook_credits",
+    "sportsbook_http_status",
+    "sportsbook_retry_at",
+    "sportsbook_price_change",
+    *CHECK_TIMINGS,
+    "original_input_prices",
+    "checked_input_prices",
+    "sportsbook_attempted_prices",
+    "original_modeled_net_ev_pct",
+    "checked_modeled_net_ev_pct",
+    "original_fair_ev_pct",
 )
 
-# Read only the frozen inputs needed for the report. Never hydrate the current
-# Dashboard or transfer full ladders, raw responses or all reference pairs.
+# Only the export needs both sets of sportsbook prices. The paginated report
+# reads scalar evidence and Inspect loads the full snapshot for just one row.
 _ROWS = """
 SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.revision, o.change_reason,
        o.detected_at, o.committed_at, o.claimed_at, o.sent_at, o.response_at, o.persisted_at, o.disposition,
@@ -151,35 +188,92 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
        a.book->>'source_at' AS original_source_at, a.book->>'received_at' AS original_received_at,
        COALESCE(a.book#>>'{receipts,0,sha256}',a.book#>>'{receipts,0,receipt_id}',a.book#>>'{receipts,0,book_id}') AS original_receipt,
        a.reference->>'probability' AS original_fair_probability,a.reference->>'book' AS original_reference_book,
-       c.reason,c.flags,c.stage,c.cooldown,c.price_available,c.sufficient_depth,c.edge_survives,c.timely,c.liquidity AS checked,
-       c.original_fair_ev,c.reference_sampled_at,c.reference->>'probability' AS checked_fair_probability,
-       c.reference->>'book' AS checked_reference_book,c.book->>'source_at' AS checked_source_at,
-       c.book->>'received_at' AS checked_received_at,c.book#>>'{receipts,0,sha256}' AS checked_receipt
+       c.reason,c.flags,COALESCE(c.stage,x.stage) AS stage,COALESCE(c.cooldown,x.cooldown) AS cooldown,
+       COALESCE(c.price_available,x.price_available) AS price_available,
+       COALESCE(c.sufficient_depth,x.sufficient_depth) AS sufficient_depth,c.edge_survives,c.timely,
+       -- A stopped or interrupted check can have exchange size and fees.
+       -- Never substitute exchange-only EV for a combined calculation.
+       COALESCE(c.liquidity,x.liquidity-'modeled_net_ev'-'modeled_expected_profit_usd') AS checked,
+       COALESCE(c.original_fair_ev,x.original_fair_ev) AS original_fair_ev,c.reference_sampled_at,
+       v.reference->>'probability' AS checked_fair_probability,
+       v.reference->>'book' AS checked_reference_book,v.book->>'source_at' AS checked_source_at,
+       v.book->>'received_at' AS checked_received_at,v.book#>>'{receipts,0,sha256}' AS checked_receipt,
+       COALESCE(a.verification,'exchange_only') AS verification,
+       x.disposition AS exchange_disposition,x.reason AS exchange_reason,x.timely AS exchange_timely,
+       x.sent_at AS exchange_sent_at,x.response_at AS exchange_response_at,x.persisted_at AS exchange_persisted_at,
+       s.status AS sportsbook_status,s.reason AS sportsbook_reason,s.timely AS sportsbook_timely,
+       s.requested_at AS sportsbook_requested_at,s.received_at AS sportsbook_received_at,
+       s.persisted_at AS sportsbook_persisted_at,s.event_id AS sportsbook_event_id,
+       s.request_id AS sportsbook_request_id,s.receipt_sha256 AS sportsbook_receipt_sha256,
+       s.http_status AS sportsbook_http_status,s.retry_at AS sportsbook_retry_at,
+       s.credits AS sportsbook_credits,s.price_change AS sportsbook_price_change,
+       CASE WHEN %s THEN COALESCE(NULLIF(a.reference->'required_input_prices','null'::jsonb),
+                                  a.reference->'prices') END AS original_input_prices,
+       CASE WHEN %s THEN COALESCE(NULLIF(v.reference->'required_input_prices','null'::jsonb),
+                                  v.reference->'prices') END AS checked_input_prices,
+       CASE WHEN %s THEN c.sportsbook->'attempted_prices' END AS sportsbook_attempted_prices
 FROM public.availability_observation o
-CROSS JOIN LATERAL jsonb_to_record(o.original) a("row" jsonb, record jsonb, book jsonb, reference jsonb, below_threshold_at text)
+CROSS JOIN LATERAL jsonb_to_record(o.original) a("row" jsonb, record jsonb, book jsonb, reference jsonb,
+                                                below_threshold_at text,verification text)
 CROSS JOIN LATERAL jsonb_to_record(a."row") r(game text,canonical_game_id text,league text,family text,
                        selection_label text,line text,side text,line_role text,kickoff text,liquidity jsonb,period text)
 LEFT JOIN LATERAL jsonb_to_record(o.result) c(reason text,flags jsonb,stage text,cooldown jsonb,price_available bool,sufficient_depth bool,
                     edge_survives bool,timely bool,liquidity jsonb,original_fair_ev text,reference_sampled_at text,
-                    reference jsonb,book jsonb) ON true
+                    reference jsonb,book jsonb,exchange jsonb,sportsbook jsonb) ON true
+LEFT JOIN LATERAL jsonb_to_record(c.exchange) x(disposition text,reason text,timely bool,
+                    stage text,cooldown jsonb,price_available bool,sufficient_depth bool,
+                    liquidity jsonb,book jsonb,original_fair_ev text,
+                    sent_at text,response_at text,persisted_at text) ON true
+LEFT JOIN LATERAL jsonb_to_record(c.sportsbook) s(status text,reason text,timely bool,requested_at text,
+                    received_at text,persisted_at text,event_id text,request_id text,receipt_sha256 text,
+                    credits int,price_change text,reference jsonb,http_status int,retry_at text) ON true
+CROSS JOIN LATERAL (SELECT COALESCE(c.book,x.book) AS book,COALESCE(c.reference,s.reference) AS reference) v
 WHERE o.run_id=%s AND (%s::bigint IS NULL OR o.id<=%s)
 ORDER BY o.id DESC
 """
 
 
 def _ms(start, end):
-    if start is None or end is None or end < start:
+    if start is None or end is None:
+        return None
+    start, end = stamp(start), stamp(end)
+    if end < start:
         return None
     return (end - start) // timedelta(microseconds=1) / 1000
 
 
-def _records(db, run_id, through):
+def _display_ev(record):
+    """Keep the exact ratio and round once, before crossing into browser floats."""
+    for key in (
+        "original_modeled_net_ev",
+        "checked_modeled_net_ev",
+        "original_fair_ev",
+    ):
+        value = record[key]
+        record[key + "_pct"] = (
+            decimal_display(100 * rounded_ev(F(value)))
+            if value is not None and record["verification"] == "combined"
+            else None
+        )
+
+
+def _records(db, run_id, through, *, export=False):
     if not run_id:
         return
     with db.cursor(name="study_report") as cursor:
-        cursor.execute(_ROWS, (run_id, through, through))
+        cursor.execute(_ROWS, (export, export, export, run_id, through, through))
         for record in cursor:
-            for key, (start, end) in TIMINGS.items():
+            if not export:
+                del record["original_input_prices"], record["checked_input_prices"]
+                del record["sportsbook_attempted_prices"]
+            if record["verification"] == "combined":
+                # Stop and recovery can leave either check without a result.
+                absent = record["disposition"]
+                if absent not in ("pending", "checking"):
+                    absent = "unverified"
+                for key in ("exchange_disposition", "sportsbook_status"):
+                    record[key] = record[key] or absent
+            for key, (start, end) in (TIMINGS | CHECK_TIMINGS).items():
                 record[key] = _ms(record[start], record[end])
             for key in CLOCKS:
                 if record[key] is not None:
@@ -187,6 +281,7 @@ def _records(db, run_id, through):
             for prefix in ("original", "checked"):
                 terms = record.pop(prefix) or {}
                 record.update({f"{prefix}_{key}": terms.get(key) for key in MEASURES})
+            _display_ev(record)
             # A local refusal refers to another request. Its clocks and status
             # must never become the observation's own transport evidence.
             cooldown = record.pop("cooldown") or {}
@@ -209,7 +304,7 @@ def _selection_text(row):
 
 
 def _matches(row, filters):
-    for field in ("venue", "disposition"):
+    for field in ("venue", "disposition", "verification"):
         if filters.get(field) and row[field] != filters[field]:
             return False
     text = filters.get("search", "").strip().casefold().replace("−", "-")
@@ -217,7 +312,15 @@ def _matches(row, filters):
         return True
     if text in _selection_text(row).casefold():
         return True
-    if text in (row.get("reason") or "").replace("_", " "):
+    if any(
+        text in (row.get(k) or "").replace("_", " ")
+        for k in (
+            "reason",
+            "exchange_reason",
+            "sportsbook_reason",
+            "sportsbook_price_change",
+        )
+    ):
         return True
     return any(
         text in str(row.get(field) or "").casefold()
@@ -236,6 +339,11 @@ def _matches(row, filters):
             "revision",
             "change_reason",
             "reason",
+            "exchange_reason",
+            "sportsbook_reason",
+            "sportsbook_price_change",
+            "sportsbook_event_id",
+            "sportsbook_request_id",
             "stage",
             "cooldown_consumer",
             "cooldown_endpoint",
@@ -251,11 +359,16 @@ def _matches(row, filters):
 
 def _bands(row):
     price = F(row["original_best_price"])
-    ev = F(row["original_modeled_net_ev"])
+    ev = (
+        F(row["original_modeled_net_ev_pct"]) / 100
+        if row["original_modeled_net_ev_pct"]
+        else F(row["original_modeled_net_ev"])
+    )
     lead = stamp(row["kickoff"]) - stamp(row["committed_at"])
     latency = row["result_ms"]
     return dict(
         venue=row["venue"],
+        verification=row["verification"],
         sport=row.get("sport") or "unknown",
         league=row["league"],
         family=row["family"],
@@ -324,14 +437,17 @@ def _new_group(key, row):
         line=row["line"],
         side=row["side"],
         venues={},
+        rules={},
         count=0,
         confirmed=0,
         changes=Counter(),
         last_at=row["committed_at"],
         last_ev=row["original_modeled_net_ev"],
+        last_ev_pct=row["original_modeled_net_ev_pct"],
         last_odds=row["original_posted_odds"],
         high=row["original_modeled_net_ev"],
         low=row["original_modeled_net_ev"],
+        low_pct=row["original_modeled_net_ev_pct"],
         returns=[],
     )
 
@@ -341,11 +457,17 @@ def _observe(group, row):
     ev = row["original_modeled_net_ev"]
     group["first_at"] = row["committed_at"]
     if F(ev) >= F(group["high"]):
-        group.update(high=ev, high_at=row["committed_at"], high_venue=row["venue"])
+        group.update(
+            high=ev,
+            high_pct=row["original_modeled_net_ev_pct"],
+            high_at=row["committed_at"],
+            high_venue=row["venue"],
+        )
     if F(ev) < F(group["low"]):
-        group["low"] = ev
+        group.update(low=ev, low_pct=row["original_modeled_net_ev_pct"])
     venue = group["venues"].setdefault(row["venue"], dict(count=0, confirmed=0))
-    for stats in (group, venue):
+    rule = group["rules"].setdefault(row["verification"], dict(count=0, confirmed=0))
+    for stats in (group, venue, rule):
         stats["count"] += 1
         stats["confirmed"] += row["disposition"] == "confirmed"
     change = row["change_reason"] or ""
@@ -386,6 +508,7 @@ def history(records, key, *, page, filters):
                     "best_level_quantity",
                     "posted_odds",
                     "modeled_net_ev",
+                    "modeled_net_ev_pct",
                     "fair_probability",
                 )
             }
@@ -407,8 +530,11 @@ def summarize(records, *, page=1, filters=None):
     reasons = Counter()
     flags = Counter()
     groups = defaultdict(lambda: defaultdict(Counter))
+    rules = defaultdict(Counter)
+    combined = Counter()
+    requests = {}
     checks = {key: Counter(yes=0, no=0, unknown=0) for key in CONDITIONS}
-    times = {key: [] for key in TIMINGS}
+    times = {key: [] for key in TIMINGS | CHECK_TIMINGS}
     selections, episodes, games = set(), set(), set()
     page_rows = []
     picks = {}
@@ -421,8 +547,26 @@ def summarize(records, *, page=1, filters=None):
         confirmed = row["disposition"] == "confirmed"
         all_count += 1
         all_confirmed += confirmed
+        rules[row["verification"]].update(total=1, confirmed=int(confirmed))
         if not _matches(row, filters or {}):
             continue
+        if row["verification"] == "combined":
+            if request_id := row["sportsbook_request_id"]:
+                # One request can verify many observations, including across venues.
+                if request_id not in requests or requests[request_id] is None:
+                    requests[request_id] = row["sportsbook_credits"]
+            combined.update(
+                total=1,
+                exchange=int(
+                    row["exchange_disposition"] == "confirmed"
+                    and row["exchange_timely"] is True
+                ),
+                sportsbook=int(
+                    row["sportsbook_status"] == "confirmed"
+                    and row["sportsbook_timely"] is True
+                ),
+                confirmed=int(confirmed),
+            )
         if start <= selected < start + PAGE_SIZE:
             page_rows.append(row)
         key = _pick(row)
@@ -451,6 +595,13 @@ def summarize(records, *, page=1, filters=None):
     return dict(
         total=all_count,
         confirmed=all_confirmed,
+        rules=rules,
+        selected_combined=dict(
+            combined,
+            requests=len(requests),
+            known_credits=sum(n for n in requests.values() if n is not None),
+            unknown_charges=sum(n is None for n in requests.values()),
+        ),
         through=through,
         selected=selected,
         selected_confirmed=summary["confirmed"],
@@ -548,7 +699,7 @@ def read(
     if run_id and not run:
         raise UnknownSelection("This study run is unavailable.")
     run_id = run["id"] if run else None
-    records = _records(db, run_id, through)
+    records = _records(db, run_id, through, export=export)
     if history_key:
         return history(records, history_key, page=page, filters=filters or {})
     if export:

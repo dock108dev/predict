@@ -680,7 +680,8 @@ class ObjectLedger:
             db.execute('COMMIT')
         return staged
 
-    def rolling_objects(self, window_id: str, *, since: datetime, include_since=False, category=None) -> int:
+    def rolling_objects(self, window_id: str, *, since: datetime, include_since=False, category=None,
+                        lane=None) -> int:
         """Count recent exposure across this account's pacing boundaries."""
         start = _time(since)
         account = window_id.split(':', 1)[0]
@@ -689,11 +690,14 @@ class ObjectLedger:
             comparison = '>=' if include_since else '>'
             by_category = ('AND EXISTS (SELECT 1 FROM sgo_reservation_context c '
                            'WHERE c.reservation_id=r.id AND c.category=?)') if category is not None else ''
+            by_lane = ('AND EXISTS (SELECT 1 FROM sgo_request_trace t '
+                       'WHERE t.reservation_id=r.id AND t.lane=?)') if lane is not None else ''
             params = (account, len(prefix), prefix, start)
+            filters = tuple(value for value in (category, lane) if value is not None)
             return db.execute(f'''SELECT COALESCE(SUM(CASE WHEN status='resolved' THEN charged
                 ELSE MAX(reserved,COALESCE(charged,0)) END),0) FROM sgo_object_reservation r
-                WHERE (window_id=? OR substr(window_id,1,?)=?) AND created_at{comparison}? {by_category}''',
-                params + (category,) if category is not None else params).fetchone()[0]
+                WHERE (window_id=? OR substr(window_id,1,?)=?) AND created_at{comparison}? {by_category} {by_lane}''',
+                params + filters).fetchone()[0]
 
     def rolling_expirations(self, window_id: str, *, now: datetime) -> list[tuple[datetime, int]]:
         """Read charge ages for scheduling. Existing reservations stay untouched."""

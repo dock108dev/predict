@@ -9,13 +9,14 @@ from uuid import uuid4
 import anyio
 import httpx
 
+from app.comparison import availability_sportsbook
 from app.comparison.availability_result import unknown
 from app.diagnostics import failure
-from app.storage import availability_jobs as jobs
+from app.storage import availability_checks as checks, availability_jobs as jobs
 from app.storage.availability import VENUES, WINDOW
 from app.storage.store import connect, stamp
 
-from . import availability_kalshi, availability_poly
+from . import availability_kalshi, availability_poly, availability_sgo
 from .bulk_checkpoint import owned_thread
 from .dashboard_pmus import DOCUMENT_BYTES
 from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter
@@ -222,7 +223,7 @@ async def _verify_one(db, native, job, group=None):
             reads.stage = None
         result = await owned_thread(jobs.compare, db, job, book)
     except asyncio.CancelledError:
-        if job['venue'] == 'polymarket_us':
+        if job['venue'] == 'polymarket_us' or checks.combined(job):
             await owned_thread(jobs.interrupt, db, job, reads.requests, reads.stage)
         raise
     except Refused as error:
@@ -241,6 +242,43 @@ async def _verify_one(db, native, job, group=None):
     await owned_thread(jobs.finish, db, job, result, reads.requests)
 
 
+async def verify_event(db, native, service, group):
+    """One attempt for this fixed cohort. A later commit needs its own GET."""
+    async def permitted(job):
+        if native.closed or not native.allowed('sportsgameodds') or not native.allowed(job['venue']):
+            return 'source_paused'
+        return await owned_thread(jobs.allowed, db, job, dispatch=True, sportsbook=True)
+
+    # Start with the newest eligible member so one expired observation
+    # cannot shorten another's window. Validate each receipt separately.
+    async def allowed():
+        for job in reversed(group):
+            reason = await permitted(job)
+            if not reason:
+                return None
+        return reason
+
+    latest = group[-1]
+    event = latest['original']['game_link']
+    deadline = max(min(j['deadline'], j['committed_at'] + WINDOW) for j in group)
+    reason = await allowed()
+    if reason:
+        proof, page = dict(status='unverified', reason=reason, credits=0), None
+    else:
+        try:
+            proof, page = await availability_sgo.fetch(
+                service, event_id=event['sgo_event_id'], league=latest['original']['row']['league'],
+                starts_at=event['sgo_start'], deadline=deadline, allowed=allowed)
+        except availability_sgo.Interrupted as exc:
+            for job in group:
+                await owned_thread(checks.save, db, job, 'sportsbook', exc.evidence)
+            raise
+    for job in group:
+        result = await owned_thread(availability_sportsbook.verify, job['original'], page,
+                                    trigger_at=job['committed_at'], at=native.now(), evidence=proof)
+        await owned_thread(checks.save, db, job, 'sportsbook', result)
+
+
 def _wait(db):
     # The durable queue wins if a wake is lost or several notices coalesce.
     for _ in db.notifies(timeout=.5, stop_after=1):
@@ -248,13 +286,14 @@ def _wait(db):
 
 
 class AvailabilityWorker:
-    def __init__(self, native, *, connector=connect):
+    def __init__(self, native, *, connector=connect, service=None):
+        self.service = service
         self.native, self.connector = native, connector
         self.tasks = []
 
     def start(self):
         self.tasks = [asyncio.create_task(self.run(venue), name=f'predict-availability-{venue}')
-                      for venue in (*VENUES, 'maintenance')]
+                      for venue in (*VENUES, 'sportsgameodds', 'maintenance')]
 
     async def run(self, venue):
         while True:
@@ -267,6 +306,11 @@ class AvailabilityWorker:
                         if venue == 'maintenance':
                             await owned_thread(jobs.maintain, db)
                             await asyncio.sleep(1)
+                        elif venue == 'sportsgameodds':
+                            if group := await owned_thread(checks.claim_event, db):
+                                await verify_event(db, self.native, self.service, group)
+                            else:
+                                await owned_thread(_wait, db)
                         elif job := await owned_thread(jobs.claim, db, venue):
                             await verify(db, self.native, job)
                         else:
