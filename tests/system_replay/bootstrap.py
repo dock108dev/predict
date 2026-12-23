@@ -129,7 +129,7 @@ def collector(workdir, provider_socket):
             self.next_scan = None
             return await super().__call__(status)
 
-        def plan(self, at, horizon, *, object_limit=3):
+        def plan(self, at, horizon, *, object_limit=3, expand_distant=False):
             command = self.pending()
             if command is None:
                 return [], False
