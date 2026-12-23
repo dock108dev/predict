@@ -46,7 +46,8 @@ def body(at=AT, *, event_id='game', kickoff=None, prices=None):
 
 def fresh_page(at=AT, **kwargs):
     page = parse_page(body(at, **kwargs), at.isoformat())
-    return replace(page, request_started_at=(at-timedelta(milliseconds=200)).isoformat(),
+    return replace(page, request_scope=dict(eventIDs=kwargs.get('event_id', 'game'), limit=1),
+                   request_started_at=(at-timedelta(milliseconds=200)).isoformat(),
                    received_at=at.isoformat())
 
 
@@ -276,3 +277,18 @@ def test_away_selection_needs_matching_participants_and_opposite_home_handicap(m
         assert verify(frozen, page, **CLOCK)['reason'] == 'reference_exact_pair_unavailable'
     record['selection']['participant'] = 'other'
     assert verify(frozen, page, **CLOCK)['reason'] == 'reference_outcome_identity_conflict'
+
+
+def test_single_requested_event_can_have_cursor_without_relaxing_identity_or_line_checks():
+    page = replace(fresh_page(), next_cursor='synthetic-page-token')
+    assert recheck(page)['disposition'] == 'confirmed'
+    event, = page.events
+    other = dict(event, event_id='other')
+    for events in ((), (other,), (event, other), (event, event)):
+        assert recheck(replace(page, events=events))['reason'] == 'occurrence_changed'
+    for scope in (None, dict(leagueID='NBA', limit=1), dict(eventIDs='other', limit=1),
+                  dict(eventIDs='game,other', limit=2), dict(page.request_scope, cursor='previous')):
+        assert recheck(replace(page, request_scope=scope))['reason'] == 'occurrence_changed'
+    assert recheck(replace(page, physical_event_ids=('game', 'other')))['reason'] == 'occurrence_changed'
+    one_side = tuple(q for q in page.quotes if q['side'] == 'over')
+    assert recheck(replace(page, quotes=one_side))['sportsbook']['status'] == 'unverified'

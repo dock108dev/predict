@@ -15,6 +15,7 @@ from .activity_collector import ActivityBudgetDelayed, budget_admit
 from .current_policy import aggregate_provider, aggregate_scope
 from .experiment_acquisition import late_protection_until
 from .native_reference_refresh import DISTANT_EVENT_BATCH
+from .sportsgameodds_adapter import matches_single_event
 from .sportsgameodds_collector import AccountAdmissionDelayed, GuardedPageCollector, InvalidProviderPage
 from .sportsgameodds_schedule import operating_day_start, response_object_charge
 from .sportsgameodds_transport import TransportFailure
@@ -91,9 +92,10 @@ def _check_event(page, event_id, league, start):
     # The API ignores phase and start-time filters on explicit event IDs.
     if not page.events:
         raise Blocked('sgo_event_missing')
+    if not matches_single_event(page, event_id):
+        raise Blocked('sgo_event_mismatch')
     event, = page.events
-    if (page.next_cursor or event['event_id'] != event_id or event['league'] != league
-            or stamp(event['starts_at']) != start):
+    if event['league'] != league or stamp(event['starts_at']) != start:
         raise Blocked('sgo_event_mismatch')
     if (event['phase'] != 'pregame' or stamp(page.received_at) >= start
             or any(event['status'].get(flag) for flag in (

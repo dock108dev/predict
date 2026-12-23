@@ -3,6 +3,7 @@ from dataclasses import replace
 from fractions import Fraction
 
 from app.collection.native_trading_identity import link
+from app.collection.sportsgameodds_adapter import matches_single_event
 from app.collection.sportsgameodds_current_rows import event_record
 from app.normalization.college_registry import sgo_registry
 from app.storage import native_trading
@@ -19,11 +20,9 @@ from .pregame_reference import target
 def _occurrence(original, page, at):
     """Recheck both ordered teams and the schedule even when the event ID matches."""
     old = original['game_link']
-    if len(page.events) != 1 or page.next_cursor or old.get('status') != 'matched':
+    if old.get('status') != 'matched' or not matches_single_event(page, old['sgo_event_id']):
         return None
     raw = page.events[0]
-    if raw['event_id'] != old['sgo_event_id']:
-        return None
     event = event_record(raw, page.receipt_sha256, page.received_at, sgo_registry())
     if (raw['phase'] != 'pregame' or raw['status'].get('finalized') is True
             or scheduled_phase(event, at)['state'] != 'scheduled'):
