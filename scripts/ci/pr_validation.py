@@ -99,6 +99,10 @@ def readiness(repo, run):
         return json.loads(archive.read("metrics.json"))
 
 
+class ChangedBase(ValueError):
+    """A valid run for the same PR tested an older ancestor of main."""
+
+
 def verify(repo, sha, before, tree, *, wait=False):
     pulls = api(f"repos/{repo}/commits/{sha}/pulls")
     if not pulls and wait:
@@ -129,7 +133,8 @@ def verify(repo, sha, before, tree, *, wait=False):
         raise ValueError(f"Full validation run {run['id']} has not passed")
     report = readiness(repo, run)
     tested = report["tested_sha"]
-    expected = dict(number=pr["number"], base=before, head=head, tree=tree)
+    tested_base, tested_tree = report["pr"]["base"], report["pr"]["tree"]
+    expected = dict(number=pr["number"], base=tested_base, head=head, tree=tested_tree)
     if (
         report["schema"] != 1
         or report["event"] != "pull_request"
@@ -141,16 +146,29 @@ def verify(repo, sha, before, tree, *, wait=False):
         or report["pr"] != expected
         or report["check_status"] != dict.fromkeys(LANES, "PASS")
         or report["evidence_status"] != dict.fromkeys(LANES, "PASS")
-        or not re.fullmatch("[a-f0-9]{40}", tested)
+        or not all(
+            re.fullmatch("[a-f0-9]{40}", value)
+            for value in (tested, tested_base, tested_tree, before, tree)
+        )
     ):
         raise ValueError("PR readiness does not cover this merge and run attempt")
     merge = api(f"repos/{repo}/git/commits/{tested}")
     if (
         merge["sha"] != tested
-        or merge["tree"]["sha"] != tree
-        or [p["sha"] for p in merge["parents"]] != [before, head]
+        or merge["tree"]["sha"] != tested_tree
+        or [p["sha"] for p in merge["parents"]] != [tested_base, head]
     ):
         raise ValueError("Test merge parents or tree differ from the main push")
+    if tested_base != before:
+        comparison = api(f"repos/{repo}/compare/{tested_base}...{before}?per_page=1")
+        if (
+            comparison["status"] != "ahead"
+            or comparison["merge_base_commit"]["sha"] != tested_base
+        ):
+            raise ValueError("Tested base is not an ancestor of the push base")
+        raise ChangedBase
+    if tested_tree != tree:
+        raise ValueError("Unexpected merge resolution on the tested base")
     return dict(
         **expected, sha=sha, tested=tested, run=run["id"], attempt=run["run_attempt"]
     )
@@ -166,19 +184,31 @@ def main():
         or event["after"] != sha
     ):
         raise ValueError("Expected the pushed main checkout")
-    proof = verify(
-        os.environ["GITHUB_REPOSITORY"],
-        sha,
-        event["before"],
-        git("HEAD^{tree}"),
-        wait=True,
-    )
-    if proof:
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
-            print("proof=" + json.dumps(proof, separators=(",", ":")), file=stream)
-        message = f"Reusing Full validation run {proof['run']} attempt {proof['attempt']} for PR #{proof['number']}. Tested {proof['tested']}, merged {sha}, identical tree {proof['tree']}."
+    repo = os.environ["GITHUB_REPOSITORY"]
+    tip = api(f"repos/{repo}/git/ref/heads/main")["object"]["sha"]
+    if not re.fullmatch("[a-f0-9]{40}", tip):
+        raise ValueError("Missing main revision")
+    if tip != sha:
+        output, message = (
+            "superseded=true",
+            "Superseded before validation. Follow the newest main run.",
+        )
     else:
-        message = "No associated pull request. Running focused release checks."
+        try:
+            proof = verify(repo, sha, event["before"], git("HEAD^{tree}"), wait=True)
+        except ChangedBase:
+            output = "combined=true"
+            message = "Main advanced since PR testing. Running fresh focused checks and Full validation on combined main."
+        else:
+            if proof:
+                output = "proof=" + json.dumps(proof, separators=(",", ":"))
+                message = f"Reusing Full validation run {proof['run']} attempt {proof['attempt']} for PR #{proof['number']}. Tested {proof['tested']}, merged {sha}, identical tree {proof['tree']}."
+            else:
+                output = ""
+                message = "No associated pull request. Running focused release checks."
+    if output:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+            print(output, file=stream)
     print(message)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as stream:
         print(message, file=stream)

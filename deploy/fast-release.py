@@ -152,6 +152,7 @@ class Release:
             and not self.schema_maintenance
             and SCHEMA_MAINTENANCE_REQUIRED in details.splitlines()
         ):
+            self.result["maintenance_required"] = True
             raise RuntimeError(
                 SCHEMA_MAINTENANCE_REQUIRED
                 + " Run `gh workflow run ci.yml --ref main -f schema_maintenance=true`."
@@ -695,6 +696,14 @@ class Release:
                         f"Preparation and checks took {self.result['preparation_seconds']} seconds "
                         "before server handoff.\n\n"
                     )
+                if self.result.get("maintenance_required"):
+                    summary.write("Maintenance required. Keep services running and schedule guarded backup and migration.\n\n")
+                elif self.result["status"] == "SKIPPED":
+                    summary.write("Superseded. Follow the newest main run.\n\n")
+                elif self.result["deployed"]:
+                    summary.write("Installed. Verify service health and source progress.\n\n")
+                elif self.result["status"] == "FAIL":
+                    summary.write("Release failed. Verify installed digests and rollback state before retrying.\n\n")
                 summary.write("| Stage | Seconds |\n| --- | ---: |\n")
                 for name, value in self.phases.items():
                     summary.write("| " + name + " | " + str(value) + " |\n")
