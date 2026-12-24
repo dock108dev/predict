@@ -523,14 +523,16 @@ def late_storage_commitments(db, *, at=None, horizon=LATE_STORAGE_FORECAST_HORIZ
     return plan
 
 
-def task_authorized(db, token, *, at=None):
+def task_authorized(db, token, *, at=None, verified_only=False):
     at = at or utc()
     row = db.execute("""SELECT t.*,g.event,g.schedule_id current_schedule FROM public.ev_experiment_task t
         JOIN public.ev_experiment_game g ON g.id=t.game_id WHERE t.token=%s AND t.state='claimed'""", (token,)).fetchone()
+    if verified_only and (not row or row['checkpoint'] != 'outcome'):
+        return False
     if row and row['checkpoint'] == 'outcome':
         from . import result_scope
 
-        if result_scope.reason(db, row):
+        if result_scope.reason(db, row, verified='only' if verified_only else 'active'):
             return False
     return bool(row and row["schedule_id"] == row["current_schedule"]
                 and not row["event"].get("status", {}).get("cancelled")
@@ -555,7 +557,8 @@ def authorized_late_tokens(db, tokens, *, at):
 
 def _advance_outcome(db, task, event, at, *, reason=None):
     index = task["slot_index"] + 1
-    skipped = task["skipped_windows"]
+    # The first expired pending slot was never attempted either.
+    skipped = task["skipped_windows"] + int(task.get("state") == "pending")
     starts = stamp(event["starts_at"])
     while index < len(OUTCOME_OFFSETS) and starts + timedelta(seconds=OUTCOME_OFFSETS[index]+OUTCOME_WINDOW_SECONDS) < at:
         index += 1
@@ -569,28 +572,29 @@ def _advance_outcome(db, task, event, at, *, reason=None):
                    (index, skipped, target, target+timedelta(seconds=OUTCOME_WINDOW_SECONDS), reason, task["game_id"]))
 
 
-def recover_refused_outcome(db, *, at, leagues, scope_reconciled=False):
+def recover_refused_outcome(db, *, at, leagues, scope_reconciled=False, outcome_games=None):
     """Reopen one recent, never-dispatched outcome after storage recovers."""
     from . import result_scope
 
     if not scope_reconciled:
-        result_scope.reconcile(db, at=at)
+        result_scope.reconcile(db, at=at, game_ids=outcome_games)
     selection = """SELECT t.game_id,t.schedule_id,g.event FROM public.ev_experiment_task t
         JOIN public.ev_experiment_game g ON (g.id,g.schedule_id)=(t.game_id,t.schedule_id)
         WHERE t.checkpoint='outcome' AND t.state='refused' AND t.last_reason=%s
           AND t.attempts=0 AND t.refusals=1 AND t.result_id IS NULL AND g.outcome_id IS NULL
           AND g.state<>'cancelled' AND g.event#>'{status,cancelled}' IS DISTINCT FROM 'true'::jsonb
           AND g.event->>'league'=ANY(%s) AND t.target_at BETWEEN %s AND %s
+          AND (%s::text[] IS NULL OR t.game_id=ANY(%s))
         ORDER BY EXISTS (SELECT 1 FROM public.paper_first_decision d
                          WHERE (d.game_id,d.schedule_id)=(t.game_id,t.schedule_id) AND d.state='trade') DESC,
                  t.target_at,t.game_id LIMIT 1"""
-    params = (OUTCOME_CAPACITY_REFUSAL, list(leagues), at-OUTCOME_RECOVERY_AGE, at)
+    params = (OUTCOME_CAPACITY_REFUSAL, list(leagues), at-OUTCOME_RECOVERY_AGE, at, outcome_games, outcome_games)
     if not db.execute(selection, params).fetchone():
         return None
     with db.transaction():
         _lock(db)
         row = db.execute(selection + ' FOR UPDATE OF t SKIP LOCKED', params).fetchone()
-        if not row or result_scope.reason(db, row):
+        if not row or result_scope.reason(db, row, verified='only' if outcome_games is not None else 'active'):
             return None
         try:
             _admit(db, MIN_CHECKPOINT_RUNWAY)
@@ -609,9 +613,9 @@ def recover_refused_outcome(db, *, at, leagues, scope_reconciled=False):
         return at
 
 
-def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
+def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False, outcome_games=None):
     at = at or utc()
-    if not late_only:
+    if not late_only and outcome_games is None:
         from . import result_scope
 
         result_scope.reconcile(db, at=at)
@@ -620,13 +624,15 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
     # Idle polling must not queue behind, or acquire, the whole-database
     # research writer lock. If work becomes due later it is read next turn.
     work = db.execute("""SELECT 1 FROM public.ev_experiment_task t
-        WHERE (state='pending' AND deadline_at<%s)
+        WHERE (%s::text[] IS NULL OR (checkpoint='outcome' AND game_id=ANY(%s)))
+          AND ((state='pending' AND deadline_at<%s)
           OR (state='claimed' AND (deadline_at<%s OR claimed_at<%s))
           OR (state='pending' AND target_at<=%s AND (%s=false OR checkpoint='late')
               AND (checkpoint<>'late' OR NOT EXISTS (
                 SELECT 1 FROM public.ev_experiment_task early
-                WHERE early.game_id=t.game_id AND early.checkpoint='early' AND early.state IN ('pending','claimed'))))
-        LIMIT 1""", (at, at, at-timedelta(seconds=CLAIM_TIMEOUT_SECONDS), at, late_only)).fetchone()
+                WHERE early.game_id=t.game_id AND early.checkpoint='early' AND early.state IN ('pending','claimed')))))
+        LIMIT 1""", (outcome_games, outcome_games, at, at, at-timedelta(seconds=CLAIM_TIMEOUT_SECONDS),
+                     at, late_only)).fetchone()
     if not work:
         return claimed
     with db.transaction():
@@ -635,9 +641,10 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
             at = max(at, _dbclock(db))
         overdue = list(db.execute("""SELECT t.*,g.event FROM public.ev_experiment_task t
             JOIN public.ev_experiment_game g ON g.id=t.game_id WHERE
-            (t.state='pending' AND t.deadline_at<%s) OR
-            (t.state='claimed' AND (t.deadline_at<%s OR t.claimed_at<%s)) FOR UPDATE OF t""",
-            (at, at, at-timedelta(seconds=CLAIM_TIMEOUT_SECONDS))))
+            (%s::text[] IS NULL OR (t.checkpoint='outcome' AND t.game_id=ANY(%s)))
+            AND ((t.state='pending' AND t.deadline_at<%s) OR
+            (t.state='claimed' AND (t.deadline_at<%s OR t.claimed_at<%s))) FOR UPDATE OF t""",
+            (outcome_games, outcome_games, at, at, at-timedelta(seconds=CLAIM_TIMEOUT_SECONDS))))
         for task in overdue:
             if task["checkpoint"] == "outcome":
                 _advance_outcome(db, task, task["event"], at, reason="missed_postgame_window" if task["state"] == "pending" else "interrupted_postgame_attempt")
@@ -653,11 +660,12 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
         rows = db.execute("""SELECT t.*,g.event,g.late_reserved_bytes,g.policy_id FROM public.ev_experiment_task t JOIN public.ev_experiment_game g ON g.id=t.game_id
             WHERE t.state='pending' AND t.target_at<=%s AND t.deadline_at>=%s
               AND (%s=false OR t.checkpoint='late')
+              AND (%s::text[] IS NULL OR (t.checkpoint='outcome' AND t.game_id=ANY(%s)))
               AND (t.checkpoint<>'late' OR NOT EXISTS (
                 SELECT 1 FROM public.ev_experiment_task early
                 WHERE early.game_id=t.game_id AND early.checkpoint='early' AND early.state IN ('pending','claimed')))
             ORDER BY CASE t.checkpoint WHEN 'late' THEN 0 WHEN 'early' THEN 1 ELSE 2 END,t.deadline_at,t.game_id
-            LIMIT %s FOR UPDATE OF t SKIP LOCKED""", (at, at, late_only, limit))
+            LIMIT %s FOR UPDATE OF t SKIP LOCKED""", (at, at, late_only, outcome_games, outcome_games, limit))
         policies = {}
         optional_usage = None
         checked_protected_runway = False
@@ -1079,7 +1087,9 @@ def capture_outcome(db, game_id, observation, *, token=None, requested_at=None,
             task, game = _task(db, game_id, "outcome", token)
             from . import result_scope
 
-            if exclusion := result_scope.reason(db, game):
+            # A completed dispatch may straddle Stop. Use the same exact
+            # ticket scope as an ordinary receipt for the paid result only.
+            if exclusion := result_scope.reason(db, game, verified='receipt'):
                 db.execute("""UPDATE public.ev_experiment_task SET state='excluded',last_reason=%s,
                     token=NULL,claimed_at=NULL,updated_at=clock_timestamp()
                     WHERE game_id=%s AND checkpoint='outcome'""", (exclusion, game_id))

@@ -23,6 +23,7 @@ class PregameOwner:
         self.depth_clients = AsyncExitStack()
         self.experiment = None
         self.experiment_depth = None
+        self.verified_scores = None
         self.fee_account_identity = object()
         from app.storage.ordinary_owner import OrdinaryOwner
 
@@ -66,6 +67,13 @@ class PregameOwner:
             self.experiment_depth = ExperimentDepth(self.service)
             await self.experiment.start()
             await self.experiment_depth.start(dashboard=self.dashboard, clients=(novig, native))
+        elif self.availability:
+            # Verified paper can start after boot. Its shared outcome queue
+            # still needs a consumer when early/T-10 collection is disabled.
+            from .experiment_acquisition import ExperimentAcquisition
+
+            self.verified_scores = ExperimentAcquisition(self.service, verified_only=True)
+            await self.verified_scores.start()
         self.task = asyncio.create_task(
             self.run(), name="predict-current-pregame-recovery"
         )
@@ -164,6 +172,7 @@ class PregameOwner:
                     research=self.research.progress,
                     cohorts=self.cohort_progress,
                     experiment=self.experiment.progress if self.experiment else {},
+                    verified_scores=self.verified_scores.progress if self.verified_scores else {},
                     experiment_depth=self.experiment_depth.progress if self.experiment_depth else {},
                     dashboard_depth=self.dashboard.progress if self.dashboard else {},
                 )
@@ -198,6 +207,8 @@ class PregameOwner:
         await self.depth_clients.aclose()
         if self.experiment:
             await self.experiment.close()
+        if self.verified_scores:
+            await self.verified_scores.close()
         await self.research.close()
         if self.task:
             await self.task
