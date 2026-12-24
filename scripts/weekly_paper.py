@@ -7,7 +7,6 @@ from datetime import datetime, time, timedelta, timezone
 from fractions import Fraction as F
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -48,6 +47,9 @@ def validate(rows, meta):
     for row in rows:
         if row["run_id"] != run["id"] or not start <= stamp(row["detected_at"]) <= end:
             raise ValueError("wrong run or observation outside reporting interval")
+        as_of = stamp(meta["as_of"])
+        if row.get("grade_observed_at") and stamp(row["grade_observed_at"]) > as_of:
+            raise ValueError("correction after report snapshot")
         if row["paper_status"] == "filled" and stamp(row["paper_finished_at"]) > end:
             raise ValueError("fill after cutoff")
     return start, end
@@ -75,6 +77,10 @@ def coverage(rows):
         else:
             seen.add(identity)
             label = "First attempt" if row["paper_pick"] else "Missing first attempt"
+        if (row["paper_status"] not in ("missing", "skipped")) != bool(
+            row["paper_pick"]
+        ):
+            raise ValueError(f"inconsistent attempt identity at #{row['id']}")
         if bool(row["paper_pick"]) != (label == "First attempt") or (
             row["paper_pick"] and identity != row["paper_pick"]
         ):
@@ -150,6 +156,9 @@ def performance(fills):
     expected = sum((r["expected"] for r in matched), F(0))
     actual = sum((r["actual"] for r in matched), F(0))
     wins = sum(r["grade_state"] == "win" for r in matched)
+    squared_errors = sum(
+        (r["probability"] - int(r["grade_state"] == "win")) ** 2 for r in matched
+    )
     forecast = sum((r["probability"] for r in matched), F(0))
     return dict(
         fills=len(fills),
@@ -163,6 +172,7 @@ def performance(fills):
         wins=wins if n else None,
         expected_wins=forecast if n else None,
         mean_probability=forecast / n if n else None,
+        brier=squared_errors / n if n else None,
         win_rate=F(wins, n) if n else None,
     )
 
@@ -234,10 +244,20 @@ def compare(previous, current):
     for row in current:
         prior = old.get(row["id"])
         if not prior:
-            changes.append(dict(id=row["id"], before="New", after=row["grade_state"]))
+            changes.append(
+                dict(
+                    id=row["id"],
+                    before="New",
+                    after=row["grade_state"],
+                    current={"grade_pnl_usd": row["grade_pnl_usd"]},
+                )
+            )
             continue
         for key in (
             "run_id",
+            "execution_modeled_native_quantity",
+            "execution_modeled_average_price",
+            "execution_modeled_fee_usd",
             "paper_pick",
             "paper_finished_at",
             "execution_receipt",
@@ -250,6 +270,7 @@ def compare(previous, current):
                 raise ValueError(f"prior execution changed at #{row['id']}")
         fields = (
             "grade_state",
+            "grade_reason",
             "grade_result_head_id",
             "grade_outcome_id",
             "grade_home_score",
@@ -269,12 +290,40 @@ def compare(previous, current):
     return changes
 
 
+def grade_drawdown(matched):
+    """Group identical grade timestamps and avoid imposing an order within a result."""
+    if not matched or any(not r.get("grade_observed_at") for r in matched):
+        return None
+    amounts = Counter()
+    for row in matched:
+        amounts[stamp(row["grade_observed_at"])] += row["actual"]
+    balance = peak = decline = F(0)
+    for _, amount in sorted(amounts.items()):
+        balance += amount
+        peak = max(peak, balance)
+        decline = max(decline, peak - balance)
+    return decline
+
+
 def evaluate(rows, meta, prior=None):
     start, end = validate(rows, meta)
     counts, attempts = coverage(rows)
     projected = [project(r) for r in attempts if r["paper_status"] == "filled"]
     projected.sort(key=lambda r: (stamp(r["paper_finished_at"]), int(r["id"])))
     app = portfolio.summarize(projected, start=0, size=0, sort="newest")
+    if meta.get("paper"):
+        for panel, keys in (
+            ("active", ("count", "pending", "unresolved")),
+            ("settled", ("count", "wins", "losses", "pushes", "voids")),
+            (
+                "performance",
+                ("count", "staked_usd", "expected_usd", "pnl_usd", "series"),
+            ),
+        ):
+            if any(meta["paper"]["portfolio"][panel][k] != app[panel][k] for k in keys):
+                raise ValueError(
+                    "export differs from the supplied Performance snapshot"
+                )
     fills = [decorate(row) for row in projected]
     matched = [r for r in fills if "actual" in r]
     total = performance(fills)
@@ -338,6 +387,7 @@ def evaluate(rows, meta, prior=None):
         "expected",
         "grade_state",
         "grade_reason",
+        "grade_observed_at",
         "grade_outcome_id",
         "grade_result_head_id",
         "grade_away_score",
@@ -365,8 +415,12 @@ def evaluate(rows, meta, prior=None):
         gaps=meta["gaps"],
         trades=[{k: r.get(k) for k in columns} for r in fills],
         states=Counter(r["grade_state"] for r in fills),
-        active=app["active"],
-        settled=app["settled"],
+        active={
+            k: v for k, v in app["active"].items() if k not in ("rows", "has_next")
+        },
+        settled={
+            k: v for k, v in app["settled"].items() if k not in ("rows", "has_next")
+        },
         app_performance={
             k: v
             for k, v in app["performance"].items()
@@ -374,6 +428,7 @@ def evaluate(rows, meta, prior=None):
         },
         total=total,
         drawdown=drawdown if matched else None,
+        grade_drawdown=grade_drawdown(matched),
         days=days,
         games=games,
         last_week=performance([r for r in fills if r["day"] >= days[-7:][0]["day"]]),
@@ -395,12 +450,12 @@ def main():
     parser.add_argument("out", type=Path, help="New private snapshot directory")
     parser.add_argument("--prior", type=Path, help="Previous full Opportunities CSV")
     args = parser.parse_args()
-    os.umask(0o077)
     rows = read_rows(args.csv)
     meta = json.loads(args.context.read_text())
     previous = read_rows(args.prior) if args.prior else None
     if previous is not None and (
-        {r["run_id"] for r in previous} - {meta["run"]["id"]}
+        len({r["id"] for r in previous}) != len(previous)
+        or {r["run_id"] for r in previous} - {meta["run"]["id"]}
         or {r["id"] for r in previous} - {r["id"] for r in rows}
     ):
         parser.error("prior export must be from the same run at an earlier cutoff")

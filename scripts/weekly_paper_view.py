@@ -13,7 +13,7 @@ HEAD = """<!doctype html><html lang="en"><meta charset="utf-8">
 <style>
 *{box-sizing:border-box}
 body{background:#f4f7fa;color:#183048;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;margin:0}
-main{max-width:1120px;margin:auto;padding:clamp(12px,4vw,48px)}
+main{max-width:1296px;margin:auto;padding:clamp(12px,4vw,48px)}
 section{background:white;border:1px solid #d5e0e8;margin-block:24px;border-radius:10px;padding:clamp(12px,2.4vw,24px)}
 h1,h2,h3{margin:0 0 12px;line-height:1.25;letter-spacing:-.02em}h1{font-size:clamp(26px,4.4vw,42px)}
 header{font-weight:700;color:#29587d;letter-spacing:.09em;font-size:13px;margin-bottom:12px}
@@ -21,12 +21,14 @@ a,summary{color:#175789;font-weight:600}summary{cursor:pointer;padding:8px 0}
 :focus-visible{outline:3px solid #226898;outline-offset:2px}
 p{max-width:86ch}small{display:block;font-size:14px;color:#445d70}
 div{overflow-x:auto;margin:12px 0}table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}
-th,td{text-align:right;border-bottom:1px solid #e1e9ef;padding:8px}
-tr>*:first-child{text-align:left}thead th{background:#edf3f7}
+th,td{text-align:right;border-bottom:1px solid #e1e9ef;padding:8px 6px}
+tr>*:first-child{text-align:left}tbody th{background:#fff}thead th{background:#edf3f7}
 svg{display:block;width:100%;height:auto;max-height:385px}text{fill:#385674;font-size:18px}
 b{color:#145992}.actual{color:#007054}nav a{display:inline-block;margin:0 15px 6px 0}
-dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(142px,1fr));gap:12px}
+dl>div{margin:0;overflow:visible;overflow-wrap:anywhere}dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:12px}
 dt{font-size:14px;color:#40566b}dd{margin:0;font-weight:650;font-size:23px}
+@media(min-width:680px){tr>*:first-child{position:sticky;left:0}}
+@media(max-width:560px){text{font-size:25px}table{font-size:13px}}
 @media print{body{background:white}main,section{padding:0}section{border:none}table{font-size:9px}td,th{padding:3px}}
 </style><main><header>PREDICT &nbsp; / &nbsp; PAPER ONLY</header><h1>Weekly paper results</h1>"""
 
@@ -106,7 +108,7 @@ def chart(trades):
 
     parts = [
         '<p><b>Expected · dashed</b> &nbsp; <b class="actual">Actual · solid</b></p>',
-        '<svg viewBox="0 0 746 305" role="img" aria-label="Cumulative simulated profit by number of decisive fills in purchase order. Exact series follows.">',
+        '<svg viewBox="0 0 746 305" role="img" aria-label="Cumulative simulated profit by number of decisive fills in purchase order. Values follow.">',
     ]
     for i in range(5):
         value = low + (high - low) * F(i, 4)
@@ -221,7 +223,7 @@ def render(data):
         + "</dl>"
     )
     out.append(
-        f"<p>{total['games']} games compared. All expected and actual returns divide profit by stake on exactly the same wins and losses. Each win or loss uses its frozen net cashflow. No assumed refund on pushes or voids.</p>"
+        f"<p>{total['games']} games compared. All expected and actual returns divide profit by stake on exactly the same wins and losses. Each win or loss uses its frozen net cashflow. Pushes and voids contribute to neither return.</p>"
     )
     out.append(
         summary(
@@ -232,6 +234,10 @@ def render(data):
             ],
         )
     )
+    if total["matched"]:
+        out.append(
+            f"<p>Forecast {number(total['expected_wins'], 3)} wins ({pct(total['mean_probability'])}). Observed {total['wins']} ({pct(total['win_rate'])}).</p>"
+        )
     out.append(chart(rows))
     out.append(
         table(
@@ -263,7 +269,7 @@ def render(data):
         )
     )
     out.append(
-        "<small>Drawdown measures the largest decline from a previous peak including zero, using purchase order and current grades. Settlement order and available cash can differ.</small></section>"
+        f"<small>Drawdown measures the largest simulated decline from a prior peak including zero. The chart uses purchase order and current grades. Ordering current results by observation time and grouping ties gives a drawdown of ${number(data['grade_drawdown'])}. Both measures are retrospective.</small></section>"
     )
     out.append(
         '<section id="purchases"><h2>Frozen purchases</h2><p>Entry uses the modeled average price. Each trade shows its own expectation, including active positions. Scroll across for the three EV observations and grades.</p>'
@@ -327,7 +333,8 @@ def render(data):
             [
                 [
                     d["day"],
-                    "Partial" if d["partial"] else "Full day",
+                    ("Partial day" if d["partial"] else "Full day")
+                    + (" · Gaps" if d["gap_seconds"] else ""),
                     number(d["gap_seconds"], 3),
                     d["observations"],
                     d["fills"],
@@ -360,6 +367,10 @@ def render(data):
     ]
     for label, groups in zip(labels, data["breakdowns"].values(), strict=True):
         out.append(summary(label, groups.items()))
+    if total["matched"]:
+        out.append(
+            f"<p>Brier score {number(total['brier'], 6)}. This is the mean squared probability error on decisive fills, with a win scored as 1 and a loss as 0. Lower values indicate smaller errors.</p>"
+        )
     out.append(
         "<p>Expected wins sum the verified probabilities. Compare the mean forecast with the observed win rate within each probability band. They describe selected trades only. A handful of games or a thinly sampled exchange cannot establish calibration or a sustainable edge.</p></section>"
     )
@@ -380,7 +391,7 @@ def render(data):
     out.append('</section><section id="coverage"><h2>Opportunity coverage</h2>')
     c = data["coverage"]
     out.append(
-        f"<p>{data['observations']} saved observations · {c.get('Missing first attempt', 0)} eligible first selections without an attempt record. An attempt can be recorded even when neither check could be sent. Request times describe checks per selection, including shared requests.</p>"
+        f"<p>{data['observations']} saved observations. Within this ledger, {c.get('Missing first attempt', 0)} eligible first selections lack an attempt record. Independent Dashboard coverage outside the ledger is unknown. An attempt can be recorded even when neither check could be sent. Request times describe checks per selection, including shared requests.</p>"
     )
     for k, title in (
         ("coverage", "Observations"),
@@ -389,7 +400,7 @@ def render(data):
     ):
         out.append(table(title, [title, "Count"], sorted(data[k].items())))
     out.append(
-        "<p>The ledger records qualifying changes, including repeats and thin quotes. An unavailable check gives no evidence of a fill. Historical defects and changes in source coverage affect which selections reached execution. Unrecorded Dashboard opportunities remain unknown.</p>"
+        "<p>The ledger records qualifying changes, including repeats and thin quotes. An unavailable check gives no evidence of a fill. Historical defects and changes in source coverage affect which selections reached execution. Detailed exchange comparisons require the matching verification history.</p>"
     )
     out.append(
         f"<details><summary>{len(data['gaps'])} recorded interruptions</summary>"
