@@ -834,9 +834,13 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
             )
             with tab.expect_response("**/api/workspace/quote-lanes"):
                 tab.clock.run_for(5_100)
-            expect(tab.locator("#dashboard-quote-feeds")).to_contain_text("Alternate lines rejected for 1 game")
+            expect(tab.locator("#dashboard-quote-feeds")).to_contain_text(
+                "Alternate lines rejected for 1 game"
+            )
             expect(main_row).not_to_contain_text("Saved EV")
-            lanes["sportsgameodds"]["reference_barriers"]["target"] = dict(received_at=clock(1))
+            lanes["sportsgameodds"]["reference_barriers"]["target"] = dict(
+                received_at=clock(1)
+            )
             with tab.expect_response("**/api/workspace/quote-lanes"):
                 tab.clock.run_for(5_100)
             expect(main_row).to_contain_text("Saved EV")
