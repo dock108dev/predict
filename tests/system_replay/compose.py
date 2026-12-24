@@ -182,7 +182,27 @@ class ComposeReplay:
         try:
             self.compose("logs", "--tail", "140", check=False)
         finally:
-            self.compose("down", "--volumes", "--remove-orphans")
+            try:
+                if (self.workdir / "collector-root").exists():
+                    self.compose(
+                        "stop", "collector", "web", "archive", "replay_provider"
+                    )
+                    # Linux runners cannot traverse the collector's private
+                    # directories. Use the same nonroot UID on the disposable
+                    # replay mount only, after stopping all writers.
+                    self.compose(
+                        "run",
+                        "--rm",
+                        "--no-deps",
+                        "-T",
+                        "replay_provider",
+                        "python",
+                        "-c",
+                        "import shutil; shutil.rmtree('/replay/collector-root'); "
+                        "shutil.rmtree('/replay/state')",
+                    )
+            finally:
+                self.compose("down", "--volumes", "--remove-orphans")
 
 
 def main():
@@ -227,15 +247,17 @@ def main():
                 )
             )
         finally:
-            for filename in (
-                "provider-events.jsonl",
-                "admission.jsonl",
-                "fixture.json",
-            ):
-                evidence = backend.workdir / filename
-                if evidence.exists():
-                    (report_dir / filename).write_bytes(evidence.read_bytes())
-            backend.close()
+            try:
+                for filename in (
+                    "provider-events.jsonl",
+                    "admission.jsonl",
+                    "fixture.json",
+                ):
+                    evidence = backend.workdir / filename
+                    if evidence.exists():
+                        (report_dir / filename).write_bytes(evidence.read_bytes())
+            finally:
+                backend.close()
 
 
 if __name__ == "__main__":
