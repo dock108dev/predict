@@ -361,15 +361,17 @@ class ReceiptAuditSQL(LatestBoardFixture):
             owner = SimpleNamespace(service=self.service, _near_checkpoint=lambda: False)
             trader = NativeTrading(owner, connector=self.connect, now=lambda: self.at)
             requests = []
+            body = b'{"error":"throttled"}'
 
             def respond(request):
                 requests.append(request.url.path)
-                return httpx.Response(429, headers={"Retry-After": "5"}, json={"error": "throttled"})
+                return httpx.Response(429, headers={"Retry-After": "5"}, stream=httpx.ByteStream(body))
 
             async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
                                              now=lambda: self.at) as native:
-                await trader.publish_exchange_books(native, None, {contract_id(match): binding}, {},
-                                                    self.at+timedelta(seconds=3))
+                trader.bindings[contract_id(match)] = binding
+                plan, _ = trader._book_plan("polymarket_us")
+                await trader.publish_exchange_books(native, None, plan, {}, self.at+timedelta(seconds=3))
                 await trader.flush_receipts("polymarket_us")
             self.assertEqual(requests, ["/v1/markets/fixture-book-slug/book"])
             rows = self.read_audit(folder, source="polymarket_us")["incoming"]["rows"]
@@ -385,6 +387,14 @@ class ReceiptAuditSQL(LatestBoardFixture):
             # Verify the reader also corrects evidence retained by the
             # first schema-146 release, without mutating the old row.
             with self.connect() as db:
+                facts = db.execute("SELECT facts FROM receipt_audit_native WHERE receipt_id=%s",
+                                   (receipt_id,)).fetchone()["facts"]
+                self.assertEqual(facts["selection_reason"], "ordinary")
+                self.assertEqual(facts["dispatch_consumer"], "dashboard")
+                self.assertEqual(facts["response_bytes"], len(body))
+                self.assertEqual(facts["transfer_bytes"], len(body))
+                self.assertEqual(facts["scope"]["family"], "moneyline")
+                self.assertEqual(facts["scope"]["line_class"], "main")
                 self.assertIsNone(db.execute("SELECT 1 FROM receipt_audit_item WHERE receipt_id=%s",
                                              (receipt_id,)).fetchone())
                 db.execute("""UPDATE receipt_audit_native SET facts=facts||%s WHERE receipt_id=%s""",

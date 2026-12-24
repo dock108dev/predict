@@ -69,6 +69,7 @@ class ReadWaiter:
     ordinary: bool
     paced: bool
     budget: dict | None
+    selection: str | None = None
 
 
 def request_endpoint(url, venue=None):
@@ -627,7 +628,7 @@ class NativeExperimentDepth:
                         url=str(url), status=None, failure=reason, receipt_id=receipt_id)
         return None, evidence, reason
 
-    async def _read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
+    async def _read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False, selection=None):
         """Share one in-flight HTTP receipt across exact, overlapping consumers.
 
         Every waiter still enforces its own cutoff. Cancellation of one paper
@@ -637,7 +638,8 @@ class NativeExperimentDepth:
             return None, None, 'source_paused'
         if cutoff <= self.now():
             return None, None, 'cutoff_passed'
-        reservation = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
+        reservation = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit,
+                                         paced=paced, selection=selection)
         return await self._read_result(reservation, venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
 
     @staticmethod
@@ -671,7 +673,7 @@ class NativeExperimentDepth:
             return None, None, 'cutoff_passed'
         return body, evidence, reason
 
-    def _reserve_read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
+    def _reserve_read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False, selection=None):
         key = self._read_key(venue, url, params, body_limit)
         current = self.inflight.get(key)
         if current is None or current[0].cancelling():
@@ -691,7 +693,8 @@ class NativeExperimentDepth:
         if turn is not None and task in self.attempts:
             turn[0][task] = self.attempts[task]
         budget = DASHBOARD_BUDGET.get()
-        waiter = ReadWaiter(asyncio.current_task(), cutoff, budget is not None or turn is not None, paced, budget)
+        waiter = ReadWaiter(asyncio.current_task(), cutoff, budget is not None or turn is not None,
+                            paced, budget, selection)
         waiters[waiter] = None
         return task, waiters, waiter
 
@@ -717,6 +720,8 @@ class NativeExperimentDepth:
         # the latest failure per venue, caller and endpoint in the heartbeat.
         endpoint = request_endpoint(url, venue)
         result = await self._dispatch(venue, url, waiters, attempt, endpoint, params, body_limit)
+        if result[1] is not None and 'book_cost' in attempt:
+            result[1]['_audit_book_cost'] = attempt['book_cost']
         if reason := result[2]:
             caller = attempt.get('consumer', 'unknown')
             if reason == 'throttled':
@@ -735,6 +740,32 @@ class NativeExperimentDepth:
             self.last_read_failures[f'{venue}_{caller}_{endpoint}'] = failure
         return result
 
+    def _book_cost(self, consumer, selection, response, size):
+        # The budget charges decoded bytes. HTTPX measures encoded body
+        # bytes separately, excluding HTTP framing and TLS.
+        transferred = getattr(response, 'num_bytes_downloaded', None)
+        cost = dict(dispatch_consumer=consumer, response_bytes=size)
+        if type(transferred) is int and (transferred > 0 or transferred == size == 0):
+            cost['transfer_bytes'] = transferred
+
+        # Attribute even a late or cancelled turn. Its body stays ineligible
+        # for the Dashboard, and a shared GET only charges its actual caller.
+        counters = self.pmus.counts
+        prefixes = [f'{consumer}_book']
+        if consumer == 'dashboard' and selection in ('ordinary', 'ranked', 'renewal', 'repayment'):
+            prefix = f'dashboard_book_{selection}'
+            prefixes.append(prefix)
+            counters[f'{prefix}_sent'] += 1
+            if response is not None and response.status_code == 429:
+                counters[f'{prefix}_429'] += 1
+        for prefix in prefixes:
+            counters[f'{prefix}_response_bytes'] += size
+            if 'transfer_bytes' in cost:
+                counters[f'{prefix}_transfer_bytes'] += transferred
+            else:
+                counters[f'{prefix}_transfer_unknown'] += 1
+        return cost
+
     async def _dispatch(self, venue, url, waiters, attempt, endpoint, params, body_limit):
         if waiters:
             attempt['consumer'] = 'dashboard' if next(iter(waiters)).ordinary else 'checkpoint'
@@ -746,6 +777,7 @@ class NativeExperimentDepth:
             consumer = attempt['consumer'] = 'dashboard' if waiter.ordinary else 'checkpoint'
             client = self.client if self.client is not None else self.clients[venue]
             size = 0
+            response = None
             receipt_id = f'{venue}:{uuid4().hex}'
 
             def begin():
@@ -808,6 +840,8 @@ class NativeExperimentDepth:
                 return self._failed_read(url, sent, 'native_book_unavailable', receipt_id)
             finally:
                 self.active_reads[client].discard(task)
+                if venue == 'polymarket_us' and endpoint == 'book' and 'requested_at' in attempt:
+                    attempt['book_cost'] = self._book_cost(consumer, waiter.selection, response, size)
                 if window is not None:
                     window['reserved'] -= body_limit
                     window['bytes'] += size
@@ -919,7 +953,11 @@ class NativeExperimentDepth:
     async def _polymarket(self, bindings, cutoff, *, paced=False, dashboard=False):
         slug = bindings[0]['route']
         url = polymarket_us.GATEWAY + '/v1/markets/' + quote(slug, safe='') + '/book'
-        body, evidence, reason = await self._read('polymarket_us', url, cutoff, paced=paced)
+        selection = bindings[0].get('_audit_poll_plan', {}).get('selection_reason')
+        body, evidence, reason = await self._read('polymarket_us', url, cutoff, paced=paced, selection=selection)
+        if not dashboard and evidence and '_audit_book_cost' in evidence:
+            # A paper checkpoint can share this GET. Preserve its frozen proof.
+            evidence = {key: value for key, value in evidence.items() if key != '_audit_book_cost'}
         receipts = [evidence] if evidence else []
         source_at = None
         if not reason:

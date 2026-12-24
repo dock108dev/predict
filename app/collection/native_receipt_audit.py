@@ -52,7 +52,27 @@ def observation_receipts(observations):
     for receipt_id, books in grouped.items():
         pairs = list(books.items())
         first = pairs[0][1]
-        yield physical(first['venue'], proofs[receipt_id], observations=pairs)
+        proof = proofs[receipt_id]
+        row = physical(first['venue'], proof, observations=pairs)
+        if row and row['lane'] == 'http_fallback':
+            # Count the physical response once, including refusals without
+            # destinations. Only the local scheduler supplies these fields.
+            cost = proof.get('_audit_book_cost', {})
+            plan = first.get('_audit_poll_plan', {})
+            for field in ('response_bytes', 'transfer_bytes'):
+                if type(cost.get(field)) is int and cost[field] >= 0:
+                    row[field] = cost[field]
+            if cost.get('dispatch_consumer') in ('dashboard', 'checkpoint'):
+                row['dispatch_consumer'] = cost['dispatch_consumer']
+            for field in ('selection_reason', 'displaced_market', 'displaced_event'):
+                if value := identifier(plan.get(field)):
+                    row[field] = value
+            for field in ('line_class', 'coverage_cohort', 'scheduled_start'):
+                if field in plan:
+                    row['scope'][field] = plan[field]
+            if family := identifier((first.get('contract') or {}).get('family')):
+                row['scope']['family'] = family
+        yield row
 
 
 def physical(source, proof, *, observations=(), reason=None, event=None, market=None):
