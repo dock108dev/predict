@@ -421,3 +421,132 @@ class RequiredEvidenceTests(unittest.TestCase):
         self.assertIn(
             "shard: [1, 2, 3, 4]", (root / ".github/workflows/storage.yml").read_text()
         )
+
+
+def test_measurement_union_requires_distinct_accepted_lane_inputs(
+    tmp_path, monkeypatch
+):
+    import coverage
+    import pytest
+
+    for name, value in dict(
+        GITHUB_RUN_ID="5", GITHUB_RUN_ATTEMPT="2", GITHUB_SHA="c" * 40
+    ).items():
+        monkeypatch.setenv(name, value)
+    measurement = load("validation_coverage")
+    inputs = []
+    source = "app/storage/odds_archive_export.py"
+    # A common arc and one SQL-only arc. The set union must neither add
+    # percentages nor lose integration-only execution from a retained part.
+    for lane in measurement.LANES:
+        directory = tmp_path / lane
+        version = 1 if lane == "storage-2" else 2
+        monkeypatch.setenv("GITHUB_RUN_ATTEMPT", str(version))
+        if lane == "offline":
+            path = directory / ".coverage"
+        else:
+            path = directory / ("." + lane) / ".coverage.process"
+        path.parent.mkdir(parents=True)
+        raw = coverage.CoverageData(basename=str(path))
+        raw.set_context("" if lane == "offline" else "." + lane)
+        raw.add_arcs({source: [(1, 2), (2, 3)] if lane == "storage-2" else [(1, 2)]})
+        raw.write()
+        raw.close()
+        if lane == "browser-sql":
+            for role, module in (
+                ("web-0", "app/dashboard/web_runtime.py"),
+                ("web-1", "app/dashboard/web_runtime.py"),
+                ("web-2", "app/dashboard/web_runtime.py"),
+                ("collector", "app/collection/data_runtime.py"),
+            ):
+                # A valid parent cannot stand in for a missing child.
+                if role in {"web-2", "collector"}:
+                    with pytest.raises(ValueError, match="Missing application"):
+                        measurement.pack(directory, lane)
+                child = coverage.CoverageData(
+                    basename=str(path.parent / (".coverage." + role))
+                )
+                child.set_context(".browser-sql:" + role)
+                child.add_arcs({module: [(2, 3)]})
+                child.write()
+                child.close()
+        measurement.pack(directory, lane)
+        inputs.append((lane, directory, version))
+    observed = []
+
+    def inspect(combined, *, outfile):
+        observed.extend(combined.get_data().arcs(source))
+
+    monkeypatch.setattr(coverage.Coverage, "json_report", inspect)
+    measurement.union(inputs, tmp_path / "combined.json")
+    assert sorted(observed) == [(1, 2), (2, 3)]
+    for wrong in (
+        inputs[:-1],
+        [*inputs, inputs[0]],
+        [*inputs[:-1], inputs[0]],
+        [*inputs[:-1], ("storage-4", inputs[-1][1], 1)],
+    ):
+        with pytest.raises(ValueError):
+            measurement.union(wrong, tmp_path / "combined.json")
+    monkeypatch.setenv("GITHUB_SHA", "b" * 40)
+    with pytest.raises(ValueError):
+        measurement.union(inputs, tmp_path / "combined.json")
+    monkeypatch.setenv("GITHUB_SHA", "c" * 40)
+    (inputs[-1][1] / "coverage-data").write_bytes(
+        (inputs[0][1] / "coverage-data").read_bytes()
+    )
+    with pytest.raises(ValueError):
+        measurement.union(inputs, tmp_path / "combined.json")
+
+
+def test_javascript_function_ranges_do_not_credit_generated_or_unmapped_code(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    js = load("js_measurement")
+    for name, value in dict(
+        GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="c" * 40
+    ).items():
+        monkeypatch.setenv(name, value)
+
+    def script(name, hits):
+        return dict(
+            url=(js.STATIC / name).as_uri(),
+            functions=[
+                dict(
+                    functionName="price",
+                    ranges=[dict(startOffset=4, endOffset=25, count=hits)],
+                )
+            ],
+        )
+
+    profile = dict(
+        result=[
+            script("dashboard.js", 0),
+            script("dashboard.js", 1),
+            script("stored.js", 1),
+            script("absent.js", 1),
+        ]
+    )
+    js.capture([profile], "node-fixture", tmp_path)
+    values = js.summarize(tmp_path, {"node-fixture": 1})
+    assert (
+        values["loaded_files"]
+        == values["observed_functions"]
+        == values["covered_functions"]
+        == 1
+    )
+    for expected in ({"node-fixture": 2}, {"node-fixture": 1, "node-missing": 1}):
+        with pytest.raises(ValueError):
+            js.summarize(tmp_path, expected)
+
+
+def test_manual_measurement_compares_only_the_tested_commit(monkeypatch):
+    measurement = load("validation_coverage")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/validation/sample")
+    monkeypatch.setattr(measurement, "first_parent", lambda root, sha: "b" * 40)
+    assert (
+        measurement.measurement_base(".", "a" * 40, "workflow_dispatch", {}) == "b" * 40
+    )
+    assert measurement.base_sha(".", "a" * 40, "workflow_dispatch", {}) is None

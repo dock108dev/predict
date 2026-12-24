@@ -81,3 +81,40 @@ def install(root):
 
 if os.environ.get("PREDICT_CI_ISOLATED_ROOT"):
     install(os.environ["PREDICT_CI_ISOLATED_ROOT"])
+
+
+# Identify the pytest owner, not the enclosing workflow or dispatcher.
+# Each ordinary group writes unique data files into a shared report root.
+if (
+    os.environ.get("PREDICT_CI_MEASURE_BROWSER") == "true"
+    and "PREDICT_CI_COVERAGE" not in os.environ
+):
+    from pathlib import Path
+
+    report = Path(os.environ["PREDICT_CI_REPORT_ROOT"]).resolve()
+    if sys.orig_argv[1:3] == ["-m", "pytest"]:
+        if report.name.startswith("group-"):
+            os.environ["PREDICT_CI_PROCESS"] = report.name
+            report = report.parent
+        os.environ["PREDICT_CI_COVERAGE"] = str(report / ".browser")
+    elif report.name == "workspace-sql" and os.environ.get("PREDICT_DB_SOCKET"):
+        os.environ["PREDICT_CI_COVERAGE"] = str(report / ".browser-sql")
+
+
+# Opt-in SQL/browser runs already inherit this module across Python processes.
+# Each writer has a separate data file, including the replay web and collector.
+if destination := os.environ.get("PREDICT_CI_COVERAGE"):
+    from pathlib import Path
+    from coverage import Coverage
+
+    base = Path(destination).resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    role = os.environ.pop("PREDICT_CI_PROCESS", "")
+    tracker = Coverage(
+        config_file=str(Path(__file__).resolve().parents[2] / ".coveragerc"),
+        data_file=str(base / ".coverage"),
+        data_suffix=True,
+        auto_data=True,
+        context=f"{base.name}:{role}" if role else base.name,
+    )
+    tracker.start()
