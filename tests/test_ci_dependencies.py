@@ -17,7 +17,7 @@ def targets(planner, path):
         commands = dict(result["commands"])
         return (
             set(commands["portable"]),
-            set(commands["postgres"]),
+            set(commands.get("postgres", [])),
             set(result["browser"]),
         )
     portable, postgres, browser = set(), set(), set()
@@ -29,7 +29,10 @@ def targets(planner, path):
                 elif arg.startswith("tests/"):
                     postgres.add(arg)
         elif "pytest" in command:
-            portable.update(command)
+            portable.update(
+                arg for arg in command if not arg.startswith("browser_tests/")
+            )
+            browser.update(arg for arg in command if arg.startswith("browser_tests/"))
     return portable, postgres, browser
 
 
@@ -236,3 +239,204 @@ def test_guide_validation_follows_either_end_of_a_link(path):
     focused = load("fast_checks").plan(ROOT, [path])
     assert [c[1:] for c in local["commands"]].count(["scripts/ci/docs.py"]) == 1
     assert dict(focused["commands"])["docs"][1:] == ["scripts/ci/docs.py"]
+
+
+# Independent minimum consumers. Each row should pass for a one-file PR
+# without relying on a second source or a changed test to select its owner.
+@pytest.mark.parametrize("planner", ["affected", "fast_checks"])
+@pytest.mark.parametrize(
+    "source,unit,storage,journey",
+    [
+        (
+            "deploy/check-health",
+            "data_runtime_unit",
+            "activity_mode_sql",
+            "system_replay",
+        ),
+        (
+            "app/dashboard/comparison_coverage",
+            "dashboard_comparison_coverage",
+            "dashboard_focus_sql",
+            "dashboard_workspace",
+        ),
+        (
+            "app/storage/native_comparison_coverage",
+            "dashboard_comparison_coverage",
+            "native_trading_sql",
+            "dashboard_workspace_sql",
+        ),
+        (
+            "app/storage/odds_archive",
+            "odds_archive_compaction",
+            "odds_archive_sql",
+            "activity_mode_ui",
+        ),
+        (
+            "app/storage/odds_archive_export",
+            "odds_archive_compaction",
+            "odds_archive_sql",
+            "activity_mode_ui",
+        ),
+        (
+            "app/collection/activity_mode",
+            "activity_mode",
+            "activity_mode_sql",
+            "activity_mode_ui",
+        ),
+        (
+            "app/collection/runtime_status",
+            "runtime_status_capacity",
+            "financial_worker_sql",
+            "data_game_snapshot",
+        ),
+        (
+            "app/collection/native_reference_refresh",
+            "availability_sgo",
+            "sgo_delivery_sql",
+            "sgo_dashboard_delivery",
+        ),
+        (
+            "app/storage/current_row_state",
+            "prepared_views",
+            "sgo_current_rows_sql",
+            "sgo_dashboard_delivery",
+        ),
+        (
+            "app/storage/comparison_snapshot",
+            "comparison_snapshot",
+            "comparison_snapshot_sql",
+            None,
+        ),
+        (
+            "app/research/closing_receipts",
+            "sportsbook_close",
+            None,
+            "availability_study",
+        ),
+        (
+            "app/research/sportsbook_close",
+            "sportsbook_close",
+            None,
+            "availability_study",
+        ),
+    ],
+)
+def test_cross_boundary_consumers(planner, source, unit, storage, journey):
+    portable, sql, browser = targets(planner, source + ".py")
+    assert f"tests/test_{unit}.py" in portable
+    if storage:
+        module = f"tests/test_{storage}.py"
+        assert module in sql and module not in portable
+    if journey:
+        assert f"browser_tests/test_{journey}.py" in browser
+
+
+def test_combined_selection_includes_probe_board_clients_and_only_extra_sql():
+    paths = [
+        "deploy/check-health.py",
+        "app/dashboard/comparison_coverage.py",
+        "app/dashboard/opportunity_static/current/dashboard.js",
+        "tests/test_latest_board_sql.py",
+    ]
+    result = load("fast_checks").plan(ROOT, paths)
+    assert not result["fallback"]
+    commands = dict(result["commands"])
+    assert {
+        "tests/test_data_runtime_unit.py",
+        "tests/test_dashboard_comparison_coverage.py",
+    } <= set(commands["portable"])
+    assert "clients" in commands
+    assert "browser_tests/test_dashboard_workspace.py" in result["browser"]
+    assert "tests/test_dashboard_focus_sql.py" in commands["postgres"]
+    # The fixture is also imported by the separation-only repair module.
+    # Only two latest-board cases are registered in the four Full shards.
+    assert load("pr_sql").supplemental_sql(result["commands"]) == [
+        "tests/test_current_publication_repair.py",
+        "tests/test_latest_board_sql.py",
+    ]
+
+
+def test_existing_but_unowned_runtime_input_broadens_even_beside_a_known_path():
+    # An existing Python file in a known directory is not proof of ownership.
+    unknown = "app/research/__init__.py"
+    assert (ROOT / unknown).is_file()
+    for planner in ("affected", "fast_checks"):
+        result = load(planner).plan(ROOT, ["app/research/closing_receipts.py", unknown])
+        assert result["fallback"]
+        assert any(
+            unknown in line for line in result.get("notes", result.get("reasons"))
+        )
+
+
+@pytest.mark.parametrize("planner", ["affected", "fast_checks"])
+def test_lifecycle_and_archive_owners_follow_the_operating_paths(planner):
+    for name in (
+        "loop_progress",
+        "native_experiment_depth",
+        "native_trading",
+        "pregame_owner",
+        "data_runtime",
+    ):
+        unit, sql, _ = targets(planner, f"app/collection/{name}.py")
+        assert "tests/test_storage_maintenance_sql.py" in sql
+        assert "tests/test_data_runtime_unit.py" in unit
+    for name in (
+        "collection/activity_mode",
+        "research/storage_status",
+        "storage/odds_archive_export",
+        "storage/odds_archive",
+    ):
+        unit, sql, browser = targets(planner, f"app/{name}.py")
+        assert "tests/test_activity_mode.py" in unit
+        assert {
+            "tests/test_activity_mode_sql.py",
+            "tests/test_odds_archive_sql.py",
+        } <= sql
+        assert "browser_tests/test_admin_workspace.py" in browser
+        assert "browser_tests/test_receipt_audit.py" in browser
+    for asset in (
+        "settings.js",
+        "settings.css",
+        "settings.html",
+        "administration.js",
+        "administration.html",
+    ):
+        _, _, browser = targets(
+            planner, f"app/dashboard/opportunity_static/current/{asset}"
+        )
+        assert {
+            "browser_tests/test_admin_workspace.py",
+            "browser_tests/test_receipt_audit.py",
+        } <= browser
+
+
+def test_shutdown_cleanup_cannot_lose_its_indirect_runtime_owner():
+    unit, sql = load("lane_targets").backend_targets("app/collection/shutdown.py")
+    assert "tests/test_storage_maintenance_sql.py" in sql
+    assert "tests/test_data_runtime_unit.py" in unit
+
+
+def test_shared_thread_work_keeps_the_full_runtime_and_request_contracts():
+    import json
+
+    source = "app/owned_work.py"
+    local = load("affected").plan(ROOT, [source])
+    assert local["fallback"]
+    assert any("scripts/ci/run_checks.py" in c for c in local["commands"])
+    inventory = {
+        path
+        for group in json.loads((ROOT / "scripts/ci/suites.json").read_text())
+        for path in group["tests"]
+    }
+    focused = load("fast_checks").plan(ROOT, [source])
+    assert focused["fallback"]
+    checks = set(dict(focused["commands"])["portable"])
+    for name in (
+        "data_runtime_unit",
+        "coverage_worker",
+        "sc09_bulk_native",
+        "experiment_api",
+        "catalog_admission",
+        "security_hardening",
+    ):
+        assert f"tests/test_{name}.py" in inventory & checks

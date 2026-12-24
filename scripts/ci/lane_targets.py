@@ -126,7 +126,119 @@ RAW_FAILURE_SOURCES = {
     "app/storage/raw_failures.py",
     "app/storage/storage_maintenance.py",
 }
+# These owners cross a process, database or API boundary. A test importing
+# DashboardSnapshot, for example, never imports comparison_coverage directly.
+COMPARISON_REASONS = {
+    "app/dashboard/comparison_coverage.py",
+    *DASHBOARD_READ_SOURCES,
+    "app/storage/native_comparison_coverage.py",
+}
+ARCHIVE_STATUS = {
+    "app/storage/odds_archive.py",
+    "app/storage/odds_archive_export.py",
+    "app/research/storage_status.py",
+}
+COLLECTOR_SHUTDOWN = {
+    f"app/collection/{module}.py"
+    for module in (
+        "data_runtime",
+        "loop_progress",
+        "native_experiment_depth",
+        "native_trading",
+        "pregame_owner",
+        "shutdown",
+    )
+}
+CLOSING_EVIDENCE = {
+    "app/research/closing_receipts.py",
+    "app/research/sportsbook_close.py",
+}
+RUNTIME_STATUS = "app/collection/runtime_status.py"
+ACTIVITY_MODE = "app/collection/activity_mode.py"
+REFERENCE_REFRESH = "app/collection/native_reference_refresh.py"
+ROW_STATE = "app/storage/current_row_state.py"
+HEALTH_PROBE = "deploy/check-health.py"
 FOCUSED_BACKEND_TESTS = {
+    HEALTH_PROBE: (
+        {"tests/test_data_runtime_unit.py"},
+        {"tests/test_activity_mode_sql.py"},
+    ),
+    **dict.fromkeys(
+        ARCHIVE_STATUS,
+        (
+            {
+                "tests/test_activity_mode.py",
+                "tests/test_odds_archive_compaction.py",
+                "tests/test_odds_archive_census.py",
+            },
+            {
+                "tests/test_odds_archive_sql.py",
+                "tests/test_activity_mode_sql.py",
+                "tests/test_database_roles_sql.py",
+            },
+        ),
+    ),
+    ACTIVITY_MODE: (
+        {
+            "tests/test_activity_mode.py",
+            "tests/test_discovery_checkpoint_policy.py",
+            "tests/test_availability_sgo.py",
+        },
+        {"tests/test_activity_mode_sql.py", "tests/test_pregame_cohorts_sql.py"},
+    ),
+    RUNTIME_STATUS: (
+        {
+            "tests/test_data_runtime_unit.py",
+            "tests/test_runtime_status_capacity.py",
+            "tests/test_native_identity_trace.py",
+        },
+        {
+            "tests/test_financial_worker_sql.py",
+            "tests/test_database_roles_sql.py",
+            "tests/test_native_trading_sql.py",
+            "tests/test_activity_mode_sql.py",
+            "tests/test_ordinary_publication_sql.py",
+            SGO_EXPERIMENT_SQL,
+            "integration_tests/test_f13_continuity.py",
+            "integration_tests/test_f13_comparison.py",
+        },
+    ),
+    REFERENCE_REFRESH: (
+        {
+            "tests/test_native_trading_quote.py",
+            "tests/test_activity_mode.py",
+            "tests/test_availability_sgo.py",
+            "tests/test_sgo_reference_turns.py",
+        },
+        {
+            SGO_DASHBOARD_DELIVERY_SQL,
+            "tests/test_sgo_current_rows_sql.py",
+            "tests/test_native_trading_sql.py",
+        },
+    ),
+    ROW_STATE: (
+        {"tests/test_prepared_views.py"},
+        {
+            "tests/test_ordinary_publication_sql.py",
+            SGO_DASHBOARD_DELIVERY_SQL,
+            "tests/test_sgo_current_rows_sql.py",
+            DASHBOARD_FOCUS_SQL,
+        },
+    ),
+    "app/storage/comparison_snapshot.py": (
+        {
+            "tests/test_l02_native_finance.py",
+            "tests/test_comparison_snapshot.py",
+            "tests/test_member_packet.py",
+            "tests/test_novig_live_fee.py",
+        },
+        {
+            "tests/test_comparison_snapshot_sql.py",
+            "tests/test_capture_price_sql.py",
+            "tests/test_ordinary_publication_sql.py::OrdinarySQL::test_reused_root_fragments_equal_full_member_composition",
+        },
+    ),
+    **dict.fromkeys(CLOSING_EVIDENCE, ({"tests/test_sportsbook_close.py"}, set())),
     "app/dashboard/visible_offers.py": ({"tests/test_visible_offers.py"}, set()),
     "app/storage/native_trading_views.py": (
         {"tests/test_visible_offers.py", "tests/test_sgo_reference_turns.py"},
@@ -193,6 +305,38 @@ FOCUSED_BACKEND_TESTS = {
         ({"tests/test_dashboard_security.py"}, set()),
     ),
 }
+
+
+def backend_targets(path):
+    """Combine obligations even when an existing owner covers the same source."""
+    unit, sql = FOCUSED_BACKEND_TESTS.get(path, (set(), set()))
+    if path in COLLECTOR_SHUTDOWN | {RUNTIME_STATUS}:
+        sql = sql | {"tests/test_storage_maintenance_sql.py"}
+    if path == "app/owned_work.py":
+        # Cross-cutting helper with database, owner and background callers.
+        # Both planners retain their broad fallback for this module.
+        unit = unit | {
+            "tests/test_data_runtime_unit.py",
+            "tests/test_coverage_worker.py",
+            "tests/test_sc09_bulk_native.py",
+            "tests/test_experiment_api.py",
+            "tests/test_catalog_admission.py",
+            "tests/test_security_hardening.py",
+        }
+    if path in COLLECTOR_SHUTDOWN:
+        unit = unit | {"tests/test_data_runtime_unit.py"}
+    if path == "app/collection/native_experiment_depth.py":
+        unit = unit | {"tests/test_native_experiment_depth.py"}
+        sql = sql | {"tests/test_native_experiment_depth.py::NativeReplacementSQL"}
+    if path == ACTIVITY_MODE:
+        sql = sql | {"tests/test_odds_archive_sql.py"}
+    if path in COMPARISON_REASONS:
+        unit = unit | {
+            "tests/test_dashboard_comparison_coverage.py",
+            "tests/test_prepared_views.py",
+        }
+        sql = sql | {DASHBOARD_FOCUS_SQL, "tests/test_native_trading_sql.py"}
+    return unit, sql
 
 
 CURRENT = "app/dashboard/opportunity_static/current/"
@@ -342,6 +486,26 @@ def receipt_audit_backend_path(path):
 
 def workspace_browser(path):
     targets = set()
+    if path in COMPARISON_REASONS:
+        targets.update(DASHBOARD_WORKSPACE_JOURNEYS)
+    if path in CLOSING_EVIDENCE:
+        targets.add("browser_tests/test_availability_study.py")
+    if path in ARCHIVE_STATUS | {RUNTIME_STATUS, ACTIVITY_MODE} or path in {
+        CURRENT + name + suffix
+        for name in ("settings", "administration")
+        for suffix in (".js", ".css", ".html")
+    }:
+        targets.update(
+            {
+                SETTINGS_BROWSER,
+                "browser_tests/test_admin_workspace.py",
+                RECEIPT_AUDIT_BROWSER,
+            }
+        )
+    if path == RUNTIME_STATUS:
+        targets.add("browser_tests/test_data_game_snapshot.py")
+    if path in {REFERENCE_REFRESH, ROW_STATE}:
+        targets.add(SGO_DASHBOARD_DELIVERY_BROWSER)
     if system_replay_path(path):
         targets.add(SYSTEM_REPLAY_BROWSER)
     if path in PAPER_CONNECTION_SOURCES | {

@@ -39,7 +39,7 @@ from lane_targets import (
     SGO_MONITOR_SQL,
     SQL_BROWSER,
     SYSTEM_REPLAY_BROWSER,
-    FOCUSED_BACKEND_TESTS,
+    backend_targets,
     native_dashboard_path,
     receipt_audit_backend_path,
     system_replay_support_path,
@@ -143,8 +143,8 @@ def plan(root, paths, *, full=False):
             continue
         matched_browser = workspace_browser(path)
         browser.update(matched_browser)
-        if path in FOCUSED_BACKEND_TESTS:
-            owning_unit, owning_sql = FOCUSED_BACKEND_TESTS[path]
+        owning_unit, owning_sql = backend_targets(path)
+        if owning_unit or owning_sql:
             unit.update(owning_unit)
             sql.update(owning_sql)
             reasons.append(
@@ -259,7 +259,7 @@ def plan(root, paths, *, full=False):
             reasons.append(f"Shared fixture {path}")
         elif client_input(path) or path in CLIENT_WRAPPERS:
             reasons.append(f"Frontend or client test input: {path}")
-        elif path not in FOCUSED_BACKEND_TESTS:
+        elif path == "app/owned_work.py" or not (owning_unit or owning_sql):
             broad = True
             reasons.append(
                 f"Unmodeled source/helper/configuration {path}: all behavior lanes"
