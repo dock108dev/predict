@@ -3,6 +3,7 @@ import {number,readable,selection,venue} from './workspace-format.js';
 
 import {paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
 
+import {watchPaper} from './paper-live.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
 const api='/api/research/workspace/availability';
@@ -654,6 +655,25 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
   setStatus();
   if (data.run) params.run=data.run.id;
   delete params.page;
+  let chart;
+  navigationSignal.addEventListener('abort',()=>chart?.abort(),{once:true});
+  const paint=report=>{
+    const next=new AbortController();
+    const pane=availabilityPane(report,{...params},requested,sort,navigate,setStatus,next.signal);
+    chart?.abort();
+    chart=next;
+    return pane;
+  };
+  const pane=paint(data);
+  root.replaceChildren(pane);
+  const panel=requested||paperTabs[0][0];
+  if (data.paper&&!params.through&&['active','settled','performance'].includes(panel)) {
+    request.set('run',data.run.id);
+    watchPaper({root,initial:data,endpoint:api+'?'+request,signal:navigationSignal,paint,setStatus,when});
+  }
+}
+
+function availabilityPane(data,params,requested,sort,navigate,setStatus,navigationSignal) {
   const pinned=params.through;
   if (!data.paper) delete params.through;
   const sections=data.paper?paperTabs:tabs;
@@ -704,9 +724,13 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
   pane.append(controls(data,navigate,setStatus));
   if (data.paper) {
     pane.classList.add('paper-portfolio');
-    pane.append(layout,node('p','Paper simulation · No real orders · Read '+when(data.as_of),'experiment-note'));
+    const note=node('p','Paper simulation · No real orders · Read ','experiment-note');
+    const read=node('span',when(data.as_of));
+    read.dataset.paperRead='';
+    note.append(read);
+    pane.append(layout,note);
   } else {
     pane.append(headline(data),node('p','Pregame · −500 to +500 posted · Kalshi and Polymarket US vs SportsGameOdds · Read '+when(data.as_of),'experiment-note'),layout);
   }
-  root.replaceChildren(pane);
+  return pane;
 }

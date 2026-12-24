@@ -608,6 +608,6 @@ async function render() {
 window.addEventListener('popstate',render);
 window.addEventListener('pageshow',event=>{
   const view=new URLSearchParams(location.search).get('view');
-  if (event.persisted && view!=='create' && view!=='schedule') void render();
+  if (event.persisted && !root.hasAttribute('data-live-paper') && view!=='create' && view!=='schedule') void render();
 });
 void render();

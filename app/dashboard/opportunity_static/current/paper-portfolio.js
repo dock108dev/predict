@@ -74,6 +74,7 @@ function measure(label,value) {
 
 function trade(row,settled,tools) {
   const item=node('details',undefined,'study-pick portfolio-trade');
+  item.dataset.trade=row.id;
   const summary=node('summary');
   const heading=node('span',undefined,'study-pick-name');
   heading.append(node('strong',pick(row)),node('small',[row.game||missing,row.league||missing].join(' · ')),
