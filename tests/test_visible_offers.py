@@ -310,6 +310,8 @@ def test_ranked_page_notices_use_exchange_age_and_clear_without_a_new_price():
         fresh = quote(B, 3599)
         packet = dict(rows=[fresh, dict(stale, venue='kalshi'), dict(stale, upcoming_unranked=True), stale],
                       snapshot_built_at=now.isoformat())
+        publisher._notify(dict(packet, rows=[fresh]))
+        assert not db.attempts
         publisher.offer(dict(packet, rows=[]))
         publisher.offer(packet)
         task = asyncio.create_task(publisher.run())
@@ -320,5 +322,6 @@ def test_ranked_page_notices_use_exchange_age_and_clear_without_a_new_price():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         publisher._notify(dict(packet, rows=[fresh]))
-        assert db.commits[-1] == (0, ('pmus-ranked:',))
+        publisher._notify(dict(packet, rows=[]))
+        assert db.commits == [(0, ('pmus-ranked:' + A,)), (0, ('pmus-ranked:',))]
     asyncio.run(run())
