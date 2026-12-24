@@ -18,7 +18,7 @@ services:
       - ${PREDICT_REPLAY_TESTS:?Provide the test support directory}:/fixture-source/tests:ro
       - ./replay:/replay
   replay_provider:
-    image: ${PREDICT_COLLECTOR_IMAGE:-${PREDICT_IMAGE:?Set the tested collector image}}
+    image: ${PREDICT_COLLECTOR_IMAGE:?Set the tested collector image}
     command: [python, -m, tests.system_replay.fixture, serve, --workdir, /replay, --socket, /replay/provider.sock]
     environment:
       PYTHONPATH: /predict:/fixture-source
@@ -33,7 +33,7 @@ services:
       timeout: 1s
       retries: 10
   replay_database_bridge:
-    image: ${PREDICT_WEB_IMAGE:-${PREDICT_IMAGE:?Set the tested web image}}
+    image: ${PREDICT_WEB_IMAGE:?Set the tested web image}
     command: [python, /fixture/compose_bridge.py, /run/predict-postgres/.s.PGSQL.55432]
     network_mode: bridge
     read_only: true
