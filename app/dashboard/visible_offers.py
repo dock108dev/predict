@@ -98,6 +98,7 @@ class RankedBooks:
     def __init__(self, connector):
         self.connector = connector
         self.pending = asyncio.Queue(maxsize=1)
+        self.sent_hints = False
 
     def offer(self, landing):
         if self.pending.full():
@@ -114,10 +115,15 @@ class RankedBooks:
             received = (row.get('times') or {}).get('received_at')
             if received and (at - stamp(received)).total_seconds() >= OVERDUE_SECONDS:
                 ids.append(row['id'])
+        # Only send an empty list to clear outstanding hints. A page with
+        # no ranked Polymarket work otherwise needs no database connection.
+        if not ids and not self.sent_hints:
+            return
         if ids and not valid_view_ids(ids):
             return
         with self.connector() as db:
             db.execute('SELECT pg_notify(%s, %s)', (VIEW_CHANNEL, RANKED_PREFIX + ','.join(ids)))
+        self.sent_hints = bool(ids)
 
     async def run(self):
         while True:
