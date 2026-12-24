@@ -110,7 +110,7 @@ def verify(repo, sha, before, tree, *, wait=False):
         time.sleep(10)
         pulls = api(f"repos/{repo}/commits/{sha}/pulls")
     if pulls == []:
-        return None  # Direct pushes still need their own focused preflight.
+        return None  # Indexing lag and a direct push are indistinguishable.
     (pr,) = [
         p
         for p in pulls
@@ -204,8 +204,8 @@ def main():
                 output = "proof=" + json.dumps(proof, separators=(",", ":"))
                 message = f"Reusing Full validation run {proof['run']} attempt {proof['attempt']} for PR #{proof['number']}. Tested {proof['tested']}, merged {sha}, identical tree {proof['tree']}."
             else:
-                output = ""
-                message = "No associated pull request. Running focused release checks."
+                output = "combined=true"
+                message = "No associated pull request found. Running fresh focused checks and Full validation on main."
     if output:
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
             print(output, file=stream)
