@@ -8,7 +8,7 @@ import {boardPublishedAt, compareOffers, eligibilityDeadline, nextDisplayChange,
   newerWidePage, pastFreshnessNotice, selectPage} from './dashboard-page.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, pricingCash, quoteDeadlineReason, quoteExecutionReason, referenceExpired,
-  referenceComparisons, novigDepth, savedNovigFeeBasis} from './dashboard-price-evidence.js';
+  referenceComparisons, novigDepth, savedNovigFeeBasis, exclusionLabels, referenceGap} from './dashboard-price-evidence.js';
 import {verificationBookReason, verificationPaperCard, verificationProductionCard, verificationReason,
   verificationSavedCard} from './dashboard-verification.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
@@ -73,6 +73,7 @@ const recentList = byId('dashboard-recent-quotes');
 const coverage = byId('dashboard-liquidity-coverage');
 const support = byId('dashboard-support');
 const boardCoverage = byId('dashboard-board-coverage');
+const comparisons = byId('dashboard-comparisons');
 const coverageStatus = byId('dashboard-liquidity-status');
 const coverageContent = byId('dashboard-liquidity-content');
 const coverageRefresh = byId('dashboard-liquidity-refresh');
@@ -997,7 +998,9 @@ function offerRow(row, expanded, sharedBasis) {
   cell(tr, row.savedSnapshot ? 'Saved fair odds' : 'Fair odds', fair,
     ...(row.display.fair_odds ? [node('small', book ? bookName(book) : 'Reference unavailable')] : []),
     ...(row.observed_board && (!row.display.fair_odds || row.fair_is_saved) && row.referenceIssue
-      ? [node('small', row.referenceIssue)] : []));
+      ? [node('small', row.referenceIssue)]
+      : !row.savedSnapshot && !row.observed_board && !row.display.fair_odds && row.calculation?.status === 'unavailable'
+        ? [node('small', referenceGap(row) || calculationReason(row.calculation.reason) || exclusionLabels.unknown)] : []));
   const value = ev(row);
   const belowSize = row.observed_board && row.eligibility_reason === 'below_minimum_size' &&
     depth?.price_model && !historical && row.book_status === 'fresh' && row.calculation.net_ev_ratio != null;
@@ -1016,7 +1019,9 @@ function offerRow(row, expanded, sharedBasis) {
   if (row.referenceIssue || reason || executionIssue) quoted.title = row.referenceIssue || reason || executionIssue;
   cell(tr, row.savedSnapshot ? 'Saved EV' : row.observed_board ? 'Recorded EV' : 'EV', history || quoted,
     ...(valuationNote ? [node('small', valuationNote)] : []),
-    ...(belowSize ? [node('small', 'Below rank minimum')] : []), ...fee);
+    ...(belowSize ? [node('small', 'Below rank minimum')] :
+      row.observed_board && !historical && ['odds_outside_range', 'below_minimum_size'].includes(row.eligibility_reason)
+        ? [node('small', eligibilityLabel(row.eligibility_reason))] : []), ...fee);
   cell(tr, row.savedSnapshot ? 'Book status' : row.observed_board || productionAuthority(row) ? 'Observed size' : 'Executable size', bookCue(row));
   cell(tr, 'Quote age', ...(showQuoteAge(row) ? [quoteAge(row)] : []));
   return tr;
@@ -2072,7 +2077,47 @@ function renderQuoteFeeds() {
   quoteFeeds.replaceChildren(...messages.map(message => node('p', message)));
 }
 
+function coverageList(title, entries) {
+  const part = node('section');
+  const list = node('dl');
+  for (const [label, count] of entries) {
+    list.append(node('dt', label), node('dd', count.toLocaleString()));
+  }
+  part.append(node('h2', title), list);
+  return part;
+}
+
+function renderComparisons(packet) {
+  const counts = packet?.valuation_coverage;
+  const excluded = counts?.rank_exclusions;
+  comparisons.hidden = !excluded || !packet.stored_offers;
+  if (comparisons.hidden) return;
+  const total = packet.stored_offers;
+  const parts = Object.values(excluded).reduce((sum, n) => sum + n, 0);
+  if (counts.modeled + parts !== total) {
+    comparisons.hidden = true;
+    return;
+  }
+  const saved = savedBoard();
+  const state = JSON.stringify([counts, total, saved, packet.filters]);
+  if (comparisons.dataset.state === state) return;
+  comparisons.dataset.state = state;
+  comparisons.querySelector('summary').textContent = (saved ? 'Saved comparison coverage' : 'Comparison coverage') +
+    ' · ' + counts.priced_with_ev.toLocaleString() + ' of ' + counts.priced.toLocaleString() + ' priced sides with EV';
+  const sections = [coverageList('Ranking checks', [
+    ['Exchange sides', total], ['Current price', counts.priced],
+    ['Within odds range', counts.in_odds_range], ['Also meet minimum size', counts.at_price_minimum],
+    ['Ranked before grouping', counts.modeled],
+  ])];
+  if (parts) sections.push(coverageList('First reason excluded', Object.entries(exclusionLabels)
+    .filter(([key]) => excluded[key]).map(([key, label]) => [label, excluded[key]])));
+  const note = 'Each direction on each exchange counts once across all pages. EV is measured before odds and size filters. ' +
+    'Ranking requires both sides of the exact line at two or more trusted sportsbooks.';
+  comparisons.querySelector('div').replaceChildren(...sections, node('p', note));
+}
+
 function renderBoardCoverage(packet) {
+  renderComparisons(packet);
   const priced = packet?.valuation_coverage?.priced;
   const unconfirmed = packet?.valuation_coverage?.execution_recheck || 0;
   boardCoverage.hidden = !priced;
@@ -2891,7 +2936,7 @@ async function refresh(resetOrder = false, manual = false) {
       rememberRemoved([]);
       rows.replaceChildren();
       renderVenueBooks();
-      feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = true;
+      feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = comparisons.hidden = true;
       table.hidden = true;
       pages.hidden = true;
     }
@@ -2966,7 +3011,7 @@ function refreshSelection(resubscribe = true) {
   rows.replaceChildren();
   if (resubscribe) renderSchedule();
   if (resubscribe && !matchesVenueBookScope(confirmedVenueBooks)) renderVenueBooks();
-  feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = true;
+  feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = comparisons.hidden = true;
   openSnapshot.hidden = true;
   table.hidden = true;
   pages.hidden = true;

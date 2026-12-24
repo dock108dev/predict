@@ -1,6 +1,6 @@
 // Apply published quote evidence at an explicit display time. A readable price,
 // a ranked offer and an executable quote have different authority.
-import {calculationReason, quoteDeadlineReason, referenceExpired} from './dashboard-price-evidence.js';
+import {calculationReason, quoteDeadlineReason, referenceExpired, referenceGap} from './dashboard-price-evidence.js';
 import {number, percent} from './workspace-format.js';
 import {quoteWasInterrupted} from './workspace-quote-lanes.js';
 
@@ -75,7 +75,7 @@ function readableUpcoming(row, now, prior) {
     (row.saved_reference?.valid_until && row.saved_reference.odds);
   const savedFair = savedReference?.odds || (row.fair_is_saved && row.display.fair_odds);
   const historicalFair = !currentFair && Boolean(savedFair);
-  const referenceIssue = currentFair ? null : calculationReason(row.calculation?.reason || row.eligibility_reason) ||
+  const referenceIssue = currentFair ? null : referenceGap(row) || calculationReason(row.calculation?.reason || row.eligibility_reason) ||
     'No exact sportsbook reference';
   return {...row, upcoming_unranked: true, saved_price: saved, saved_reference: savedReference,
     price_is_saved: !fresh && Boolean(saved), saved_price_at: !fresh ? saved?.as_of : row.saved_price_at,

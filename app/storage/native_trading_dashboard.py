@@ -22,6 +22,7 @@ from app.comparison.native_evidence import native_book
 from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES, quote_lane
 from app.comparison.snapshot_fee_outcome import VENUES
 from .current_pregame_depth import unknown
+from .native_comparison_coverage import explain_missing_pairs
 from .native_trading_eligibility import (
     BOOK_CONFIRMATION_EXPIRED, BOOK_GAP, apply_market_deadlines, classify_head, current_reference_reason, dashboard_exclusion, rejected_reference,
     depth_candidates, in_odds_range, supports_stake,
@@ -1234,6 +1235,8 @@ def _current_market_heads(
             tracked[found["id"]] = item
         if not (found["game_closed"] or found["outside_window"] or observed and found["schedule_changed"]):
             current.append(item)
+    if inline_witnesses and current and not health['interrupted']:
+        explain_missing_pairs(db, current, at=at, batch_size=DASHBOARD_WORKTABLE_HEAD_BATCH)
     timings["head_classification"] = (monotonic() - start) * 1000
     return current, tracked, mode, search_filter, len(rows)
 

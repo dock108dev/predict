@@ -5752,3 +5752,77 @@ def test_worktable_orders_all_filtered_bets_before_paging(width):
         expect(tab.locator("#dashboard-new-list button")).to_have_count(0)
         assert tab.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
+
+
+@pytest.mark.parametrize("width,theme", [(390, "dark"), (1360, "light")])
+def test_comparison_coverage_follows_the_same_filtered_board(width, theme):
+    from playwright.sync_api import expect, sync_playwright
+    from app.dashboard.dashboard_snapshot import DashboardSnapshot, DEFAULT_VIEW
+
+    stage = 0
+    extra_reads = []
+    states = [
+        ("reference_exact_pair_unavailable", "opposite", "Missing opposite price"),
+        ("reference_two_trusted_books_required", "trusted_books", "Only one trusted book"),
+        ("reference_update_rejected", None, "Sportsbook update rejected"),
+        ("reference_stale", None, "Sportsbook prices expired"),
+        ("native_reference_publication_pending", None, "EV update pending"),
+        (None, None, None),
+    ]
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path in ("/", "/admin"):
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            now = datetime.now(timezone.utc)
+            reason, detail, _ = states[stage]
+            row = dict(
+                offer(), venue="kalshi", revision=str(stage) * 64,
+                market_id="same-game", pull_id="native:revision",
+                line="-1.5", side="home", line_role="alternate", book_status="fresh",
+                native_source={"provider": "kalshi"}, upcoming=True, upcoming_unranked=bool(reason),
+                eligibility_reason=reason, reference_gap=detail,
+                posted=dict(native_price_probability=".25"),
+                display=dict(posted_odds="+300", fair_odds=None if reason else "+275",
+                             net_ev=None if reason else "+2.00%"),
+                calculation=dict(reason=reason, status="unavailable" if reason else "positive",
+                                 net_ev_percent=None if reason else "2", net_ev_ratio=None if reason else ".02"),
+                liquidity=dict(best_level_purchase_usd="50"),
+            )
+            board = DashboardSnapshot(dict(
+                read_at=now.isoformat(), rows=[row], source_authority="official_venue_apis",
+                worktable=True, snapshot_state="ready", snapshot_version=str(stage) * 32,
+                snapshot_built_at=now.isoformat(), served_at=now.isoformat(),
+            ))
+            route.fulfill(json=board.select("NBA", None, None, **DEFAULT_VIEW))
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            if url.path == "/api/research/dashboard-coverage" or url.hostname != "predict.fixture":
+                extra_reads.append(url.path)
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        tab = browser.new_page(viewport=dict(width=width, height=880), color_scheme=theme)
+        tab.route("**/*", serve)
+        tab.goto("http://predict.fixture/?board_sport=NBA")
+        details = tab.locator("#dashboard-comparisons")
+        summary = details.locator("summary")
+        expect(summary).to_contain_text("0 of 1 priced sides with EV")
+        summary.press("Enter")
+        expect(tab.locator("#dashboard-rows")).to_contain_text("Missing opposite price")
+        for stage, (_, _, label) in enumerate(states):
+            if stage:
+                tab.get_by_role("button", name="Refresh Dashboard").click()
+            if label:
+                expect(details).to_contain_text(label)
+                expect(details.locator("section").last.locator("dd")).to_have_text("1")
+        expect(summary).to_contain_text("1 of 1 priced sides with EV")
+        expect(details).not_to_contain_text("First reason excluded")
+        expect(tab.locator("#dashboard-rows")).to_contain_text("+2.00%")
+        expect(tab.locator("#dashboard-rows")).not_to_contain_text("Missing opposite price")
+        assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not extra_reads
+        browser.close()

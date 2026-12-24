@@ -21,6 +21,11 @@ const reasons = {
   native_market_withdrawn: 'Quote withdrawn',
   native_schedule_changed: 'Game start changed',
   native_reference_publication_busy: 'Sportsbook odds saved. EV update delayed by storage contention',
+  native_reference_publication_pending: 'Updating EV with new sportsbook odds',
+  reference_two_trusted_books_required: 'Only one trusted book has both sides',
+  reference_scoring_scope_conflict: 'Scoring rules differ',
+  reference_period_unverified: 'Game period unverified',
+  depth_equality_probability_unverified: 'Tie outcome unverified',
   native_snapshot_capacity: 'EV update needs snapshot space',
   native_storage_admission_busy: 'EV update is waiting for a storage write',
   native_storage_capacity: 'EV update deferred by storage limit',
@@ -47,6 +52,30 @@ export function novigDepth(quantity, probability) {
   if (contracts === null || price === null || price <= 0 || price >= 1) return null;
   return depthNumber.format(contracts) + (contracts === 1 ? ' contract' : ' contracts') +
     ' at ' + depthNumber.format(price * 100) + '¢';
+}
+
+export const exclusionLabels = {
+  no_price: 'No current exchange price',
+  price: 'Outside odds range',
+  quantity: 'Below minimum size',
+  waiting: 'Awaiting first recorded sportsbook update',
+  line: 'Missing exact sportsbook line',
+  opposite: 'Missing opposite price at the same book',
+  exact_pair: 'No usable pair on the exact line',
+  trusted_books: reasons.reference_two_trusted_books_required,
+  game: 'Game match unverified',
+  terms: 'Market terms differ or are unverified',
+  expired: 'Sportsbook prices expired',
+  unavailable: 'Sportsbook prices unavailable or withdrawn',
+  interrupted: 'Sportsbook feed interrupted',
+  rejected: 'Sportsbook update rejected for this game',
+  processing: 'EV update pending',
+  fees: 'Fee calculation unavailable',
+  unknown: 'Reason unknown',
+};
+
+export function referenceGap(row) {
+  return Object.hasOwn(exclusionLabels, row.reference_gap) ? exclusionLabels[row.reference_gap] : null;
 }
 
 export function calculationReason(reason) {

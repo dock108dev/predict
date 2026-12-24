@@ -60,3 +60,20 @@ def test_coverage_precedes_grouping_and_paging_and_counts_each_exclusion_once():
     scoped = snapshot.select("NBA", "total", "polymarket_us", **DEFAULT_VIEW)
     assert scoped["valuation_coverage"]["rank_exclusions"] == {}
     assert scoped["valuation_coverage"]["modeled"] == 1
+
+
+def test_same_sides_reconcile_as_new_exact_pairs_arrive():
+    for modeled, single, empty in [(14, 0, 240), (194, 58, 2), (254, 0, 0)]:
+        rows = [
+            side(str(i), ev="-.004") if i < modeled else
+            side(str(i), "reference_two_trusted_books_required") if i < modeled + single else
+            side(str(i), "reference_exact_pair_unavailable", reference_gap="line")
+            for i in range(254)
+        ]
+        packet = board(rows).select(None, None, None, **dict(DEFAULT_VIEW, limit=20))
+        coverage = packet["valuation_coverage"]
+        assert coverage["priced"] == 254
+        assert coverage["priced_with_ev"] == coverage["modeled"] == modeled
+        assert coverage["rank_exclusions"] == {
+            label: total for label, total in [("trusted_books", single), ("line", empty)] if total
+        }
