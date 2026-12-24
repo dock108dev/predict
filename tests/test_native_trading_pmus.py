@@ -330,3 +330,41 @@ def test_ranked_hints_cannot_displace_other_cohorts_main_lines_or_renewals():
     plan, _ = trader._book_plan('polymarket_us')
     assert len(plan) == 6 and plan == baseline
     assert next(iter(plan)) == f'{7:064x}' and f'{6:064x}' not in plan
+
+
+def test_dashboard_pmus_checks_recent_response_time_at_transport_and_leaves_book_due():
+    async def exercise():
+        now = AT
+        trader = NativeTrading(None, now=lambda: now)
+        trader.bindings["one"] = binding("line")
+        cutoff = now + timedelta(seconds=6)
+        requests = []
+
+        async def setup(request):
+            nonlocal now
+            if len(requests) == 1:
+                # Contention left 60ms before the reader disappears.
+                now = cutoff - timedelta(milliseconds=60)
+
+        def serve(request):
+            nonlocal now
+            requests.append(request.url.path)
+            now += timedelta(milliseconds=150)
+            return httpx.Response(200, json={})
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve), event_hooks={"request": [setup]})
+        async with NativeExperimentDepth(client=http, now=lambda: now) as native:
+            async def turns():
+                await native._read("polymarket_us", "https://fixture/other/book", cutoff)
+                plan, _ = trader._book_plan("polymarket_us")
+                result = await trader._read_ordinary_rest(native, plan, cutoff)
+                assert len(requests) == 1 and not result["one"]["receipts"]
+                assert native.pmus.counts["dashboard_book_failed_poll_response_window"] == 1
+                usage = native.ordinary_budget["usage"]["polymarket_us"]
+                assert usage["requests"] == 1 and usage["reserved"] == 0
+                assert not trader.attempted and not trader.receipt_evidence
+                assert trader._book_plan("polymarket_us")[0] == plan
+
+            await native.dashboard_call(turns(), dict(requests_per_source=100, source_bytes=128*1024**2))
+
+    asyncio.run(exercise())

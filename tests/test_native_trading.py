@@ -646,6 +646,45 @@ def test_pmus_stream_keeps_delivering_across_rest_rotation_with_six_fallback_slo
     asyncio.run(exercise())
 
 
+def test_restart_rechecks_retained_windows_before_scanning_empty_distant_blocks(monkeypatch):
+    from app.collection import native_trading as collector
+
+    async def exercise():
+        at = AT.replace(minute=2)
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources={"novig"},
+                                  config=dict(sports=["NFL", "NCAAF"], families=["spread"]))
+        trader = collector.NativeTrading(SimpleNamespace(service=service), now=lambda: at)
+        calls = []
+        # Both games are hours away. Only the league and time can influence
+        # discovery order. Neither a binding nor a price can come from a hint.
+        hints = [("NFL", at + timedelta(hours=19)), ("NCAAF", at + timedelta(hours=13))]
+        monkeypatch.setattr(trader, "_restart_hints", lambda *_: hints, raising=False)
+        monkeypatch.setattr(trader, "products", lambda: {})
+
+        async def catalog(native, league, *args, discover_window, **kw):
+            assert not trader.bindings and not trader.attempted
+            calls.append((league, discover_window[0].hour))
+            return {}
+
+        async def empty(*args, **kwargs):
+            return {}
+
+        async def advance(_):
+            if len(calls) == 6:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(trader.catalog, "read", catalog)
+        monkeypatch.setattr(collector, "pmus", empty)
+        monkeypatch.setattr(asyncio, "sleep", advance)
+        with pytest.raises(asyncio.CancelledError):
+            await trader.discovery(None, SimpleNamespace(requests={}))
+        assert calls == [("NCAAF", at.hour), ("NCAAF", (at.hour + 12) % 24),
+                         ("NFL", at.hour), ("NFL", (at.hour + 18) % 24),
+                         ("NCAAF", (at.hour + 2) % 24), ("NFL", (at.hour + 2) % 24)]
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("slow_stage", ["read", "write", "failed_write"])
 def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, slow_stage):
     from app.collection import native_trading as collector
