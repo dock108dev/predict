@@ -72,7 +72,9 @@ def finish_chromium(session, width):
         session.send("Profiler.stopPreciseCoverage")
         session.detach()
         capture(
-            [profile], f"chromium-{width}", Path(os.environ["PREDICT_CI_REPORT_ROOT"])
+            [profile],
+            f"chromium-{width}",
+            Path(os.environ["PREDICT_CI_COVERAGE"]).parent,
         )
 
 

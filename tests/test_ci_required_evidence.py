@@ -452,6 +452,24 @@ def test_measurement_union_requires_distinct_accepted_lane_inputs(
         raw.add_arcs({source: [(1, 2), (2, 3)] if lane == "storage-2" else [(1, 2)]})
         raw.write()
         raw.close()
+        if lane == "browser-sql":
+            for role, module in (
+                ("web-0", "app/dashboard/web_runtime.py"),
+                ("web-1", "app/dashboard/web_runtime.py"),
+                ("web-2", "app/dashboard/web_runtime.py"),
+                ("collector", "app/collection/data_runtime.py"),
+            ):
+                # A valid parent cannot stand in for a missing child.
+                if role in {"web-2", "collector"}:
+                    with pytest.raises(ValueError, match="Missing application"):
+                        measurement.pack(directory, lane)
+                child = coverage.CoverageData(
+                    basename=str(path.parent / (".coverage." + role))
+                )
+                child.set_context(".browser-sql:" + role)
+                child.add_arcs({module: [(2, 3)]})
+                child.write()
+                child.close()
         measurement.pack(directory, lane)
         inputs.append((lane, directory, version))
     observed = []
