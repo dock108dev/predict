@@ -80,6 +80,8 @@ time than one runner.
 
 ## Selection and omissions
 
+[Check a single change and its downstream tests](validation-selection.md) before relying on a combined selection.
+
 [Shared routing](../scripts/ci/selection.py) follows imports in reverse from
 changed Python tests or helpers, including relative imports, re-exporting
 test modules and cycles. It also records subprocess consumers that imports

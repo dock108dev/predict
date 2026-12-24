@@ -46,7 +46,7 @@ from lane_targets import (
     SGO_MONITOR_SQL,
     SYSTEM_REPLAY_BROWSER,
     SYSTEM_REPLAY_CASE,
-    FOCUSED_BACKEND_TESTS,
+    backend_targets,
     native_dashboard_path,
     receipt_audit_backend_path,
     required_browser_targets,
@@ -244,6 +244,7 @@ def plan(root, paths, *, broad=False):
                 root, "ls-files", "-z", "--", "app", "deploy", ".github", "scripts/ci"
             )
         )
+    all_pure, all_sql, all_browser = pure, sql, browser
     for path in sorted(inputs):
         candidate = Path(path)
         if candidate.is_absolute() or ".." in candidate.parts:
@@ -252,9 +253,11 @@ def plan(root, paths, *, broad=False):
             len(candidate.parts) == 1 and candidate.suffix == ".md"
         ):
             continue
-        browser.update(workspace_browser(path))
-        if path in FOCUSED_BACKEND_TESTS:
-            owning_unit, owning_sql = FOCUSED_BACKEND_TESTS[path]
+        # Evaluate each path independently. A known sibling must not hide
+        # a runtime module for which only a generic domain baseline applies.
+        pure, sql, browser = set(), set(), workspace_browser(path)
+        owning_unit, owning_sql = backend_targets(path)
+        if owning_unit or owning_sql:
             pure.update(owning_unit)
             sql.update(owning_sql)
         if receipt_audit_backend_path(path):
@@ -262,11 +265,6 @@ def plan(root, paths, *, broad=False):
             sql.add(RECEIPT_AUDIT_SQL)
         if path == "app/collection/native_reconstruction.py":
             pure.add("tests/test_sc09_reconstruction.py")
-        if path == "app/storage/comparison_snapshot.py":
-            pure.add("tests/test_l02_native_finance.py")
-            sql.add(
-                "tests/test_ordinary_publication_sql.py::OrdinarySQL::test_reused_root_fragments_equal_full_member_composition"
-            )
         if is_test_module(path) and (root / path).is_file():
             if path.startswith("browser_tests/"):
                 browser.add(path)
@@ -735,6 +733,24 @@ def plan(root, paths, *, broad=False):
                 "Core data/math checks cover this edit; broader historical checks are optional manual diagnostics: "
                 + path
             )
+        if (
+            not broad
+            and path.startswith("app/")
+            and not path.startswith("app/storage/migrations/")
+            and not client_input(path)
+            and not pure
+            and not sql - SQL_CORE - {SGO_EXPERIMENT_SQL}
+            and not browser - {SYSTEM_REPLAY_BROWSER}
+        ):
+            result = plan(root, paths, broad=True)
+            result["notes"].append(
+                "No component owner, all focused application rules: " + path
+            )
+            return result
+        all_pure.update(pure)
+        all_sql.update(sql)
+        all_browser.update(browser)
+    pure, sql, browser = all_pure, all_sql, all_browser
     for scope in scopes:
         pure.update(DOMAINS[scope])
     if scopes:
