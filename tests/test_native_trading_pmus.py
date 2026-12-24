@@ -360,6 +360,8 @@ def test_dashboard_pmus_checks_recent_response_time_at_transport_and_leaves_book
                 result = await trader._read_ordinary_rest(native, plan, cutoff)
                 assert len(requests) == 1 and not result["one"]["receipts"]
                 assert native.pmus.counts["dashboard_book_failed_poll_response_window"] == 1
+                failure = native.last_read_failures["polymarket_us_dashboard_book"]
+                assert failure["response_window"] == dict(remaining_ms=60, estimate_ms=150)
                 usage = native.ordinary_budget["usage"]["polymarket_us"]
                 assert usage["requests"] == 1 and usage["reserved"] == 0
                 assert not trader.attempted and not trader.receipt_evidence

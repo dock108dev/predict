@@ -646,19 +646,26 @@ def test_pmus_stream_keeps_delivering_across_rest_rotation_with_six_fallback_slo
     asyncio.run(exercise())
 
 
-def test_restart_rechecks_retained_windows_before_scanning_empty_distant_blocks(monkeypatch):
+@pytest.mark.parametrize("advance_hour", [False, True])
+def test_restart_rechecks_retained_windows_before_scanning_empty_distant_blocks(monkeypatch, advance_hour):
     from app.collection import native_trading as collector
 
     async def exercise():
         at = AT.replace(minute=2)
         service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources={"novig"},
                                   config=dict(sports=["NFL", "NCAAF"], families=["spread"]))
-        trader = collector.NativeTrading(SimpleNamespace(service=service), now=lambda: at)
+        now = at
+        trader = collector.NativeTrading(SimpleNamespace(service=service), now=lambda: now)
         calls = []
-        # Both games are hours away. Only the league and time can influence
-        # discovery order. Neither a binding nor a price can come from a hint.
-        hints = [("NFL", at + timedelta(hours=19)), ("NCAAF", at + timedelta(hours=13))]
-        monkeypatch.setattr(trader, "_restart_hints", lambda *_: hints, raising=False)
+        # Re-anchoring moves the NFL game into the near window. Hints
+        # never reorder that scan or supply a binding or a price.
+        def hints(*_):
+            nonlocal now
+            if advance_hour:
+                now += timedelta(hours=1)
+            return [("NFL", at + timedelta(hours=n)) for n in (2, 18)] + [("NCAAF", at + timedelta(hours=12))]
+
+        monkeypatch.setattr(trader, "_restart_hints", hints)
         monkeypatch.setattr(trader, "products", lambda: {})
 
         async def catalog(native, league, *args, discover_window, **kw):
@@ -678,11 +685,24 @@ def test_restart_rechecks_retained_windows_before_scanning_empty_distant_blocks(
         monkeypatch.setattr(asyncio, "sleep", advance)
         with pytest.raises(asyncio.CancelledError):
             await trader.discovery(None, SimpleNamespace(requests={}))
-        assert calls == [("NCAAF", at.hour), ("NCAAF", (at.hour + 12) % 24),
-                         ("NFL", at.hour), ("NFL", (at.hour + 18) % 24),
-                         ("NCAAF", (at.hour + 2) % 24), ("NFL", (at.hour + 2) % 24)]
+        # After an hour, the first near scan is due again by the fifth call.
+        assert calls == ([("NCAAF", 23), ("NCAAF", 10), ("NFL", 0), ("NFL", 16), ("NCAAF", 0), ("NCAAF", 2)]
+                         if advance_hour else
+                         [("NCAAF", 23), ("NFL", 1), ("NFL", 23), ("NCAAF", 11), ("NFL", 17), ("NCAAF", 1)])
+        assert trader.progress["feed_activity"]["kalshi"]["first_discovery_attempt_at"] == at.isoformat()
 
     asyncio.run(exercise())
+
+
+def test_unavailable_schedule_cannot_block_normal_restart():
+    from psycopg import OperationalError
+    from app.collection.native_trading import NativeTrading
+
+    def unavailable():
+        raise OperationalError("disposable database unavailable")
+
+    trader = NativeTrading(None, connector=unavailable)
+    assert trader._restart_hints(AT, ["kalshi"], ["NFL"], {"spread"}) == []
 
 
 @pytest.mark.parametrize("slow_stage", ["read", "write", "failed_write"])

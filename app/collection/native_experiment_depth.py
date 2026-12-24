@@ -41,6 +41,7 @@ KALSHI_BATCH_BOOK = KALSHI_MARKETS + 'orderbooks'
 MAX_MARKETS_PER_DECISION = 64
 # Match the dashboard's six-market turn and current PMUS acquisition cadence.
 PMUS_CHECKPOINT_MARKET_LIMIT = 6
+PMUS_DASHBOARD_BOOKS = 6
 PMUS_CHECKPOINT_REQUEST_INTERVAL = pmus_dispatch.BOOK_INTERVAL
 SOURCE_WINDOW_SECONDS = 3600
 HEADER_FIELDS = ('date', 'age', 'cache-control', 'etag', 'last-modified',
@@ -456,7 +457,7 @@ class NativeExperimentDepth:
         self.last_pmus_dispatch = float('-inf')
         # Learn from a turn's worth of completed Dashboard book bodies.
         # No forecast until we have an actual response from this process.
-        self.pmus_book_times = deque(maxlen=PMUS_CHECKPOINT_MARKET_LIMIT)
+        self.pmus_book_times = deque(maxlen=PMUS_DASHBOARD_BOOKS)
         self.last_study_dispatch = float('-inf')
         self.closed = False
 
@@ -745,7 +746,7 @@ class NativeExperimentDepth:
             counts[f'{caller}_{endpoint}_failed_{reason}'] += 1
             failure = dict(venue=venue, consumer=caller, endpoint=endpoint, reason=reason,
                            at=self.now().isoformat())
-            for key in ('receipt_id', 'requested_at', 'response_at', 'status', 'budget_stop'):
+            for key in ('receipt_id', 'requested_at', 'response_at', 'status', 'budget_stop', 'response_window'):
                 if key in attempt:
                     failure[key] = attempt[key]
             if attempt.get('status') == 429:
@@ -781,14 +782,22 @@ class NativeExperimentDepth:
                 counters[f'{prefix}_transfer_unknown'] += 1
         return cost
 
-    def _poll_too_late(self, waiters, sent):
+    def _poll_too_late(self, waiters, sent, attempt):
         if not self.pmus_book_times:
             return False
         # A slow transport must never reserve more than one book interval.
         # Preserve a shared GET if any live checkpoint or later reader needs it.
         estimate = min(pmus_dispatch.BOOK_INTERVAL, median(self.pmus_book_times))
-        return all(w.ordinary and (w.cutoff - sent).total_seconds() <= estimate
-                   for w in waiters if w.cutoff > sent and not w.owner.done() and not w.owner.cancelling())
+        remaining = 0
+        for waiter in waiters:
+            if waiter.cutoff <= sent or waiter.owner.done() or waiter.owner.cancelling():
+                continue
+            remaining = max(remaining, (waiter.cutoff - sent).total_seconds())
+            if not waiter.ordinary or remaining > estimate:
+                return False
+        attempt['response_window'] = dict(remaining_ms=round(remaining*1000, 3),
+                                          estimate_ms=round(estimate*1000, 3))
+        return True
 
     async def _dispatch(self, venue, url, waiters, attempt, endpoint, params, body_limit):
         if waiters:
@@ -810,7 +819,7 @@ class NativeExperimentDepth:
                     sent, blocked, _ = self._admission(venue, waiters)
                     if blocked:
                         raise pmus_dispatch.NotDispatched(blocked)
-                    if endpoint == 'book' and self._poll_too_late(waiters, sent):
+                    if endpoint == 'book' and self._poll_too_late(waiters, sent, attempt):
                         raise pmus_dispatch.NotDispatched('poll_response_window')
                 budget_stop = {}
                 window, deferred = self._reserve_dashboard_read(venue, body_limit, waiter.budget,
