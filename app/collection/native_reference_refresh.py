@@ -8,7 +8,7 @@ from app.storage.store import stamp
 from .activity_collector import ActivityBudgetDelayed, OrdinaryStorageBusy, admit_dispatch, bounded_failure_reason
 from .current_policy import DEFAULT, PregameWindowClosed, aggregate_scope
 from .sportsgameodds_adapter import exact_event_retrieval
-from .sportsgameodds_collector import AccountAdmissionDelayed
+from .sportsgameodds_collector import AccountAdmissionDelayed, InvalidProviderPage
 from .sportsgameodds_schedule import response_object_charge
 
 REQUEST_SPACING = timedelta(seconds=15)
@@ -235,6 +235,36 @@ class NativeReferenceRefresh:
                 lane['next_working_due_at'] = due.isoformat() if due else None
                 lane['next_working_check_at'] = max(due, self.next_scan).isoformat() if due else None
 
+    async def _isolated_rejection(self, error, event_ids, at):
+        from app.diagnostics import failure
+        from .bulk_checkpoint import owned_thread
+
+        # Only a scheduled exact request can isolate an alternate error.
+        # A failed receipt never advances a price, clears a pause or pays a bill.
+        if not isinstance(error, InvalidProviderPage) or not error.exposure_reserved:
+            return False
+        event = error.rejected_event
+        if not event or event_ids != [event['event_id']]:
+            return False
+        key = event['event_id']
+        prior = self.worker.events.get(key)
+        if (not prior or prior['league'] != event['league'] or event['phase'] != 'pregame'
+                or stamp(prior['starts_at']) != stamp(event['starts_at'])
+                or any(event['status'].get(flag) for flag in (
+                    'cancelled', 'canceled', 'ended', 'completed', 'postponed', 'delayed', 'suspended', 'finalized'))
+                or not at <= stamp(event['received_at']) < stamp(event['starts_at'])):
+            return False
+        try:
+            if not await owned_thread(self.worker.reject_reference, event, error.stage):
+                return False
+        except Exception as exc:
+            failure(__name__, 'sgo_event_rejection', exc)
+            return False
+        lane = self.worker.quote_lane
+        lane.setdefault('rejected_events', {})[key] = dict(reason=error.stage, received_at=event['received_at'])
+        lane.update(state='quiet', phase='schedule', reason='sgo_event_rejected')
+        return True
+
     async def _refresh_turn(self, event_ids, include_alternates, plan, at):
         from app.diagnostics import failure
         from psycopg import Error as DatabaseError
@@ -268,9 +298,12 @@ class NativeReferenceRefresh:
             return False
         except (RuntimeError, ValueError, DatabaseError) as exc:
             failure(__name__, "native_reference_refresh", exc)
-            self.skip(bounded_failure_reason(exc), timing)
-            if interrupted := getattr(worker, 'record_reference_interruption', None):
-                await interrupted(exc)
+            if include_alternates and await self._isolated_rejection(exc, event_ids, at):
+                self.skip(exc.stage, dict(timing, rejected_event_id=event_ids[0]))
+            else:
+                self.skip(bounded_failure_reason(exc), timing)
+                if interrupted := getattr(worker, 'record_reference_interruption', None):
+                    await interrupted(exc)
             self.next_scan = at + self.spacing(plan, len(event_ids))
         else:
             charged = response_object_charge(len(page.events))

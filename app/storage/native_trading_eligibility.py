@@ -5,10 +5,17 @@ from fractions import Fraction as F
 from app.comparison.net_win import VENUES as NET_WIN_VENUES
 
 from .native_trading_quote import assess_quote
+from .store import stamp
 
 
 BOOK_GAP = "native_book_gap"
 BOOK_CONFIRMATION_EXPIRED = "native_book_confirmation_expired"
+
+
+def rejected_reference(health, event_id, checked):
+    """A rejected page is a lower bound on every required receipt for this game."""
+    barrier = (health.get('rejected_events') or {}).get(event_id)
+    return bool(barrier and (not checked or stamp(checked) <= stamp(barrier['received_at'])))
 
 
 def current_reference_reason(row):

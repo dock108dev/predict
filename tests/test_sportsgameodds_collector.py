@@ -500,3 +500,35 @@ async def test_live_checkpoint_can_use_verified_known_window_headroom_without_lo
     await collector.fetch(PARAMS, 'private', now=NOW)
     transport.fetch.assert_awaited_once()
     assert ledger.status('w')['charged'] == 1
+
+
+@pytest.mark.parametrize(('alternates', 'reason'), [
+    (100, None), (101, 'alternate_bounds'), ('wrong', 'alternate_type'), ([None], 'alternate_shape'),
+])
+@run_async
+async def test_exact_failure_scope_requires_a_complete_retained_single_event(tmp_path, alternates, reason):
+    from app.collection.sportsgameodds_collector import InvalidProviderPage
+    from tests.test_sportsgameodds_adapter import response
+
+    body = response()
+    market = body['data'][0]['odds']['points-home-game-sp-home']
+    book = market['byBookmaker'].pop('book')
+    if type(alternates) is int:
+        alternates = [dict(book, spread=str(n+.5)) for n in range(alternates)]
+    market['byBookmaker']['hardrockbet'] = dict(book, altLines=alternates)
+    params = dict(eventIDs='event', oddID=market['oddID'], limit=1, bookmakerID='hardrockbet', includeAltLines=True)
+    raw = PageResponse(200, json.dumps(body).encode(), NOW.isoformat(), None)
+    collector, ledger, usage, transport = setup(tmp_path, raw)
+    collector.receipt_retainer = lambda *_: dict(state='retained', id='fixture')
+    if not reason:
+        assert (await collector.fetch(params, 'fixture', now=NOW)).alternate_rows == 100
+        assert ledger.status('w')['charged'] == 1
+        return
+    for n, target in enumerate(('event', 'other')):
+        usage.return_value['used'] = 10+n
+        with pytest.raises(InvalidProviderPage) as caught:
+            await collector.fetch(dict(params, eventIDs=target), 'fixture', now=NOW+timedelta(seconds=n))
+        assert caught.value.stage == reason and caught.value.exposure_reserved
+        assert bool(caught.value.rejected_event) == (target == 'event')
+        assert ledger.status('w')['interrupted'] == transport.fetch.await_count == n+1
+        assert ledger.status('w')['charged'] == 0

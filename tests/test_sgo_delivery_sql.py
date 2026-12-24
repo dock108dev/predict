@@ -191,6 +191,35 @@ class SgoDeliverySQL(PregameFixture):
                                            at=at, stake="25")
         return quote, preview
 
+    def test_rejection_blocks_only_older_witnesses_until_exact_confirmation(self):
+        from app.storage.current_row_state import reject_reference, source_status
+        from app.storage.native_trading_dashboard import _reference_health
+
+        def reject(key):
+            with self.connect() as db:
+                event = dict(event_id=key, league='NBA', received_at=clock().isoformat(),
+                             starts_at=self.events[TARGET]['status']['startsAt'])
+                self.assertTrue(reject_reference(db, event, 'alternate_bounds'))
+
+        first, _ = self.read()
+        self.assertEqual(first['reference_status'], 'current')
+        reject('unrelated')
+        self.assertEqual(self.read()[0]['reference_status'], 'current')
+        reject(TARGET)
+        with self.connect() as db:
+            for state in ('connecting', 'available'):
+                source_status(db.execute, 'sportsgameodds', dict(state=state), clock())
+            health = _reference_health(db, clock())
+            self.assertIn(TARGET, health['rejected_events'])
+            self.assertFalse(health['interrupted'])
+        quote, preview = self.read()
+        self.assertNotEqual(quote['reference_status'], 'current')
+        self.assertIsNone(preview['liquidity'].get('net_ev_ratio'))
+        self.ingest_page([self.events[TARGET]])
+        recovered, _ = self.read()
+        self.assertEqual(recovered['reference_status'], 'current')
+        self.assertEqual(first['reference_as_of'], recovered['reference_as_of'])
+
     def test_unchanged_t10_reference_commits_with_original_finite_book_deadline(self):
         event = deepcopy(self.events[TARGET])
         event_id = "delivery-t10-confirmation"

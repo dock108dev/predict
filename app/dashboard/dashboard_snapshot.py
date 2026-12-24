@@ -268,7 +268,8 @@ class DashboardSnapshot:
         key = (sport, family, venue, view, term, sort, odds_min, odds_max, filter_odds,
                bool(schedule), matching_members if term else None,
                (novig or {}).get('unknown'), (novig or {}).get('interrupted_through'),
-               (novig or {}).get('reference_interrupted_through'))
+               (novig or {}).get('reference_interrupted_through'),
+               (novig or {}).get('rejected_events'))
         represented, options, candidates = set(), [], []
         book_markets = defaultdict(dict)
         known_markets = defaultdict(set)
@@ -523,7 +524,10 @@ def _interrupted_reference(row, availability):
     through = availability.get('reference_interrupted_through')
     checked = ((row.get('quote_authority') or {}).get('reference_checked_at')
                if row.get('venue') not in net_win.VENUES else row.get('reference_checked_at'))
-    return bool(through and (not checked or stamp(checked) <= stamp(through)))
+    from app.storage.native_trading_eligibility import rejected_reference
+
+    return (rejected_reference(availability, row.get('source_event_id'), checked)
+            or bool(through and (not checked or stamp(checked) <= stamp(through))))
 
 
 def _apply_deadlines(row, at, *, interrupted=False):

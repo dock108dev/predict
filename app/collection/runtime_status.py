@@ -120,10 +120,14 @@ def read_quote_lanes(db, at=None):
 
     row = db.execute(f"""SELECT state, heartbeat_at, dispatch, paused_sources, global_stopped,
         status#>'{{worker_health,quote_lanes}}' AS quote_lanes,
+        (SELECT state->'rejected_events' FROM public.current_source_status
+         WHERE venue='sportsgameodds') AS reference_barriers,
         status->'{QUOTE_INTERRUPTION_TIMES}' AS interruptions FROM data_runtime WHERE singleton""").fetchone()
     if row is None:
         return {}
     lanes = row['quote_lanes'] or {}
+    if row.get('reference_barriers') and 'sportsgameodds' in lanes:
+        lanes['sportsgameodds']['reference_barriers'] = row['reference_barriers']
     age = ((clock() if at is None else _stamp(at)) - _stamp(row['heartbeat_at'])).total_seconds()
     healthy = 0 <= age <= HEARTBEAT_SECONDS and row['state'] in ('running', 'starting')
     _restore_quote_interruptions(lanes, row['interruptions'] or {})

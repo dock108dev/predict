@@ -105,7 +105,8 @@ def allowed(db, job, *, saving=False):
     for source in (job['venue'], 'sportsgameodds'):
         if source in paused or pauses.get(source, job['detected_at']) > job['detected_at']:
             return 'source_paused'
-    if sgo['interrupted'] or sgo['through'] and sgo['through'] > job['detected_at']:
+    if (ledger.rejected(sgo, job['original']) or sgo['interrupted']
+            or sgo['through'] and sgo['through'] > job['detected_at']):
         return 'reference_interrupted'
     mode = fee_mode.read(db)
     if not mode['enabled'] or mode['revision'] != job['original']['fee_mode']['revision']:

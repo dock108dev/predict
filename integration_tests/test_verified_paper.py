@@ -213,6 +213,22 @@ class VerifiedPaper(LatestBoardFixture):
             assert attempt(db)['reason'] == 'execution_interrupted'
             assert not paper.claim(db, 'kalshi')
 
+    async def test_rejected_game_between_confirmation_and_execution(self):
+        with self.connect() as db:
+            await confirmed(db)
+            job = paper.claim(db, 'kalshi')
+            event = job['original']['game_link']['sgo_event_id']
+            health = dict(interrupted=False, through=None, rejected_events={})
+            with patch.object(availability, 'health', return_value=(set(), {}, health)):
+                barrier = dict(received_at=now().isoformat())
+                health['rejected_events']['unrelated'] = barrier
+                assert paper.allowed(db, job) is None
+                health['rejected_events'][event] = barrier
+                async with transport(lambda _: self.fail('unexpected call')) as native:
+                    await worker._verify_one(db, native, job)
+                assert attempt(db)['reason'] == 'reference_interrupted'
+                assert not paper.claim(db, 'kalshi')
+
     async def test_pause_or_changed_fees_block_dispatch(self):
         with self.connect() as db:
             await confirmed(db)

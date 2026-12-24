@@ -12,12 +12,35 @@ def source_status(execute, venue, state, at):
     return execute('''INSERT INTO current_row_state (kind, identity, state, received_at)
         VALUES ('source',%s,%s,%s) ON CONFLICT (kind,identity) DO UPDATE
         SET state=jsonb_strip_nulls(jsonb_build_object('book_continuity_lost_at',
-                  current_row_state.state->'book_continuity_lost_at')) || excluded.state,
+                  current_row_state.state->'book_continuity_lost_at',
+                  'rejected_events',current_row_state.state->'rejected_events')) || excluded.state,
             received_at=excluded.received_at
-        WHERE current_row_state.state-'book_continuity_lost_at'
+        WHERE current_row_state.state-'book_continuity_lost_at'-'rejected_events'
               IS DISTINCT FROM excluded.state-'book_continuity_lost_at'
            OR (excluded.state ? 'book_continuity_lost_at'
               AND NOT (current_row_state.state ? 'book_continuity_lost_at'))''', (venue, Jsonb(state), at)).rowcount
+
+
+def reject_reference(db, event, reason):
+    """Keep the receipt barrier across later successes for unrelated games and restarts."""
+    from .sportsgameodds_reference import notify_dashboard_reference_change
+    from .store import hashed, stamp
+
+    row = db.execute("""SELECT state FROM public.current_row_state
+        WHERE kind='source' AND identity='sportsgameodds' FOR UPDATE""").fetchone()
+    if not row or row['state'].get('state') != 'available':
+        return False
+    at = stamp(event['received_at'])
+    barriers = {key: item for key, item in row['state'].get('rejected_events', {}).items()
+                if stamp(item['starts_at']) > at}
+    key = event['event_id']
+    if key in barriers and stamp(barriers[key]['received_at']) >= at:
+        return False
+    barriers[key] = dict(received_at=event['received_at'], starts_at=event['starts_at'], reason=reason)
+    db.execute("""UPDATE public.current_row_state SET state=jsonb_set(state,'{rejected_events}',%s)
+        WHERE kind='source' AND identity='sportsgameodds'""", (Jsonb(barriers),))
+    notify_dashboard_reference_change(db, [event['league']], hashed([key, event['received_at'], reason]))
+    return True
 
 
 def refresh_scopes(execute, values):

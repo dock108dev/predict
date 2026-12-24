@@ -32,6 +32,7 @@ const reasons = {
   reference_stale: 'Sportsbook reference outside the eligible window',
   reference_unavailable: 'No exact sportsbook reference',
   reference_confirmation_unavailable: 'Sportsbook confirmation unavailable',
+  reference_update_rejected: 'Sportsbook update rejected for this game',
   reference_source_interrupted: 'Sportsbook feed interrupted',
   reference_withdrawn: 'Sportsbook reference withdrawn',
   unverified_main_line: 'Main line unverified',
