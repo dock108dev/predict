@@ -11,13 +11,14 @@ def web_health():
 
 
 def collector_health():
+    from app.collection.runtime_status import HEARTBEAT_SECONDS
     from app.storage.store import connect
 
     with connect() as db, db.transaction():
         db.execute('SET TRANSACTION READ ONLY')
         runtime = db.execute("""SELECT state,dispatch,global_stopped,config->'enabled' AS enabled,
-            heartbeat_at BETWEEN clock_timestamp()-interval '8 seconds' AND clock_timestamp() AS healthy
-            FROM data_runtime WHERE singleton=true""").fetchone()
+            heartbeat_at BETWEEN clock_timestamp()-make_interval(secs => %s) AND clock_timestamp() AS healthy
+            FROM data_runtime WHERE singleton=true""", (HEARTBEAT_SECONDS,)).fetchone()
         if not runtime or not runtime['healthy'] or runtime['state'] != 'running':
             return False
         if runtime['global_stopped'] or not runtime['enabled']:
