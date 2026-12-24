@@ -1918,3 +1918,44 @@ def test_idle_working_scan_wakes_at_first_due_game_without_spending_a_turn():
         assert lane.next_scan == due + timedelta(seconds=36)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("seconds, state, failed", [
+    (930, "retaining", False), (931, "delayed", False),
+    (950, "delayed", False), (1800, "delayed", False), (1801, "delayed", True),
+    (-1, "unknown", None),
+])
+def test_archive_lag_and_capacity_are_independent_of_old_gaps(monkeypatch, seconds, state, failed):
+    from app.collection.activity_mode import retention_status
+    from app.storage import odds_archive_export as archive
+
+    feed = dict(verified=12, skipped=0, last_verified_at=AT)
+    value = dict(staged_bytes=archive.STAGING_MAX, oldest_age_seconds=seconds, feeds=[feed])
+    monkeypatch.setattr(archive, "status", lambda db: value)
+    for skipped in (0, 1):
+        feed.update(skipped=skipped)
+        record = retention_status(None)
+        assert record["full"]
+        assert record["state"] == state
+        assert record["lag_check_failed"] is failed
+        assert record["skipped_observations"] == skipped
+        assert record["last_gap_at"] is None
+        assert record["gap_feeds_with_later_export"] == 0
+
+
+def test_recovery_requires_later_verification_on_the_affected_feed(monkeypatch):
+    from app.collection.activity_mode import retention_status
+    from app.storage import odds_archive_export as archive
+
+    feeds = []
+    value = dict(staged_bytes=0, oldest_age_seconds=None, feeds=feeds)
+    monkeypatch.setattr(archive, "status", lambda db: value)
+    assert retention_status(None)["skipped_observations"] is None
+    feeds.extend([dict(feed="kalshi", verified=0, skipped=3, last_gap_at=AT),
+                  dict(feed="sportsgameodds", verified=8, skipped=0, last_verified_at=AT + timedelta(seconds=1))])
+    assert retention_status(None)["gap_feeds_with_later_export"] == 0
+    feeds[0].update(last_verified_at=AT + timedelta(seconds=2), verified=1)
+    status = retention_status(None)
+    assert status["gap_feeds_with_later_export"] == 1
+    assert status["skipped_observations"] == 3
+    assert status["last_gap_at"] == AT.isoformat()

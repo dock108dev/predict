@@ -1,6 +1,6 @@
 """Export sealed UTC daily shards to a verified remote filesystem."""
 import argparse
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
 import gzip
 from hashlib import sha256
 import json
@@ -25,6 +25,7 @@ LOGGER = logging.getLogger(__name__)
 LOCK = 120094
 MAX_WAIT = timedelta(minutes=15)
 CHECK_INTERVAL = 30
+LAG_LIMIT_SECONDS = 1800
 COMPACTION_STAGING_CEILING = STAGING_MAX // 4
 MARKER = '.predict-archive-id'
 
@@ -161,11 +162,55 @@ def expire_heads(db):
 
 
 def status(db):
-    usage = db.execute('''SELECT staged_bytes,(SELECT min(received_at) FROM odds_archive_stage) oldest,
-        (SELECT extract(epoch FROM clock_timestamp()-min(received_at))::bigint FROM odds_archive_stage) oldest_age_seconds,
-        (SELECT count(*) FROM odds_archive_batch) pending_batches FROM odds_archive_usage''').fetchone()
-    feeds = db.execute('SELECT * FROM odds_archive_feed_status ORDER BY feed').fetchall()
-    return dict(usage, feeds=feeds)
+    # One snapshot across queue admission, acknowledgement and feed counters.
+    # The received_at index serves the oldest row. Never read receipt bodies.
+    rows = db.execute('''WITH queue AS MATERIALIZED (
+        SELECT staged_bytes,received_at oldest,encode(id,'hex') oldest_id,
+          extract(epoch FROM clock_timestamp()-received_at)::bigint oldest_age_seconds,
+          (SELECT count(*) FROM odds_archive_batch) pending_batches
+        FROM odds_archive_usage
+        LEFT JOIN (SELECT received_at,id FROM odds_archive_stage
+            ORDER BY received_at,id LIMIT 1) head ON true WHERE singleton
+    ) SELECT queue.*, f.* FROM queue LEFT JOIN odds_archive_feed_status f ON true
+      ORDER BY f.feed''').fetchall()
+    fields = ('staged_bytes', 'oldest', 'oldest_id', 'oldest_age_seconds', 'pending_batches')
+    feeds = [{k: v for k, v in row.items() if k not in fields} for row in rows if row['feed']]
+    return dict({k: rows[0][k] for k in fields}, feeds=feeds)
+
+
+def retention_status(db):
+    """Public projection of durable queue facts. Never expose archive paths."""
+    value = status(db)
+    feeds = value['feeds']
+    verified = sum(row['verified'] for row in feeds)
+    gaps = [row for row in feeds if row['skipped']]
+    staged = value['staged_bytes']
+    age = value['oldest_age_seconds']
+    if (staged and age is None) or (age is not None and age < 0):
+        state = 'unknown'
+    elif age is not None and age > MAX_WAIT.total_seconds() + CHECK_INTERVAL:
+        state = 'delayed'
+    elif verified or staged:
+        state = 'retaining'
+    else:
+        state = 'awaiting_first_capture'
+
+    def latest(field):
+        at = max((row[field] for row in feeds if row.get(field)), default=None)
+        return at.astimezone(timezone.utc).isoformat() if at else None
+
+    # Progress on a different feed says nothing about recovery for a skipped feed.
+    progress = sum(1 for row in gaps if row.get('last_gap_at') and row.get('last_verified_at')
+                   and row['last_verified_at'] > row['last_gap_at'])
+    return dict(
+        state=state, staged_bytes=staged, max_bytes=STAGING_MAX, full=staged >= STAGING_MAX,
+        oldest_age_seconds=age, oldest_id=value.get('oldest_id'), pending_batches=value.get('pending_batches'),
+        lag_check_failed=None if state == 'unknown' else (age or 0) > LAG_LIMIT_SECONDS,
+        verified_observations=verified, last_verified_at=latest('last_verified_at'),
+        skipped_observations=sum(row['skipped'] for row in gaps) if feeds else None,
+        last_gap_at=latest('last_gap_at') if all(row.get('last_gap_at') for row in gaps) else None,
+        gap_feeds=len(gaps), gap_feeds_with_later_export=progress,
+    )
 
 
 def run(archive, stop, *, compaction_interval=0):
@@ -235,7 +280,7 @@ def main():
         archive.verify_mount()
         with connect() as db:
             lag = status(db)['oldest_age_seconds'] or 0
-        return int(lag > 1800)
+        return int(lag > LAG_LIMIT_SECONDS)
     if args.flush:
         archive.verify_mount()
         with connect() as db:

@@ -26,9 +26,11 @@ function renderCollection(value) {
   } else if (runtime?.global_stopped) {
     setStatus('collection', 'Stopped', 'New price updates are stopped.');
   } else if (value.dispatch_enabled === true) {
-    setStatus('collection', 'Running', paused ? pausedNote : 'Price updates for Markets and Games.', paused ? 'warning' : 'positive');
+    setStatus('collection', 'Running', paused ? pausedNote : 'Dispatch enabled. Check feeds for price freshness.', paused ? 'warning' : 'positive');
   } else if (value.config?.enabled === false) {
     setStatus('collection', 'Disabled', 'Collection is disabled in configuration.');
+  } else if (runtime?.reason_code === 'data_runtime_not_dispatching') {
+    setStatus('collection', 'Dispatch blocked', 'Heartbeat is current. Check source ownership and acquisition limits.', 'warning');
   } else if (value.dispatch_enabled === false) {
     setStatus('collection', 'Idle', 'No new price updates are running.');
   } else {

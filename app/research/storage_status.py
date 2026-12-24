@@ -1,8 +1,7 @@
 """Read the current collection budgets and the two archive queues."""
 from app.collection.current_storage_policy import SQL_BYTE_CAP, disk_capacity, sql_usage
 from app.storage.acquisition_snapshot import ORDINARY_PAGE_LEASE
-from app.storage.odds_archive import STAGING_MAX
-from app.storage.odds_archive_export import status as odds_archive_status
+from app.storage.odds_archive_export import retention_status as odds_archive_status
 from app.storage.store import ROOT
 
 from . import experiment, records
@@ -44,6 +43,5 @@ def report(db, at):
         sql_headroom_after_due_bytes=max(0, sql_free - experiment.sql_runway_bytes(protected)),
         disk_headroom_bytes=max(0, disk_free),
         disk_headroom_after_due_bytes=max(0, disk_free - protected * 3),
-        odds_archive=dict(staged_bytes=odds['staged_bytes'], max_bytes=STAGING_MAX,
-                          oldest_age_seconds=odds['oldest_age_seconds']),
+        odds_archive=odds,
         market_evidence=market, observed_at=at.isoformat())

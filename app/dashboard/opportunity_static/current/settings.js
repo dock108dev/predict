@@ -128,10 +128,12 @@ function render() {
  renderFeeMode(feeMode);renderSgoRefresh();const s=current;if(!s)return;const healthy=s.data_runtime?.healthy!==false,running=healthy&&s.dispatch_enabled;
  const retryStop=healthy&&!running&&Boolean(s.cleanup_errors?.length);
  $('collection-state').textContent=!healthy?'Collection service unavailable':running?'Running'
-  :retryStop?'Stop cleanup unconfirmed':s.config?.enabled===false?'Disabled in configuration':'Stopped';
+  :retryStop?'Stop cleanup unconfirmed':s.data_runtime?.global_stopped?'Stopped'
+  :s.config?.enabled===false?'Disabled in configuration':s.data_runtime?.reason_code==='data_runtime_not_dispatching'?'Dispatch blocked':'Stopped';
  const stop=document.querySelector('[data-control="stop"]'),resume=document.querySelector('[data-control="recover"]');stop.hidden=!running&&!retryStop;stop.textContent=retryStop?'Retry Stop':'Stop collection';resume.hidden=running;stop.disabled=busy||!healthy;resume.disabled=busy||!healthy||!!s.recovery?.reason;
  const storagePressure=s.background_work?.storage_maintenance;
  $('collection-problem').textContent=retryStop?'Retry Stop to confirm cleanup.'
+  : healthy&&s.data_runtime?.reason_code==='data_runtime_not_dispatching'?'Collector heartbeat is current. Check source ownership and acquisition limits before resuming.'
   : healthy&&!running&&s.recovery?.reason?`Resume unavailable · ${reasonText(s.recovery.reason)}`
   : running&&storagePressure?.reason?operatingIssueTitle({code:storagePressure.reason}):'';
  const evidence=accountingEvidence(s);
@@ -454,8 +456,44 @@ function renderSportsbook(value){
   ['Reference status',[words(reference.state),reasonText(reference.reason_code)].filter(Boolean).join(' · ')],
  ]);
 }
+function renderArchive(odds,observedAt){
+ const current=$('archive-now'),history=$('archive-history'),action=$('archive-action');
+ const delayed=odds.state==='delayed',failed=odds.lag_check_failed===true;
+ let state='Unknown';
+ if(failed)state='Delay exceeds the release limit';
+ else if(delayed)state='Delayed';
+ else if(odds.state==='awaiting_first_capture')state='Awaiting first capture';
+ else if(odds.state==='retaining')state=odds.staged_bytes?'Within export window':'Queue empty';
+ const alert=failed||delayed||odds.full;
+ current.dataset.alert=String(Boolean(alert));
+ current.textContent=state+(odds.full?' · Queue full':'');
+ action.textContent=alert?'Check archive logs, destination access and free space. Keep queued records in place.':
+  state==='Unknown'?'Refresh status and check the archive service.':'The queue does not confirm service availability.';
+ const age=odds.oldest_age_seconds;
+ const head=odds.oldest_id;
+ const size=odds.staged_bytes>0&&odds.staged_bytes<1048576?odds.staged_bytes.toLocaleString()+' bytes':bytes(odds.staged_bytes);
+ const rows=[
+  ['Queue size',size+' of '+bytes(odds.max_bytes)],
+  ['Oldest queued record',age==null&&odds.staged_bytes===0?'None':
+    age==null||age<0?'Unknown':age+' s'+(head?' · '+head.slice(0,12):'')],
+  ['Batches awaiting verification',odds.pending_batches],
+  ['Last verified export',clock(odds.last_verified_at)],
+  ['Verified records',odds.verified_observations],
+  ['Status read',clock(observedAt)+' · '+timezone()],
+ ];
+ facts($('archive-progress'),rows);
+ if(head)$('archive-progress').dataset.oldestId=head;
+ else delete $('archive-progress').dataset.oldestId;
+ const skipped=odds.skipped_observations;
+ history.textContent=skipped==null?'Skipped history unknown.':skipped===0?'No recorded skips.':
+  `${skipped} skipped · Last gap ${odds.last_gap_at?clock(odds.last_gap_at):'unknown'}.`;
+ if(skipped&&odds.gap_feeds){
+  history.textContent+=` Later export verified for ${odds.gap_feeds_with_later_export} of ${odds.gap_feeds} affected feeds. Skips remain in history.`;
+ }
+}
 function renderRunway(value){
  const odds=value.odds_archive, market=value.market_evidence;
+ renderArchive(odds,value.observed_at);
  facts($('collection-runway'),[
   ['Scheduled sportsbook intake',value.ordinary_blocker?reasonText(value.ordinary_blocker):'Storage available'],
   ['Due T−10 captures',value.due_capture_blocker?reasonText(value.due_capture_blocker):'Storage available'],
@@ -463,7 +501,6 @@ function renderRunway(value){
   ['Reserved for upcoming T−10 captures',bytes(value.scheduled_capture_bytes)],
   ['PostgreSQL runway after due captures and one ordinary page',bytes(value.sql_headroom_after_due_bytes)],
   ['Working filesystem runway after due captures and one ordinary page',bytes(value.disk_headroom_after_due_bytes)],
-  ['Odds archive queue',bytes(odds.staged_bytes)+' of '+bytes(odds.max_bytes)],
   ['Market captures awaiting export',market.awaiting_export+' · '+bytes(market.unexported_bytes)],
   ['Market captures awaiting verification / reclaim',market.awaiting_verification+' / '+market.awaiting_reclaim],
  ]);
@@ -477,7 +514,11 @@ function refreshDiagnostic(id,read){
 function refreshDiagnostics(){
  if($('settings-operations').hidden||!$('diagnostics').open)return;
  refreshDiagnostic('sources',()=>request('/api/workspace/collection').then(renderSportsbook,()=>{$('sportsbook-clocks').textContent='Sportsbook reference status unavailable.';}));
- refreshDiagnostic('storage',()=>request('/api/admin/storage').then(renderRunway,()=>{$('collection-runway').textContent='Collection capacity unavailable.';}));
+ refreshDiagnostic('storage',()=>request('/api/admin/storage').then(renderRunway).catch(()=>{
+  renderArchive({},null);
+  $('archive-progress').replaceChildren();
+  $('collection-runway').textContent='Collection capacity unavailable.';
+ }));
  refreshDiagnostic('collection-plan',()=>request('/api/admin/activity-mode').then(renderMode,()=>{$('collection-schedule').textContent='Collection schedule unavailable.';}));
  const daily=$('mens-d1-jobs').open?'mens-d1-jobs':'credits';
  if(!diagnosticReads.has('mens-d1-jobs')&&!diagnosticReads.has('credits'))refreshDiagnostic(daily,refreshDailyCoverage);
