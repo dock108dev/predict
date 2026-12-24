@@ -23,8 +23,7 @@ def attempt(db):
     return db.execute('SELECT * FROM verified_paper_attempt').fetchone()
 
 
-def detect(db, *, count=90, ticker='A', line='7.5', recovery=False):
-    at = now()
+def payload(at, *, count=90, ticker='A', line='7.5'):
     frozen = detection(at)
     expiry = (at + timedelta(hours=2)).isoformat()
     frozen['fee_mode'] = fee_mode.state()
@@ -34,6 +33,12 @@ def detect(db, *, count=90, ticker='A', line='7.5', recovery=False):
         revision=str(count), bet_id='selection', native_source='kalshi', period='full_game',
         game='New York at Boston', liquidity=dict(qualifies=True, size_status='full_size' if count >= 50
                                                 else 'partial_size'))
+    return frozen
+
+
+def detect(db, *, count=90, ticker='A', line='7.5', recovery=False):
+    at = now()
+    frozen = payload(at, count=count, ticker=ticker, line=line)
     with db.transaction():
         availability.capture(db, availability.active_run(db), [frozen], at, recovering=recovery)
 
@@ -92,6 +97,58 @@ class VerifiedPaper(LatestBoardFixture):
             detect(db)
             assert db.execute('SELECT count(*) AS n FROM verified_paper_attempt').fetchone()['n'] == 1
             assert availability_jobs.claim(db, 'kalshi')
+
+    async def test_finishing_prior_attempt_cannot_discard_fresh_pick_in_same_publication(self):
+        from app.storage.native_trading import PUBLICATION_LOCK
+
+        with self.connect() as publisher, self.connect() as verifier:
+            old = await confirmed(verifier)
+            job = paper.claim(verifier, 'kalshi')
+            publisher.execute('SELECT pg_advisory_lock(%s)', (PUBLICATION_LOCK,))
+            with publisher.transaction():
+                publisher.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+                assert attempt(publisher)['status'] == 'checking'
+                async with transport(book_response) as native:
+                    await worker._verify_one(verifier, native, job)
+                finished = attempt(verifier)
+                assert finished['status'] == 'filled' and finished['observation_id'] == old['id']
+                assert attempt(publisher)['status'] == 'checking'
+                at = now()
+                # Same economic pick, new ticker, then an independent line.
+                batch = [payload(at, ticker='replacement', line='15/2'), payload(at, ticker='fresh', line='9/2')]
+                availability.guarded_capture(publisher, availability.capture, batch, at)
+            assert not publisher.execute('SELECT reason FROM availability_gap').fetchall()
+            prior, duplicate, fresh_pick = publisher.execute(
+                'SELECT id,disposition,result FROM availability_observation ORDER BY id').fetchall()
+            assert prior['id'] == old['id'] and duplicate['result']['reason'] == 'paper_duplicate'
+            assert fresh_pick['disposition'] == 'pending'
+            first, second = publisher.execute(
+                'SELECT * FROM verified_paper_attempt ORDER BY observation_id').fetchall()
+            assert first == finished
+            assert second['observation_id'] == fresh_pick['id'] and second['status'] == 'waiting'
+            assert availability_jobs.claim(publisher, 'kalshi')['id'] == fresh_pick['id']
+            assert not availability_jobs.claim(publisher, 'kalshi')
+            assert not paper.claim(publisher, 'kalshi')
+
+    async def test_concurrent_first_admissions_still_have_one_winner(self):
+        from integration_tests.test_availability_worker import insert
+
+        # Bypass the normal publication fence to exercise the unique-key
+        # backstop. Neither statement can see the other insert in its snapshot.
+        with self.connect() as first, self.connect() as other:
+            run = availability.active_run(first)
+            original, competing = insert(first, self.run), insert(first, self.run)
+            row = payload(now())['row']
+            with first.transaction():
+                assert paper.enroll(first, run, row, original) is None
+                waiter = asyncio.create_task(asyncio.to_thread(paper.enroll, other, run, row, competing))
+                async with asyncio.timeout(3):
+                    while not first.execute('SELECT pg_blocking_pids(%s) AS blockers',
+                                            (other.info.backend_pid,)).fetchone()['blockers']:
+                        await asyncio.sleep(.01)
+            assert await waiter == 'paper_duplicate'
+            assert first.execute('SELECT observation_id FROM verified_paper_attempt').fetchall() == [
+                dict(observation_id=original)]
 
     async def test_worker_rechecks_after_commit_once_and_freezes_the_actual_depth(self):
         calls = []
