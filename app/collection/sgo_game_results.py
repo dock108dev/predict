@@ -52,7 +52,10 @@ def observations(page, *, known_at):
         if registry is None:
             registry = sgo_registry()
         canonical = event_record(event, page.receipt_sha256, received, registry)
-        provider_roles = participant_ids(event['teams'], event['league'], event['event_id'], registry)
+        # Resolve the uncorrected roles with the same dated team evidence as
+        # event_record. A schedule correction can still reverse those roles.
+        provider_roles = participant_ids(event['teams'], event['league'], event['event_id'], registry,
+                                         start=event['starts_at'])
         if any(canonical[role] != provider_roles[role] for role in ('home', 'away')):
             reason = 'sporting_result_canonical_role_mapping_changed'
         item = dict(version=VERSION, source='sportsgameodds', kind='sporting_result',
