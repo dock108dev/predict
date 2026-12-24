@@ -27,8 +27,14 @@ def enroll(db, run, row, identity):
     pick = selection_key(row)
     if not pick:
         return 'paper_identity_unverified'
+    # A verifier can finish the prior attempt after the publisher takes its
+    # repeatable-read snapshot. Skip keys already in that snapshot so ON
+    # CONFLICT need not inspect a newer row version and abort the whole batch.
+    # The unique constraint still protects simultaneous first admissions.
     inserted = db.execute("""INSERT INTO public.verified_paper_attempt(observation_id,run_id,pick)
-        VALUES (%s,%s,%s) ON CONFLICT (run_id,pick) DO NOTHING""", (identity, run['id'], pick))
+        SELECT %(observation)s,%(run)s,%(pick)s WHERE NOT EXISTS (
+            SELECT 1 FROM public.verified_paper_attempt WHERE run_id=%(run)s AND pick=%(pick)s)
+        ON CONFLICT (run_id,pick) DO NOTHING""", dict(observation=identity, run=run['id'], pick=pick))
     return None if inserted.rowcount else 'paper_duplicate'
 
 

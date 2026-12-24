@@ -335,7 +335,8 @@ def _publication_strikes(batch, priors):
     return strikes
 
 
-def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None, identity_only=False, exact_quote=False):
+def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None,
+            identity_only=False, exact_quote=False, poll_outcomes=None):
     """One ordered current observation per exact native selection across restarts."""
     at = stamp(at)
     from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, board_sql_usage, require_disk_space
@@ -539,6 +540,12 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 if proof.get("failure") or (reported.get("reason") == "native_book_invalid"
                                             and receipt_id not in physical_memberships):
                     continue
+                if poll_outcomes is not None and reported["venue"] == "polymarket_us" and proof.get("status") == 200:
+                    # The collector combines these decisions with sides displaced
+                    # before SQL. Only its successful commit can finish the poll.
+                    poll_outcomes.setdefault((receipt_id, cid), dict(disposition=disposition, reason=reason,
+                                                                      last_stage=stage, revision=snapshot_id))
+                    continue
                 locator = proof.get("market_slug") or reported["market_id"]
                 members = physical_memberships.get(receipt_id)
                 if members is not None and members.count(locator) != 1:
@@ -599,6 +606,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             elif not receipt.get("reason") and not receipt.get("levels") and not receipt.get("complete"):
                 receipt = dict(receipt, reason="book_unobserved")
             admitted_at = at
+            poll = (poll_outcomes is not None and receipt["venue"] == "polymarket_us"
+                    and any(proof.get("status") == 200 for proof in receipt.get("receipts", ())))
             if prior and reference_only:
                 # Reuse the existing native image and its original authority.
                 # A sportsbook delivery does not readmit or refresh a book.
@@ -606,11 +615,23 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 admitted_at = prior["evidence_admitted_at"] or prior["published_at"]
             elif prior:
                 reported = receipt
+                invalid = False
                 try:
                     receipt = adopt(prior["book"], receipt, confirm_http=True,
                                     confirm_direct=True, dashboard=True)
                 except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
                     receipt = prior["book"]
+                    invalid = True
+                if poll and receipt is not reported and receipt.get("receipts") == prior["book"].get("receipts"):
+                    # A revaluation or a terms-only update can publish a revision
+                    # with the prior price. It did not use this poll as depth.
+                    rejection = reported.get("reason")
+                    if invalid:
+                        rejection = "invalid_native_book_comparison"
+                    elif any(reported.get(key) != prior["book"].get(key) for key in IDENTITY):
+                        rejection = "native_identity_changed"
+                    note_input(reported, cid, "rejected" if rejection else "superseded",
+                               rejection or "native_book_not_newer", "admission", snapshot_id=prior["snapshot_id"])
                 if receipt is prior["book"]:
                     # Only the admitted receipt can be revalued against
                     # changed reference odds. A stale retry is read-only.
@@ -782,7 +803,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             ev = current_row["calculation"]["net_ev_ratio"]
             net_ev = None if ev is None else Decimal(F(ev).numerator) / Decimal(F(ev).denominator)
             if prior and prior["snapshot_id"] == snapshot:
-                note_input(incoming, cid, "excluded", "native_revision_already_published", "admission")
+                note_input(incoming, cid, "excluded", "native_revision_already_published", "admission",
+                           snapshot_id=snapshot)
                 if prior_link.get("reference_publication_reason") or prior_generation != generation:
                     db.execute("""UPDATE public.native_trading_offer SET game_link=%s,net_ev=%s
                         WHERE id=%s""", (Jsonb(head_link), net_ev, cid))
@@ -864,6 +886,9 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             ).fetchone()
             if receipt["venue"] in ("kalshi", "polymarket_us"):
                 study_updates.append(payload)
+            if poll and not saved["bytes"]:
+                note_input(incoming, cid, "excluded", "native_revision_already_published", "admission",
+                           snapshot_id=snapshot)
             if saved["bytes"]:
                 disposition = ("withdrawn" if receipt.get("reason") in WITHDRAWALS else
                                "rejected" if receipt.get("reason") else

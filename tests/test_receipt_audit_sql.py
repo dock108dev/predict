@@ -446,3 +446,42 @@ class ReceiptRotationSQL(LatestBoardFixture):
             write('next-cycle')
             self.assertEqual(db.execute("SELECT receipt_id FROM receipt_audit_native").fetchall(),
                              [dict(receipt_id='next-cycle')])
+
+    async def test_live_book_windows_rotate_only_new_diagnostics_before_the_shared_limit(self):
+        from app.storage import receipt_audit as audit
+
+        now = datetime.now(timezone.utc)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            # The prior release wrote no book expiry. Keep the full original
+            # window even for an old batch on a busy lane.
+            db.execute("""INSERT INTO receipt_audit_native
+                (receipt_id,source,lane,received_at,facts)
+                VALUES ('prior','kalshi','http_book_batch',%s,'{}')""", (now,))
+            audit.gap(db, 'kalshi', 'receipt', 'storage_capacity', 7)
+            audit.record_native(db, [
+                dict(receipt_id=key, source=venue, lane=lane, received_at=now.isoformat(),
+                     items=[dict(locator=key, disposition='accepted', last_stage='publication')])
+                for key, venue, lane in (
+                    ('batch', 'kalshi', 'http_book_batch'),
+                    ('poll', 'polymarket_us', 'http_fallback'),
+                    ('stream', 'polymarket_us', 'stream'),
+                    ('other', 'novig', 'http_fallback'),
+                )])
+            audit.record_publication(db, [dict(source='kalshi', revision='first',
+                                               published_at=now.isoformat(), receipts=['batch'])], [])
+
+            def remaining(minutes, expected):
+                audit.prune(db, now + timedelta(minutes=minutes))
+                native = db.execute('SELECT receipt_id FROM receipt_audit_native').fetchall()
+                items = db.execute('SELECT receipt_id FROM receipt_audit_item').fetchall()
+                assert {row['receipt_id'] for row in native} == expected
+                assert {row['receipt_id'] for row in items} == expected - {'prior'}
+
+            remaining(10, {'batch', 'poll', 'stream', 'other', 'prior'})
+            remaining(20, {'batch', 'poll', 'other', 'prior'})
+            assert not db.execute('SELECT revision FROM receipt_audit_use').fetchall()
+            remaining(21, {'poll', 'other', 'prior'})
+            remaining(90, {'poll', 'other', 'prior'})
+            remaining(91, {'other', 'prior'})
+            remaining(361, set())
+            assert db.execute("SELECT occurrences FROM receipt_audit_gap WHERE reason='storage_capacity'").fetchone()['occurrences'] == 7

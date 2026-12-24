@@ -17,9 +17,12 @@ from tests.test_dashboard_pmus_stream import AT, market_stream
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardMarketStreamSQL(LatestBoardFixture):
-    async def test_far_main_stream_remains_on_dashboard_through_quiet_time_gap_and_resync(
-        self,
-    ):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        with self.connect() as db:
+            db.execute('TRUNCATE native_trading_offer, native_trading_snapshot CASCADE')
+
+    def paired_market(self):
         kickoff = AT + timedelta(hours=14)
         event = native_event(
             "polymarket_us",
@@ -90,6 +93,10 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
                 identity_receipts=[],
                 terms_valid_until=(AT + timedelta(seconds=23)).isoformat(),
             )
+        return trader, slug, now, kickoff
+
+    async def test_far_main_stream_remains_on_dashboard_through_quiet_time_gap_and_resync(self):
+        trader, slug, now, kickoff = self.paired_market()
         self.assertEqual(trader.references, {})
         trader.stream, socket = await market_stream(lambda: now[0])
         trader.stream.receipt_observer = trader.note_receipt
@@ -283,3 +290,114 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
                 now[0] += timedelta(seconds=31)
         self.assertEqual(len(linked), 2)
         self.assertEqual(len(calls), 2)
+
+    async def test_http_poll_during_discovery_preserves_both_sides_and_terminal_decisions(self):
+        import asyncio
+        import httpx
+        from app.collection.native_experiment_depth import NativeExperimentDepth
+
+        trader, slug, now, _ = self.paired_market()
+        def serve(request):
+            data = dict(marketSlug=slug, state='MARKET_STATE_OPEN', transactTime=now[0].isoformat(),
+                        bids=[dict(px=dict(value='0.49', currency='USD'), qty='200')],
+                        offers=[dict(px=dict(value='0.52', currency='USD'), qty='150')])
+            return httpx.Response(200, headers={'Date': format_datetime(now[0])}, json={'marketData': data})
+
+        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+                                         now=lambda: now[0]) as venue:
+            async with trader._publication_slot(due=False):
+                discovery = asyncio.create_task(trader.save(trader.bindings))
+                await asyncio.sleep(0)
+                self.assertEqual(set(trader.pending_publications), set(trader.bindings))
+                fresh = await trader.read_exchanges(venue, None, trader.bindings, {}, now[0]+timedelta(seconds=6))
+                polled = asyncio.create_task(trader.save(fresh))
+                await asyncio.sleep(0)
+            self.assertTrue(all(await asyncio.gather(discovery, polled)))
+
+        def heads():
+            with self.connect() as db:
+                return {r['id']: (r['snapshot_id'], r['book']['received_at'], r['book']['levels'])
+                        for r in db.execute("SELECT * FROM native_trading_offer WHERE venue='polymarket_us'")}
+
+        async def check(books, disposition, *, used=False):
+            await trader.flush_receipts('polymarket_us')
+            proof = next(iter(books.values()))['receipts'][0]
+            with self.connect() as db:
+                row = db.execute('''SELECT facts,disposition,reason,last_stage,destinations,
+                    (SELECT count(*) FROM receipt_audit_use WHERE receipts @> ARRAY[n.receipt_id]) links
+                    FROM receipt_audit_native n JOIN receipt_audit_item i USING(receipt_id) WHERE n.receipt_id=%s''',
+                    (proof['receipt_id'],)).fetchone()
+            self.assertEqual(row['disposition'], disposition)
+            self.assertEqual(row['facts']['requested_at'], proof['requested_at'])
+            self.assertEqual(row['links'], 2 if used else 0)
+            self.assertEqual({side['side'] for side in row['destinations']}, {'Long', 'Short'})
+            current = heads()
+            for side in row['destinations']:
+                self.assertEqual(side['disposition'], disposition)
+                self.assertEqual(side['revision'], current[side['offer_id']][0])
+                if used:
+                    self.assertEqual(side['ask'], current[side['offer_id']][2][0]['price'])
+                    self.assertEqual(side['quantity'], current[side['offer_id']][2][0]['quantity'])
+                    self.assertEqual(side['source_at'], books[side['offer_id']]['source_at'])
+            return row
+
+        await check(fresh, 'accepted', used=True)
+        self.assertEqual({row[1] for row in heads().values()}, {AT.isoformat()})
+        # A new collector must compare with committed SQL after restart.
+        trader, _, now, _ = self.paired_market()
+
+        def reread(label, *, source=AT, origin=AT):
+            now[0] += timedelta(seconds=5)
+            return {key: dict(book, source_at=source.isoformat(), received_at=now[0].isoformat(),
+                receipts=[dict(book['receipts'][0], receipt_id='polymarket_us:'+label,
+                               requested_at=now[0].isoformat(), received_at=now[0].isoformat(),
+                               headers={'date': format_datetime(origin)})]) for key, book in fresh.items()}
+
+        cached = reread('cached')
+        self.assertTrue(await trader.save(cached))
+        cached_result = await check(cached, 'superseded')
+        self.assertEqual(cached_result['reason'], 'native_book_not_newer')
+        self.assertEqual({row[1] for row in heads().values()}, {AT.isoformat()})
+
+        renewed = reread('renewed', origin=now[0])
+        self.assertTrue(await trader.save(renewed))
+        await check(renewed, 'unchanged', used=True)
+        prior = heads()
+        self.assertEqual({row[1] for row in prior.values()}, {now[0].isoformat()})
+
+        for problem, rejection in [('mismatch', 'native_identity_changed'), ('incomplete', 'book_unobserved')]:
+            invalid = reread(problem, source=now[0], origin=now[0])
+            for book in invalid.values():
+                if problem == 'mismatch':
+                    book['native_side'] = 'Short' if book['native_side'] == 'Long' else 'Long'
+                else:
+                    book.update(levels=[], complete=False)
+            self.assertTrue(await trader.save(invalid))
+            rejected = await check(invalid, 'rejected')
+            self.assertEqual(rejected['reason'], rejection)
+            self.assertEqual(heads(), prior)
+
+        # A newer observation displaces just one waiting side. The other
+        # side of the original physical response must still name its commit.
+        first = reread('waiting', source=now[0], origin=now[0])
+        cid = next(iter(first))
+        newer = reread('newer', source=now[0], origin=now[0])
+        async with trader._publication_slot(due=False):
+            waiting = asyncio.create_task(trader.save(first))
+            await asyncio.sleep(0)
+            replacement = asyncio.create_task(trader.save({cid: newer[cid]}))
+            await asyncio.sleep(0)
+        self.assertTrue(all(await asyncio.gather(waiting, replacement)))
+        await trader.flush_receipts('polymarket_us')
+        receipt = 'polymarket_us:waiting'
+        sections = report(ReceiptScope(AT, now[0], receipt=receipt), connector=self.connect)['sections']
+        record, = sections['receipt']['rows']
+        self.assertEqual((record['pending_count'], record['admission_disposition']), (0, 'mixed'))
+        item, = sections['items']['rows']
+        decisions = {r['offer_id']: r for r in item['destinations'] if r.get('kind') == 'offer'}
+        self.assertEqual(decisions[cid]['reason'], 'replaced_before_calculation')
+        self.assertEqual(decisions[cid]['disposition'], 'superseded')
+        self.assertNotIn('revision', decisions[cid])
+        other, = set(first) - {cid}
+        self.assertEqual(decisions[other]['revision'], heads()[other][0])
+        self.assertEqual({use['offer_id'] for use in sections['uses']['rows']}, {other})

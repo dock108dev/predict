@@ -13,7 +13,7 @@ from psycopg import Error
 from app.collection.original_receipts import PROTECTED_DIRECTORY, directory
 from app.collection.sportsgameodds_ledger import RECEIPT_TRACE_FIELDS
 from app.storage.acquisition_snapshot import pull_failure_reason
-from app.storage.receipt_audit import RETENTION, STREAM_RETENTION, USE_RETENTION, inputs
+from app.storage.receipt_audit import BOOK_MINUTES, RETENTION, STREAM_RETENTION, USE_RETENTION, inputs
 from app.storage.store import connect, stamp
 from .admin_database import inspection
 from .data_flow_audit import MAX_PAGE, MAX_ROWS, MAX_WINDOW, _page
@@ -251,7 +251,7 @@ def _native(db, scope, *, receipt=None):
           AND (%(game)s::text IS NULL OR n.facts#>>'{scope,game}'=%(game)s OR EXISTS (
               SELECT 1 FROM public.receipt_audit_item i WHERE i.receipt_id=n.receipt_id AND i.game_id=%(game)s))"""
         values = scope.params()
-    rows, error = _evidence(db, f'''SELECT n.receipt_id,n.source,n.lane,n.received_at,n.digest,n.facts
+    rows, error = _evidence(db, f'''SELECT n.receipt_id,n.source,n.lane,n.received_at,n.digest,n.facts,n.book_expires_at
         FROM public.receipt_audit_native n WHERE {where}
         ORDER BY n.received_at DESC,n.receipt_id DESC LIMIT {CANDIDATE_LIMIT}''', values)
     items = [{**row['facts'], **{key: value for key, value in row.items() if key != 'facts'}} for row in rows]
@@ -284,6 +284,13 @@ def _count_items(db, rows):
         total = row.get('item_count')
         row['accounted_count'] = known
         row['unaccounted_count'] = max(0, total-known) if total is not None and known is not None else None
+        if row.get('lane') == 'http_fallback' and row['pending_count']:
+            # This lane flushes after the worker finishes. A validation-only
+            # legacy record cannot prove that work is still in progress.
+            row.pop('pending_owner', None)
+            row['admission_disposition'] = 'outcome_unknown'
+        if row.get('last_stage') and known:
+            continue
         row['last_stage'] = ('validation' if known else 'membership' if row.get('_games') else 'parse'
                              if row.get('parse_disposition') not in (None, 'unknown', 'not_parsed') else 'receipt')
     return error
@@ -501,6 +508,8 @@ def report(scope, *, connector=connect, state_root=None):
     return dict(contract=CONTRACT, generated_at=datetime.now(timezone.utc), scope=asdict(scope), schema=schema,
                 sections=sections, offer=offer, board=board, evidence_gaps=evidence_gaps, capacity_gaps=gaps,
                 coverage=coverage, compact_evidence_hours=RETENTION.total_seconds()/3600,
+                book_evidence_minutes={f'{source}.{lane}': minutes
+                                       for (source, lane), minutes in BOOK_MINUTES.items()},
                 stream_evidence_minutes=STREAM_RETENTION.total_seconds()/60,
                 forward_index_minutes=USE_RETENTION.total_seconds()/60,
                 health=runtime[0] if runtime else {}, provider_requests=0, scheduled_calculations=0)

@@ -147,6 +147,10 @@ def packet(scope):
         scope=asdict(scope),
         sections=sections,
         evidence_gaps=["browser_consumption_gap"],
+        coverage=[
+            dict(source="kalshi", lane="http_book_batch", first_retained_at=CLOCK)
+        ],
+        book_evidence_minutes={"kalshi.http_book_batch": 20},
         provider_requests=0,
         scheduled_calculations=0,
     )
@@ -232,6 +236,10 @@ class ReceiptAuditBrowser(LatestBoardFixture):
                     ).to_have_attribute("aria-current", "page")
                     await expect(
                         tab.get_by_text("Receipts on this page")
+                    ).to_be_visible()
+                    await tab.get_by_text("Evidence gaps", exact=True).click()
+                    await expect(
+                        tab.get_by_text("Up to 20 minutes", exact=True)
                     ).to_be_visible()
                     self.assertEqual(
                         await tab.evaluate("document.documentElement.scrollWidth"),

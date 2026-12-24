@@ -447,7 +447,19 @@ def test_receipt_recovery_upgrade_from_166(db, tmp_path, monkeypatch, already_gr
         # Check the SQL itself before the general role policy could mask a missing grant.
         store.Store(migrator).migrate(through='167_receipt_recovery_grants.sql')
         assert granted() == receipt_tables
+        collector.execute("""INSERT INTO receipt_audit_native
+            (receipt_id,source,lane,received_at,facts)
+            VALUES ('old-batch','kalshi','http_book_batch',now()-interval '1 hour','{}')""")
         roles.migrate(migrator)
         assert store.Store(web).pending_migrations() == 0
         assert granted() == receipt_tables
         assert collector.execute("SELECT revision FROM public.receipt_audit_use").fetchall() == [{'revision': 'kept'}]
+        now = collector.execute('SELECT now() AS at').fetchone()['at']
+        receipt_audit.record_native(collector, [dict(
+            receipt_id='new-batch', source='kalshi', lane='http_book_batch', received_at=now.isoformat())])
+        rows = web.execute("""SELECT receipt_id,book_expires_at FROM receipt_audit_native
+            ORDER BY receipt_id""").fetchall()
+        assert rows == [dict(receipt_id='new-batch', book_expires_at=now + timedelta(minutes=20)),
+                        dict(receipt_id='old-batch', book_expires_at=None)]
+        receipt_audit.prune(collector, now + timedelta(minutes=21))
+        assert web.execute('SELECT receipt_id FROM receipt_audit_native').fetchall() == [{'receipt_id': 'old-batch'}]

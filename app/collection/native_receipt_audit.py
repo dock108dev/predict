@@ -1,9 +1,11 @@
 """Safe receipt projections at the native book parser and validator boundaries."""
 
 from collections import Counter, defaultdict
+from datetime import datetime, timezone
 import re
 
-from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, WITHDRAWALS
+from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, WITHDRAWALS, dashboard_http_clock
+from app.storage.store import stamp
 
 
 _SAFE = re.compile(r'[A-Za-z0-9_.:/-]{1,128}')
@@ -14,6 +16,16 @@ _SINGLE_BOOK = frozenset(('novig', 'kalshi', 'polymarket_us'))
 def identifier(value):
     if value is not None and _SAFE.fullmatch(str(value)):
         return str(value)
+    return None
+
+
+def _timestamp(value):
+    if isinstance(value, str) and len(value) <= 64:
+        try:
+            stamp(value)
+            return value
+        except (TypeError, ValueError, OverflowError):
+            pass
     return None
 
 
@@ -111,6 +123,11 @@ def physical(source, proof, *, observations=(), reason=None, event=None, market=
                                side=identifier(book.get('native_side')), outcome_id=identifier(book.get('outcome_id')),
                                disposition=outcome(book.get('reason')), reason=identifier(book.get('reason')))
                           for cid, book in matching]))
+        if lane == 'http_fallback':
+            for target, (_, book) in zip(items[-1]['destinations'], matching, strict=True):
+                top = (book.get('levels') or [{}])[0]
+                target.update(ask=identifier(top.get('price')), quantity=identifier(top.get('quantity')),
+                              complete=book.get('complete') is True, source_at=_timestamp(book.get('source_at')))
     states = {item['disposition'] for item in items}
     if not parse_eligible:
         parsed = 'not_parsed'
@@ -134,10 +151,62 @@ def physical(source, proof, *, observations=(), reason=None, event=None, market=
     if batch:
         scope['requested_markets'] = sorted(selected)[:64]
         scope['missing_markets'] = sorted(set(selected).difference(members))[:64]
-    return dict(receipt_id=receipt_id, source=source, lane=lane, received_at=proof['received_at'],
+    details = {}
+    if lane == 'http_fallback':
+        details['requested_at'] = _timestamp(proof.get('requested_at'))
+        headers = proof.get('headers') or {}
+        if headers.get('date'):
+            try:
+                origin = dashboard_http_clock(dict(venue=source, receipts=[proof]))
+                if origin is not None:
+                    details['http_origin_at'] = datetime.fromtimestamp(float(origin), timezone.utc).isoformat()
+            except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError, OSError):
+                pass
+    return dict(receipt_id=receipt_id, source=source, lane=lane, received_at=proof['received_at'], **details,
                 attempt_id=receipt_id.split(':', 1)[1], pull_id=proof.get('subscription_id') or receipt_id,
                 scope=scope, digest=proof.get('sha256'), http_status=proof.get('status'),
                 parse_disposition=parsed, parse_reason=known_reason, item_count=total,
                 transport_disposition='received' if has_response else 'response_unavailable',
                 retention=dict(state='body_unavailable', reason='native_raw_body_not_retained'),
                 pending_owner='native_book_publication' if 'pending' in states else None, items=items)
+
+
+class PollResults:
+    """Close both sides of an HTTP poll together, even if only one reached SQL."""
+
+    def __init__(self):
+        self.rows = []
+        self.destinations = {}
+        self.committed = {}
+
+    def collect(self, row):
+        self.rows.append(row)
+        for item in row['items']:
+            for target in item['destinations']:
+                self.destinations[target['offer_id']] = target
+
+    def skipped(self, key, disposition, reason):
+        target = self.destinations.get(key)
+        if target and target['disposition'] in ('pending', 'withdrawn'):
+            target.update(disposition=disposition, reason=reason, last_stage='selection')
+
+    def finish(self, reason, *, stage='publication'):
+        for row in self.rows:
+            row.pop('pending_owner', None)
+            for item in row['items']:
+                sides = item['destinations']
+                for target in sides:
+                    key = row['receipt_id'], target['offer_id']
+                    if result := self.committed.get(key):
+                        target.update(result)
+                    elif target['disposition'] in ('pending', 'withdrawn'):
+                        target.update(disposition='interrupted', reason=reason, last_stage=stage)
+                if sides:
+                    states = {target['disposition'] for target in sides}
+                    reasons = {target['reason'] for target in sides}
+                    stages = {target.get('last_stage', 'validation') for target in sides}
+                    item.update(disposition=next(iter(states)) if len(states) == 1 else 'mixed',
+                                reason=next(iter(reasons)) if len(reasons) == 1 else 'mixed_outcomes',
+                                last_stage=next(iter(stages)) if len(stages) == 1 else 'mixed')
+                    row.update(admission_disposition=item['disposition'], last_stage=item['last_stage'])
+            yield row
