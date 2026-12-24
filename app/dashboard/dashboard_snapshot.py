@@ -17,6 +17,7 @@ from app.storage.native_trading_quote import expiry_reason
 from app.storage.native_trading_schedule import schedule_display, schedule_matches
 from app.storage.native_trading_values import DASHBOARD_ODDS_MIN, DASHBOARD_ODDS_MAX, dashboard_price
 from app.storage.store import hashed, stamp
+from .comparison_coverage import comparison_gap
 
 
 def _search(value, title, *identities):
@@ -326,13 +327,18 @@ class DashboardSnapshot:
             venue_summary.append(dict(venue=name, confirmed_priced_markets=len(book_markets[name]),
                                       next_expiry_at=min(expiries, default=None)))
         schedule, schedule_only = schedule_display(schedule, represented, represented_only=bool(family or venue))
+        coverage = {key: totals[key] for key in ('priced', 'in_odds_range', 'at_price_minimum',
+                                                 'current_reference', 'modeled', 'execution_recheck')}
+        if ranked:
+            coverage.update(priced_with_ev=totals['priced_with_ev'],
+                            rank_exclusions={key[1]: value for key, value in totals.items()
+                                             if isinstance(key, tuple) and key[0] == 'excluded'})
         return dict(
             self.packet, rows=rows, total=len(options), offset=offset, stored_offers=totals['stored_offers'],
             live_total=sum(group[0][2] is not None for group in options) if ranked else 0,
             filters=dict(min_depth_usd=str(self.stake),
                          odds_min=odds_min, odds_max=odds_max) if ranked else None,
-            valuation_coverage={key: totals[key] for key in ('priced', 'in_odds_range', 'at_price_minimum',
-                                                             'current_reference', 'modeled', 'execution_recheck')},
+            valuation_coverage=coverage,
             availability=dict(price_available=bool(totals['priced']), inputs_unavailable=bool(totals['unavailable']),
                               pull_incomplete=False, reference_interrupted=bool(
                                   (novig or {}).get('reference_interrupted')
@@ -352,6 +358,7 @@ class DashboardSnapshot:
         book_markets = defaultdict(dict)
         known_markets = defaultdict(set)
         last_priced = {}
+        counts = Counter()
         priced = modeled = rechecks = in_range = at_size = referenced = visible_offers = unavailable = 0
         for group in groups:
             kept = []
@@ -408,6 +415,18 @@ class DashboardSnapshot:
                 enough = fresh and in_band and supports_stake(supported, self.stake)
                 at_size += enough
                 referenced += bool(enough and row.get('display', {}).get('fair_odds') and not row.get('fair_is_saved'))
+                # Use every side in the selected scope, including other venues
+                # in the same bet and rows on subsequent pages. An observed EV
+                # can still be excluded by the odds range or displayed size.
+                if ranked:
+                    if has_ask and ev is not None and not row.get('_valuation_unavailable'):
+                        counts['priced_with_ev'] += 1
+                    if not has_ask:
+                        counts['excluded', 'no_price'] += 1
+                    elif not in_band:
+                        counts['excluded', 'price'] += 1
+                    elif not available:
+                        counts['excluded', 'quantity' if not enough else comparison_gap(row)] += 1
                 if ((ranked and filter_odds and not in_band) or
                         (view == 'ranked' and not (available and in_band)) or
                         (view == 'fresh' and not (fresh and price)) or
@@ -422,7 +441,7 @@ class DashboardSnapshot:
                 if len(kept) > 1:
                     kept.sort(key=lambda item: _order(item, view, sort))
                 options.append((_order(kept[0], view, sort), kept))
-        counts = dict(priced=priced, modeled=modeled, execution_recheck=rechecks, in_odds_range=in_range,
+        counts.update(priced=priced, modeled=modeled, execution_recheck=rechecks, in_odds_range=in_range,
                       at_price_minimum=at_size, current_reference=referenced, stored_offers=visible_offers,
                       unavailable=unavailable)
         return represented, options, candidates, known_markets, book_markets, last_priced, counts
