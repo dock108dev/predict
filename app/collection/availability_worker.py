@@ -265,7 +265,7 @@ async def _verify_one(db, native, job, group=None):
     await owned_thread(verified_paper.finish if paper else jobs.finish, db, job, result, reads.requests)
 
 
-async def verify_event(db, native, service, group):
+async def verify_event(db, native, service, group, watch=None):
     """One attempt for this fixed cohort. A later commit needs its own GET."""
     async def permitted(job):
         if native.closed or not native.allowed('sportsgameodds') or not native.allowed(job['venue']):
@@ -292,10 +292,14 @@ async def verify_event(db, native, service, group):
         else:
             proof, page = await availability_sgo.fetch(
                 service, event_id=event['sgo_event_id'], league=latest['original']['row']['league'],
-                starts_at=event['sgo_start'], deadline=deadline, allowed=allowed)
+                starts_at=event['sgo_start'], deadline=deadline, allowed=allowed, watch=watch)
         for job in group:
             result = await owned_thread(availability_sportsbook.verify, job['original'], page,
                                         trigger_at=job['committed_at'], at=native.now(), evidence=proof)
+            if gate := result.get('reader_gate'):
+                cutoff = min(job['deadline'], job['committed_at'] + WINDOW)
+                result['reader_gate'] = dict(gate, member_deadline=cutoff.isoformat(),
+                    member_remaining_ms=round((cutoff-stamp(gate['checked_at'])).total_seconds()*1000, 3))
             await owned_thread(checks.save, db, job, 'sportsbook', result)
     except asyncio.CancelledError as exc:
         # Cancellation can arrive during the GET or while a paid receipt
@@ -319,6 +323,7 @@ class AvailabilityWorker:
         self.service = service
         self.native, self.connector = native, connector
         self.tasks = []
+        self.reader_watch = availability_sgo.ReaderWatch()
 
     def start(self):
         self.tasks = [asyncio.create_task(self.run(venue), name=f'predict-availability-{venue}')
@@ -342,7 +347,7 @@ class AvailabilityWorker:
                             await asyncio.sleep(1)
                         elif venue == 'sportsgameodds':
                             if group := await owned_thread(checks.claim_event, db):
-                                await verify_event(db, self.native, self.service, group)
+                                await verify_event(db, self.native, self.service, group, self.reader_watch)
                             else:
                                 await owned_thread(_wait, db)
                         elif job := await owned_thread(jobs.claim, db, venue):
@@ -361,3 +366,4 @@ class AvailabilityWorker:
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.reader_watch.close()

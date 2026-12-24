@@ -371,3 +371,129 @@ async def test_exact_event_with_next_cursor_costs_one_read_and_still_requires_co
     assert len(result['reference']['required_input_prices']) == 4
     assert evidence['credits'] == worker.ledger.status(worker.window_id)['charged'] == 1
     worker.transport.fetch.assert_awaited_once()
+
+
+@run_async
+async def test_reader_traces_overlapping_gates_without_delaying_later_claims(tmp_path):
+    from app.collection import runtime_work
+    worker, args, _ = await setup(tmp_path)
+    watch = sgo.ReaderWatch()
+    worker.collection_run = {'private': 'unexported'}
+    worker.pending_publication = {'private': 'unexported'}
+    worker.metrics['manual_reference_refresh'] = dict(state='running')
+    worker.metrics['next_refresh_at'] = args['deadline'].isoformat()
+    worker.quote_lane['next_working_check_at'] = args['deadline'].isoformat()
+    worker.page_in_progress = True
+    await worker.request_lock.acquire()
+    proof, page = await sgo.fetch(worker.service, **args, watch=watch)
+    gate = proof['reader_gate']
+    assert page is None and gate['flags'] == [
+        'collection', 'pending_publication', 'manual_running', 'discovery_due', 'working_due',
+        'request_lock', 'page_in_progress']
+    assert gate['scheduled']['working'] == gate['deadline']
+    assert 0 < gate['remaining_ms'] <= 5000
+    assert 'unexported' not in json.dumps(proof)
+    worker.collection_run = worker.pending_publication = None
+    worker.metrics['manual_reference_refresh'] = None
+    worker.metrics['next_refresh_at'] = worker.quote_lane['next_working_check_at'] = None
+    worker.page_in_progress = False
+    second, _ = await sgo.fetch(worker.service, **args, watch=watch)
+    assert second['reader_gate']['flags'] == ['request_lock']
+    worker.request_lock.release()
+    await asyncio.wait_for(asyncio.gather(*watch.tasks), timeout=1)
+    traces = runtime_work.prepare(worker.service, None, {}, {})['diagnostics']['availability_reader_traces']
+    assert len(traces) == 2
+    for proof, trace in zip((proof, second), traces, strict=True):
+        assert trace['trace_id'] == proof['reader_gate']['trace_id']
+        assert trace['state'] == 'reader_clear' and trace['samples'] >= 1
+        assert 0 < trace['remaining_ms'] < proof['reader_gate']['remaining_ms']
+        assert 'first_clear_at' not in proof['reader_gate']
+        assert proof['credits'] == 0
+    worker.transport.fetch.assert_not_awaited()
+    worker.usage_reader.assert_not_awaited()
+    await watch.close()
+
+
+@pytest.mark.parametrize('change', ['stopped', 'source_paused', 'deadline_expired', 'interrupted'])
+@run_async
+async def test_reader_watch_stops_at_controls_or_deadline(tmp_path, change):
+    worker, args, _ = await setup(tmp_path)
+    watch = sgo.ReaderWatch()
+    worker.pending_publication = True
+    if change == 'deadline_expired':
+        args['deadline'] = now() + timedelta(milliseconds=30)
+    evidence, _ = await sgo.fetch(worker.service, **args, watch=watch)
+    assert evidence['reason'] == 'sgo_ordinary_busy'
+    await asyncio.sleep(0)
+    if change == 'stopped':
+        worker.service.globally_stopped = True
+    elif change == 'source_paused':
+        worker.service.paused_sources.add('sportsgameodds')
+    elif change == 'interrupted':
+        await watch.close()
+    await asyncio.wait_for(asyncio.gather(*watch.tasks), timeout=1)
+    trace, = worker.metrics['availability_reader_traces']
+    assert trace['state'] == change and trace['first_clear_at'] is None
+    worker.transport.fetch.assert_not_awaited()
+    worker.usage_reader.assert_not_awaited()
+
+
+@run_async
+async def test_reader_replay_protects_ordinary_and_future_study_calls_and_individual_deadlines(tmp_path, monkeypatch):
+    from app.collection import availability_worker as owner
+    from scripts.replay_availability_reader import replay
+
+    worker, args, _ = await setup(tmp_path)
+    worker.pending_publication = True
+    watch = sgo.ReaderWatch()
+    at = now()
+    original = dict(row=dict(league='NBA'), game_link=dict(sgo_event_id='game', sgo_start=args['starts_at']))
+    group = [dict(venue='kalshi', original=original, committed_at=at-timedelta(seconds=age),
+                  deadline=at+timedelta(seconds=5)) for age in (4, 0)]
+    received = []
+    monkeypatch.setattr(owner.jobs, 'allowed', lambda *a, **kw: None)
+    monkeypatch.setattr(owner.checks, 'save', lambda db, job, leg, value: received.append(value))
+    await owner.verify_event(None, SimpleNamespace(closed=False, allowed=lambda _: True, now=now),
+                             worker.service, group, watch)
+    assert len(received) == 2 and received[0]['reader_gate']['member_remaining_ms'] <= 1000
+    assert received[0]['reader_gate']['trace_id'] == received[1]['reader_gate']['trace_id']
+    worker.pending_publication = None
+    await asyncio.wait_for(asyncio.gather(*watch.tasks), timeout=1)
+    traces = worker.metrics['availability_reader_traces']
+    members = [dict(sportsbook=r, exchange=dict(timely=True, disposition='confirmed')) for r in received]
+    def simulate(*requests):
+        return replay(members, traces*2, requests, 2113)['counts']
+
+    assert simulate() == dict(hypothetical_requests=1, on_time_members=1, on_time_exchange_passes=1)
+    opening = datetime.fromisoformat(traces[0]['first_clear_at'])
+    def call(offset, lane='availability', charge=1):
+        start = opening + timedelta(seconds=offset)
+        return dict(start=start, end=start+timedelta(seconds=.2), lane=lane,
+                    charged=charge, reserved=1, reserved_at=start)
+
+    assert simulate(call(1, 'ordinary')) == dict(ordinary_starts_at_risk=1, ordinary_delay_avoided_ms=1113)
+    assert simulate(call(1)) == dict(study_starts_at_risk=1)
+    prior = [call(-i) for i in range(1, 8)]
+    assert simulate(*prior, call(10)) == dict(later_study_credit_conflicts=1)
+    assert simulate(*prior, call(-10, charge=None)) == dict(cycle_full_groups=1)
+    assert simulate(call(-1, 'ordinary') | {'end': None}) == dict(already_occupied=1)
+    worker.transport.fetch.assert_not_awaited()
+
+
+@run_async
+async def test_reader_watch_bounds_bursts_and_fails_closed_during_storage(tmp_path):
+    worker, args, _ = await setup(tmp_path)
+    watch = sgo.ReaderWatch()
+    worker.pending_publication = True
+    for _ in range(sgo.TRACE_LIMIT + 1):
+        proof, _ = await sgo.fetch(worker.service, **args, watch=watch)
+    assert proof['reader_gate']['observation'] == 'capacity'
+    assert len(watch.tasks) == sgo.TRACE_LIMIT
+    worker.request_storage_interval()
+    stopped, _ = await sgo.fetch(worker.service, **args, watch=watch)
+    assert stopped['reason'] == 'stopped'
+    assert 'storage_interval' in stopped['reader_gate']['flags']
+    await asyncio.wait_for(asyncio.gather(*watch.tasks), timeout=1)
+    assert len(worker.metrics['availability_reader_traces']) == sgo.TRACE_LIMIT
+    assert all(t['state'] == 'stopped' for t in worker.metrics['availability_reader_traces'])
+    worker.transport.fetch.assert_not_awaited()
