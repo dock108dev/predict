@@ -16,6 +16,9 @@ from app.storage.store import encoded
 RETENTION = timedelta(hours=6)
 STREAM_RETENTION = timedelta(minutes=10)
 USE_RETENTION = timedelta(minutes=15)
+# A Kalshi batch routinely creates 16 item records. Polymarket polls
+# cover one market each and need a full hour for freshness comparisons.
+BOOK_MINUTES = {('kalshi', 'http_book_batch'): 20, ('polymarket_us', 'http_fallback'): 90}
 CAP = 64 * MIB
 TABLES = ('receipt_audit_native', 'receipt_audit_item', 'receipt_audit_use')
 MAX_FACT_BYTES = 12 * 1024
@@ -102,8 +105,10 @@ def record_native(db, receipts):
         if len(encoded(facts)) > MAX_FACT_BYTES:
             dropped[row['source']] += 1
             continue
-        rows.append({key: row.get(key) for key in ('receipt_id', 'source', 'lane', 'received_at', 'digest')}
-                    | {'facts': facts})
+        entry = {key: row.get(key) for key in ('receipt_id', 'source', 'lane', 'received_at', 'digest')}
+        if minutes := BOOK_MINUTES.get((entry['source'], entry['lane'])):
+            entry['book_minutes'] = minutes
+        rows.append(entry | {'facts': facts})
         for item in row.get('items', ()):
             items.append(dict(receipt_id=row['receipt_id'], destinations=[]) | item)
     for source, count in dropped.items():
@@ -114,9 +119,11 @@ def record_native(db, receipts):
         for source, count in Counter(row['source'] for row in rows).items():
             gap(db, source, 'receipt', 'storage_capacity', count)
         return
-    db.execute('''INSERT INTO public.receipt_audit_native (receipt_id,source,lane,received_at,digest,facts)
-        SELECT receipt_id,source,lane,received_at,digest,facts FROM jsonb_to_recordset(%s)
-        AS j(receipt_id text,source text,lane text,received_at timestamptz,digest text,facts jsonb)
+    db.execute('''INSERT INTO public.receipt_audit_native
+        (receipt_id,source,lane,received_at,digest,facts,book_expires_at)
+        SELECT receipt_id,source,lane,received_at,digest,facts,received_at + book_minutes * interval '1 minute'
+        FROM jsonb_to_recordset(%s) AS j(receipt_id text,source text,lane text,received_at timestamptz,
+                                       digest text,facts jsonb,book_minutes integer)
         ON CONFLICT(receipt_id) DO NOTHING''', (Jsonb(rows),))
     if items:
         _insert_items(db, items)
@@ -186,10 +193,11 @@ def prune(db, at):
     db.execute('''WITH expired AS (
         DELETE FROM public.receipt_audit_native WHERE receipt_id IN (
             SELECT receipt_id FROM public.receipt_audit_native
-            WHERE source='polymarket_us' AND lane='stream' AND received_at<%s
+            WHERE (source='polymarket_us' AND lane='stream' AND received_at<%s)
+               OR book_expires_at<%s
             ORDER BY received_at,receipt_id LIMIT 4096) RETURNING receipt_id
     ) DELETE FROM public.receipt_audit_item i USING expired e WHERE i.receipt_id=e.receipt_id''',
-        (at-STREAM_RETENTION,))
+        (at-STREAM_RETENTION, at))
     for table, clock, keys, age in (
         ('receipt_audit_native', 'received_at', ('receipt_id',), RETENTION),
         ('receipt_audit_item', 'recorded_at', ('receipt_id', 'locator'), RETENTION),

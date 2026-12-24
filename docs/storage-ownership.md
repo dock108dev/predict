@@ -118,6 +118,20 @@ The item index and exact publication links expire under the shared receipt
 audit window and may be refused at its capacity boundary. Retained source
 records still provide their own clocks and exact joins where available.
 
+### Optional exchange receipt windows
+
+The receipt audit shares a 64 MiB physical limit across receipts, items and
+publication links, including indexes. New Kalshi HTTP batches rotate after
+20 minutes because each batch fans out to many market items. New Polymarket
+US HTTP polls rotate after 90 minutes, allowing an hour of comparisons.
+The stored `book_expires_at` governs both a receipt and its items. HTTP
+records written before migration 168 retain their original six-hour window.
+Stream receipts rotate after ten minutes and publication links after fifteen.
+Other compact evidence keeps its six-hour window. All are upper bounds on
+coverage. Capacity refusals are counted separately and never renew a price.
+The report exposes `book_evidence_minutes` by source and lane. The audit
+does not control working snapshots, paper attempts, grades or provider charges.
+
 When a fee or settlement review invalidates a current calculation, the
 collector keeps the original in conditional history before publishing the
 refusal. These records count against the observation allowance and the

@@ -284,6 +284,7 @@ function receiptDetails(report, detail, items, uses) {
     'Scope': scopeSummary(row.scope),
     'Pending items': row.pending_count == null ? null : count(row.pending_count),
     'Dispatch': row.dispatched_at && clock(row.dispatched_at),
+    'Receipt history expires': row.book_expires_at && clock(row.book_expires_at),
     'Transport reason': row.transport_reason && description(row.transport_reason),
     'Safe field or item': row.item_locator || row.parse_locator,
     'Downstream writes': row.downstream_write_count == null ? null : count(row.downstream_write_count),
@@ -483,9 +484,13 @@ function render(report) {
     }
     if (report.coverage?.length) {
       evidence.append(node('h3', 'Earliest retained receipts'));
-      for (const lane of report.coverage) evidence.append(facts({
-        'Source': source(lane.source), 'Lane': description(lane.lane), 'Receipt': clock(lane.first_retained_at),
-      }));
+      for (const lane of report.coverage) {
+        const minutes = report.book_evidence_minutes?.[`${lane.source}.${lane.lane}`];
+        evidence.append(facts({
+          'Source': source(lane.source), 'Lane': description(lane.lane), 'Receipt': clock(lane.first_retained_at),
+          'New receipt history': minutes ? `Up to ${minutes} minutes` : null,
+        }));
+      }
     }
     children.push(evidence);
   }
