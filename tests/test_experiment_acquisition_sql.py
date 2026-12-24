@@ -1278,22 +1278,48 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertCountEqual(late_request['eventIDs'].split(','), checkpoints)
         self.assertEqual((len(requests),ledger['charged'],ledger['held'],ledger['interrupted']), (2,3,0,0))
 
-    async def test_verified_scores_without_checkpoint_capture(self):
-        from unittest.mock import AsyncMock
+    def verified_scores(self, *, hours):
+        now = datetime.now(timezone.utc)
+        data = source_data(now - timedelta(hours=hours, minutes=1), final=True)
+        parsed = parse_page(json.dumps(data).encode(), now.isoformat())
+        event = acquisition.event_metadata(parsed.events[0], parsed.receipt_sha256)
+        service, worker, requests = self.worker(data)
+        service.config.update(experiment_capture_enabled=False, requests_per_source=10000)
+        return service, worker, requests, event
+
+    def start_verified_paper(self, db, event):
         from uuid import uuid4
         from psycopg.types.json import Jsonb
-        from app.collection.pregame_owner import PregameOwner
         from app.storage import availability
         from app.research import verified_grades
         from tests.test_verified_grades import execution
 
         now = datetime.now(timezone.utc)
+        run = availability.control(db, 'start_paper', None)['run_id']
+        link = dict(status='matched', sgo_event_id=event['source_event_id'], sgo_start=event['starts_at'],
+                    roles={role: event[role] for role in ('home', 'away')})
+        ticket = dict(game_link=link, row=dict(game='Away at Home', league='NBA', period='full_game',
+                                                family='spread', side='home', line='-19/2'))
+        for pick in ('first', 'second'):
+            identity = db.execute("""INSERT INTO availability_observation
+                (run_id,selection_id,episode,venue,revision,original,change_reason,deadline,disposition,persisted_at)
+                VALUES (%s,%s,%s,'kalshi','snapshot',%s,'initial',%s,'confirmed',%s) RETURNING id""",
+                (run, pick, uuid4(), Jsonb(ticket), now, now)).fetchone()['id']
+            db.execute("""INSERT INTO verified_paper_attempt
+                (observation_id,run_id,pick,status,claimed_at,finished_at,execution)
+                VALUES (%s,%s,%s,'filled',%s,%s,%s)""", (identity, run, pick, now, now, Jsonb(execution())))
+        self.assertEqual(verified_grades.grade_batch(db), 2)
+        return run
+
+    async def test_verified_scores_without_checkpoint_capture(self):
+        from unittest.mock import AsyncMock
+        from app.collection.pregame_owner import PregameOwner
+        from app.research import verified_grades
+        from tests.test_verified_grades import execution
+
         # Three windows elapsed with no worker. Only the 12h slot is open.
-        data = source_data(now - timedelta(hours=12, minutes=1), final=True)
-        parsed = parse_page(json.dumps(data).encode(), now.isoformat())
-        event = acquisition.event_metadata(parsed.events[0], parsed.receipt_sha256)
-        service, worker, requests = self.worker(data)
-        service.config.update(experiment_capture_enabled=False, requests_per_source=10000)
+        now = datetime.now(timezone.utc)
+        service, worker, requests, event = self.verified_scores(hours=12)
         service.directory, service.sink = self.directory, SimpleNamespace()
         owner = PregameOwner(service)
         self.addAsyncCleanup(owner.close)
@@ -1311,20 +1337,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
             db.execute('TRUNCATE availability_run CASCADE')
             await scheduler.tick()
             self.assertFalse(requests)
-            run = availability.control(db, 'start_paper', None)['run_id']
-            link = dict(status='matched', sgo_event_id=event['source_event_id'], sgo_start=event['starts_at'],
-                        roles={role: event[role] for role in ('home', 'away')})
-            ticket = dict(game_link=link, row=dict(game='Away at Home', league='NBA', period='full_game',
-                                                    family='spread', side='home', line='-19/2'))
-            for pick in ('first', 'second'):
-                identity = db.execute("""INSERT INTO availability_observation
-                    (run_id,selection_id,episode,venue,revision,original,change_reason,deadline,disposition,persisted_at)
-                    VALUES (%s,%s,%s,'kalshi','snapshot',%s,'initial',%s,'confirmed',%s) RETURNING id""",
-                    (run, pick, uuid4(), Jsonb(ticket), now, now)).fetchone()['id']
-                db.execute("""INSERT INTO verified_paper_attempt
-                    (observation_id,run_id,pick,status,claimed_at,finished_at,execution)
-                    VALUES (%s,%s,%s,'filled',%s,%s,%s)""", (identity, run, pick, now, now, Jsonb(execution())))
-            self.assertEqual(verified_grades.grade_batch(db), 2)
+            self.start_verified_paper(db, event)
             worker.experiment_late_windows = [(now, now + timedelta(seconds=60))]
             await scheduler.tick()
             self.assertFalse(requests)
@@ -1343,6 +1356,108 @@ class ExperimentAcquisitionSQL(PregameFixture):
             self.assertEqual(requests[0]['eventIDs'], event['source_event_id'])
             self.assertNotIn('includeAltLines', requests[0])
             self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 1)
+
+    async def test_verified_scores_skip_stale_windows_without_replaying_or_claiming_legacy(self):
+        from app.storage import availability
+
+        service, worker, requests, event = self.verified_scores(hours=7)
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect, verified_only=True)
+        with self.connect() as db, patch.object(acquisition, 'connect', self.connect):
+            db.execute('TRUNCATE availability_run CASCADE')
+            run = self.start_verified_paper(db, event)
+            # An unrelated legacy early and late task must not change with capture disabled.
+            at = worker.now()
+            experiment.discover(db, [dict(event, source_event_id='other', event_id='other',
+                status={}, starts_at=(at+timedelta(hours=1)).isoformat())], at=at)
+            legacy = "SELECT * FROM ev_experiment_task WHERE checkpoint<>'outcome' ORDER BY checkpoint"
+            prior = db.execute(legacy).fetchall()
+            self.assertTrue(prior)
+            await scheduler.tick()
+            task = db.execute("SELECT * FROM ev_experiment_task WHERE checkpoint='outcome'").fetchone()
+            self.assertEqual((task['state'], task['attempts'], task['slot_index'], task['skipped_windows']),
+                             ('pending', 0, 3, 3))
+            self.assertEqual(task['target_at'], datetime.fromisoformat(event['starts_at'])+timedelta(hours=12))
+            availability.control(db, 'stop', run)
+            await scheduler.tick()
+            self.assertEqual(db.execute("SELECT state FROM ev_experiment_task WHERE checkpoint='outcome'").fetchone(),
+                             dict(state='excluded'))
+            self.assertEqual(db.execute(legacy).fetchall(), prior)
+            self.assertFalse(requests)
+
+    async def test_verified_score_stop_before_dispatch_even_with_shared_legacy_ticket(self):
+        from app.storage import availability
+
+        service, worker, requests, event = self.verified_scores(hours=3)
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect, verified_only=True)
+        with self.connect() as db, patch.object(acquisition, 'connect', self.connect):
+            db.execute('TRUNCATE availability_run CASCADE')
+            run = self.start_verified_paper(db, event)
+            durable_trade(db, db.execute('SELECT id FROM ev_experiment_game').fetchone()['id'])
+            usage = worker.collector.account_usage
+
+            async def stop_during_usage():
+                availability.control(db, 'stop', run)
+                return await usage()
+
+            worker.collector.account_usage = stop_during_usage
+            await scheduler.tick()
+            self.assertTrue(db.execute('SELECT stopped_at FROM availability_run').fetchone()['stopped_at'])
+            await scheduler.tick()
+            self.assertEqual(requests, [])
+            ledger = worker.ledger.status(worker.window_id)
+            self.assertEqual((ledger['charged'], ledger['held']), (0, 0))
+
+    async def test_verified_score_stop_after_dispatch_keeps_exact_receipt(self):
+        from app.storage import availability
+        from app.research import verified_grades
+
+        service, worker, requests, event = self.verified_scores(hours=3)
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect, verified_only=True)
+        with self.connect() as db, patch.object(acquisition, 'connect', self.connect):
+            db.execute('TRUNCATE availability_run CASCADE')
+            run = self.start_verified_paper(db, event)
+            fetch = worker.transport.fetch
+
+            async def stop_after_dispatch(params, key):
+                availability.control(db, 'stop', run)
+                return await fetch(params, key)
+
+            worker.transport.fetch = stop_after_dispatch
+            await scheduler.tick()
+            await scheduler.tick()
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 1)
+            self.assertEqual(verified_grades.grade_batch(db), 2)
+            self.assertEqual(db.execute("SELECT state,attempts FROM ev_experiment_task").fetchone(),
+                             dict(state='excluded', attempts=1))
+            self.assertEqual(db.execute("SELECT DISTINCT grade->>'state' AS grade FROM verified_paper_attempt").fetchall(),
+                             [dict(grade='win')])
+
+    async def test_verified_scores_respect_pause_and_ordinary_account_plan(self):
+        service, worker, requests, event = self.verified_scores(hours=3)
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect, verified_only=True)
+        with self.connect() as db, patch.object(acquisition, 'connect', self.connect):
+            db.execute('TRUNCATE availability_run CASCADE')
+            self.start_verified_paper(db, event)
+            with patch.object(worker, 'controls', return_value=dict(stopped=False, source_paused=True)):
+                await scheduler.tick()
+            self.assertEqual(db.execute('SELECT attempts FROM ev_experiment_task').fetchone(), dict(attempts=0))
+            reset = worker.now() + timedelta(days=10)
+            worker.window_id = 'fixture:smaller'
+            worker.ledger.create_window(worker.window_id, limit=50000, initial_used=0, reserve=5000,
+                                        reset_at=reset, requests_per_minute=50)
+
+            async def at_planning_limit():
+                # The ordinary account plan is full although the hard reserve
+                # still leaves 5,000 objects in this synthetic account.
+                return dict(used=40000, limit=50000, reset_at=reset, requests_per_minute=50, at=worker.now())
+
+            worker.collector.account_usage = at_planning_limit
+            await scheduler.tick()
+            self.assertFalse(requests)
+            ledger = worker.ledger.status(worker.window_id)
+            self.assertEqual((ledger['initial_used'], ledger['charged'], ledger['held']), (40000, 0, 0))
+            self.assertEqual(scheduler.progress['last_failure']['reason'], 'sgo_ordinary_account_planning_limit')
 
     async def test_ticket_followup_runs_without_browser_and_final_keeps_bounded_corrections(self):
         now=datetime.now(timezone.utc)

@@ -47,10 +47,11 @@ def schedules(db, *, game_id=None, game_ids=None, day=None, verified=None):
     # Only the SportsGameOdds result path consumes verified fills. After
     # Stop they may receive ordinary scores but cannot authorize paid reads.
     params = dict(game=game_id, games=game_ids, day=day, paper_policy=VERIFIED_POLICY,
-                  verified=verified in ('receipt', 'active'), receipt=verified == 'receipt')
+                  verified=verified in ('receipt', 'active', 'only'), receipt=verified == 'receipt',
+                  legacy=verified != 'only')
     rows = db.execute('''SELECT DISTINCT d.game_id,d.schedule_id,NULL::text checkpoint_id
         FROM public.paper_first_decision d JOIN public.ev_experiment_game g ON g.id=d.game_id
-        WHERE d.state='trade' AND jsonb_array_length(COALESCE(d.payload->'tickets','[]'::jsonb))>0
+        WHERE %(legacy)s AND d.state='trade' AND jsonb_array_length(COALESCE(d.payload->'tickets','[]'::jsonb))>0
           AND (%(game)s::text IS NULL OR d.game_id=%(game)s)
           AND (%(games)s::text[] IS NULL OR d.game_id=ANY(%(games)s))
         UNION
@@ -60,7 +61,7 @@ def schedules(db, *, game_id=None, game_ids=None, day=None, verified=None):
         JOIN public.paper_price_audit_decision a ON a.campaign_id=c.campaign_id
           AND a.ticket_id=i.evidence_reference->>'reference'
         JOIN public.ev_experiment_game g ON g.id=a.game_id
-        WHERE i.environment='novig_paper'
+        WHERE %(legacy)s AND i.environment='novig_paper'
           AND i.dispatched_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM public.execution_order_event sent
               WHERE sent.intent_id=i.id AND sent.event_key='venue_submission_response'
@@ -73,7 +74,7 @@ def schedules(db, *, game_id=None, game_ids=None, day=None, verified=None):
         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(
             r.payload#>'{report,portfolios,all_venues,tickets}','[]'::jsonb)) ticket
         JOIN public.ev_experiment_game g ON g.id=ticket->>'game_id'
-        WHERE public.paper_result_is_run(r.payload)
+        WHERE %(legacy)s AND public.paper_result_is_run(r.payload)
           AND (%(game)s::text IS NULL OR g.id=%(game)s)
           AND (%(games)s::text[] IS NULL OR g.id=ANY(%(games)s))
         UNION
@@ -113,8 +114,8 @@ def occurrence(event):
             event['league'], event['home'], event['away'])
 
 
-def reason(db, game):
-    targets = events(db, game_id=game.get('id') or game['game_id'], verified='active')
+def reason(db, game, *, verified='active'):
+    targets = events(db, game_id=game.get('id') or game['game_id'], verified=verified)
     if any(occurrence(target['event']) == occurrence(game['event']) for target in targets):
         return None
     return CHANGED if targets else EXCLUDED
@@ -236,29 +237,54 @@ def schedule_changed(db, game, *, at):
             _schedule_known(db, game)
 
 
-def reconcile(db, *, at):
+def verified_outcome_games(db, *, at, leagues):
+    """Check only verified jobs that need attention. No work for an empty study."""
+    rows = db.execute("""SELECT DISTINCT g.id,g.event
+        FROM public.verified_paper_attempt a
+        JOIN public.availability_run r ON r.id=a.run_id
+        JOIN public.ev_experiment_game g ON g.id=a.game_id
+        LEFT JOIN public.ev_experiment_task t ON t.game_id=g.id AND t.checkpoint='outcome'
+        WHERE a.status='filled' AND r.settings->>'paper_policy'=%s
+          AND ((r.stopped_at IS NULL AND g.event->>'league'=ANY(%s)
+              AND (t.game_id IS NULL OR (t.state<>'exhausted' AND t.target_at<=%s)))
+            OR (r.stopped_at IS NOT NULL AND t.state IN ('pending','claimed','refused')))""",
+        (VERIFIED_POLICY, list(leagues), at)).fetchall()
+    if not rows:
+        return []
+    current = {row['id']: occurrence(row['event']) for row in rows}
+    # Shared tickets still participate in reconciliation. Only matching,
+    # currently running verified fills can fund this worker's requests.
+    ids = list(current)
+    reconcile(db, at=at, game_ids=ids)
+    return [t['game_id'] for t in events(db, game_ids=ids, verified='only')
+            if t['event']['league'] in leagues and current[t['game_id']] == occurrence(t['event'])]
+
+
+def reconcile(db, *, at, game_ids=None):
     """Retire old unbet jobs and recover bounded ticket work in one lookup."""
     with db.transaction():
-        return _reconcile_locked(db, at=at)
+        return _reconcile_locked(db, at=at, game_ids=game_ids)
 
 
-def _reconcile_locked(db, *, at):
+def _reconcile_locked(db, *, at, game_ids=None):
     from . import experiment
 
     floor = at-timedelta(seconds=experiment.OUTCOME_OFFSETS[-1] + experiment.OUTCOME_WINDOW_SECONDS)
     rows = db.execute('''SELECT t.*,g.event,g.id,g.schedule_id AS current_schedule_id
         FROM public.ev_experiment_task t
         JOIN public.ev_experiment_game g ON g.id=t.game_id
-        WHERE checkpoint='outcome' AND (t.state IN ('pending','claimed','refused')
+        WHERE checkpoint='outcome' AND (%s::text[] IS NULL OR t.game_id=ANY(%s))
+          AND (t.state IN ('pending','claimed','refused')
           OR (t.state IN ('final','excluded','cancelled') AND t.attempts<%s
             AND (g.event->>'starts_at')::timestamptz>=%s))
         FOR UPDATE OF t SKIP LOCKED''',
-        (len(experiment.OUTCOME_OFFSETS), floor)).fetchall()
+        (game_ids, game_ids, len(experiment.OUTCOME_OFFSETS), floor)).fetchall()
     missing = db.execute('''SELECT * FROM public.ev_experiment_game
         WHERE (event->>'starts_at')::timestamptz BETWEEN %s AND %s
+          AND (%s::text[] IS NULL OR id=ANY(%s))
           AND NOT EXISTS (SELECT 1 FROM public.ev_experiment_task t
               WHERE t.game_id=ev_experiment_game.id AND t.checkpoint='outcome')''',
-        (floor, at+timedelta(days=1))).fetchall()
+        (floor, at+timedelta(days=1), game_ids, game_ids)).fetchall()
     ids = sorted({row['id'] for row in rows + missing})
     if not ids:
         return 0
