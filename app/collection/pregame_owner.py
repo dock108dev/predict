@@ -16,14 +16,20 @@ class DepthClients:
         self.cleanup = Cleanup(__name__)
 
     async def enter(self, venue, client):
-        opened = await client.__aenter__()
+        # These owners support exit after partial initialization. A factory
+        # can fail after acquiring a pool whose own unwind also fails.
+        if venue in self.clients:
+            raise RuntimeError('depth_client_already_owned')
         self.clients[venue] = client
-        return opened
+        return await client.__aenter__()
 
     async def aclose(self):
         for venue, client in reversed(self.clients.items()):
+            # Native depth already limits each pool. Timing the whole owner
+            # out at the same deadline could preempt the next pool's turn.
+            options = {'timeout': None} if getattr(client, 'bounds_transport_cleanup', False) is True else {}
             await self.cleanup.attempt('pregame_' + venue + '_close',
-                                       lambda client=client: client.__aexit__(None, None, None))
+                                       lambda client=client: client.__aexit__(None, None, None), **options)
         self.cleanup.finish()
 
 
