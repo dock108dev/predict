@@ -292,3 +292,77 @@ def test_checkpoint_reads_exact_existing_stream_without_retargeting_or_renewing_
         assert socket.closed
 
     asyncio.run(run())
+
+
+def test_catalog_queue_cannot_discard_a_polled_book(monkeypatch):
+    """Catalog discovery can own many tickets while one depth response arrives."""
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        trader = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        catalog = {side: dict(binding('paired', side=side), levels=[], receipts=[], complete=False)
+                   for side in ('Long', 'Short')}
+        proof = dict(receipt_id='polymarket_us:poll', status=200, sha256='fixture', received_at=AT.isoformat())
+        books = {side: dict(base, received_at=AT.isoformat(), valid_until=(AT+timedelta(seconds=30)).isoformat(),
+                            source_at=AT.isoformat(), receipts=[proof], levels=[dict(price='.51', quantity='10')])
+                 for side, base in catalog.items()}
+        written = []
+
+        def write(batch, **kwargs):
+            written.extend((key, row['levels']) for key, row in batch.items())
+            return dict(state='ready', published=len(batch))
+
+        monkeypatch.setattr(trader, 'write', write)
+        async with trader._publication_slot(due=False):
+            discovery = asyncio.create_task(trader.save(catalog))
+            await asyncio.sleep(0)
+            assert set(trader.pending_publications) == set(catalog)
+            polled = asyncio.create_task(trader.save(books))
+            await asyncio.sleep(0)
+        assert all(await asyncio.gather(discovery, polled))
+        assert written == [(key, book['levels']) for key, book in books.items()]
+        assert not trader.pending_publications
+        assert not any(row['reason'] for row in catalog.values())
+
+    asyncio.run(exercise())
+
+
+def test_interrupted_poll_records_completed_market_while_sibling_is_waiting(monkeypatch):
+    from email.utils import format_datetime
+    from app.collection.native_experiment_depth import NativeExperimentDepth
+
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        trader = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        monkeypatch.setattr(trader, 'synchronized', lambda *args, **kwargs: {})
+        venue = NativeExperimentDepth(now=lambda: AT)
+        read = asyncio.Event()
+
+        async def get(_, url, cutoff, **opts):
+            if 'waiting' in url:
+                await asyncio.Future()
+            proof = dict(receipt_id='polymarket_us:completed', requested_at=AT.isoformat(),
+                         received_at=AT.isoformat(), status=200, sha256='fixture',
+                         headers={'date': format_datetime(AT, usegmt=True)})
+            data = dict(marketSlug='done', state='MARKET_STATE_OPEN', transactTime=AT.isoformat(),
+                        offers=[dict(px=dict(currency='USD', value='.51'), qty='90')],
+                        bids=[dict(px=dict(currency='USD', value='.49'), qty='100')])
+            read.set()
+            return {'marketData': data}, proof, None
+
+        monkeypatch.setattr(venue, '_read', get)
+        plan = {mid+side: binding(mid, side=side) for mid in ('done', 'waiting') for side in ('Long', 'Short')}
+        task = asyncio.create_task(trader.publish_exchange_books(venue, None, plan, {}, AT+timedelta(seconds=6)))
+        await asyncio.wait_for(read.wait(), 1)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+        row, = trader.receipt_evidence['polymarket_us'].values()
+        item, = row['items']
+        assert row['requested_at'] == AT.isoformat()
+        assert item['reason'] == 'turn_interrupted_before_selection'
+        assert item['last_stage'] == 'validation'
+        assert {t['side']: t['disposition'] for t in item['destinations']} == {
+            'Long': 'interrupted', 'Short': 'interrupted'}
+        assert not trader.pending_publications
+
+    asyncio.run(exercise())

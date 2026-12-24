@@ -25,7 +25,7 @@ from .current_policy import DEFAULT, aggregate_scope, native_markets, source_pau
 from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
 from .native_experiment_depth import ordinary_book_turn
-from .native_receipt_audit import observation_receipts, physical
+from .native_receipt_audit import PollResults, observation_receipts, physical
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
 from .novig_experiment_depth import REQUEST_SPACING_SECONDS, book_depth
@@ -227,7 +227,7 @@ class NativeTrading:
                     recovery_count=repeats, recovery_started_at=at, recovery_escalated=escalated, missed_turns=0,
                     retry_at=(now + timedelta(seconds=delay)).isoformat())
 
-    async def _read_ordinary_rest(self, native, pending, cutoff):
+    async def _read_ordinary_rest(self, native, pending, cutoff, *, completed_polls=None):
         # Keep the expiry renewal first. Rotate the starting market among
         # the remaining selected books, keeping both sides together.
         # Otherwise a tight book allowance can strand the same last market.
@@ -241,7 +241,7 @@ class NativeTrading:
             order = renewals + groups[offset:] + groups[:offset]
             pending = {cid: b for group in order for cid, b in group.items()}
         attempts = {}
-        with ordinary_book_turn(attempts):
+        with ordinary_book_turn(attempts, completed_polls=completed_polls):
             # Use the same venue pacing as exact checkpoints so a full
             # fallback turn cannot send all six Polymarket books at once.
             result = await native.read_native(
@@ -325,7 +325,7 @@ class NativeTrading:
             return None
         return set(runtime["paused_sources"]) if runtime else set()
 
-    def write(self, observations, *, timing=None, exact_quote=False):
+    def write(self, observations, *, timing=None, exact_quote=False, polls=None):
         from psycopg.errors import LockNotAvailable
 
         from app.storage.native_trading import EXACT_MARKET_LOCK, EXACT_QUOTE_LOCK, PUBLICATION_LOCK, publish
@@ -418,12 +418,17 @@ class NativeTrading:
                 write_started = monotonic()
                 if observations and not accepted:
                     return deferred('native_source_paused')
+                prepared = {}
                 result = publish(db, accepted, at=at,
+                                 **({"poll_outcomes": prepared} if polls is not None else {}),
                                  **({'timing': timing} if timing is not None else {}),
                                  **({'exact_quote': True} if exact_quote else {}))
                 commit_started = monotonic()
                 if timing is not None:
                     timing["commit_started_at"] = self.now().isoformat()
+            if polls is not None:
+                # A rolled-back attempt must not supply a saved revision.
+                polls.committed.update(prepared)
             if timing is not None:
                 timing.update(
                     writer_as_of=at.isoformat(),
@@ -764,8 +769,12 @@ class NativeTrading:
             record_publication(db, [], list(outcomes.values()))
 
     async def save(self, observations, *, timing=None, wait_for_sgo_turn=True):
+        polls = PollResults()
         for row in observation_receipts(observations):
-            self.note_receipt(row)
+            if row and row['lane'] == 'http_fallback':
+                polls.collect(row)
+            else:
+                self.note_receipt(row)
         for book in observations.values():
             self._note_feed_responses(book["venue"], book.get("receipts") or ())
             lane_name = quote_lane(book)
@@ -781,28 +790,47 @@ class NativeTrading:
                 # Do not replace an outstanding ticket or wait on the local
                 # publication slot for catalog work that cannot enter SQL.
                 self.progress.update(state='deferred', reason=SGO_MONITOR_ADMISSION_PENDING)
+                for row in polls.finish(SGO_MONITOR_ADMISSION_PENDING):
+                    self.note_receipt(row)
                 return False
         tickets = {}
         for key, book in observations.items():
+            # Discovery queues a binding for every selection before submitting
+            # its first chunk. A binding has no depth clock. Give it the same
+            # status as the SQL publisher so it cannot shadow an actual book.
+            if (book["venue"] == "polymarket_us" and not book.get("reason")
+                    and not book.get("receipts") and not book.get("received_at")
+                    and not book.get("levels") and not book.get("complete")):
+                book = dict(book, reason="book_unobserved")
             if previous := self.pending_publications.get(key):
                 try:
                     book = adopt(previous, book, confirm_http=True, confirm_direct=True, dashboard=True)
                 except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+                    polls.skipped(key, 'rejected', 'invalid_pending_book_comparison')
                     continue
                 if book is previous:
+                    polls.skipped(key, 'superseded', 'pending_book_retained')
                     continue
             ticket = dict(book)
             tickets[key] = self.pending_publications[key] = ticket
+        reason = 'publication_interrupted'
         try:
             if observations and not tickets:
                 if timing is not None:
                     timing['disposition'] = 'superseded_before_calculation'
                 return True
-            return await self._save_pending(tickets, timing=timing, wait_for_sgo_turn=wait_for_sgo_turn)
+            saved = await self._save_pending(tickets, timing=timing, wait_for_sgo_turn=wait_for_sgo_turn, polls=polls)
+            reason = ('publication_outcome_unavailable' if saved else
+                      self.progress.get('reason') if self.enabled() else 'stopped')
+            return saved
         finally:
             for key, ticket in tickets.items():
                 if self.pending_publications.get(key) is ticket:
                     del self.pending_publications[key]
+                else:
+                    polls.skipped(key, 'superseded', 'replaced_before_calculation')
+            for row in polls.finish(reason or 'publication_deferred'):
+                self.note_receipt(row)
 
     @asynccontextmanager
     async def _publication_slot(self, *, due, independent=False, maintenance=False):
@@ -854,7 +882,7 @@ class NativeTrading:
                     self.ordinary_publications.appendleft(self.maintenance_ticket)
                 turn.notify_all()
 
-    async def _save_pending(self, tickets, *, timing, wait_for_sgo_turn):
+    async def _save_pending(self, tickets, *, timing, wait_for_sgo_turn, polls):
         from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
 
         from .bulk_checkpoint import owned_thread
@@ -899,6 +927,7 @@ class NativeTrading:
                     else:
                         try:
                             result = await owned_thread(self.write, batch,
+                                **({"polls": polls} if polls.destinations else {}),
                                 **({"timing": sample} if sample is not None else {}),
                                 **({'exact_quote': True} if independent else {}))
                         except SerializationFailure:
@@ -1554,7 +1583,7 @@ class NativeTrading:
             return synchronized_native(db, bindings, at=self.now(), cutoff=cutoff,
                                        dashboard_confirmation=dashboard_confirmation)
 
-    async def read_exchanges(self, native, stream, plan, stream_pmus, cutoff, *, publish_ready=None):
+    async def read_exchanges(self, native, stream, plan, stream_pmus, cutoff, *, publish_ready=None, completed_polls=None):
         bindings = {
             cid: b
             for cid, b in plan.items()
@@ -1587,7 +1616,7 @@ class NativeTrading:
             # Start the fallback once. Drain newly arriving images in bounded
             # batches under the same publisher while the book allowance is
             # busy. If both paths return a book, SQL orders the two receipts.
-            fallback = asyncio.create_task(self._read_ordinary_rest(native, pending, cutoff))
+            fallback = asyncio.create_task(self._read_ordinary_rest(native, pending, cutoff, completed_polls=completed_polls))
             try:
                 if results and not await publish_ready(results):
                     return await fallback
@@ -1602,7 +1631,7 @@ class NativeTrading:
                     fallback.cancel()
                 await asyncio.gather(fallback, return_exceptions=True)
         if pending:
-            results.update(await self._read_ordinary_rest(native, pending, cutoff))
+            results.update(await self._read_ordinary_rest(native, pending, cutoff, completed_polls=completed_polls))
         return results
 
     async def publish_exchange_books(self, native, stream, plan, stream_pmus, cutoff):
@@ -1613,9 +1642,21 @@ class NativeTrading:
                 return True
             return False
 
-        observations = await self.read_exchanges(
-            native, stream, plan, stream_pmus, cutoff, publish_ready=publish_ready,
-        )
+        # Preserve completed polls if a sibling read or stream publication
+        # interrupts this bounded turn before it can reach save().
+        completed = {}
+        try:
+            observations = await self.read_exchanges(
+                native, stream, plan, stream_pmus, cutoff, publish_ready=publish_ready, completed_polls=completed,
+            )
+        except (Exception, asyncio.CancelledError):
+            polls = PollResults()
+            for row in observation_receipts(completed):
+                if row:
+                    polls.collect(row)
+            for row in polls.finish('turn_interrupted_before_selection', stage='validation'):
+                self.note_receipt(row)
+            raise
         await publish_ready(observations)
 
     async def read_prophetx(self, plan, cutoff):
@@ -2052,17 +2093,18 @@ class NativeTrading:
                 activity.update(state="quiet", reason="no_pregame_markets" if not has_inventory
                                 else "waiting_for_scheduled_book_turn")
             cutoff = self.now() + timedelta(seconds=READ_SECONDS)
-            if venue == "novig":
-                await self.read_novig(novig, plan, cutoff)
-            elif venue == "prophetx":
-                results = await self.read_prophetx(plan, cutoff)
-                if results:
-                    await self.save(results)
-            else:
-                await self.publish_exchange_books(
-                    native, stream, plan, stream_pmus, cutoff
-                )
-            await self.flush_receipts(venue)
+            try:
+                if venue == "novig":
+                    await self.read_novig(novig, plan, cutoff)
+                elif venue == "prophetx":
+                    results = await self.read_prophetx(plan, cutoff)
+                    if results:
+                        await self.save(results)
+                else:
+                    await self.publish_exchange_books(native, stream, plan, stream_pmus, cutoff)
+            finally:
+                # A supervised restart may be the last turn for this source.
+                await self.flush_receipts(venue)
             worker["last_completed_at"] = self.now().isoformat()
             pause = TURN_PAUSE_SECONDS
             if venue == 'novig' and plan:
