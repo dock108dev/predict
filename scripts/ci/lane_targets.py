@@ -146,6 +146,7 @@ COLLECTOR_SHUTDOWN = {
         "native_experiment_depth",
         "native_trading",
         "pregame_owner",
+        "shutdown",
     )
 }
 CLOSING_EVIDENCE = {
@@ -158,11 +159,15 @@ REFERENCE_REFRESH = "app/collection/native_reference_refresh.py"
 ROW_STATE = "app/storage/current_row_state.py"
 HEALTH_PROBE = "deploy/check-health.py"
 FOCUSED_BACKEND_TESTS = {
-    HEALTH_PROBE: ({"tests/test_data_runtime_unit.py"}, set()),
+    HEALTH_PROBE: (
+        {"tests/test_data_runtime_unit.py"},
+        {"tests/test_activity_mode_sql.py"},
+    ),
     **dict.fromkeys(
         ARCHIVE_STATUS,
         (
             {
+                "tests/test_activity_mode.py",
                 "tests/test_odds_archive_compaction.py",
                 "tests/test_odds_archive_census.py",
             },
@@ -472,8 +477,18 @@ def workspace_browser(path):
         targets.update(DASHBOARD_WORKSPACE_JOURNEYS)
     if path in CLOSING_EVIDENCE:
         targets.add("browser_tests/test_availability_study.py")
-    if path in ARCHIVE_STATUS | {RUNTIME_STATUS, ACTIVITY_MODE}:
-        targets.update({SETTINGS_BROWSER, "browser_tests/test_admin_workspace.py"})
+    if path in ARCHIVE_STATUS | {RUNTIME_STATUS, ACTIVITY_MODE} or path in {
+        CURRENT + name + suffix
+        for name in ("settings", "administration")
+        for suffix in (".js", ".css", ".html")
+    }:
+        targets.update(
+            {
+                SETTINGS_BROWSER,
+                "browser_tests/test_admin_workspace.py",
+                RECEIPT_AUDIT_BROWSER,
+            }
+        )
     if path == RUNTIME_STATUS:
         targets.add("browser_tests/test_data_game_snapshot.py")
     if path in {REFERENCE_REFRESH, ROW_STATE}:
