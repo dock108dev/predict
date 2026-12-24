@@ -8,7 +8,7 @@ const after='Both fresh checks must pass within 5 seconds. Predict then requests
 const limits='The new book must still offer the original price or better, $25 net win capacity and at least 3.00% after-fee EV using the verified sportsbook probability. No orders are sent.';
 const credits='Verification uses sportsbook credits. Fills in the same game share up to five postgame score requests within the existing limits. Stop ends new requests for this run. Scores from ordinary collection can still settle fills.';
 export const paperRules=[first,after,limits,credits,
-  'Partial and repeat quotes stay in Observations without new verification requests. A missing attempt record indicates an evidence gap.',
+  'Partial and repeat quotes stay in Opportunities without new verification requests. A missing attempt record indicates an evidence gap.',
   'A simulated fill uses visible depth and modeled fees. Execution, queue position and settlement payouts are not guaranteed. Results use matching recorded outcomes.'];
 
 export function reviewPaper(start) {

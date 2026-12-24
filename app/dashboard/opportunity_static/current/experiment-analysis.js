@@ -67,19 +67,21 @@ const axisMoney = digits => new Intl.NumberFormat('en-US', {
 });
 const seriesChoices = [['game', 'Game'], ['trade', 'Trade'], ['date', 'Date']];
 
-function performanceFigure(series) {
+export function performanceFigure(series) {
   const figure = node('figure', undefined, 'experiment-figure');
   const title = node('figcaption', 'Cumulative paper P&L');
   const field = node('label', 'Group by');
   const choice = node('select');
-  for (const [value, label] of seriesChoices) {
+  const choices = seriesChoices.filter(([key]) => series[key]?.length);
+  for (const [value, label] of choices) {
     const option = node('option', label);
     option.value = value;
     choice.append(option);
   }
   field.append(choice);
   const header = node('div', undefined, 'experiment-chart-heading');
-  header.append(title, field);
+  header.append(title);
+  if (choices.length > 1) header.append(field);
   const legend = node('p', undefined, 'experiment-chart-legend');
   const actualKey = node('span', 'Actual', 'chart-actual');
   const expectedKey = node('span', 'Expected', 'chart-expected');
@@ -105,7 +107,7 @@ function performanceFigure(series) {
     const point = observed(Number(index.value));
     if (!point) return;
     const when = choice.value === 'date' ? point.label : time(point.at);
-    coordinate.textContent = [when, count(point.trades) + ' accumulated trades', asMoney(point.actual_pnl_usd) + ' actual',
+    coordinate.textContent = [when, count(point.trades) + (point.trades === 1 ? ' accumulated trade' : ' accumulated trades'), asMoney(point.actual_pnl_usd) + ' actual',
       asMoney(point.expected_pnl_usd) + ' expected'].join(' · ');
     index.setAttribute('aria-valuetext', coordinate.textContent);
     draw();

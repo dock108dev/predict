@@ -5,6 +5,7 @@ from fractions import Fraction
 
 from app.comparison.net_win import rounded_ev
 from app.comparison.pregame_valuation import decimal_display
+from . import verified_portfolio
 
 STATUSES = (
     "waiting",
@@ -55,7 +56,10 @@ def fields(row, measures, ms):
     if not status:
         status = "skipped" if row["reason"] in SKIPS else "missing"
     terms = attempt.get("liquidity") or {}
-    ev = terms.get("modeled_net_ev")
+    try:
+        ev = rounded_ev(Fraction(terms["modeled_net_ev"]))
+    except (KeyError, ArithmeticError, TypeError, ValueError):
+        ev = None
     requested = attempt.get("requested_at")
     finished = attempt.get("finished_at")
     row.update(
@@ -70,7 +74,7 @@ def fields(row, measures, ms):
         execution_dispatch_ms=ms(row["persisted_at"], requested),
         execution_result_ms=ms(row["persisted_at"], finished) if requested else None,
         execution_modeled_net_ev_pct=(
-            decimal_display(100 * rounded_ev(Fraction(ev))) if ev is not None else None
+            decimal_display(100 * ev) if ev is not None else None
         ),
         execution_fair_probability=attempt.get("probability"),
         execution_reference_book=attempt.get("book"),
@@ -79,6 +83,37 @@ def fields(row, measures, ms):
     row.update({"grade_" + key: grade.get(key) for key in GRADE_FIELDS})
     if status == "filled" and not grade:
         row["grade_state"] = "pending"
+        if attempt.get("updating"):
+            row["grade_reason"] = "result_update_pending"
+    verified_portfolio.project(row)
+
+
+def previous_final(db, original, grade):
+    """Read superseded finals only on inspection, and only for the frozen start."""
+    from . import result_scope, verified_grades
+
+    if not grade or not grade.get("outcome_id") or not original.get("game_link"):
+        return None
+    try:
+        event = verified_grades._occurrence(original)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    current = grade["outcome_id"]
+    prior = result_scope._field(db, current, "supersedes_id")
+    while prior:
+        identity, value = result_scope.retained_outcome_value(db, event, prior)
+        if not identity:
+            break
+        score = value["data"]
+        if score.get("final"):
+            return dict(
+                outcome_id=identity,
+                observed_at=score.get("observed_at"),
+                home_score=score.get("home_score"),
+                away_score=score.get("away_score"),
+            )
+        prior = value.get("supersedes_id")
+    return None
 
 
 class PaperReport:
@@ -88,6 +123,7 @@ class PaperReport:
         from .verified_grades import Totals
 
         self.totals = Totals()
+        self.fills = []
         self.population = Counter()
         self.statuses = Counter()
         self.reasons = Counter()
@@ -100,6 +136,8 @@ class PaperReport:
         if not selected:
             return
         self.statuses[status] += 1
+        if status == "filled":
+            self.fills.append(row)
         if status != "filled" and row["paper_reason"]:
             self.reasons[row["paper_reason"]] += 1
         if status not in ("skipped", "missing"):
@@ -117,7 +155,7 @@ class PaperReport:
                 )
             )
 
-    def summary(self):
+    def summary(self, *, start, size, sort):
         return dict(
             run_attempts=sum(
                 n for k, n in self.population.items() if k not in ("skipped", "missing")
@@ -129,4 +167,7 @@ class PaperReport:
             most_attempts_one_game=max(self.games.values(), default=0),
             confirmations=self.confirmations,
             results=self.totals.summary(),
+            portfolio=verified_portfolio.summarize(
+                self.fills, start=start, size=size, sort=sort
+            ),
         )

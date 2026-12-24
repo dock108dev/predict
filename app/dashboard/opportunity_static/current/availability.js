@@ -3,6 +3,8 @@ import {number,readable,selection,venue} from './workspace-format.js';
 
 import {paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
 
+import {tradeList,performanceReport} from './paper-portfolio.js';
+
 const api='/api/research/workspace/availability';
 const missing='Unavailable';
 const labels={paper_duplicate:'Already attempted on this exchange',paper_partial:'Partial size at detection',
@@ -56,6 +58,9 @@ const clock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'
 const when=value=>value?clock.format(new Date(value)):missing;
 const url=params=>'/experiments?'+new URLSearchParams({view:'availability',...params});
 const tabs=[['results','Results'],['observations','Observations'],['breakdowns','Breakdowns'],['coverage','Coverage'],['rules','Rules']];
+const paperTabs=[['active','Active trades'],['settled','Settled trades'],['performance','Performance'],
+  ['observations','Opportunities'],['results','Diagnostics'],['rules','Rules']];
+const diagnostics=[['results','Execution'],['breakdowns','Breakdowns'],['coverage','Coverage']];
 const conditions={price_available:'Same price or better',sufficient_depth:'Enough for $25 net',edge_survives:'EV ≥3% after fees',timely:'Result saved within 5 seconds'};
 const timingNames={queue_ms:'Queue to claim',dispatch_ms:'Commit to exchange request',upstream_ms:'Exchange response',
   exchange_result_ms:'Commit to exchange result',sportsbook_dispatch_ms:'Commit to sportsbook request',
@@ -109,8 +114,12 @@ function controls(data,navigate,setStatus) {
   const heading=node('div');
   const run=data.run, active=run&&!run.stopped_at;
   const state=active?'Running':run?'Stopped':'Off';
-  heading.append(node('h2',data.paper?'Verified paper trading':'3% After-Fee EV — Availability Study'),
-    node('p',state+(run?' · '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):''):' · Starts with fresh quotes')));
+  if (data.paper&&data.runs.length>1&&active) {
+    heading.append(node('h2','Verified paper trading · '+state));
+  } else {
+    heading.append(node('h2',data.paper?'Verified paper trading':'3% After-Fee EV — Availability Study'),
+      node('p',state+(run?' · '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):''):' · Starts with fresh quotes')));
+  }
   const bar=node('div',undefined,'workspace-links');
   if (run?.id===data.current?.id) {
     const change=async command=>{
@@ -151,7 +160,6 @@ function controls(data,navigate,setStatus) {
 }
 
 function headline(data) {
-  if (data.paper) return paperHeadline(data.paper,quantity);
   const panel=node('div',undefined,'study-headline');
   const result=node('div');
   const {combined,exchange_only:earlier}=data.rules;
@@ -424,7 +432,8 @@ async function inspect(button,row) {
   try {
     const saved=await readJSON(api+'/'+row.id);
     const paperChanged=saved.paper&&(saved.paper.status!==row.paper_status||
-      (saved.paper.grade?.state??(saved.paper.status==='filled'?'pending':null))!==row.grade_state||
+      (saved.paper.grade?.state??(saved.paper.status==='filled'?'pending':null))!==(row.source_grade_state??row.grade_state)||
+      (saved.paper.grade?.outcome_id??null)!==row.grade_outcome_id||
       (saved.paper.grade?.result_head_id??null)!==row.grade_result_head_id);
     const changed=paperChanged||saved.disposition!==row.disposition||combined&&(
       (saved.result?.exchange?.persisted_at??null)!==row.exchange_persisted_at||
@@ -433,7 +442,11 @@ async function inspect(button,row) {
       evidence.replaceChildren(node('p','The result changed after this report was read. Close and refresh to update the comparison.'));
       return;
     }
-    evidence.replaceChildren(...(combined?sportsbookPrices(saved):[]),node('h3','Frozen evidence'),
+    const prior=saved.paper?.previous_final;
+    evidence.replaceChildren(...(prior?[block('Previous final score',pairs({
+      'Score · away / home':prior.away_score+' / '+prior.home_score,'Observed':when(prior.observed_at),
+      'Previous result':prior.outcome_id}))]:[]),
+      ...(combined?sportsbookPrices(saved):[]),node('h3','Frozen evidence'),
       pairs({'Observation revision':saved.revision,'Episode':saved.episode,'Change':title(saved.change_reason),
         'Exchange line':title(row.line_role||'unknown'),'Selected sportsbook line':title(row.sportsbook_line_role||'unknown'),
         'Exchange market':row.market_id,'Outcome':row.outcome_id,'Direction':row.native_side}),
@@ -628,26 +641,31 @@ function observations(data,params,navigate,signal) {
 
 export async function showAvailability(root,query,{signal,navigationSignal,navigate,setStatus}) {
   const params={};
-  const active=tabs.find(([key])=>key===query.get('panel'))?.[0]||'results';
+  const requested=query.get('panel');
   for (const key of ['run','venue','search','disposition','verification','paper_status','page','through']) {
     if (query.get(key)) params[key]=query.get(key);
   }
-  if (active!=='observations') {
-    delete params.page;
-    delete params.through;
-  }
-  const data=await readJSON(api+'?'+new URLSearchParams(params),{signal});
+  if (!['observations','active','settled'].includes(requested)) delete params.page;
+  const sort=['newest','ev','stake','kickoff'].includes(query.get('sort'))?query.get('sort'):null;
+  const request=new URLSearchParams(params);
+  if (sort&&['active','settled'].includes(requested)) request.set('sort',sort);
+  const data=await readJSON(api+'?'+request,{signal});
   if (signal.aborted) return;
   setStatus();
   if (data.run) params.run=data.run.id;
   delete params.page;
   const pinned=params.through;
-  delete params.through;
+  if (!data.paper) delete params.through;
+  const sections=data.paper?paperTabs:tabs;
+  const diagnostic=data.paper&&diagnostics.some(([key])=>key===requested);
+  const active=diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
   const nav=node('nav',undefined,'experiment-nav');
-  nav.setAttribute('aria-label','Availability study');
-  for (const [key,label] of tabs) {
-    const tab=link(label,url({...params,panel:key}));
-    if (key===active) tab.setAttribute('aria-current','page');
+  nav.setAttribute('aria-label',data.paper?'Paper portfolio':'Availability study');
+  for (const [key,label] of sections) {
+    const target={...params,panel:key};
+    if (sort&&['active','settled'].includes(key)) target.sort=sort;
+    const tab=link(label,url(target));
+    if (key===(diagnostic?'results':active)) tab.setAttribute('aria-current','page');
     nav.append(tab);
   }
   const body=node('div',undefined,'experiment-content experiment-analytics');
@@ -664,13 +682,31 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
     subset.append(link('Show full run',url({run:data.run.id,panel:active})));
     body.append(subset);
   }
-  const content={results:()=>results(data,params),observations:()=>observations(data,params,navigate,navigationSignal),
+  if (diagnostic) {
+    const links=node('nav',undefined,'workspace-sections');
+    links.setAttribute('aria-label','Diagnostics');
+    for (const [key,label] of diagnostics) {
+      const tab=link(label,url({...params,panel:key}));
+      if (key===active) tab.setAttribute('aria-current','page');
+      links.append(tab);
+    }
+    body.append(links);
+    if (active==='results') body.append(paperHeadline(data.paper,quantity));
+  }
+  const trades=()=>tradeList(data,active,params,sort,{api,url,navigate,inspect,choose,when,title});
+  const content={active:trades,settled:trades,performance:()=>performanceReport(data.paper.portfolio,navigationSignal,title),
+    results:()=>results(data,params),observations:()=>observations(data,params,navigate,navigationSignal),
     breakdowns:()=>breakdowns(data),coverage:()=>coverage(data),rules:()=>rules(data.settings)};
   body.append(...content[active]());
   const layout=node('div',undefined,'experiment-study');
   layout.append(nav,body);
   const pane=node('section',undefined,'availability-study');
-  pane.append(controls(data,navigate,setStatus),headline(data),
-    node('p','Pregame · −500 to +500 posted · Kalshi and Polymarket US vs SportsGameOdds · Read '+when(data.as_of),'experiment-note'),layout);
+  pane.append(controls(data,navigate,setStatus));
+  if (data.paper) {
+    pane.classList.add('paper-portfolio');
+    pane.append(layout,node('p','Paper simulation · No real orders · Read '+when(data.as_of),'experiment-note'));
+  } else {
+    pane.append(headline(data),node('p','Pregame · −500 to +500 posted · Kalshi and Polymarket US vs SportsGameOdds · Read '+when(data.as_of),'experiment-note'),layout);
+  }
   root.replaceChildren(pane);
 }

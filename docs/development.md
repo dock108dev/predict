@@ -120,8 +120,20 @@ never starts a run. The Dashboard works without either experiment.
 The fill rate includes failed and outstanding first attempts. Distinct lines
 and exchanges can share game risk. This is a visible-depth simulation and
 cannot establish queue priority, actual execution, or provider settlement.
-Use Observations, Inspect and CSV to trace a decision. Reproduce the workflow
-with the disposable SQL harness and these modules.
+Open a paper run in Experiments to see **Active trades**, including pending
+and unresolved purchases after Stop. Each row shows the simulated average
+price and after-fee EV at execution. Expand it for detection and verification
+values, then use **Inspect evidence** for the retained checks and grade.
+Filter by exchange or search for a game, then export the matching trades
+across pages. The observation cutoff stays fixed on export. A new grade
+or correction can change the trade's status before download.
+
+**Settled trades** shows the matching score, outcome and modeled return.
+**Performance** compares realized and expected profit in fill order on the
+same wins and losses. **Opportunities** retains observation history, failed
+attempts and CSV. **Diagnostics** includes execution counts, breakdowns and
+source coverage. Reproduce the workflow with the disposable SQL harness
+and these modules.
 
 - `integration_tests/test_verified_paper.py`
 - `integration_tests/test_verified_settlement.py`

@@ -1,5 +1,6 @@
 """The real same-origin experiment controls and SQL report on a disposable database."""
 
+import asyncio
 import csv
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -898,6 +899,7 @@ def seed_paper(db, run):
     original, result = source["original"], source["result"]
     original.update(verification="combined")
     original["row"]["liquidity"].update(size_status="full_size")
+    result["liquidity"].update(size_status="full_size")
     result.update(
         exchange=dict(disposition="confirmed", timely=True),
         sportsbook=dict(status="confirmed", timely=True, reference=result["reference"]),
@@ -917,9 +919,9 @@ def seed_paper(db, run):
             (Jsonb(original), Jsonb(dict(reason=reason)), ids[key]),
         )
     db.execute(
-        """INSERT INTO ev_experiment_record(id,kind,payload_bytes,payload) VALUES
-        ('policy','policy',2,'{}'),('schedule','schedule',2,'{}'),
-        ('final','outcome',2,'{}'),('correction','outcome',2,'{}')"""
+        """INSERT INTO ev_experiment_record(id,kind,payload_bytes,payload,game_id) VALUES
+        ('policy','policy',2,'{}',NULL),('schedule','schedule',2,'{}','game'),
+        ('final','outcome',2,'{}','game'),('correction','outcome',2,'{}','game')"""
     )
     db.execute(
         """INSERT INTO ev_experiment_game(id,policy_id,provider,source_event_id,event,
@@ -943,6 +945,9 @@ def seed_paper(db, run):
                 state="loss",
                 result_head_id="final",
                 outcome_id="final",
+                home_score=101,
+                away_score=91,
+                observed_at=at(12345678),
                 staked_usd="27",
                 expected_usd="1107/1000",
                 pnl_usd="-27",
@@ -969,6 +974,78 @@ def seed_paper(db, run):
             ),
         )
     return ids["confirmed"]
+
+
+async def exercise_portfolio_replay(page, home, data):
+    """Inject a controlled read failure, then replay actual report projections."""
+    from app.research.availability_report import summarize
+    from tests.test_verified_portfolio import purchase
+
+    release = asyncio.Event()
+    path = "**/api/research/workspace/availability?*"
+
+    async def failed_read(route):
+        await release.wait()
+        await route.fulfill(status=503, json={"error": "Unavailable"})
+
+    await page.route(path, failed_read, times=1)
+    await page.goto(home)
+    await expect(page.get_by_text("Loading experiment…")).to_be_visible()
+    release.set()
+    retry = page.get_by_role("button", name="Retry experiment")
+    await expect(retry).to_be_visible()
+    await check_layout(page, "portfolio-retry")
+
+    async def replay(*rows):
+        payload = dict(data, **summarize(list(rows), paper=True))
+        await page.route(path, lambda route: route.fulfill(json=payload), times=1)
+
+    await replay(
+        purchase(), purchase(2, status="skipped"), purchase(3, status="unfilled")
+    )
+    await retry.press("Enter")
+    trade = page.locator(".portfolio-trade > summary")
+    await expect(trade).to_have_count(1)
+    await expect(trade).to_contain_text("Indiana −11.5")
+    await expect(trade).to_contain_text("17¢")
+    await expect(trade).to_contain_text("+3.16%")
+    await expect(trade).not_to_contain_text("+4.56%")
+    await trade.press("Enter")
+    path_steps = page.locator(".portfolio-path li")
+    await expect(path_steps.nth(0)).to_contain_text("+4.56%")
+    await expect(path_steps.nth(1)).to_contain_text("+3.16%")
+    await expect(path_steps.nth(3)).to_contain_text("+3.16%")
+    await check_layout(page, "portfolio-synthetic-active")
+    await replay(purchase(modeled_stake_usd=None))
+    await page.goto(home)
+    await expect(trade).to_contain_text("Unresolved")
+    await expect(trade).to_contain_text("Unavailable")
+    await expect(trade).not_to_contain_text("+3.16%")
+    await check_layout(page, "portfolio-missing")
+    push = dict(
+        purchase(2, state="push"),
+        line="-10",
+        game="Chicago at Miami",
+        selection_label="Chicago",
+        canonical_game_id="other-game",
+    )
+    void = dict(
+        purchase(3, state="void"),
+        line="-3/2",
+        game="Denver at Boston",
+        selection_label="Denver",
+        canonical_game_id="cancelled-game",
+        grade_away_score=None,
+        grade_home_score=None,
+    )
+    for state, expected in [("loss", "-$5.49"), ("win", "+$25.00")]:
+        await replay(purchase(state=state), push, void)
+        await page.goto(home + "&panel=settled")
+        await expect(trade).to_have_count(3)
+        await expect(trade.last).to_contain_text(expected)
+        await expect(trade.first).to_contain_text("Void")
+        await expect(trade.nth(1)).to_contain_text("Push")
+        await check_layout(page, "portfolio-synthetic-" + state)
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
@@ -1021,6 +1098,9 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 stop = page.get_by_role("button", name="Stop paper experiment")
                 await expect(stop).to_be_visible()
                 await expect(review).to_have_count(0)
+                await expect(
+                    page.get_by_text("No simulated purchases yet.")
+                ).to_be_visible()
                 data = await (await page.request.get(api)).json()
                 self.assertEqual(data["settings"]["paper_policy"], "first-full-v1")
                 self.assertEqual(data["paper"]["run_attempts"], 0)
@@ -1054,7 +1134,30 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 self.assertEqual(float(row["execution_dispatch_ms"]), 23)
                 for width in (390, 540, 820, 1366):
                     await page.set_viewport_size(dict(width=width, height=900))
+                    await page.emulate_media(
+                        color_scheme="dark" if width in (390, 820) else "light"
+                    )
                     await page.goto(home)
+                    await expect(page.get_by_text("No active trades.")).to_be_visible()
+                    await page.get_by_role("link", name="Settled trades").first.click()
+                    trade = page.locator(".portfolio-trade > summary")
+                    await expect(trade).to_contain_text("Toronto")
+                    await expect(trade).to_contain_text("Loss")
+                    await expect(trade).to_contain_text("-$27.00")
+                    await expect(trade).to_contain_text("-$28.11")
+                    await check_layout(page, "portfolio-settled-" + str(width))
+                    await page.get_by_role(
+                        "link", name="Performance", exact=True
+                    ).click()
+                    figure = page.locator(".experiment-figure")
+                    await expect(figure).to_contain_text("-$27.00 actual")
+                    await expect(figure).to_contain_text("$1.11 expected")
+                    await page.get_by_text("Cumulative values").click()
+                    await expect(page.locator(".portfolio-values")).to_contain_text(
+                        "Toronto"
+                    )
+                    await check_layout(page, "portfolio-performance-" + str(width))
+                    await page.get_by_role("link", name="Diagnostics").click()
                     await expect(
                         page.get_by_text("1 simulated fill / 2 first attempts")
                     ).to_be_visible()
@@ -1090,5 +1193,31 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 self.assertIsNone(detail["paper"]["grade"])
                 await stop.click()
                 await expect(review).to_be_visible()
+                await expect(trade).to_contain_text("Pending")
+                await expect(trade).to_contain_text("+4.10%")
+                await expect(trade).not_to_contain_text("-$27.00")
+                await trade.press("Enter")
+                await expect(page.locator(".portfolio-path")).to_contain_text(
+                    "Result update pending"
+                )
+                inspect = page.get_by_role("button", name=f"Inspect evidence #{oid}")
+                await inspect.press("Enter")
+                await expect(dialog).to_contain_text("Frozen evidence")
+                await page.keyboard.press("Escape")
+                await expect(inspect).to_be_focused()
+                async with page.expect_download() as download:
+                    await page.get_by_role("link", name="Export CSV").click()
+                with (await (await download.value).path()).open() as file:
+                    (active,) = list(csv.DictReader(file))
+                self.assertEqual(active["id"], str(oid))
+                self.assertEqual(active["grade_state"], "pending")
+                self.assertEqual(active["execution_modeled_net_ev_pct"], "4.10")
+                await page.get_by_role("link", name="Performance", exact=True).click()
+                await expect(
+                    page.get_by_text("No matching wins or losses yet.")
+                ).to_be_visible()
+                await expect(figure).to_have_count(0)
+                await page.set_viewport_size(dict(width=390, height=844))
+                await exercise_portfolio_replay(page, home, data)
                 self.assertFalse(errors)
             await browser.close()
