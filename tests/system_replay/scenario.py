@@ -85,10 +85,15 @@ async def instrument(tab, offer, surface):
     await tab.add_init_script(PAINTS + "(" + json.dumps([offer, surface]) + ")")
 
 
-async def wait_frame(tab, identity):
+async def wait_frame(tab, identity, *, withdrawn):
+    # A committed book can paint while the sportsbook lane still reports
+    # connecting. The same revision can then become eligible without changing
+    # its price. Time the first visible frame in the requested state.
     observed = await tab.wait_for_function(
-        "exact => window.replayFrames.find(frame => frame.exact === exact)",
-        arg=identity,
+        """([exact, withdrawn]) => window.replayFrames.find(frame =>
+          frame.exact === exact &&
+          frame.message.includes(frame.surface === 'dashboard' ? 'Saved EV' : 'EV unavailable.') === withdrawn)""",
+        arg=[identity, withdrawn],
         timeout=10000,
     )
     return await observed.json_value()
@@ -424,9 +429,11 @@ async def check_view(tab, details, expected, *, withdrawn=False):
             arg=expected["revision"],
         )
     else:
-        await expect(ev).to_contain_text(expected["display"]["net_ev"])
-        await expect(summary).to_contain_text(expected["display"]["net_ev"])
-        if expected["display"]["net_ev"] == "+54.87%":
+        live_ev = "+" + expected["display"]["net_ev"].lstrip("+")
+        await expect(ev).to_contain_text(live_ev)
+        await expect(ev).not_to_contain_text("Saved EV")
+        await expect(summary).to_contain_text(live_ev)
+        if live_ev == "+54.87%":
             await details.wait_for_function(
                 """([revision, receivedAt]) => window.replayInspector?.preview_offer?.revision === revision &&
                      window.replayInspector.preview_offer.reference_checked_at === receivedAt""",
@@ -446,11 +453,12 @@ def check_market_frame(frame, row, *, price, depth):
     exact_quote(frame["exact"], row)
     assert price == " ".join((frame["price"] or "").split()), ("price", frame)
     assert depth in (frame["depth"] or ""), ("depth", frame)
+    withdrawn = "Saved EV" if frame["surface"] == "dashboard" else "EV unavailable."
     if row["display"]["net_ev"] is None:
-        withdrawn = "Saved EV" if frame["surface"] == "dashboard" else "EV unavailable."
         assert withdrawn in frame["message"], ("withdrawal", frame)
     else:
-        assert row["display"]["net_ev"] in frame["message"], ("EV", frame)
+        assert withdrawn not in frame["message"], ("still withdrawn", frame)
+        assert "+" + row["display"]["net_ev"].lstrip("+") in frame["message"], ("EV", frame)
 
 
 def reject_stale(frame, prior, row, fields, **expected):
@@ -471,7 +479,7 @@ async def check_book_change(backend, pages, previous, prior_frames):
     assert row["display"]["net_ev"] is None
     frames = {}
     for surface, page in pages.items():
-        frame = await wait_frame(page, exact(row))
+        frame = await wait_frame(page, exact(row), withdrawn=True)
         expected = dict(price="3.23x (+223)", depth="$310.00")
         check_market_frame(frame, row, **expected)
         reject_stale(frame, prior_frames[surface], row, ("price", "depth"), **expected)
@@ -657,7 +665,7 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                 for sample in samples:
                     surface = sample["surface"]
                     page = pages[surface]
-                    visible = await wait_frame(page, exact(current))
+                    visible = await wait_frame(page, exact(current), withdrawn=transition == "withdrawal")
                     expected = dict(price="3.33x (+233)", depth="$600.00")
                     check_market_frame(visible, current, **expected)
                     if transition == "withdrawal":
@@ -678,7 +686,8 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                     )
                     sample["clocks"]["visible_ms"] = visible["at"]
                     clocks = sample["clocks"]
-                    matching = next((item["detail"] for item in marks
+                    # Earlier responses can paint the same revision as saved EV.
+                    matching = next((item["detail"] for item in reversed(marks)
                                      if item["name"] == f"predict-{sample['surface']}-visible"
                                      and current["revision"] in item["detail"]["revisions"]
                                      and item["detail"].get("response_at")
