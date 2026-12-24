@@ -10,16 +10,9 @@ from pathlib import Path
 
 import lane_targets as lanes
 from required_evidence import collected_nodes
+from selection import test_modules
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def test_modules(root, directory):
-    return {
-        path.relative_to(root).as_posix()
-        for pattern in ("test_*.py", "*_test.py")
-        for path in (root / directory).rglob(pattern)
-    }
 
 
 def historical_replays(root):

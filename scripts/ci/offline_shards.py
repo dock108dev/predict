@@ -60,6 +60,10 @@ COST = {
 }
 
 
+def node_client(command):
+    return command[0] == "node" and command[1].endswith((".cjs", ".mjs"))
+
+
 def partition(commands):
     def weight(command):
         name, _, junit = command
@@ -146,8 +150,7 @@ def combine(inputs, output, commands):
             if (
                 os.environ.get("PREDICT_CI_JS_COVERAGE") == "true"
                 and not junit
-                and command[0] == "node"
-                and command[1].endswith((".cjs", ".mjs"))
+                and node_client(command)
             ):
                 node_versions["node-" + name] = version
                 profile = f"v8-node-{name}.json"

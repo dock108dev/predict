@@ -31,15 +31,14 @@ from lane_targets import (
     system_replay_support_path,
     CURRENT_MARKET_SOURCES,
     CURRENT_MARKET_SQL,
-    DATA_FLOW_AUDIT_TEST,
     DASHBOARD_FOCUS_SQL,
     DASHBOARD_PAIR_BROWSER,
     DASHBOARD_PAGE_SOURCES,
     DASHBOARD_WORKSPACE_JOURNEYS,
     DATA_BROWSER,
+    NATIVE_REPLACEMENT_SQL,
     PAPER_FIRST_DECISION_BROWSER,
     PAPER_FIRST_DECISION_SQL,
-    RECEIPT_AUDIT_API,
     RECEIPT_AUDIT_SQL,
     SGO_DASHBOARD_DELIVERY_SQL,
     SGO_EXPERIMENT_SQL,
@@ -48,7 +47,6 @@ from lane_targets import (
     SYSTEM_REPLAY_CASE,
     backend_targets,
     native_dashboard_path,
-    receipt_audit_backend_path,
     required_browser_targets,
     workspace_browser,
 )
@@ -260,9 +258,6 @@ def plan(root, paths, *, broad=False):
         if owning_unit or owning_sql:
             pure.update(owning_unit)
             sql.update(owning_sql)
-        if receipt_audit_backend_path(path):
-            pure.update({RECEIPT_AUDIT_API, DATA_FLOW_AUDIT_TEST})
-            sql.add(RECEIPT_AUDIT_SQL)
         if path == "app/collection/native_reconstruction.py":
             pure.add("tests/test_sc09_reconstruction.py")
         if is_test_module(path) and (root / path).is_file():
@@ -496,7 +491,7 @@ def plan(root, paths, *, broad=False):
             sql.update(
                 {
                     "tests/test_experiment_depth_sql.py",
-                    "tests/test_native_experiment_depth.py::NativeReplacementSQL",
+                    NATIVE_REPLACEMENT_SQL,
                 }
             )
         if path.startswith("app/research/paper") or path.startswith("offline/paper/"):

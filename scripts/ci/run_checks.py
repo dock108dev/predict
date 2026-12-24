@@ -15,7 +15,7 @@ import time
 import tempfile
 import xml.etree.ElementTree as ET
 
-from offline_shards import PARTS, combine, partition
+from offline_shards import PARTS, combine, node_client, partition
 from selection import portable_exclusions
 from reporting import (
     behavior_table,
@@ -92,11 +92,8 @@ def execute(name, command, output, timeout=300, junit=False):
                 PREDICT_DB_SOCKET=socket,
                 PGHOST=socket,
             )
-            measure = (
-                os.environ.get("PREDICT_CI_JS_COVERAGE") == "true"
-                and command[0] == "node"
-                and command[1].endswith((".cjs", ".mjs"))
-            )
+            client = node_client(command)
+            measure = client and os.environ.get("PREDICT_CI_JS_COVERAGE") == "true"
             if measure:
                 environment["NODE_V8_COVERAGE"] = str(Path(temporary) / "v8")
             result = subprocess.run(
@@ -132,11 +129,7 @@ def execute(name, command, output, timeout=300, junit=False):
                 or record["tests"]["skipped"] == record["tests"]["tests"]
             ):
                 record["status"] = "FAIL"
-        if (
-            record["status"] == "PASS"
-            and command[0] == "node"
-            and command[1].endswith((".cjs", ".mjs"))
-        ):
+        if record["status"] == "PASS" and client:
             require_client_report(output / f"{name}.log")
         if record["status"] == "PASS" and name == "coverage-json":
             coverage_totals(output / "coverage.json")

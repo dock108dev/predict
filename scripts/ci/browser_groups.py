@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 
 from lane_targets import SQL_BROWSER
 from reporting import junit
+from selection import test_modules
 
 ORDINARY_GROUPS = ("group-1", "group-2")
 
@@ -81,11 +82,7 @@ def combine(root):
 
 def main():
     root = Path(os.environ["PREDICT_CI_REPORT_ROOT"])
-    paths = {
-        path.as_posix()
-        for pattern in ("test_*.py", "*_test.py")
-        for path in Path("browser_tests").rglob(pattern)
-    }
+    paths = test_modules(Path.cwd(), "browser_tests")
     if not SQL_BROWSER <= paths:
         raise ValueError("Missing SQL browser inputs")
     parts = groups(paths - SQL_BROWSER)

@@ -15,7 +15,7 @@ from lane_targets import (
     required_browser_targets,
 )
 from postgres import shard_targets
-from selection import mixed_nodes
+from selection import mixed_nodes, test_modules
 from retained_jobs import actions, execution_jobs
 from signals_context import inherited_artifact_attempts
 from signals_evidence import artifacts
@@ -272,11 +272,7 @@ def validate(artifact, lane, shard, collection):
         if names != ["browser" if lane == "ci-browser" else "postgres"]:
             raise ValueError("Behavior report check inventory is incomplete")
         if lane == "ci-browser":
-            ordinary = {
-                source.relative_to(ROOT).as_posix()
-                for pattern in ("test_*.py", "*_test.py")
-                for source in (ROOT / "browser_tests").rglob(pattern)
-            } - SQL_BROWSER
+            ordinary = test_modules(ROOT, "browser_tests") - SQL_BROWSER
             verify(path / "junit.xml", ordinary, skips=optional_skips)
             sql = path / "workspace-sql"
             targets = json.loads((sql / "targets.json").read_text())
