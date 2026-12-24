@@ -333,3 +333,34 @@ def test_changed_base_needs_fresh_combined_checks(candidate, monkeypatch, tmp_pa
 def test_same_base_different_resolution_never_qualifies(candidate):
     with pytest.raises(ValueError):
         candidate.tool.verify(REPO, SHA, BASE, "1" * 40)
+
+
+def test_combined_partial_rerun_uses_only_matching_nested_jobs(monkeypatch):
+    retained = load("retained_jobs")
+    parent = "Validate combined main / "
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    entries = [
+        dict(name=parent + name, run_attempt=1)
+        for name in (
+            "Offline part (1)",
+            "PostgreSQL storage / SQL migrations and boards (1)",
+        )
+    ]
+    entries.append(dict(name="Offline part (1)", run_attempt=2))
+
+    def fetch(*args, **kwargs):
+        return dict(jobs=entries, total_count=len(entries))
+
+    result = retained.execution_jobs(REPO, "10", "2", fetch)
+    assert result == dict(
+        total_count=2,
+        jobs=[
+            dict(name="Offline part (1)", run_attempt=1),
+            dict(
+                name="PostgreSQL storage / SQL migrations and boards (1)", run_attempt=1
+            ),
+        ],
+    )
+    entries.append(entries[0])
+    with pytest.raises(ValueError, match="duplicate"):
+        retained.execution_jobs(REPO, "10", "2", fetch)
