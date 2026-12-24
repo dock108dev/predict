@@ -218,6 +218,10 @@ class NativeReferenceRefresh:
         self.next_scan = at + spacing
         try:
             if not event_ids:
+                # The previous paid turn's pacing deadline has passed. An
+                # empty scan incurs no new debt. Recheck all guards at due time.
+                if self.next_due_at:
+                    self.next_scan = min(self.next_scan, self.next_due_at)
                 self.skip('no_due_active_events', dict(attempted_at=at.isoformat()), update_status=False)
                 return False
             return await self._refresh_turn(event_ids, include_alternates, plan, at)

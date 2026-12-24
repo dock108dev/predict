@@ -136,6 +136,7 @@ def novig_availability(db, *, at=None):
     # poll. A prior outage cannot invalidate newer committed witnesses.
     through = reference['through']
     if reference['interrupted']:
+        value['reference_interrupted'] = True
         through = max(through or reference['sampled_at'], reference['sampled_at'])
     if through:
         value['reference_interrupted_through'] = through.isoformat()
@@ -1204,8 +1205,8 @@ def _current_market_heads(
         # This clock covers the remaining Python witness preparation.
         timings['head_witnesses'] = (monotonic() - start) * 1000
     health = parameters.get('reference_health')
-    if health is None and rows:
-        health = _reference_health(db, at)
+    if health is None and (rows or qualified):
+        health = parameters['reference_health'] = _reference_health(db, at)
     for found in rows:
         if found["bet_id"] is None:
             continue
@@ -1631,8 +1632,11 @@ def dashboard(
         displayed = {row["snapshot_id"]: row for row in (*visible, *tracked.values())}
     else:
         displayed = _dashboard_displayed(db, ids, show_witnesses=upcoming or (live_projection and qualified))
-    reference_interrupted = (parameters['reference_interrupted'] if recent_novig
-                             else bool(displayed) and _reference_interrupted(db, at))
+    # A cold page can have no heads precisely because the source is down.
+    # Carry the same verdict used for classification even on an empty page.
+    health = parameters.get('reference_health')
+    reference_interrupted = (health['interrupted'] if health is not None else
+                             bool(qualified or displayed) and _reference_interrupted(db, at))
     if upcoming and not worktable:
         # A current head can outlive the recent-history window. Recover its
         # original admitted valuation at the default stake for visible rows
@@ -1695,6 +1699,7 @@ def dashboard(
             price_available=price_available,
             inputs_unavailable=inputs_unavailable,
             pull_incomplete=False,
+            reference_interrupted=reference_interrupted,
         ),
     )
     if worktable:

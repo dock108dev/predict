@@ -1895,6 +1895,7 @@ def test_idle_working_scan_wakes_at_first_due_game_without_spending_a_turn():
 
     async def scenario():
         worker = Worker()
+        worker.page_limit = 2
         worker.event_in_scope = lambda *_: True
         worker.params = SportsGameOddsWorker.params.__get__(worker)
         worker.metrics['quote_lane'] = {}
