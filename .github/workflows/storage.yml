@@ -2,6 +2,9 @@ name: Shared disposable storage assurance
 on:
   workflow_call:
     inputs:
+      measure_coverage:
+        type: boolean
+        default: false
       python:
         type: string
         default: '3.14'
@@ -45,7 +48,14 @@ jobs:
         env:
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_COUNT: ${{ strategy.job-total }}
-        run: python scripts/ci/postgres.py --shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT"
+        run: |
+          if [[ "${{ inputs.measure_coverage }}" == true ]]; then
+            export PREDICT_CI_COVERAGE="$PWD/test-results/postgres/.storage-$SHARD_INDEX"
+          fi
+          python scripts/ci/postgres.py --shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT"
+      - name: Bind database execution to this measurement
+        if: inputs.measure_coverage
+        run: python scripts/ci/validation_coverage.py --pack "storage-${{ matrix.shard }}" test-results/postgres
       - name: Storage summary
         if: always()
         env:

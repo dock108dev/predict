@@ -92,6 +92,13 @@ def execute(name, command, output, timeout=300, junit=False):
                 PREDICT_DB_SOCKET=socket,
                 PGHOST=socket,
             )
+            measure = (
+                os.environ.get("PREDICT_CI_JS_COVERAGE") == "true"
+                and command[0] == "node"
+                and command[1].endswith((".cjs", ".mjs"))
+            )
+            if measure:
+                environment["NODE_V8_COVERAGE"] = str(Path(temporary) / "v8")
             result = subprocess.run(
                 command,
                 cwd=ROOT,
@@ -100,6 +107,17 @@ def execute(name, command, output, timeout=300, junit=False):
                 stderr=subprocess.STDOUT,
                 timeout=timeout,
             )
+            if measure and result.returncode == 0:
+                from js_measurement import capture
+
+                capture(
+                    [
+                        json.loads(path.read_text())
+                        for path in Path(environment["NODE_V8_COVERAGE"]).glob("*.json")
+                    ],
+                    "node-" + Path(name).stem,
+                    output,
+                )
         record["exit_code"] = result.returncode
         record["status"] = "PASS" if result.returncode == 0 else "FAIL"
         if junit:

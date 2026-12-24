@@ -81,3 +81,21 @@ def install(root):
 
 if os.environ.get("PREDICT_CI_ISOLATED_ROOT"):
     install(os.environ["PREDICT_CI_ISOLATED_ROOT"])
+
+
+# Opt-in SQL/browser runs already inherit this module across Python processes.
+# Each writer has a separate data file, including the replay web and collector.
+if destination := os.environ.get("PREDICT_CI_COVERAGE"):
+    from pathlib import Path
+    from coverage import Coverage
+
+    base = Path(destination).resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    tracker = Coverage(
+        config_file=str(Path(__file__).resolve().parents[2] / ".coveragerc"),
+        data_file=str(base / ".coverage"),
+        data_suffix=True,
+        auto_data=True,
+        context=base.name,
+    )
+    tracker.start()

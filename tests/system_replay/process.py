@@ -91,7 +91,13 @@ class ProcessBackend:
         # provider or owner credentials belonging to the real installation.
         self.environment = {
             name: os.environ[name]
-            for name in ("PATH", "LANG", "LC_ALL", "PREDICT_DB_SOCKET")
+            for name in (
+                "PATH",
+                "LANG",
+                "LC_ALL",
+                "PREDICT_DB_SOCKET",
+                "PREDICT_CI_COVERAGE",
+            )
             if name in os.environ
         }
         self.environment.update(

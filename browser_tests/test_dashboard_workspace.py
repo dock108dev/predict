@@ -5757,6 +5757,7 @@ def test_worktable_orders_all_filtered_bets_before_paging(width):
 @pytest.mark.parametrize("width,theme", [(390, "dark"), (1360, "light")])
 def test_comparison_coverage_follows_the_same_filtered_board(width, theme):
     from playwright.sync_api import expect, sync_playwright
+    from scripts.ci.js_measurement import start_chromium, finish_chromium
     from app.dashboard.dashboard_snapshot import DashboardSnapshot, DEFAULT_VIEW
 
     stage = 0
@@ -5838,6 +5839,7 @@ def test_comparison_coverage_follows_the_same_filtered_board(width, theme):
         tab = browser.new_page(
             viewport=dict(width=width, height=880), color_scheme=theme
         )
+        measurement = start_chromium(tab)
         tab.route("**/*", serve)
         tab.goto("http://predict.fixture/?board_sport=NBA")
         details = tab.locator("#dashboard-comparisons")
@@ -5857,4 +5859,5 @@ def test_comparison_coverage_follows_the_same_filtered_board(width, theme):
         expect(tab.locator("#dashboard-rows")).not_to_contain_text("One side missing")
         assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not extra_reads
+        finish_chromium(measurement, width)
         browser.close()

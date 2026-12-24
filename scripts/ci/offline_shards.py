@@ -116,6 +116,7 @@ def combine(inputs, output, commands):
     run = os.environ["GITHUB_RUN_ID"]
     versions = attempts(inputs / "jobs.json")
     records = {}
+    node_versions = {}
     coverage = CoverageData(basename=str(output / ".coverage"))
     longest = 0
     for part, expected in enumerate(partition(commands), 1):
@@ -140,8 +141,17 @@ def combine(inputs, output, commands):
             != all(item["status"] == "PASS" for item in checks)
         ):
             raise ValueError(f"Wrong or incomplete offline part {part}")
-        for check, (name, _, junit) in zip(checks, expected, strict=True):
+        for check, (name, command, junit) in zip(checks, expected, strict=True):
             records[name] = check
+            if (
+                os.environ.get("PREDICT_CI_JS_COVERAGE") == "true"
+                and not junit
+                and command[0] == "node"
+                and command[1].endswith((".cjs", ".mjs"))
+            ):
+                node_versions["node-" + name] = version
+                profile = f"v8-node-{name}.json"
+                shutil.copyfile(path / profile, output / profile)
             for suffix in (".log", ".xml") if junit else (".log",):
                 shutil.copyfile(path / (name + suffix), output / (name + suffix))
         data = CoverageData(basename=str(path / "coverage-data"))
@@ -151,6 +161,8 @@ def combine(inputs, output, commands):
         coverage.update(data)
         data.close()
         longest = max(longest, report["seconds"])
+    if node_versions:
+        (output / "node-attempts.json").write_text(json.dumps(node_versions))
     coverage.write()
     coverage.close()
     (output / "part-attempts.json").write_text(json.dumps(versions))
