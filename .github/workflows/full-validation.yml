@@ -316,18 +316,7 @@ jobs:
           PYTHONPATH: ${{ inputs.measure_coverage && format('{0}/scripts/ci', github.workspace) || '' }}
           PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
           PREDICT_CI_REPORT_ROOT: test-results/browser
-        run: |
-          mkdir -p test-results/browser
-          targets=$(python -c 'from scripts.ci.lane_targets import SQL_BROWSER; print("\n".join(sorted(SQL_BROWSER)))')
-          mapfile -t sql_browser <<< "$targets"
-          ignore_sql=()
-          for target in "${sql_browser[@]}"; do
-            ignore_sql+=("--ignore=$target")
-          done
-          python -m pytest -q browser_tests "${ignore_sql[@]}" \
-            --junitxml=test-results/browser/junit.xml
-          python scripts/ci/postgres.py --report-dir test-results/browser/workspace-sql \
-            --tests "${sql_browser[@]}"
+        run: python scripts/ci/browser_groups.py
       - name: Browser summary
         if: always()
         env:

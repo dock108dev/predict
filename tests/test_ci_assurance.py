@@ -643,7 +643,7 @@ class QualityFirstWorkflowTests(unittest.TestCase):
         self.assertIn("        default: false", dispatch)
         # A passing quality job enables all the extended behavior lanes.
         self.assertIn("run: sh scripts/check-ci", candidate)
-        self.assertIn("python -m pytest -q browser_tests ", candidate)
+        self.assertIn("python scripts/ci/browser_groups.py", candidate)
         self.assertIn("uses: ./.github/workflows/storage.yml", candidate)
         self.assertIn("  pull_request:\n    branches: [main]", candidate)
         self.assertEqual(candidate.count("scripts/ci/affected.py"), 1)
@@ -914,3 +914,42 @@ def test_private_evidence_requires_a_labeled_history_and_checks_its_other_links(
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
     with pytest.raises(ValueError, match="new.md: .*receipt.json"):
         docs.validate(tmp_path)
+
+
+class BrowserGroupTests(unittest.TestCase):
+    def test_duration_plan_keeps_every_module_including_new_inputs(self):
+        tool = load("browser_groups")
+        paths = ["test_dashboard_workspace.py", "test_sc04.py", "test_new.py"]
+        parts = tool.groups(paths)
+        self.assertEqual(parts, tool.groups(reversed(paths)))
+        self.assertCountEqual(sum(parts, []), paths)
+        self.assertNotIn(paths[1], parts[0])
+
+    def test_merge_requires_disjoint_reports_and_retains_test_failure(self):
+        tool = load("browser_groups")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def write(index, name):
+                path = root / f"group-{index}"
+                path.mkdir(exist_ok=True)
+                (path / "junit.xml").write_text(
+                    f'<testsuite><testcase classname="x" name="{name}"><failure/></testcase></testsuite>'
+                )
+
+            write(1, "one")
+            with self.assertRaises(FileNotFoundError):
+                tool.combine(root)
+            write(2, "one")
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                tool.combine(root)
+            write(2, "two")
+            (root / "group-1/desk-paint.json").write_text("sample")
+            tool.combine(root)
+            self.assertEqual((root / "desk-paint.json").read_text(), "sample")
+            (root / "group-2/desk-paint.json").write_text("another")
+            with self.assertRaisesRegex(ValueError, "Ambiguous"):
+                tool.combine(root)
+            self.assertEqual(
+                len(tool.ET.parse(root / "junit.xml").findall(".//failure")), 2
+            )

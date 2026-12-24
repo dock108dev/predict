@@ -40,6 +40,45 @@ class ConsistentSlateReadsSQL(IsolatedAsyncioTestCase):
     tearDownClass = classmethod(sql_fixtures.LatestBoardSQL.tearDownClass.__func__)
     asyncSetUp = multisport_sql.AutomaticMultisportSQL.asyncSetUp
 
+    async def test_delayed_fixture_heartbeat_cannot_restore_withdrawn_authority(self):
+        from threading import Event
+        from concurrent.futures import ThreadPoolExecutor
+
+        # Hold an older snapshot before its SQL transaction. The newer
+        # explicit restore must commit last, even if the first thread stalls.
+        await self.stop_fixture_heartbeat()
+        state = self.state
+        held, release, restoring = Event(), Event(), Event()
+        original = state.write_snapshot
+
+        def delayed(value):
+            if value['status']['background_calculations']['observations'] == 'stopped':
+                held.set()
+                self.assertTrue(release.wait(5))
+            original(value)
+
+        def restore():
+            restoring.set()
+            state.write(self.service)
+
+        with patch.object(state, 'write_snapshot', side_effect=delayed), ThreadPoolExecutor(2) as pool:
+            self.service.background_calculations['observations'] = 'stopped'
+            old = pool.submit(state.write, self.service)
+            try:
+                self.assertTrue(held.wait(5))
+                self.service.background_calculations['observations'] = 'running'
+                new = pool.submit(restore)
+                self.assertTrue(restoring.wait(5))
+                # Under the broken fixture the newer write can finish first.
+                from concurrent.futures import wait
+                wait([new], timeout=0.2)
+            finally:
+                release.set()
+            old.result()
+            new.result()
+        with self.connect() as db:
+            self.assertEqual(latest.runtime(db)['calculations']['observations'], 'running')
+
     async def api(self):
         from app.dashboard.comparison_board_api import mount, READ_WORK
         app = web.Application()
@@ -75,7 +114,18 @@ class ConsistentSlateReadsSQL(IsolatedAsyncioTestCase):
         query.update(changes or {})
         reply = await client.get('/api/boards/slate', params=query)
         result = await reply.json()
-        self.assertEqual(reply.status, status, result)
+        if reply.status != status:
+            # Do not dump a complete slate, token or database configuration.
+            with self.connect() as db:
+                saved = db.execute("""SELECT revision, dispatch, state,
+                    runtime_id = %s AS same_runtime,
+                    extract(epoch FROM clock_timestamp()-heartbeat_at) AS heartbeat_age,
+                    status #>> '{background_calculations,observations}' AS observations
+                    FROM data_runtime WHERE singleton""",(self.service.runtime_id,)).fetchone()
+            self.fail(dict(expected=status, actual=reply.status, reason=result.get('reason'),
+                           continuation=previous is not None, saved=saved,
+                           expected_observations=self.service.background_calculations.get('observations'),
+                           expected_dispatch=self.service.dispatch))
         self.assertEqual(result['provider_requests'], 0)
         from app.dashboard.comparison_board import expand_price_fields,expand_odds
         for board in result.get('boards',[]):expand_odds(expand_price_fields(board))
