@@ -54,8 +54,8 @@ ORDINARY_BOOK_TURN = ContextVar('native_ordinary_book_turn', default=None)
 
 
 @contextmanager
-def ordinary_book_turn(attempts):
-    token = ORDINARY_BOOK_TURN.set(attempts)
+def ordinary_book_turn(attempts, *, completed_polls=None):
+    token = ORDINARY_BOOK_TURN.set((attempts, completed_polls))
     try:
         yield
     finally:
@@ -689,7 +689,7 @@ class NativeExperimentDepth:
         task, waiters = current
         turn = ORDINARY_BOOK_TURN.get()
         if turn is not None and task in self.attempts:
-            turn[task] = self.attempts[task]
+            turn[0][task] = self.attempts[task]
         budget = DASHBOARD_BUDGET.get()
         waiter = ReadWaiter(asyncio.current_task(), cutoff, budget is not None or turn is not None, paced, budget)
         waiters[waiter] = None
@@ -1051,7 +1051,11 @@ class NativeExperimentDepth:
             keys, items = zip(*pairs, strict=True)
             books = (await self._kalshi(items, cutoff, dashboard=dashboard) if venue == 'kalshi'
                      else await self._polymarket(items, cutoff, paced=pace_polymarket, dashboard=dashboard))
-            results.update(zip(keys, books, strict=True))
+            completed = dict(zip(keys, books, strict=True))
+            results.update(completed)
+            turn = ORDINARY_BOOK_TURN.get()
+            if venue == 'polymarket_us' and turn is not None and turn[1] is not None:
+                turn[1].update(completed)
 
         kalshi_markets = [(ticker, pairs) for (venue, ticker), pairs in queries.items() if venue == 'kalshi']
 

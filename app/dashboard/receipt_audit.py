@@ -284,6 +284,13 @@ def _count_items(db, rows):
         total = row.get('item_count')
         row['accounted_count'] = known
         row['unaccounted_count'] = max(0, total-known) if total is not None and known is not None else None
+        if row.get('lane') == 'http_fallback' and row['pending_count']:
+            # This lane flushes after the worker finishes. A validation-only
+            # legacy record cannot prove that work is still in progress.
+            row.pop('pending_owner', None)
+            row['admission_disposition'] = 'outcome_unknown'
+        if row.get('last_stage') and known:
+            continue
         row['last_stage'] = ('validation' if known else 'membership' if row.get('_games') else 'parse'
                              if row.get('parse_disposition') not in (None, 'unknown', 'not_parsed') else 'receipt')
     return error
