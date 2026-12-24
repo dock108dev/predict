@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      measure_coverage:
+        description: Measure Python across all standard behavior lanes and authored JavaScript in Node and the Dashboard sample
+        type: boolean
+        default: false
       full_diagnostics:
         description: Run all assurance lanes even if source checks fail
         type: boolean
@@ -121,6 +125,8 @@ jobs:
           pdftotext -v
       - name: Syntax and offline regressions
         id: offline
+        env:
+          PREDICT_CI_JS_COVERAGE: ${{ inputs.measure_coverage }}
         run: sh scripts/check-ci --part "${{ matrix.part }}"
       - name: Report interrupted setup or execution
         if: always()
@@ -163,10 +169,14 @@ jobs:
       - name: Require all offline checks and combine branch coverage
         id: offline
         env:
+          PREDICT_CI_JS_COVERAGE: ${{ inputs.measure_coverage }}
           PARTS_RESULT: ${{ needs.offline_parts.result }}
         run: |
           sh scripts/check-ci --combine test-results/parts
           test "$PARTS_RESULT" = success
+      - name: Bind offline execution to this measurement
+        if: inputs.measure_coverage
+        run: python scripts/ci/validation_coverage.py --pack offline test-results/ci
       - name: Report interrupted setup or execution
         if: always()
         env:
@@ -278,6 +288,7 @@ jobs:
     uses: ./.github/workflows/storage.yml
     with:
       python: '3.14'
+      measure_coverage: ${{ inputs.measure_coverage || false }}
   browser:
     name: Ordinary browser journey
     needs: quality
@@ -310,10 +321,23 @@ jobs:
           for target in "${sql_browser[@]}"; do
             ignore_sql+=("--ignore=$target")
           done
+          if [[ "${{ inputs.measure_coverage }}" == true ]]; then
+            export PREDICT_CI_COVERAGE="$PWD/test-results/browser/.browser"
+            export PYTHONPATH="$PWD/scripts/ci${PYTHONPATH:+:$PYTHONPATH}"
+          fi
           python -m pytest -q browser_tests "${ignore_sql[@]}" \
             --junitxml=test-results/browser/junit.xml
+          if [[ "${{ inputs.measure_coverage }}" == true ]]; then
+            unset PYTHONPATH
+            export PREDICT_CI_COVERAGE="$PWD/test-results/browser/workspace-sql/.browser-sql"
+          fi
           python scripts/ci/postgres.py --report-dir test-results/browser/workspace-sql \
             --tests "${sql_browser[@]}"
+      - name: Bind browser execution to this measurement
+        if: inputs.measure_coverage
+        run: |
+          python scripts/ci/validation_coverage.py --pack browser test-results/browser
+          python scripts/ci/validation_coverage.py --pack browser-sql test-results/browser/workspace-sql
       - name: Browser summary
         if: always()
         env:
@@ -370,3 +394,31 @@ jobs:
           path: test-results/readiness/
           if-no-files-found: error
           retention-days: 90
+
+  measurement:
+    name: Combined application coverage
+    if: inputs.measure_coverage
+    needs: readiness
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: test-results/measured-inputs
+      - name: Match execution attempts and combine measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci/validation_coverage.py test-results/measured-inputs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: combined-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/measured/
+          if-no-files-found: error
+          retention-days: 14
