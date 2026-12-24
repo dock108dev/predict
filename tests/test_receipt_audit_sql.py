@@ -333,7 +333,8 @@ class ReceiptAuditSQL(LatestBoardFixture):
     async def test_late_success_shows_rejected_reader_sides_without_claiming_a_parsed_price(self):
         from tests.test_dashboard_pmus_stream import binding
 
-        self.at = datetime.now(timezone.utc)
+        # Keep this receipt outside the shared fixture’s five-minute live query.
+        self.at = datetime.now(timezone.utc) - timedelta(minutes=15)
         trader = NativeTrading(None, connector=self.connect, now=lambda: self.at)
         with patch("tests.test_dashboard_pmus_stream.AT", self.at):
             trader.bindings = {side: binding("line", side=side) for side in ("Long", "Short")}
