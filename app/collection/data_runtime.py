@@ -16,6 +16,7 @@ from app.dashboard.current_state import CurrentStore, SelectionError
 from .current_policy import DEFAULT, PAUSABLE_SOURCES, RETIRED_ODDS_REASON, RETIRED_ODDS_SOURCE, ROOT, load, candidate
 from .current_service import CurrentService
 from .local_ownership import LocalOwnership
+from .shutdown import Cleanup
 from .runtime_status import RuntimeState, RUNTIME_LOCK
 
 
@@ -78,6 +79,10 @@ class DataRuntime:
         self.daily_coverage = None
         self.paper_health = {name: dict(state='starting') for name in ('decisions', 'grading')}
         self.paper_audit = {}
+        self.cleanup = Cleanup(__name__)
+        self._closing = asyncio.Lock()
+        self.supervised = {}
+        self._released = False
 
     def prepare_status(self):
         from .background_work import BACKGROUND
@@ -117,7 +122,8 @@ class DataRuntime:
         self.prepare_status()
         value=self.state.snapshot(self.service,state=phase,paused_sources=self.paused_sources,
                                   global_stopped=self.global_stopped)
-        await asyncio.to_thread(self.state.write_snapshot,value)
+        from .bulk_checkpoint import owned_thread
+        await owned_thread(self.state.write_snapshot, value)
 
     async def persist_heartbeat(self):
         from .bulk_checkpoint import owned_thread
@@ -145,16 +151,17 @@ class DataRuntime:
     async def start(self):
         # Acquire before migration, epoch access, source construction or dispatch.
         self.owner.acquire('data-runtime-starting')
-        from .loop_progress import LoopProgress
-        self.loop_progress = LoopProgress()
-        self.loop_progress.start()
         try:
+            from .loop_progress import LoopProgress
+            self.loop_progress = LoopProgress()
+            self.loop_progress.start()
             self.lock_connection = self.connector()
             locked = self.lock_connection.execute('SELECT pg_try_advisory_lock(%s) AS held', (RUNTIME_LOCK,)).fetchone()['held']
             if not locked:
                 raise ValueError('Another data runtime owns this database')
             from app.storage.storage_maintenance import maintain
-            self.startup_maintenance = await asyncio.to_thread(maintain, self.lock_connection)
+            from .bulk_checkpoint import owned_thread
+            self.startup_maintenance = await owned_thread(maintain, self.lock_connection)
             self.resource_guard()
             Store(self.lock_connection).ensure_runtime_schema()
             self.paused_sources, self.global_stopped = self.state.retained_controls()
@@ -487,68 +494,82 @@ class DataRuntime:
 
     async def close(self):
         self.begin_shutdown()
-        self.shutdown_phase('data_runtime_loop_progress_close')
-        if self.loop_progress:
-            await self.loop_progress.close()
-        errors = []
+        async with self._closing:
+            if not self._released:
+                await self._close()
+                self._released = True
 
-        async def attempt(operation, action):
+    async def _close(self):
+        cleanup = self.cleanup
+
+        async def attempt(operation, action, **options):
             self.shutdown_phase(operation)
-            try:
-                result = action()
-                if inspect.isawaitable(result):await result
-            except (Exception, asyncio.CancelledError) as exc:
+            success = await cleanup.attempt(operation, action, **options)
+            if cleanup.errors:
                 self.failed = True
-                errors.append(exc)
-                failure(__name__, operation, exc)
+            return success
 
         async def stop_fees():
             if not await self.selected_fees.stop('selected_fee_runtime_closing'):
                 raise OSError('selected_fee_cleanup_unresolved')
 
+        for task in self.supervised.values():
+            if not task.cancelling():
+                task.cancel()
+        if self.loop_progress:
+            budget = getattr(self.service, 'config', {}).get('cleanup_seconds', DEFAULT['cleanup_seconds'])
+            await attempt('data_runtime_loop_progress_close', self.loop_progress.close, timeout=budget)
         if self.selected_fees:
-            await attempt('data_runtime_finite_close', stop_fees)
-            if errors:self.service.cleanup_errors.append('selected_fee_cleanup_unresolved')
+            if not await attempt('data_runtime_finite_close', stop_fees):
+                if 'selected_fee_cleanup_unresolved' not in self.service.cleanup_errors:
+                    self.service.cleanup_errors.append('selected_fee_cleanup_unresolved')
         if self.daily_coverage:
             await attempt('data_runtime_daily_coverage_close', self.daily_coverage.close)
-        for task in (self.heartbeat_task, self.command_task, self.memory_task):
+        for name, task in (('heartbeat', self.heartbeat_task), ('controls', self.command_task),
+                           ('memory', self.memory_task), *self.supervised.items()):
             if task and task is not asyncio.current_task():
-                # Cancellation we request is normal; an already failed task is
-                # still observed and cannot skip source/resource shutdown.
-                task.cancel()
                 async def join(task=task):
-                    try:await task
-                    except asyncio.CancelledError:pass
-                await attempt('data_runtime_task_close', join)
+                    if not task.cancelling():
+                        task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+                await attempt(f'data_runtime_{name}_close', join)
         if self.service is not None:
             if self.store:
                 await attempt('data_runtime_stopping_status', lambda: self.persist_control('stopping'))
-            # Revoke dispatch even when startup failed before store construction.
+            # Both owners have their own bounded drains (including the longer
+            # maintenance allowance) inside the process shutdown deadline.
             await attempt('data_runtime_source_close', lambda: self.service.close(storage_interval=True)
-                          if self.storage_interval else self.service.close())
-            if getattr(self.service, 'cleanup_errors', None):self.failed = True
+                          if self.storage_interval else self.service.close(), timeout=None, remember=False)
+            if getattr(self.service, 'cleanup_errors', None):
+                self.failed = True
             if self.board:
-                await attempt('data_runtime_board_close', self.board.close)
+                await attempt('data_runtime_board_close', self.board.close, timeout=None)
             if self.store:
                 await attempt('data_runtime_store_close', self.store.close)
-                await attempt('data_runtime_terminal_status', lambda: self.persist_control('failed' if self.failed else 'stopped'))
         if self.account_projection is not None:
-            await attempt('data_runtime_account_projection_close',self.account_projection.close)
-            self.account_projection=None
-        if isinstance(self.service, CurrentService) and (errors or not self.service.cleanup_complete):
-            # A failed terminal shutdown must not grant another data process
-            # authority while this process still owns source resources. A retry
-            # can release both authorities, or process exit releases them.
+            if await attempt('data_runtime_account_projection_close', self.account_projection.close):
+                self.account_projection = None
+        unresolved = isinstance(self.service, CurrentService) and not self.service.cleanup_complete
+        if unresolved:
             self.failed = True
-            if errors:raise errors[0]
+        # A still-running earlier write must not race a terminal snapshot.
+        if self.store and 'data_runtime_stopping_status' not in cleanup.pending:
+            await attempt('data_runtime_terminal_status', lambda: self.persist_control(
+                'failed' if self.failed else 'stopped'), remember=False)
+        if cleanup.pending or (isinstance(self.service, CurrentService) and (cleanup.errors or unresolved)):
+            # Preserve both runtime locks until a confirmed retry or process exit.
+            cleanup.finish()
             raise RuntimeError('data_runtime_source_cleanup_unresolved')
         if self.lock_connection is not None:
-            await attempt('data_runtime_database_close', self.lock_connection.close)
-            if errors and isinstance(self.service, CurrentService):
-                raise errors[0]
-            self.lock_connection = None
+            if await attempt('data_runtime_database_close', self.lock_connection.close):
+                self.lock_connection = None
+            elif isinstance(self.service, CurrentService):
+                cleanup.finish()
         await attempt('data_runtime_owner_release', self.owner.release)
-        if errors:raise errors[0]
+        cleanup.finish()
 
 
 def needs_storage_interval(report, *, sql_bytes=None):
@@ -658,21 +679,21 @@ async def run(config_path=None, shutdown_deadline=None):
     for name in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(name, stop)
     await runtime.start()
-    from .public_fee_refresh import run as refresh_public_fees
-    fee_task = asyncio.create_task(refresh_public_fees(runtime), name='predict-public-fee-schedule')
-    paper_task = asyncio.create_task(supervise_paper_results(runtime), name='predict-paper-results')
-    paper_audit = asyncio.create_task(observe_paper(runtime), name='predict-paper-audit')
     try:
+        from .public_fee_refresh import run as refresh_public_fees
+        for name, start in (('public-fee-schedule', refresh_public_fees), ('paper-results', supervise_paper_results),
+                            ('paper-audit', observe_paper)):
+            runtime.supervised[name] = asyncio.create_task(start(runtime), name='predict-' + name)
         await runtime.stopping.wait()
-    finally:
-        runtime.begin_shutdown()
-        runtime.shutdown_phase('data_runtime_fee_refresh_close')
-        fee_task.cancel()
-        paper_task.cancel()
-        paper_audit.cancel()
-        await asyncio.gather(fee_task, paper_task, paper_audit, return_exceptions=True)
-        await runtime.close()
-        runtime.shutdown_phase('data_runtime_event_loop_close')
+    except BaseException:
+        runtime.failed = True
+        try:
+            await runtime.close()
+        except (Exception, asyncio.CancelledError) as exc:
+            failure(__name__, 'data_runtime_supervisor_cleanup', exc)
+        raise
+    await runtime.close()
+    runtime.shutdown_phase('data_runtime_event_loop_close')
     return int(runtime.failed), runtime.storage_interval and not runtime.failed and not signalled
 
 
@@ -685,7 +706,7 @@ def main():
         from .runtime_scheduling import collection_scheduling
         with collection_scheduling():
             result, planned_restart = asyncio.run(run(args.current_config, deadline))
-    except Exception as exc:
+    except (Exception, asyncio.CancelledError) as exc:
         # The process boundary must not print credential-bearing exception text.
         failure(__name__, 'data_runtime_process', exc)
         raise SystemExit(1) from None
