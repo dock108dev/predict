@@ -6,6 +6,7 @@ never joins an earlier request, retries, or publishes into ordinary prices.
 import asyncio
 from datetime import timedelta
 import re
+from uuid import uuid4
 
 from app.comparison.sgo_reference import BEST_BOOKS
 from app.diagnostics import failure
@@ -59,33 +60,131 @@ def _admit(worker, at):
         raise Blocked('sgo_verification_daily_budget')
 
 
-def _check_worker(worker, league, start, deadline):
-    control = worker.controls()
-    if control['source_paused']:
-        raise Blocked('source_paused')
-    if control['stopped']:
-        raise Blocked('stopped')
-    service = worker.service
-    if (service.workers.get('sportsgameodds') is not worker or not service.config['enabled']
-            or aggregate_provider(service.config) != 'sportsgameodds'
-            or league not in aggregate_scope(service.config)):
-        raise Blocked('sgo_out_of_scope')
+def _check_worker(worker, league, start, deadline, *, entering=False, evidence=None):
+    """Take one synchronous decision. Never count our own GET as a competing lock."""
     now = worker.now()
-    if now >= deadline:
-        raise Blocked('deadline_expired')
-    if now >= start:
-        raise Blocked('sgo_game_started')
-    if (worker.account_rebind or worker.collector is None or worker.ledger is None
-            or worker.window_id is None or worker.metrics.get('worker_state', 'running') != 'running'):
-        raise Blocked('sgo_not_ready')
-    manual = worker.metrics.get('manual_reference_refresh') or {}
-    ordinary_due = worker.metrics.get('next_refresh_at'), worker.quote_lane.get('next_working_check_at')
-    if (worker.collection_run or worker.storage_interval_requested or worker.pending_publication
-            or manual.get('state') in ('queued', 'running')
-            or any(due and stamp(due) <= deadline for due in ordinary_due)):
-        raise Blocked('sgo_ordinary_busy')
-    if worker.experiment_late_waiting or late_protection_until(worker, at=now):
-        raise Blocked('sgo_checkpoint_due')
+    control = worker.controls()
+    service = worker.service
+    manual = (worker.metrics.get('manual_reference_refresh') or {}).get('state')
+    flags = []
+    for active, name in (
+        (worker.collection_run, 'collection'),
+        (worker.storage_interval_requested, 'storage_interval'),
+        (worker.pending_publication, 'pending_publication'),
+        (manual == 'queued', 'manual_queued'),
+        (manual == 'running', 'manual_running'),
+    ):
+        if active:
+            flags.append(name)
+    scheduled = {}
+    for name, due in (('discovery', worker.metrics.get('next_refresh_at')),
+                      ('working', worker.quote_lane.get('next_working_check_at'))):
+        if due:
+            due = stamp(due)
+            scheduled[name] = due.isoformat()
+            if due <= deadline:
+                flags.append(name + '_due')
+    ordinary = bool(flags)
+    checkpoint = worker.experiment_late_waiting or late_protection_until(worker, at=now)
+    if checkpoint:
+        flags.append('checkpoint')
+    if entering and worker.request_lock.locked():
+        flags.append('request_lock')
+    if entering and worker.page_in_progress:
+        flags.append('page_in_progress')
+
+    if control['source_paused']:
+        reason = 'source_paused'
+    elif control['stopped']:
+        reason = 'stopped'
+    elif (service.workers.get('sportsgameodds') is not worker or not service.config['enabled']
+          or aggregate_provider(service.config) != 'sportsgameodds'
+          or league not in aggregate_scope(service.config)):
+        reason = 'sgo_out_of_scope'
+    elif now >= deadline:
+        reason = 'deadline_expired'
+    elif now >= start:
+        reason = 'sgo_game_started'
+    elif (worker.account_rebind or worker.collector is None or worker.ledger is None
+          or worker.window_id is None or worker.metrics.get('worker_state', 'running') != 'running'):
+        reason = 'sgo_not_ready'
+    elif ordinary:
+        reason = 'sgo_ordinary_busy'
+    elif checkpoint:
+        reason = 'sgo_checkpoint_due'
+    elif flags:
+        reason = 'sgo_request_in_flight'
+    else:
+        return now
+    if evidence is not None:
+        evidence['reader_gate'] = dict(
+            checked_at=now.isoformat(), deadline=deadline.isoformat(),
+            remaining_ms=round((deadline - now).total_seconds() * 1000, 3),
+            stage='entry' if entering else 'recheck', flags=flags, scheduled=scheduled, reason=reason)
+    raise Blocked(reason)
+
+
+BUSY = {'sgo_ordinary_busy', 'sgo_request_in_flight', 'sgo_checkpoint_due'}
+TRACE_LIMIT = 16
+SAMPLE_SECONDS = .05
+
+
+class ReaderWatch:
+    """Observe scheduling only. No locks, ledger queries, reservations, retries or verdict edits."""
+
+    def __init__(self):
+        self.tasks = set()
+
+    def observe(self, worker, league, start, deadline, gate):
+        if len(self.tasks) >= TRACE_LIMIT:
+            gate['observation'] = 'capacity'
+            return
+        gate['trace_id'] = uuid4().hex
+        task = asyncio.create_task(self._observe(worker, league, start, deadline, dict(gate)))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _observe(self, worker, league, start, deadline, gate):
+        checked = stamp(gate['checked_at'])
+        last = checked
+        trace = dict(trace_id=gate['trace_id'], checked_at=gate['checked_at'], first_clear_at=None,
+                     samples=0, max_gap_ms=0, state='deadline_expired')
+        try:
+            # The monotonic bound also handles a paused or regressing wall clock.
+            async with asyncio.timeout(max(0, min(5, (deadline - checked).total_seconds()))):
+                while True:
+                    await asyncio.sleep(SAMPLE_SECONDS)
+                    now = worker.now()
+                    trace['max_gap_ms'] = max(trace['max_gap_ms'], round((now-last).total_seconds()*1000, 3))
+                    trace['samples'] += 1
+                    last = now
+                    try:
+                        at = _check_worker(worker, league, start, deadline, entering=True)
+                    except Blocked as exc:
+                        if str(exc) in BUSY:
+                            continue
+                        trace['state'] = str(exc)
+                    else:
+                        trace.update(first_clear_at=at.isoformat(), state='reader_clear',
+                                     remaining_ms=round((deadline-at).total_seconds()*1000, 3))
+                    break
+        except TimeoutError:
+            pass
+        except asyncio.CancelledError:
+            trace['state'] = 'interrupted'
+            raise
+        except Exception as exc:
+            trace['state'] = 'unavailable'
+            failure(__name__, 'watch_sportsbook_reader', exc)
+        finally:
+            recent = worker.metrics.setdefault('availability_reader_traces', [])
+            recent.append(trace)
+            del recent[:-TRACE_LIMIT]
+
+    async def close(self):
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
 
 
 def _check_event(page, event_id, league, start):
@@ -112,7 +211,7 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence):
         return (deadline - worker.now()).total_seconds()
 
     async def eligible(_):
-        _check_worker(worker, league, start, deadline)
+        _check_worker(worker, league, start, deadline, evidence=evidence)
         _admit(worker, worker.now())
         return True
 
@@ -120,7 +219,7 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence):
         async with asyncio.timeout(remaining()):
             if reason := await allowed():
                 raise Blocked(reason)
-        _check_worker(worker, league, start, deadline)
+        _check_worker(worker, league, start, deadline, evidence=evidence)
 
     async def usage():
         await authority()
@@ -173,7 +272,7 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence):
     return page
 
 
-async def fetch(service, *, event_id, league, starts_at, deadline, allowed):
+async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watch=None):
     """Return JSON-safe transport evidence and a parsed Page or None."""
     evidence = dict(status='unverified', reason=None, event_id=event_id, request_id=None,
                     requested_at=None, received_at=None, receipt_sha256=None, credits=0)
@@ -186,9 +285,7 @@ async def fetch(service, *, event_id, league, starts_at, deadline, allowed):
         if not isinstance(event_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', event_id):
             raise Blocked('sgo_event_id_invalid')
         start, deadline = stamp(starts_at), stamp(deadline)
-        _check_worker(worker, league, start, deadline)
-        if worker.request_lock.locked() or worker.page_in_progress:
-            raise Blocked('sgo_request_in_flight')
+        _check_worker(worker, league, start, deadline, entering=True, evidence=evidence)
         async with worker.request_lock:
             worker.availability_in_progress = worker.page_in_progress = True
             try:
@@ -200,6 +297,9 @@ async def fetch(service, *, event_id, league, starts_at, deadline, allowed):
         raise Interrupted(evidence) from exc
     except (Blocked, ActivityBudgetDelayed) as exc:
         evidence['reason'] = str(exc)
+        if (watch and str(exc) in BUSY and 'reader_gate' in evidence
+                and evidence['request_id'] is None):
+            watch.observe(worker, league, start, deadline, evidence['reader_gate'])
     except AccountAdmissionDelayed as exc:
         evidence['reason'] = ('deadline_expired' if exc.reason_code == 'sgo_ordinary_turn_expired'
                               else exc.reason_code)

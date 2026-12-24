@@ -234,7 +234,7 @@ def prepare(service, dashboard, workers, audit, *, at=None):
     if sgo_feed := next((row for row in feeds if row['provider'] == 'sportsgameodds'), None):
         quote_lanes['sportsgameodds'] = sgo_quote_lane(sgo, sgo_feed, at)
     for key in ('early_checkpoint_working_admission', 'refresh_parse_failures', 'last_refresh_parse_failure',
-                'manual_reference_refresh'):
+                'manual_reference_refresh', 'availability_reader_traces'):
         if key in sgo:
             diagnostics[key] = deepcopy(sgo[key])
     if dashboard is not None:
@@ -257,6 +257,9 @@ def prepare(service, dashboard, workers, audit, *, at=None):
             elif owner.get('state') in ('retrying', 'failed') and lane.get('state') != 'failed':
                 lane.update(state=owner['state'], reason=owner.get('reason'), retry_at=owner.get('retry_at'))
             quote_lanes[name] = lane
+        pmus = progress.get('feed_activity', {}).get('polymarket_us', {})
+        if 'ranked_book_requests' in pmus:
+            diagnostics['pmus_ranked_book_requests'] = pmus['ranked_book_requests']
         if turn := progress.get('novig_book_turn'):
             diagnostics['novig_book_turn'] = deepcopy(turn)
     return dict(feeds=feeds, quote_lanes=quote_lanes, paper=paper_progress(workers, audit, at),
