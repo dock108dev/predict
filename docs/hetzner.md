@@ -190,6 +190,28 @@ keeps its existing writable files, including the SportsGameOdds ledger, protecte
 originals, and staging. An image rollback can reuse the same paths. The separate
 PostgreSQL role cutover below controls SQL privileges.
 
+### Receipt recovery on existing split-role databases
+
+Migration 167 gives the collector permission to reclaim empty receipt tables.
+Use the guarded maintenance release above even if the permissions were already
+repaired on the host. The grant is repeatable and the release records the
+migration checksum. An ordinary fast release stops before rollout while this
+migration is pending. For future permission changes, include an upgrade for
+existing installations alongside the fresh-install policy. The release runner
+only applies that policy when a migration is pending.
+
+Check the three grants and the protected gap counter with a read-only query.
+
+```sql
+SELECT relname, has_table_privilege('predict_collector', oid, 'TRUNCATE') AS allowed
+FROM pg_class WHERE relnamespace = 'public'::regnamespace
+AND relname IN ('receipt_audit_native', 'receipt_audit_item', 'receipt_audit_use', 'receipt_audit_gap');
+```
+
+Expect true for the first three tables and false for `receipt_audit_gap`.
+Let the collector handle retention and verify that new receipts link to
+published revisions. A growing cumulative skip counter warrants investigation.
+
 ### Bootstrap the v2 release guard
 
 The installed forced command drives the release before the incoming web
