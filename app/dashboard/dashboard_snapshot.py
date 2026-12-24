@@ -373,7 +373,7 @@ class DashboardSnapshot:
                 # Recheck the independent reference even after book expiry.
                 expired = bool(book and book <= at and not row.get('last_seen')
                                and row.get('book_status') not in ('withdrawn', 'needs_recheck'))
-                interrupted = bool(reference and novig and _interrupted_reference(row, novig))
+                interrupted = _reference_interruption(row, novig) if reference and novig else None
                 if expired or reference and reference <= at or interrupted:
                     row = _apply_deadlines(row, at, interrupted=interrupted)
                     if row.get('upcoming_unranked'):
@@ -520,17 +520,20 @@ def apply_saved_availability(packet, at):
                                  if row['id'] in identities and row.get('venue') != 'novig' and retained(row)])
 
 
-def _interrupted_reference(row, availability):
+def _reference_interruption(row, availability):
     through = availability.get('reference_interrupted_through')
     checked = ((row.get('quote_authority') or {}).get('reference_checked_at')
                if row.get('venue') not in net_win.VENUES else row.get('reference_checked_at'))
     from app.storage.native_trading_eligibility import rejected_reference
 
-    return (rejected_reference(availability, row.get('source_event_id'), checked)
-            or bool(through and (not checked or stamp(checked) <= stamp(through))))
+    if through and (not checked or stamp(checked) <= stamp(through)):
+        return 'reference_source_interrupted'
+    if rejected_reference(availability, row.get('source_event_id'), checked):
+        return 'reference_update_rejected'
+    return None
 
 
-def _apply_deadlines(row, at, *, interrupted=False):
+def _apply_deadlines(row, at, *, interrupted=None):
     authority = row.get('quote_authority') or {}
     model = (row.get('liquidity') or {}).get('price_model')
     if not model and authority.get('environment') != 'production':
@@ -540,7 +543,7 @@ def _apply_deadlines(row, at, *, interrupted=False):
         reference = row['liquidity'].get('reference_valid_until')
     reason = expiry_reason(at=at, book_valid_until=book, reference_valid_until=reference)
     if interrupted:
-        reason = 'reference_source_interrupted'
+        reason = interrupted
     if not reason:
         return row
     if not model and not row.get('last_seen') and row.get('book_status') not in ('withdrawn', 'needs_recheck'):
@@ -548,7 +551,7 @@ def _apply_deadlines(row, at, *, interrupted=False):
             row = dict(row, quote_authority=dict(authority, eligible=False, reason=reason))
     if not interrupted and (not reference or stamp(reference) > at):
         return row
-    reason = 'reference_source_interrupted' if interrupted else 'reference_stale'
+    reason = interrupted or 'reference_stale'
     if row.get('display', {}).get('fair_odds') or row.get('saved_reference'):
         row = dict(row, fair_is_saved=True, reference_status='last_known')
         if saved := row.get('saved_reference'):

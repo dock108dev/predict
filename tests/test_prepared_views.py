@@ -1283,3 +1283,25 @@ def test_wide_ready_preserves_commits_narrow_updates_and_stake_scopes():
     updates.stopping.set()
     publish('25', 'stopped')
     assert queue.empty()
+
+
+def test_published_board_distinguishes_one_rejected_game_from_a_shared_pause():
+    rows = []
+    for game in ('affected', 'healthy'):
+        kickoff = (NOW + timedelta(hours=2)).isoformat()
+        rows.append(dict(id=game, venue='kalshi', league='NBA', family='total', kickoff=kickoff,
+                         source_event_id=game, reference_checked_at=NOW.isoformat(),
+                         book_status='fresh', posted=dict(native_price_probability='.4'),
+                         calculation=dict(net_ev_ratio='.04'), display=dict(fair_odds='+150'),
+                         liquidity=dict(best_level_purchase_usd='100', price_model='net_win',
+                                        target_profit_usd='25', reference_valid_until=kickoff)))
+    board = DashboardSnapshot(dict(read_at=NOW.isoformat(), rows=rows))
+
+    def select(**health):
+        packet = board.select(None, None, None, **DEFAULT_VIEW, novig=health)
+        return {row['id']: row.get('eligibility_reason') for row in packet['rows']}
+
+    barrier = dict(affected=dict(received_at=NOW.isoformat()))
+    assert select() == dict(affected=None, healthy=None)
+    assert select(rejected_events=barrier) == dict(affected='reference_update_rejected', healthy=None)
+    assert set(select(reference_interrupted_through=NOW.isoformat()).values()) == {'reference_source_interrupted'}

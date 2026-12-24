@@ -263,6 +263,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         healthy, target = authored_events(clock())
         target_id = target['eventID']
         worker.events[target_id] = dict(event_id=target_id, league=LEAGUE, phase='pregame',
+            teams={role: dict(id=t['teamID'], name=t['names']['long']) for role, t in target['teams'].items()},
             starts_at=target['status']['startsAt'], received_at=(clock()-timedelta(minutes=16)).isoformat())
         worker.events[healthy['eventID']] = dict(event_id=healthy['eventID'], league=LEAGUE, phase='pregame',
             starts_at=healthy['status']['startsAt'], received_at=clock().isoformat())

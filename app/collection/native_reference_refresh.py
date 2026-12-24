@@ -249,6 +249,8 @@ class NativeReferenceRefresh:
         key = event['event_id']
         prior = self.worker.events.get(key)
         if (not prior or prior['league'] != event['league'] or event['phase'] != 'pregame'
+                or prior.get('teams') != event['teams']
+                or prior.get('game_number') != event.get('game_number')
                 or stamp(prior['starts_at']) != stamp(event['starts_at'])
                 or any(event['status'].get(flag) for flag in (
                     'cancelled', 'canceled', 'ended', 'completed', 'postponed', 'delayed', 'suspended', 'finalized'))
