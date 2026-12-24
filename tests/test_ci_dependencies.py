@@ -361,3 +361,28 @@ def test_existing_but_unowned_runtime_input_broadens_even_beside_a_known_path():
         assert any(
             unknown in line for line in result.get("notes", result.get("reasons"))
         )
+
+
+@pytest.mark.parametrize("planner", ["affected", "fast_checks"])
+def test_lifecycle_and_archive_owners_follow_the_operating_paths(planner):
+    for name in (
+        "loop_progress",
+        "native_experiment_depth",
+        "native_trading",
+        "pregame_owner",
+        "data_runtime",
+    ):
+        unit, _, _ = targets(planner, f"app/collection/{name}.py")
+        assert "tests/test_data_runtime_unit.py" in unit
+    for name in (
+        "collection/activity_mode",
+        "research/storage_status",
+        "storage/odds_archive_export",
+        "storage/odds_archive",
+    ):
+        _, sql, browser = targets(planner, f"app/{name}.py")
+        assert {
+            "tests/test_activity_mode_sql.py",
+            "tests/test_odds_archive_sql.py",
+        } <= sql
+        assert "browser_tests/test_admin_workspace.py" in browser
