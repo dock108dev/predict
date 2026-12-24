@@ -8,7 +8,7 @@ const interval = 60000;
 function sameReport(a, b) {
   // Heartbeats advance even when every displayed figure and action is unchanged.
   const fields = data => [
-    data.through, data.paper.portfolio, data.paper.run_filled, data.selected,
+    data.through, data.closing, data.paper.portfolio, data.paper.run_filled, data.selected,
     data.verifier_overdue, data.gaps, data.run.pressure, data.current?.id,
     data.runs.map(run => [run.id, run.stopped_at]),
     data.paper.results.overall.attempts, data.paper.results.overall.filled,
@@ -38,6 +38,12 @@ function restoreReadingPosition(root, next) {
   }
   if (previous?.open && next.querySelector('.portfolio-values')) {
     next.querySelector('.portfolio-values').open = true;
+  }
+  for (const opened of root.querySelectorAll('.closing-details[open]')) {
+    const label = opened.querySelector('summary').textContent;
+    const match = Array.from(next.querySelectorAll('.closing-details')).find(detail =>
+      detail.querySelector('summary').textContent === label);
+    if (match) match.open = true;
   }
   const point = next.querySelector('input[type=range]');
   if (slider && point && (slider === active || slider.value !== slider.max)) {

@@ -490,3 +490,23 @@ dialog.study-detail {
   .portfolio-tools small { order:1; width:100%; margin-bottom:4px; }
   .portfolio-tools details { margin-right:auto; }
 }
+
+.closing-report { margin-bottom:24px; padding-bottom:12px; border-bottom:1px solid var(--line); }
+.closing-report .portfolio-figures { grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0 24px; }
+.closing-report small { color:var(--muted); }
+.closing-grid { display:grid; grid-template-columns:1fr 1fr; gap:24px; }
+.closing-grid > *, .closing-details { min-width:0; }
+.closing-plot { margin:0; max-width:32rem; }
+.closing-plot figcaption { font-weight:600; }
+.closing-plot svg { display:block; width:100%; color:var(--p-ink); fill:currentColor; font-size:12px; font-variant-numeric:tabular-nums; }
+.closing-plot line { stroke:var(--line); }
+.closing-plot line.equal { stroke:var(--muted); stroke-dasharray:5 4; }
+.closing-plot circle { fill:var(--p-accent); }
+.closing-plot rect { fill:var(--decision-warning); }
+.closing-details summary { cursor:pointer; min-height:44px; align-content:center; color:var(--p-accent); }
+.trade-benchmark { margin-block:12px; font-variant-numeric:tabular-nums; }
+.portfolio-trade .trade-close { color:var(--p-ink); font-weight:550; }
+@media(max-width:840px) {
+  .closing-report .portfolio-figures { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .closing-grid { grid-template-columns:1fr; gap:12px; }
+}

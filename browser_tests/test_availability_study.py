@@ -1016,6 +1016,32 @@ async def exercise_portfolio_replay(page, home, data):
     await expect(path_steps.nth(1)).to_contain_text("+3.16%")
     await expect(path_steps.nth(3)).to_contain_text("+3.16%")
     await check_layout(page, "portfolio-synthetic-active")
+    # Feed the normal Performance and Settled screens the same frozen example.
+    from tests.test_sportsbook_close import fixture, END
+    from app.research.sportsbook_close import summarize as benchmark
+
+    row, proof, _ = fixture()
+    control = dict(purchase(state="win"), **row)
+    payload = dict(data, **summarize([control], paper=True))
+    payload["closing"] = benchmark([row], {"1": proof}, END)
+    for name in ("performance", "settled"):
+        await page.route(path, lambda route: route.fulfill(json=payload), times=1)
+        await page.goto(home + "&panel=" + name)
+        if name == "performance":
+            report = page.locator(".closing-report")
+            await expect(report).to_contain_text("+14.29%")
+            await expect(report).to_contain_text("-8.57%")
+            await expect(report).to_contain_text("0 of 1 positive")
+            await expect(report.locator("svg circle")).to_have_count(1)
+            await report.locator("summary").first.press("Enter")
+            await expect(report).to_contain_text("-22.86 pp")
+        else:
+            await expect(trade).to_contain_text("Sportsbook close · -8.57%")
+            await trade.press("Enter")
+            await expect(page.locator(".trade-benchmark")).to_contain_text(
+                "Below the 3% rule"
+            )
+        await check_layout(page, "closing-" + name)
     await replay(purchase(modeled_stake_usd=None))
     await page.goto(home)
     await expect(trade).to_contain_text("Unresolved")

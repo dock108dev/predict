@@ -11,7 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app.comparison.net_win import qualifies
-from app.research import verified_portfolio as portfolio
+from app.research import sportsbook_close, verified_portfolio as portfolio
 from app.storage.store import stamp
 from app.storage.verified_paper import POLICY, selection_key
 
@@ -324,6 +324,14 @@ def evaluate(rows, meta, prior=None):
                 raise ValueError(
                     "export differs from the supplied Performance snapshot"
                 )
+    closing = meta.get("closing")
+    if closing is not None:
+        # Replay saved physical prices and original cashflows. A modified
+        # percentage or wrong snapshot cannot silently enter the weekly report.
+        proofs = {key: t["proof"] for key, t in closing["trades"].items()}
+        replay = sportsbook_close.summarize(projected, proofs, meta["as_of"])
+        if replay != closing:
+            raise ValueError("export differs from the supplied sportsbook close")
     fills = [decorate(row) for row in projected]
     matched = [r for r in fills if "actual" in r]
     total = performance(fills)
@@ -404,6 +412,7 @@ def evaluate(rows, meta, prior=None):
         end=end.isoformat(),
         run=meta["run"]["id"],
         observations=len(rows),
+        closing=closing,
         coverage=counts,
         dispatch=dispatch,
         dispositions=Counter(r["paper_reason"] or r["paper_status"] for r in attempts),

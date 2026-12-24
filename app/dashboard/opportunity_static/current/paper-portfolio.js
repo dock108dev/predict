@@ -1,6 +1,7 @@
 // All amounts, rankings and comparable populations come from the same frozen report.
 import {count,link,node,pct,stack,table,usd} from './workspace-ui.js';
 import {number,readable,selection,venue} from './workspace-format.js';
+import {closingDetail,closingLabel,closingReport} from './sportsbook-close.js';
 import {performanceFigure} from './experiment-analysis.js';
 
 const missing='Unavailable';
@@ -32,7 +33,7 @@ function figures(values) {
   return list;
 }
 
-function path(row,{when,title,inspect}) {
+function path(row,{when,title,inspect},close) {
   const panel=node('div',undefined,'portfolio-details');
   const steps=node('ol',undefined,'portfolio-path');
   const step=(name,time,...values)=>{
@@ -61,7 +62,7 @@ function path(row,{when,title,inspect}) {
     ['Posted odds',row.execution_posted_odds??missing],['After-fee odds',row.execution_effective_odds??missing],
     ['Modeled fees',money(row.execution_modeled_fee_usd)],['Profit if won',profit(row.execution_modeled_win_profit_usd)],
     ['Expected profit',row.missing_terms?missing:profit(row.execution_modeled_expected_profit_usd)],
-  ]),inspectButton);
+  ]),closingDetail(close),inspectButton);
   return panel;
 }
 
@@ -72,7 +73,7 @@ function measure(label,value) {
   return part;
 }
 
-function trade(row,settled,tools) {
+function trade(row,settled,tools,close) {
   const item=node('details',undefined,'study-pick portfolio-trade');
   item.dataset.trade=row.id;
   const summary=node('summary');
@@ -80,6 +81,7 @@ function trade(row,settled,tools) {
   heading.append(node('strong',pick(row)),node('small',[row.game||missing,row.league||missing].join(' · ')),
     node('small',tools.title(row.period)+' '+readable(row.family)+' · Starts '+at(row.kickoff)));
   if (row.game_trades>1) heading.append(node('small',count(row.game_trades)+' trades in game'));
+  heading.append(node('small',closingLabel(close),'trade-close'));
   const entry=node('span',undefined,'portfolio-entry');
   entry.append(node('strong',tools.title(row.venue)),node('small','Filled '+at(row.paper_finished_at)),
     node('small',status(row)+(settled?' · '+score(row):''),row.grade_state==='unresolved'?'study-warning':''));
@@ -94,7 +96,7 @@ function trade(row,settled,tools) {
   if (row.missing_terms) heading.append(node('small','Missing execution evidence','study-warning'));
   item.append(summary);
   item.ontoggle=()=>{
-    if (item.open&&item.childElementCount===1) item.append(path(row,tools));
+    if (item.open&&item.childElementCount===1) item.append(path(row,tools,close));
   };
   return item;
 }
@@ -168,7 +170,7 @@ export function tradeList(data,panel,scope,sort,tools) {
     rows.append(node('h3',empty),note(settled?'A matching result is required, even after kickoff.':
       'Only simulated fills appear here. Review checks and missed trades in Opportunities.'));
   } else {
-    rows.append(...list.rows.map(row=>trade(row,settled,tools)));
+    rows.append(...list.rows.map(row=>trade(row,settled,tools,data.closing?.trades[row.id])));
   }
   const basis=note('Entry is the average price. Expected profit uses the verified probability and $25 net-win sizing. Weighted EV divides total expected profit by stake including fees.');
   if (list.count) basis.append(' CSV includes all matching '+panel+' trades through #'+data.through+'. Grades can change before export.');
@@ -185,9 +187,10 @@ function comparison(name,groups,title) {
   return segment;
 }
 
-export function performanceReport(portfolio,signal,title) {
+export function performanceReport(portfolio,signal,title,closing) {
   const {performance:p,active,settled}=portfolio;
   const head=node('div');
+  if (closing) head.append(closingReport(closing,p));
   head.append(node('h3',count(p.count)+' of '+count(active.count+settled.count)+(active.count+settled.count===1?' trade':' trades')+' compared'),coverage(portfolio));
   if (!p.count) return [head,node('strong','No matching wins or losses yet.'),
     note('Expected and actual profit will appear together when a matching score settles a trade. Open expectations are in Active trades.')];

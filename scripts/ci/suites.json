@@ -644,6 +644,7 @@
       "tests/test_verified_grades.py",
       "tests/test_verified_portfolio.py",
       "tests/test_weekly_paper.py",
+      "tests/test_sportsbook_close.py",
       "tests/test_availability_kalshi.py",
       "tests/test_availability_poly.py",
       "tests/test_dashboard_pmus.py",

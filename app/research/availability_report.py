@@ -582,7 +582,7 @@ def history(records, key, *, page, filters):
     return dict(rows=rows, has_next=n > start + PAGE_SIZE, page=page)
 
 
-def summarize(records, *, page=1, filters=None, paper=False):
+def summarize(records, *, page=1, filters=None, paper=False, fills=None):
     """One denominator for each view, including outstanding and inconclusive checks."""
     attempts = verified_report.PaperReport() if paper else None
     traffic = exchange_checks.Traffic()
@@ -660,6 +660,8 @@ def summarize(records, *, page=1, filters=None, paper=False):
                 values.append(row[key])
         for dimension, label in _bands(row).items():
             groups[dimension][label].update(total=1, confirmed=int(confirmed))
+    if attempts and fills is not None:
+        fills.extend(attempts.fills)
     return dict(
         paper=attempts.summary(start=start, size=PAGE_SIZE, sort=(filters or {}).get("sort", "newest"))
         if attempts else None,
@@ -799,8 +801,25 @@ def read(
         and at - stamp(run["worker_at"] or run["started_at"])
         > timedelta(seconds=HEARTBEAT_SECONDS)
     )
+    fills = []
+    report = summarize(records, page=page, filters=filters, paper=paper, fills=fills)
+    if paper:
+        from psycopg import Error as DatabaseError
+        from app.diagnostics import failure
+        from . import sportsbook_close
+
+        # One transaction snapshot and the same filtered, unpaginated purchases.
+        # Keep grades and the ledger readable if the research inputs are offline.
+        try:
+            with db.transaction():
+                report["closing"] = sportsbook_close.read(
+                    db, run_id=run_id, through=report["through"], at=at, rows=fills
+                )
+        except (DatabaseError, OSError, ValueError) as exc:
+            failure(__name__, "sportsbook_close", exc)
+            report["closing"] = sportsbook_close.summarize(fills, {}, at)
     return dict(
-        summarize(records, page=page, filters=filters, paper=paper),
+        report,
         run=run,
         current=latest,
         runs=runs,
