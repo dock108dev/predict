@@ -292,3 +292,35 @@ def test_checkpoint_reads_exact_existing_stream_without_retargeting_or_renewing_
         assert socket.closed
 
     asyncio.run(run())
+
+
+def test_catalog_queue_cannot_discard_a_polled_book(monkeypatch):
+    """Catalog discovery can own many tickets while one depth response arrives."""
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        trader = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        catalog = {side: dict(binding('paired', side=side), levels=[], receipts=[], complete=False)
+                   for side in ('Long', 'Short')}
+        proof = dict(receipt_id='polymarket_us:poll', status=200, sha256='fixture', received_at=AT.isoformat())
+        books = {side: dict(base, received_at=AT.isoformat(), valid_until=(AT+timedelta(seconds=30)).isoformat(),
+                            source_at=AT.isoformat(), receipts=[proof], levels=[dict(price='.51', quantity='10')])
+                 for side, base in catalog.items()}
+        written = []
+
+        def write(batch, **kwargs):
+            written.extend((key, row['levels']) for key, row in batch.items())
+            return dict(state='ready', published=len(batch))
+
+        monkeypatch.setattr(trader, 'write', write)
+        async with trader._publication_slot(due=False):
+            discovery = asyncio.create_task(trader.save(catalog))
+            await asyncio.sleep(0)
+            assert set(trader.pending_publications) == set(catalog)
+            polled = asyncio.create_task(trader.save(books))
+            await asyncio.sleep(0)
+        assert all(await asyncio.gather(discovery, polled))
+        assert written == [(key, book['levels']) for key, book in books.items()]
+        assert not trader.pending_publications
+        assert not any(row['reason'] for row in catalog.values())
+
+    asyncio.run(exercise())
