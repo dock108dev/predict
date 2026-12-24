@@ -366,3 +366,54 @@ def test_interrupted_poll_records_completed_market_while_sibling_is_waiting(monk
         assert not trader.pending_publications
 
     asyncio.run(exercise())
+
+
+def test_expired_poll_keeps_transport_cost_without_refreshing_either_side():
+    import httpx
+    from app.collection.native_experiment_depth import NativeExperimentDepth
+
+    async def exercise(status, cancel):
+        now = AT
+        cutoff = AT + timedelta(seconds=6)
+        started, release = asyncio.Event(), asyncio.Event()
+        trader = NativeTrading(None, now=lambda: now)
+        trader.bindings = {side: binding("line", side=side) for side in ("Long", "Short")}
+        plan, _ = trader._book_plan("polymarket_us")
+
+        async def serve(request):
+            nonlocal now
+            started.set()
+            await release.wait()
+            now = cutoff + timedelta(milliseconds=1)
+            return httpx.Response(status, stream=httpx.ByteStream(b'{}'))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+            async with NativeExperimentDepth(client=client, now=lambda: now) as native:
+                reader = asyncio.create_task(trader._read_ordinary_rest(native, plan, cutoff))
+                await asyncio.wait_for(started.wait(), timeout=1)
+                [(transport, _)] = native.inflight.values()
+                if cancel:
+                    reader.cancel()
+                    await asyncio.gather(reader, return_exceptions=True)
+                    assert reader.cancelled() and not transport.done()
+                release.set()
+                if not cancel:
+                    books = await reader
+                    assert all(b["reason"] == "cutoff_passed" and not b.get("receipts") for b in books.values())
+                _, proof, _ = await transport
+                await asyncio.sleep(0)
+                [row] = trader.receipt_evidence["polymarket_us"].values()
+                assert row["receipt_id"] == proof["receipt_id"] and row["http_status"] == status
+                assert row["response_bytes"] == row["transfer_bytes"] == 2
+                assert row["parse_reason"] == ("poll_reader_cancelled" if cancel else "poll_reader_cutoff")
+                assert row["parse_disposition"] == "not_parsed" and row["admission_disposition"] == "rejected"
+                assert row["selection_reason"] == "ordinary" and not row["pending_owner"]
+                if status == 200:
+                    sides = row["items"][0]["destinations"]
+                    assert {s["side"] for s in sides} == {"Long", "Short"}
+                    assert all(s["disposition"] == "rejected" and not s["ask"] for s in sides)
+                assert "parse_reason" not in proof and native.pmus.counts["dashboard_book_sent"] == 1
+
+    for status in (200, 429):
+        for cancel in (False, True):
+            asyncio.run(exercise(status, cancel))

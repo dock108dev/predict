@@ -241,7 +241,7 @@ class NativeTrading:
             order = renewals + groups[offset:] + groups[:offset]
             pending = {cid: b for group in order for cid, b in group.items()}
         attempts = {}
-        with ordinary_book_turn(attempts, completed_polls=completed_polls):
+        with ordinary_book_turn(attempts, completed_polls=completed_polls, discarded_poll=self._discarded_poll):
             # Use the same venue pacing as exact checkpoints so a full
             # fallback turn cannot send all six Polymarket books at once.
             result = await native.read_native(
@@ -716,6 +716,30 @@ class NativeTrading:
         finally:
             if sink is not None and sink.native_reference_wake == wake:
                 sink.native_reference_wake = None
+
+    def _discarded_poll(self, task, pairs, reason):
+        """Observe a shielded GET without publishing it or modifying a shared checkpoint."""
+        def finished(done):
+            if done.cancelled() or done.exception() is not None:
+                return
+            try:
+                proof = done.result()[1]
+                if not proof or not proof.get("receipt_id"):
+                    return
+                books = {cid: dict(binding, receipts=[proof], reason=reason, levels=[],
+                                   complete=False, source_at=None) for cid, binding in pairs}
+                for row in observation_receipts(books):
+                    row.update(parse_disposition="not_parsed", admission_disposition="rejected",
+                               last_stage="validation")
+                    if row["receipt_id"] not in self.receipt_evidence["polymarket_us"]:
+                        self.note_receipt(row)
+            except Exception as error:
+                failure(__name__, "discarded_poll_audit", error)
+
+        if task.done():
+            finished(task)
+        else:
+            task.add_done_callback(finished)
 
     def note_receipt(self, row):
         if row:

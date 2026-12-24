@@ -54,8 +54,8 @@ ORDINARY_BOOK_TURN = ContextVar('native_ordinary_book_turn', default=None)
 
 
 @contextmanager
-def ordinary_book_turn(attempts, *, completed_polls=None):
-    token = ORDINARY_BOOK_TURN.set((attempts, completed_polls))
+def ordinary_book_turn(attempts, *, completed_polls=None, discarded_poll=None):
+    token = ORDINARY_BOOK_TURN.set((attempts, completed_polls, discarded_poll))
     try:
         yield
     finally:
@@ -628,7 +628,7 @@ class NativeExperimentDepth:
                         url=str(url), status=None, failure=reason, receipt_id=receipt_id)
         return None, evidence, reason
 
-    async def _read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False, selection=None):
+    async def _read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False, selection=None, poll=()):
         """Share one in-flight HTTP receipt across exact, overlapping consumers.
 
         Every waiter still enforces its own cutoff. Cancellation of one paper
@@ -640,7 +640,18 @@ class NativeExperimentDepth:
             return None, None, 'cutoff_passed'
         reservation = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit,
                                          paced=paced, selection=selection)
-        return await self._read_result(reservation, venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
+        turn = ORDINARY_BOOK_TURN.get()
+        record = turn[2] if poll and turn else None
+        try:
+            result = await self._read_result(reservation, venue, url, cutoff, params=params,
+                                             body_limit=body_limit, paced=paced)
+        except asyncio.CancelledError:
+            if record:
+                record(reservation[0], poll, 'poll_reader_cancelled')
+            raise
+        if record and result[2] == 'cutoff_passed':
+            record(reservation[0], poll, 'poll_reader_cutoff')
+        return result
 
     @staticmethod
     def _read_key(venue, url, params, body_limit):
@@ -950,11 +961,11 @@ class NativeExperimentDepth:
         except ERRORS:
             return [dict(binding, reason='native_book_invalid', receipts=receipts) for binding in bindings]
 
-    async def _polymarket(self, bindings, cutoff, *, paced=False, dashboard=False):
+    async def _polymarket(self, bindings, cutoff, *, paced=False, dashboard=False, poll=()):
         slug = bindings[0]['route']
         url = polymarket_us.GATEWAY + '/v1/markets/' + quote(slug, safe='') + '/book'
         selection = bindings[0].get('_audit_poll_plan', {}).get('selection_reason')
-        body, evidence, reason = await self._read('polymarket_us', url, cutoff, paced=paced, selection=selection)
+        body, evidence, reason = await self._read('polymarket_us', url, cutoff, paced=paced, selection=selection, poll=poll)
         if not dashboard and evidence and '_audit_book_cost' in evidence:
             # A paper checkpoint can share this GET. Preserve its frozen proof.
             evidence = {key: value for key, value in evidence.items() if key != '_audit_book_cost'}
@@ -1088,7 +1099,8 @@ class NativeExperimentDepth:
         async def observation(venue, pairs):
             keys, items = zip(*pairs, strict=True)
             books = (await self._kalshi(items, cutoff, dashboard=dashboard) if venue == 'kalshi'
-                     else await self._polymarket(items, cutoff, paced=pace_polymarket, dashboard=dashboard))
+                     else await self._polymarket(items, cutoff, paced=pace_polymarket, dashboard=dashboard,
+                                                 poll=pairs if dashboard else ()))
             completed = dict(zip(keys, books, strict=True))
             results.update(completed)
             turn = ORDINARY_BOOK_TURN.get()
