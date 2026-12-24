@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
+from browser_groups import ORDINARY_GROUPS
 from js_measurement import summarize
 from required_evidence import evaluate, offline_clients
 from signals_context import base_sha, first_parent
@@ -52,11 +53,13 @@ def expected_contexts(directory, lane):
             ".browser-sql:web-2": "app/dashboard/web_runtime.py",
             ".browser-sql:collector": "app/collection/data_runtime.py",
         }
-    if lane == "browser" and any(directory.glob("group-*/junit.xml")):
-        return {
-            f".browser:{p.parent.name}": None
-            for p in directory.glob("group-*/junit.xml")
+    if lane == "browser":
+        reports = {
+            p.parent.name for p in directory.glob("group-*/junit.xml") if p.is_file()
         }
+        if reports != set(ORDINARY_GROUPS):
+            raise ValueError("Missing or unexpected browser group report")
+        return {f".browser:{group}": None for group in ORDINARY_GROUPS}
     return {"" if lane == "offline" else "." + lane: None}
 
 
