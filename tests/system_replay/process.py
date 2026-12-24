@@ -81,6 +81,7 @@ class ProcessBackend:
         self.workdir = workdir
         self.provider = ReplayProvider(workdir)
         self.web_port = port()
+        self.web_generation = 0
         self.web = self.collector = self.proxy = None
         prepared = workdir / "views"
         prepared.mkdir()
@@ -140,10 +141,12 @@ class ProcessBackend:
         environment = dict(
             self.environment,
             REPLAY_LOCAL_WEB="1",
+            PREDICT_CI_PROCESS=f"web-{self.web_generation}",
             PYTHONPATH=os.pathsep.join(
                 (str(Path(__file__).resolve().parent), str(ROOT))
             ),
         )
+        self.web_generation += 1
         self.web = spawn(
             [
                 sys.executable,
@@ -179,7 +182,7 @@ class ProcessBackend:
                 "--current-config",
                 str(self.workdir / "collector.json"),
             ],
-            environment=self.environment,
+            environment=dict(self.environment, PREDICT_CI_PROCESS="collector"),
             log=self.workdir / "collector.log",
         )
         self.base_url, self.proxy = start_caddy(self.workdir, self.workdir / "web.sock")

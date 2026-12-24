@@ -43,15 +43,45 @@ def identity(lane, attempt):
     )
 
 
-def load(path, context):
+def expected_contexts(directory, lane):
+    if lane == "browser-sql":
+        return {
+            ".browser-sql": None,
+            ".browser-sql:web-0": "app/dashboard/web_runtime.py",
+            ".browser-sql:web-1": "app/dashboard/web_runtime.py",
+            ".browser-sql:web-2": "app/dashboard/web_runtime.py",
+            ".browser-sql:collector": "app/collection/data_runtime.py",
+        }
+    if lane == "browser" and any(directory.glob("group-*/junit.xml")):
+        return {
+            f".browser:{p.parent.name}": None
+            for p in directory.glob("group-*/junit.xml")
+        }
+    return {"" if lane == "offline" else "." + lane: None}
+
+
+def load(path, expected):
     from coverage import CoverageData
 
     raw = CoverageData(basename=str(path))
     raw.read()
     if not raw.has_arcs() or not raw.measured_files():
-        raise ValueError(f"Empty or line-only coverage for {context}")
-    if raw.measured_contexts() - {context}:
-        raise ValueError(f"Unexpected measurement context for {context}")
+        raise ValueError("Empty or line-only coverage")
+    contexts = raw.measured_contexts()
+    allowed = set(expected)
+    if any(k.startswith(".browser:group-") for k in expected):
+        allowed.add(".browser")
+    if contexts - allowed:
+        raise ValueError("Unexpected measurement context")
+    for context in contexts:
+        source = expected.get(context)
+        if source:
+            raw.set_query_context(context)
+            if not raw.lines(source):
+                raise ValueError(
+                    "Replay child did not execute its application entry point"
+                )
+            raw.set_query_contexts(None)
     for name in raw.measured_files():
         if (
             not name.startswith("app/")
@@ -74,21 +104,31 @@ def pack(directory, lane):
         raise ValueError("Use a fresh measurement directory")
     if lane == "offline":
         sources = [directory / ".coverage"]
-        context = ""
     else:
         context = "." + lane
         sources = sorted((directory / context).glob(".coverage.*"))
-    combined = CoverageData(basename=str(result))
+    combined = CoverageData(no_disk=True)
+    expected = expected_contexts(directory, lane)
+    witnessed = set()
     for source in sources:
-        raw = load(source, context)
+        raw = load(source, expected)
+        roles = {name for name in raw.measured_contexts() if ":" in name}
+        if roles & witnessed:
+            raise ValueError("Duplicate process measurement")
+        witnessed.update(roles)
         combined.update(raw)
         raw.close()
-    if combined.measured_contexts() != {context}:
+    if expected.keys() - combined.measured_contexts():
         raise ValueError("Missing application execution for " + lane)
-    combined.write()
+    stored = CoverageData(basename=str(result))
+    stored.update(combined)
+    stored.write()
+    stored.close()
+    contexts = sorted(combined.measured_contexts())
     combined.close()
     receipt = dict(
         identity=identity(lane, os.environ["GITHUB_RUN_ATTEMPT"]),
+        contexts=contexts,
         digest=digest(result),
         processes=len(sources),
         bytes=result.stat().st_size,
@@ -121,8 +161,11 @@ def union(inputs, output):
                 or receipt["processes"] < 1
             ):
                 raise ValueError("Wrong or duplicate coverage evidence for " + lane)
-            raw = load(path, "" if lane == "offline" else "." + lane)
-            if not raw.measured_contexts():
+            expected = expected_contexts(directory, lane)
+            raw = load(path, expected)
+            if expected.keys() - raw.measured_contexts() or receipt[
+                "contexts"
+            ] != sorted(raw.measured_contexts()):
                 raise ValueError("Missing coverage context for " + lane)
             seen.add(checksum)
             receipts[lane] = receipt
