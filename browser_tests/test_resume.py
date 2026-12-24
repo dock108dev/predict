@@ -100,12 +100,16 @@ def board(at, version):
     )
 
 
-def test_live_grade_after_tab_return(screen):
+@pytest.mark.parametrize("panel", ["active", "unknown-panel"])
+def test_live_grade_after_tab_return(screen, panel):
     page = screen
     at = datetime.now(timezone.utc)
     payload = portfolio(at, purchase())
     page.route("**" + API + "?*", lambda route: route.fulfill(json=payload))
-    page.goto(STUDY + "active")
+    page.goto(STUDY + panel)
+    expect(page.get_by_role("link", name="Active trades", exact=True)).to_have_attribute(
+        "aria-current", "page"
+    )
     trade = page.locator(".portfolio-trade > summary")
     expect(trade).to_contain_text("Pending")
     page.evaluate("hide(true)")

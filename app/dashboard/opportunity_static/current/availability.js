@@ -662,31 +662,33 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
   setStatus();
   if (data.run) params.run=data.run.id;
   delete params.page;
+  // Rendering and live refresh must agree when a saved link names an unknown panel.
+  const sections=data.paper?paperTabs:tabs;
+  const diagnostic=data.paper&&diagnostics.some(([key])=>key===requested);
+  const panel=diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
   const passive=new AbortController();
   let chart;
   navigationSignal.addEventListener('abort',()=>chart?.abort(),{once:true});
   const paint=report=>{
     const next=new AbortController();
-    const pane=availabilityPane(report,{...params},requested,sort,navigate,setStatus,next.signal,()=>passive.abort());
+    const pane=availabilityPane(report,{...params},panel,sort,navigate,setStatus,next.signal,()=>passive.abort());
     chart?.abort();
     chart=next;
     return pane;
   };
   const pane=paint(data);
   root.replaceChildren(pane);
-  const panel=requested||paperTabs[0][0];
   if (data.paper&&!params.through&&['active','settled','performance'].includes(panel)) {
     request.set('run',data.run.id);
     watchPaper({root,initial:data,endpoint:api+'?'+request,signal:AbortSignal.any([navigationSignal,passive.signal]),paint,setStatus,when});
   }
 }
 
-function availabilityPane(data,params,requested,sort,navigate,setStatus,navigationSignal,beforeCommand) {
+function availabilityPane(data,params,active,sort,navigate,setStatus,navigationSignal,beforeCommand) {
   const pinned=params.through;
   if (!data.paper) delete params.through;
   const sections=data.paper?paperTabs:tabs;
-  const diagnostic=data.paper&&diagnostics.some(([key])=>key===requested);
-  const active=diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
+  const diagnostic=data.paper&&diagnostics.some(([key])=>key===active);
   const nav=node('nav',undefined,'experiment-nav');
   nav.setAttribute('aria-label',data.paper?'Paper portfolio':'Availability study');
   for (const [key,label] of sections) {
@@ -721,11 +723,18 @@ function availabilityPane(data,params,requested,sort,navigate,setStatus,navigati
     body.append(links);
     if (active==='results') body.append(paperHeadline(data.paper,quantity));
   }
-  const trades=()=>tradeList(data,active,params,sort,{api,url,navigate,inspect,choose,when,title});
-  const content={active:trades,settled:trades,performance:()=>performanceReport(data.paper.portfolio,navigationSignal,title),
-    results:()=>results(data,params),observations:()=>observations(data,params,navigate,navigationSignal),
-    breakdowns:()=>breakdowns(data),coverage:()=>coverage(data),rules:()=>rules(data.settings)};
-  body.append(...content[active]());
+  switch (active) {
+    case 'active':
+    case 'settled':
+      body.append(...tradeList(data,active,params,sort,{api,url,navigate,inspect,choose,when,title}));
+      break;
+    case 'performance': body.append(...performanceReport(data.paper.portfolio,navigationSignal,title)); break;
+    case 'results': body.append(...results(data,params)); break;
+    case 'observations': body.append(...observations(data,params,navigate,navigationSignal)); break;
+    case 'breakdowns': body.append(...breakdowns(data)); break;
+    case 'coverage': body.append(...coverage(data)); break;
+    case 'rules': body.append(...rules(data.settings)); break;
+  }
   const layout=node('div',undefined,'experiment-study');
   layout.append(nav,body);
   const pane=node('section',undefined,'availability-study');
