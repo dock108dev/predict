@@ -330,3 +330,90 @@ def test_ranked_hints_cannot_displace_other_cohorts_main_lines_or_renewals():
     plan, _ = trader._book_plan('polymarket_us')
     assert len(plan) == 6 and plan == baseline
     assert next(iter(plan)) == f'{7:064x}' and f'{6:064x}' not in plan
+
+
+def test_dashboard_pmus_checks_recent_response_time_at_transport_and_leaves_book_due():
+    async def exercise():
+        now = AT
+        trader = NativeTrading(None, now=lambda: now)
+        trader.bindings["one"] = binding("line")
+        cutoff = now + timedelta(seconds=6)
+        requests = []
+
+        async def setup(request):
+            nonlocal now
+            if len(requests) == 1:
+                # Contention left 60ms before the reader disappears.
+                now = cutoff - timedelta(milliseconds=60)
+
+        def serve(request):
+            nonlocal now
+            requests.append(request.url.path)
+            now += timedelta(milliseconds=150)
+            return httpx.Response(200, json={})
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve), event_hooks={"request": [setup]})
+        async with NativeExperimentDepth(client=http, now=lambda: now) as native:
+            async def turns():
+                await native._read("polymarket_us", "https://fixture/other/book", cutoff)
+                plan, _ = trader._book_plan("polymarket_us")
+                result = await trader._read_ordinary_rest(native, plan, cutoff)
+                assert len(requests) == 1 and not result["one"]["receipts"]
+                assert native.pmus.counts["dashboard_book_failed_poll_response_window"] == 1
+                failure = native.last_read_failures["polymarket_us_dashboard_book"]
+                assert failure["response_window"] == dict(remaining_ms=60, estimate_ms=150)
+                usage = native.ordinary_budget["usage"]["polymarket_us"]
+                assert usage["requests"] == 1 and usage["reserved"] == 0
+                assert not trader.attempted and not trader.receipt_evidence
+                assert trader._book_plan("polymarket_us")[0] == plan
+
+            await native.dashboard_call(turns(), dict(requests_per_source=100, source_bytes=128*1024**2))
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("shared", ["checkpoint", "later_dashboard", "cancelled", "expired"])
+def test_dashboard_response_margin_only_defers_without_a_live_second_reader(shared):
+    async def exercise():
+        now = AT
+        preparing, release = asyncio.Event(), asyncio.Event()
+        url = "https://fixture/shared/book"
+        requests = []
+
+        async def setup(request):
+            preparing.set()
+            await release.wait()
+
+        def serve(request):
+            requests.append(request.url.path)
+            return httpx.Response(200, json={})
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve), event_hooks={"request": [setup]})
+        async with NativeExperimentDepth(client=http, now=lambda: now) as native:
+            native.pmus_book_times.extend([.15] * 5 + [1.99])
+            budget = dict(requests_per_source=100, source_bytes=128*1024**2)
+            cutoff = AT + timedelta(seconds=6)
+            first = asyncio.create_task(native.dashboard_call(native._read("polymarket_us", url, cutoff), budget))
+            await asyncio.wait_for(preparing.wait(), 1)
+            end = cutoff - timedelta(seconds=1) if shared == "expired" else cutoff
+            if shared == "later_dashboard":
+                other = native.dashboard_call(native._read("polymarket_us", url, cutoff+timedelta(seconds=1)), budget)
+            else:
+                other = native._read("polymarket_us", url, end)
+            second = asyncio.create_task(other)
+            await asyncio.sleep(0)
+            assert len(next(iter(native.inflight.values()))[1]) == 2
+            if shared == "cancelled":
+                second.cancel()
+            now = cutoff - timedelta(milliseconds=60)
+            release.set()
+            a, b = await asyncio.gather(first, second, return_exceptions=True)
+            if shared in ("cancelled", "expired"):
+                assert not requests and a[2] == "poll_response_window"
+                assert isinstance(b, asyncio.CancelledError) if shared == "cancelled" else b[2] == "cutoff_passed"
+            else:
+                assert requests == ["/shared/book"]
+                assert a[1]["receipt_id"] == b[1]["receipt_id"]
+                assert a[1]["requested_at"] == now.isoformat()
+
+    asyncio.run(exercise())

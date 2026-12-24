@@ -24,7 +24,7 @@ from . import native_trading_pmus_priority as priority
 from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
 from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
-from .native_experiment_depth import ordinary_book_turn
+from .native_experiment_depth import PMUS_DASHBOARD_BOOKS, ordinary_book_turn
 from .native_receipt_audit import PollResults, observation_receipts, physical
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
@@ -33,7 +33,7 @@ from .runtime_status import clock
 
 DISCOVERY_SECONDS = 45
 READ_SECONDS = 6
-BOOKS_PER_TURN = {"novig": 3, "kalshi": 16, "polymarket_us": 6, "prophetx": 12}
+BOOKS_PER_TURN = {"novig": 3, "kalshi": 16, "polymarket_us": PMUS_DASHBOARD_BOOKS, "prophetx": 12}
 # Keep market retries within the former half-second lock wait. No SQL
 # session or local publication slot is held between attempts.
 NOVIG_MARKET_BACKOFF = (.025, .05, .1, .125, .2)
@@ -168,6 +168,7 @@ class NativeTrading:
         if fresh:
             self.rest_sequences[venue] = max(row["sequence"] for row in fresh)
         if dispatched := [row for row in attempts if row.get("sequence")]:
+            lane.setdefault("first_dispatch_at", min(row["requested_at"] for row in dispatched))
             last = max(dispatched, key=lambda row: row["requested_at"])
             lane.update(last_attempt_at=last["requested_at"], attempt_receipt_id=last["receipt_id"])
         responses = [row for row in attempts if row.get("status") is not None]
@@ -1193,6 +1194,22 @@ class NativeTrading:
             for subscription in pending:
                 stream.gaps.pop(subscription, None)
 
+    def _restart_hints(self, at, venues, leagues, families):
+        """Use saved schedules only to order the first scan. Rebind from live catalogs."""
+        from psycopg import Error
+
+        try:
+            with self.connector() as db, db.transaction():
+                db.execute("SELECT set_config('statement_timeout',%s,true)", (f"{TURN_PAUSE_SECONDS}s",))
+                return [(row["league"], row["starts_at"]) for row in db.execute("""
+                    SELECT DISTINCT league, starts_at FROM public.native_trading_offer
+                    WHERE active AND starts_at > %s AND starts_at < %s
+                      AND venue = ANY(%s) AND league = ANY(%s) AND family = ANY(%s)
+                    """, (at, at + DASHBOARD_DISCOVERY_WINDOW, venues, leagues, sorted(families)))]
+        except (Error, OSError) as error:
+            failure(__name__, "native_restart_hints", error)
+            return []
+
     async def discovery(self, novig, native):
         leagues = aggregate_scope(self.owner.service.config)
         families = set(native_markets(self.owner.service.config))
@@ -1200,23 +1217,42 @@ class NativeTrading:
         # is revisited before remote windows; native inventory never depends
         # on a represented trading quote in the aggregate feed.
         index = 0
+        hints = []
+        check_restart = not self.discovered
         while True:
             at = self.now()
             if not self.enabled():
                 await asyncio.sleep(1)
                 continue
+            if check_restart and index == 1:
+                # The first near scan never waits for the optional read.
+                check_restart = False
+                venues = [venue for venue in REST_LANES if self.enabled(venue)]
+                if venues:
+                    hints = await asyncio.to_thread(self._restart_hints, at, venues, leagues, families)
+                    continue  # Recheck controls and refresh the clock after the optional read.
+            anchor = at.replace(minute=0, second=0, microsecond=0)
+            # Keep near order and every oldest-first revisit. Recompute
+            # distant blocks if the hour changed during startup.
+            block_width = timedelta(hours=2)
+            preferred = {
+                (league, (start - anchor) // block_width)
+                for league, start in hints if anchor + block_width <= start < at + DASHBOARD_DISCOVERY_WINDOW
+            } - self.discovered.keys()
+            if not preferred:
+                hints = []
             windows = [(league, block) for block in range(13) for league in leagues]
             pool = [key for key in windows if (key[1] == 0) == (index % 2 == 0)]
             scope = min(
                 pool,
                 key=lambda k: (
                     self.discovered.get(k, at - timedelta(days=1)),
+                    k not in preferred,
                     k[1],
                     k[0],
                 ),
             )
             league, block = scope
-            anchor = at.replace(minute=0, second=0, microsecond=0)
             start = max(at, anchor + timedelta(hours=2 * block))
             end = min(at + timedelta(hours=24), anchor + timedelta(hours=2 * block + 2))
             cutoff = at + timedelta(seconds=READ_SECONDS)
@@ -1234,6 +1270,8 @@ class NativeTrading:
 
             async def find(venue, gaps):
                 self._note_feed_time(venue, "last_discovery_attempt_at", self.now())
+                activity = self.progress["feed_activity"][venue]
+                activity.setdefault("first_discovery_attempt_at", activity["last_discovery_attempt_at"])
                 if venue == "novig":
                     results, reasons = await novig_discover(
                         novig, league, start, end, cutoff=cutoff
@@ -1291,6 +1329,7 @@ class NativeTrading:
                     activity.update(discovery_completed_at=self.now().isoformat(),
                                     discovery_bindings=len(found), discovery_gaps=gaps)
                     if found:
+                        activity.setdefault("first_catalog_ready_at", activity["discovery_completed_at"])
                         activity.update(discovery_catalog_ready_at=activity["discovery_completed_at"],
                                         discovery_catalog_scope=[league, block])
                         for cid, binding in found.items():
