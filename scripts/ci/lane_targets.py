@@ -22,6 +22,7 @@ DATA_BROWSER = {
     "browser_tests/test_personal_data_workspace.py",
 }
 SETTINGS_BROWSER = "browser_tests/test_activity_mode_ui.py"
+NATIVE_REPLACEMENT_SQL = "tests/test_native_experiment_depth.py::NativeReplacementSQL"
 SGO_MONITOR_SQL = "tests/test_sgo_monitor_admission_sql.py"
 SGO_EXPERIMENT_SQL = "tests/test_experiment_acquisition_sql.py"
 PAPER_FIRST_DECISION_BROWSER = "browser_tests/test_paper_first_decision_wave.py"
@@ -158,7 +159,17 @@ ACTIVITY_MODE = "app/collection/activity_mode.py"
 REFERENCE_REFRESH = "app/collection/native_reference_refresh.py"
 ROW_STATE = "app/storage/current_row_state.py"
 HEALTH_PROBE = "deploy/check-health.py"
+RECEIPT_AUDIT_SOURCES = {
+    "app/dashboard/data_flow_audit.py",
+    "app/dashboard/receipt_audit.py",
+    "app/dashboard/receipt_audit_api.py",
+    "app/storage/receipt_audit.py",
+}
 FOCUSED_BACKEND_TESTS = {
+    **dict.fromkeys(
+        RECEIPT_AUDIT_SOURCES,
+        ({RECEIPT_AUDIT_API, DATA_FLOW_AUDIT_TEST}, {RECEIPT_AUDIT_SQL}),
+    ),
     HEALTH_PROBE: (
         {"tests/test_data_runtime_unit.py"},
         {"tests/test_activity_mode_sql.py"},
@@ -184,7 +195,11 @@ FOCUSED_BACKEND_TESTS = {
             "tests/test_discovery_checkpoint_policy.py",
             "tests/test_availability_sgo.py",
         },
-        {"tests/test_activity_mode_sql.py", "tests/test_pregame_cohorts_sql.py"},
+        {
+            "tests/test_activity_mode_sql.py",
+            "tests/test_pregame_cohorts_sql.py",
+            "tests/test_odds_archive_sql.py",
+        },
     ),
     RUNTIME_STATUS: (
         {
@@ -327,9 +342,7 @@ def backend_targets(path):
         unit = unit | {"tests/test_data_runtime_unit.py"}
     if path == "app/collection/native_experiment_depth.py":
         unit = unit | {"tests/test_native_experiment_depth.py"}
-        sql = sql | {"tests/test_native_experiment_depth.py::NativeReplacementSQL"}
-    if path == ACTIVITY_MODE:
-        sql = sql | {"tests/test_odds_archive_sql.py"}
+        sql = sql | {NATIVE_REPLACEMENT_SQL}
     if path in COMPARISON_REASONS:
         unit = unit | {
             "tests/test_dashboard_comparison_coverage.py",
@@ -441,7 +454,7 @@ def system_replay_support_path(path):
 def system_replay_path(path):
     return (
         path in (SYSTEM_REPLAY_SOURCES | CURRENT_MARKET_SOURCES | BROWSER_SETUP)
-        or receipt_audit_backend_path(path)
+        or path in RECEIPT_AUDIT_SOURCES
         or system_replay_support_path(path)
         or path.startswith(
             (
@@ -473,15 +486,6 @@ def system_replay_path(path):
 
 def native_dashboard_path(path):
     return path.startswith("app/storage/native_trading")
-
-
-def receipt_audit_backend_path(path):
-    return path in {
-        "app/dashboard/data_flow_audit.py",
-        "app/dashboard/receipt_audit.py",
-        "app/dashboard/receipt_audit_api.py",
-        "app/storage/receipt_audit.py",
-    }
 
 
 def workspace_browser(path):
@@ -521,15 +525,10 @@ def workspace_browser(path):
     }:
         targets.add(NOVIG_PAPER_BROWSER)
     if (
-        receipt_audit_backend_path(path)
+        path in RECEIPT_AUDIT_SOURCES
         or path.startswith(CURRENT + "receipt-audit.")
         or path
-        in {
-            "app/dashboard/workspace_app.py",
-            "app/dashboard/workspace_routes.py",
-            CURRENT + "administration.html",
-            CURRENT + "settings.html",
-        }
+        in {"app/dashboard/workspace_app.py", "app/dashboard/workspace_routes.py"}
     ):
         targets.add(RECEIPT_AUDIT_BROWSER)
     if path in CURRENT_MARKET_SOURCES:
@@ -554,11 +553,7 @@ def workspace_browser(path):
         "app/storage/research_catalog.py",
     }:
         targets.update(DATA_BROWSER)
-    if path in PAPER_CONNECTION_SOURCES | {
-        CURRENT + "execution-settings.js",
-        CURRENT + "settings.js",
-        CURRENT + "settings.html",
-    }:
+    if path in PAPER_CONNECTION_SOURCES or path == CURRENT + "execution-settings.js":
         targets.add(SETTINGS_BROWSER)
     if path.startswith(CURRENT + "dashboard-") or path in {
         *DASHBOARD_PAGE_SOURCES,
@@ -675,7 +670,7 @@ REGISTERED_SQL = [
     "tests/test_ev_experiment_sql.py",
     "tests/test_experiment_acquisition_sql.py",
     "tests/test_experiment_depth_sql.py",
-    "tests/test_native_experiment_depth.py::NativeReplacementSQL",
+    NATIVE_REPLACEMENT_SQL,
     "tests/test_native_trading_sql.py",
     RECEIPT_AUDIT_SQL,
     "tests/test_dashboard_pmus_stream_sql.py",

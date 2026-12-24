@@ -1,17 +1,26 @@
 """DA01 fixture-only read/lifecycle guards. No credentials or provider requests."""
+import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import tempfile
+from threading import Event
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from app.collection.current_policy import DEFAULT
 from app.collection.current_service import CurrentService
+from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, FREE_DISK_BYTE_FLOOR, MIB, SQL_BYTE_CAP
+from app.collection.data_runtime import DataRuntime
 from app.collection.local_ownership import LocalOwnership
+from app.collection.native_experiment_depth import NativeExperimentDepth
+from app.collection.pregame_owner import DepthClients, PregameOwner
 from app.collection.runtime_client import RuntimeClient
 from app.collection.runtime_status import HEARTBEAT_SECONDS, read_runtime
-from app.dashboard.current_state import CurrentStore
+from app.collection.runtime_work import sgo_quote_lane
+from app.collection.shutdown import Cleanup
+from app.dashboard.current_state import CurrentStore, SelectionError
 from tests.test_current_service import FakeWorker
 
 
@@ -30,10 +39,7 @@ def runtime_row(**updates):
 
 class RuntimeReadGuards(unittest.TestCase):
     def test_runtime_still_refuses_the_operating_disk_floor_and_sql_cap(self):
-        from types import SimpleNamespace
-        from app.collection.data_runtime import DataRuntime
         from app.collection.odds_http import BudgetStop
-        from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, FREE_DISK_BYTE_FLOOR, SQL_BYTE_CAP
         runtime=DataRuntime(service=SimpleNamespace(config=deepcopy(DEFAULT)))
         runtime.lock_connection=Mock()
         with patch('app.collection.current_storage_policy.shutil.disk_usage',return_value=SimpleNamespace(free=FREE_DISK_BYTE_FLOOR-1)):
@@ -62,8 +68,6 @@ class RuntimeReadGuards(unittest.TestCase):
         self.assertEqual(value['states']['kalshi']['source_at'], '2026-10-16T11:59:00+00:00')
 
     def test_sgo_publication_deadline_requires_an_accepted_ordinary_attempt(self):
-        from app.collection.runtime_work import sgo_quote_lane
-
         due = AT - timedelta(seconds=1)
         feed = dict(state='quiet', reason='waiting_for_scheduled_sgo_turn', next_due_at=due.isoformat())
         lane = dict(provider='sportsgameodds', state='receiving')
@@ -76,8 +80,6 @@ class RuntimeReadGuards(unittest.TestCase):
         self.assertNotIn('interrupted_through', lane)
 
     def test_sgo_projects_paced_check_separately_from_overdue_event(self):
-        from app.collection.runtime_work import sgo_quote_lane
-
         overdue = (AT-timedelta(minutes=26)).isoformat()
         monitor = (AT+timedelta(minutes=12)).isoformat()
         paced = (AT+timedelta(seconds=90)).isoformat()
@@ -183,7 +185,6 @@ class AppLifecycle(IsolatedRuntimeClient):
         client.state.result.assert_called_with('control')
 
     async def test_explicit_stop_reports_owner_failure(self):
-        from app.dashboard.current_state import SelectionError
         client = RuntimeClient()
         client.state = Mock()
         client.state.read.return_value = dict(runtime_id='runtime', healthy=True)
@@ -194,30 +195,36 @@ class AppLifecycle(IsolatedRuntimeClient):
         self.assertEqual(result.exception.body['error'], 'cleanup_safety_unresolved')
 
 
+def control_fixture(root):
+    service = CurrentService(config=dict(DEFAULT, aggregate_enabled=False),
+                             directory=root/'state', ownership=LocalOwnership(root/'owner'), worker_factory=FakeWorker)
+    store = CurrentStore(service)
+    runtime = DataRuntime(service=service)
+    runtime.persist_control = AsyncMock()
+    return service, store, runtime
+
+
+async def stall_kalshi_close(service, store):
+    release = asyncio.Event()
+    await service.start(store)
+    service.config['cleanup_seconds'] = .02
+    worker = service.workers['kalshi']
+    close_client = worker.close
+
+    async def pending_client():
+        await release.wait()
+        await close_client()
+
+    worker.close = pending_client
+    return worker, release
+
+
 class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
     async def test_watchdog_publication_failure_requires_confirmed_stop_retry(self):
-        import asyncio
-        from app.collection.data_runtime import DataRuntime
-        from app.dashboard.current_state import SelectionError
-
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            service = CurrentService(config=dict(DEFAULT, aggregate_enabled=False),
-                directory=root/'state', ownership=LocalOwnership(root/'owner'), worker_factory=FakeWorker)
-            store = CurrentStore(service)
-            runtime = DataRuntime(service=service)
-            runtime.persist_control = unittest.mock.AsyncMock()
-            release_client = asyncio.Event()
-            await service.start(store)
-            service.config['cleanup_seconds'] = .02
-            worker = service.workers['kalshi']
-            close_client = worker.close
-
-            async def pending_client():
-                await release_client.wait()
-                await close_client()
-
-            worker.close = pending_client
+            service, store, runtime = control_fixture(root)
+            _, release_client = await stall_kalshi_close(service, store)
             admission_close = store.admission.close
             try:
                 with patch.object(store.admission, 'close', side_effect=OSError('CONTROLLED publication secret')):
@@ -261,18 +268,12 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
                 service.ownership.release()
 
     async def test_stop_revokes_running_workers_despite_existing_cleanup_issue(self):
-        from app.collection.data_runtime import DataRuntime
-        from app.dashboard.current_state import SelectionError
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            service = CurrentService(config=dict(DEFAULT, aggregate_enabled=False),
-                directory=root/'state', ownership=LocalOwnership(root/'owner'), worker_factory=FakeWorker)
-            store = CurrentStore(service)
-            runtime = DataRuntime(service=service)
-            runtime.persist_control = unittest.mock.AsyncMock()
+            service, store, runtime = control_fixture(root)
             try:
                 await service.start(store)
-                await __import__('asyncio').sleep(0)
+                await asyncio.sleep(0)
                 service.cleanup_errors = ['earlier_source_cleanup_unresolved']
                 with self.assertRaises(SelectionError) as result:
                     await runtime.control('stop', {})
@@ -287,28 +288,10 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
                 service.ownership.release()
 
     async def test_stop_retries_timed_out_pause_cleanup_and_keeps_pause_choice(self):
-        import asyncio
-        from app.collection.data_runtime import DataRuntime
-        from app.dashboard.current_state import SelectionError
-
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            service = CurrentService(config=dict(DEFAULT, aggregate_enabled=False),
-                directory=root/'state', ownership=LocalOwnership(root/'owner'), worker_factory=FakeWorker)
-            store = CurrentStore(service)
-            runtime = DataRuntime(service=service)
-            runtime.persist_control = unittest.mock.AsyncMock()
-            release_client = asyncio.Event()
-            await service.start(store)
-            service.config['cleanup_seconds'] = .02
-            worker = service.workers['kalshi']
-            close_client = worker.close
-
-            async def pending_client():
-                await release_client.wait()
-                await close_client()
-
-            worker.close = pending_client
+            service, store, runtime = control_fixture(root)
+            worker, release_client = await stall_kalshi_close(service, store)
             try:
                 with self.assertRaises(SelectionError) as pause:
                     await runtime.control('pause', {'source': 'kalshi'})
@@ -339,9 +322,6 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
                 service.ownership.release()
 
     async def test_terminal_close_keeps_runtime_authorities_until_source_resources_close(self):
-        import asyncio
-        from app.collection.data_runtime import DataRuntime
-
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             service = CurrentService(config=dict(DEFAULT, aggregate_enabled=False),
@@ -349,7 +329,7 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
             runtime = DataRuntime(service=service, owner=LocalOwnership(root/'runtime'))
             runtime.owner.acquire('terminal-close-fixture')
             runtime.lock_connection = connection = Mock()
-            runtime.persist_control = unittest.mock.AsyncMock()
+            runtime.persist_control = AsyncMock()
             runtime.store = CurrentStore(service)
             await service.start(runtime.store)
             service.config['cleanup_seconds'] = .001
@@ -374,9 +354,6 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
                 runtime.owner.release()
 
     async def test_retired_commands_do_not_change_controls_or_start_workers(self):
-        from app.collection.data_runtime import DataRuntime
-        from app.dashboard.current_state import SelectionError
-
         runtime = DataRuntime()
         runtime.paused_sources = {'the_odds_api'}
         for action, body in (
@@ -391,10 +368,6 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(runtime.global_stopped)
 
     async def test_manual_sgo_control_only_queues_work_on_the_existing_owner(self):
-        from types import SimpleNamespace
-        from app.collection.data_runtime import DataRuntime
-        from app.dashboard.current_state import SelectionError
-
         queued = {'id': 'fixture', 'state': 'queued'}
         worker = SimpleNamespace(queue_manual_reference_refresh=Mock(return_value=queued))
         service = SimpleNamespace(dispatch=True, activity_mode_enabled=True, workers={'sportsgameodds': worker})
@@ -410,18 +383,10 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
         worker.queue_manual_reference_refresh.assert_called_once()
 
     async def test_explicit_novig_pause_drains_workers_and_preserves_other_sources(self):
-        import asyncio
-
         from app.collection.current_policy import source_paused
-        from app.collection.data_runtime import DataRuntime
-
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            service = CurrentService(config=dict(DEFAULT, aggregate_enabled=False),
-                directory=root/'state', ownership=LocalOwnership(root/'owner'), worker_factory=FakeWorker)
-            store = CurrentStore(service)
-            runtime = DataRuntime(service=service)
-            runtime.persist_control = unittest.mock.AsyncMock()
+            service, store, runtime = control_fixture(root)
             try:
                 await service.start(store)
                 workers = ('novig_native', 'novig_public')
@@ -449,7 +414,7 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
             store = CurrentStore(service)
             try:
                 await service.start(store)
-                await __import__('asyncio').sleep(0)
+                await asyncio.sleep(0)
                 self.assertEqual(FakeWorker.starts, ['polymarket_us'])
                 self.assertEqual(service.states['kalshi']['state'], 'stopped')
             finally:
@@ -470,10 +435,16 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
             await store.close()
 
 
+def heartbeat_runtime(service):
+    runtime = DataRuntime(service=service)
+    runtime.lock_connection = Mock()
+    runtime.resource_guard = Mock()
+    runtime.state = Mock()
+    return runtime
+
+
 class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
     async def test_ordinary_worker_backs_off_after_failure_despite_ingress_wakes(self):
-        import asyncio
-        from types import SimpleNamespace
         from app.storage import ordinary_owner
 
         owner = ordinary_owner.OrdinaryOwner(SimpleNamespace(config={'cleanup_seconds': 2}))
@@ -500,8 +471,6 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(owner.progress['ordinary']['published'], True)
 
     async def test_ordinary_worker_can_close_during_retry_delay(self):
-        import asyncio
-        from types import SimpleNamespace
         from app.storage import ordinary_owner
 
         owner = ordinary_owner.OrdinaryOwner(SimpleNamespace(config={'cleanup_seconds': 2}))
@@ -521,8 +490,6 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
             worker.assert_awaited_once()
 
     async def test_ordinary_publisher_runs_on_admission_with_no_web_process(self):
-        import asyncio
-        from types import SimpleNamespace
         from app.storage.ordinary_owner import OrdinaryOwner
 
         turns = asyncio.Queue()
@@ -544,10 +511,6 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
                 await publisher.close()
 
     async def test_slow_accounting_projection_does_not_block_source_loop(self):
-        import asyncio
-        from threading import Event
-        from types import SimpleNamespace
-        from app.collection.data_runtime import DataRuntime
         entered=Event();release=Event()
         def accounting():
             entered.set();release.wait(2)
@@ -564,14 +527,8 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.state.snapshot.call_args.kwargs['accounting'],{'quota':None,'recovery_reason':None})
 
     async def test_busy_heartbeat_write_yields_to_source_and_does_not_stop_owner(self):
-        import asyncio
-        from threading import Event
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-        from app.collection.data_runtime import DataRuntime
         entered=Event();release=Event();source_progress=[]
-        runtime=DataRuntime(service=SimpleNamespace(runtime_id='runtime',close=AsyncMock(),background_calculations={},status_accounting=lambda:{}))
-        runtime.lock_connection=Mock();runtime.resource_guard=Mock();runtime.state=Mock()
+        runtime = heartbeat_runtime(SimpleNamespace(runtime_id='runtime',close=AsyncMock(),background_calculations={},status_accounting=lambda:{}))
         def busy(*args,**kwargs):
             entered.set();release.wait(2)
             return False
@@ -592,15 +549,8 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
             release.set();task.cancel();await asyncio.gather(task,return_exceptions=True)
 
     async def test_status_snapshot_race_keeps_collection_and_retries(self):
-        import asyncio
-        from types import SimpleNamespace
-        from app.collection.data_runtime import DataRuntime
-
         service = SimpleNamespace(runtime_id='runtime', status_accounting=lambda: {}, background_calculations={})
-        runtime = DataRuntime(service=service)
-        runtime.lock_connection = Mock()
-        runtime.resource_guard = Mock()
-        runtime.state = Mock()
+        runtime = heartbeat_runtime(service)
         runtime.state.snapshot.side_effect = [RuntimeError('dictionary changed size during iteration'), {'complete': True}]
         loop = asyncio.get_running_loop()
         runtime.state.write_snapshot.side_effect = lambda *args, **kwargs: loop.call_soon_threadsafe(runtime.stopping.set)
@@ -612,16 +562,11 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
         runtime.state.write_snapshot.assert_called_once_with({'complete': True}, heartbeat=True)
 
     async def test_failed_calculation_task_does_not_stop_healthy_collection(self):
-        import asyncio
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-        from app.collection.data_runtime import DataRuntime
         async def fail():raise RuntimeError('authored calculation failure')
         task=asyncio.create_task(fail())
         await asyncio.sleep(0)
         service=SimpleNamespace(runtime_id='runtime',close=AsyncMock(),background_calculations={},status_accounting=lambda:{})
-        runtime=DataRuntime(service=service)
-        runtime.lock_connection=Mock();runtime.resource_guard=Mock();runtime.state=Mock()
+        runtime = heartbeat_runtime(service)
         runtime.board=SimpleNamespace(task=task,error=None)
         loop=asyncio.get_running_loop()
         def written(*args,**kwargs):loop.call_soon_threadsafe(runtime.stopping.set)
@@ -635,11 +580,7 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
 
 class RuntimeFailureHandling(IsolatedRuntimeClient):
     async def test_paper_process_launch_retries_and_stop_clears_lane_retry_deadlines(self):
-        import asyncio
         import json
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-
         from app.collection import data_runtime
 
         service = SimpleNamespace(issue=Mock())
@@ -697,9 +638,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         self.assertEqual(runtime.paper_health['grading']['last_committed_at'], committed)
 
     def runtime(self):
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-        from app.collection.data_runtime import DataRuntime
         service=SimpleNamespace(close=AsyncMock(),cleanup_errors=[])
         runtime=DataRuntime(service=service,owner=Mock())
         runtime.store=SimpleNamespace(close=AsyncMock())
@@ -708,10 +646,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         return runtime
 
     async def test_monitor_cleanup_failure_still_drains_dispatch_and_reports_failure(self):
-        import asyncio
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-
         for error in (OSError('SECRET monitor'), asyncio.CancelledError()):
             with self.subTest(error=type(error).__name__):
                 runtime = self.runtime()
@@ -741,11 +675,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
                 runtime.persist_control.assert_awaited_with('failed')
 
     async def test_depth_cleanup_failure_flushes_before_later_owners_and_allows_retry(self):
-        import asyncio
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-        from app.collection.pregame_owner import PregameOwner
-
         for error in (OSError('SECRET transport'), asyncio.CancelledError()):
             with self.subTest(error=type(error).__name__):
                 owner = PregameOwner(None)
@@ -770,14 +699,11 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
                 self.assertEqual(order[6:], ['clients', 'polymarket_us'])
 
     async def test_partial_monitor_start_unwinds_with_primary_failure(self):
-        import asyncio
-        from app.collection.data_runtime import DataRuntime
-
         for error in (OSError('SECRET startup'), asyncio.CancelledError()):
             runtime = DataRuntime(owner=Mock(), connector=Mock())
             with patch('app.collection.loop_progress.LoopProgress') as monitor:
                 monitor.return_value.start.side_effect = error
-                monitor.return_value.close = unittest.mock.AsyncMock(side_effect=RuntimeError('SECRET cleanup'))
+                monitor.return_value.close = AsyncMock(side_effect=RuntimeError('SECRET cleanup'))
                 with self.assertRaises(type(error)) as caught:
                     await runtime.start()
                 self.assertIs(caught.exception, error)
@@ -786,10 +712,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
                 runtime.owner.release.assert_called_once()
 
     async def test_partial_native_client_start_releases_created_transports(self):
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-        from app.collection.native_experiment_depth import NativeExperimentDepth
-
         client = SimpleNamespace(aclose=AsyncMock())
         depth = NativeExperimentDepth(client_factory=Mock(side_effect=[client, OSError('fixture factory')]))
         with self.assertRaisesRegex(OSError, 'fixture factory'):
@@ -798,12 +720,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         client.aclose.assert_awaited_once()
 
     async def test_partial_native_start_keeps_ownership_after_failed_unwind(self):
-        import asyncio
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-        from app.collection.native_experiment_depth import NativeExperimentDepth
-        from app.collection.pregame_owner import DepthClients
-
         for error in (OSError, asyncio.CancelledError):
             with self.subTest(error=error.__name__):
                 start = RuntimeError('SECRET startup')
@@ -823,13 +739,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
                 self.assertEqual(first.aclose.await_count, 3)
 
     async def test_partial_native_start_timeout_retains_active_transport_close(self):
-        import asyncio
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-        from app.collection.native_experiment_depth import NativeExperimentDepth
-        from app.collection.pregame_owner import DepthClients
-        from app.collection.shutdown import Cleanup
-
         release = asyncio.Event()
         first = SimpleNamespace(aclose=AsyncMock(side_effect=release.wait))
         start = asyncio.CancelledError()
@@ -850,12 +759,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         first.aclose.assert_awaited_once()
 
     async def test_native_timeout_closes_sibling_before_return_and_joins_on_retry(self):
-        import asyncio
-        from unittest.mock import AsyncMock
-        from app.collection.native_experiment_depth import NativeExperimentDepth
-        from app.collection.pregame_owner import DepthClients
-        from app.collection.shutdown import Cleanup
-
         release = asyncio.Event()
         stalled, other = AsyncMock(), AsyncMock()
         stalled.aclose.side_effect = release.wait
@@ -876,11 +779,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         other.aclose.assert_awaited_once()
 
     async def test_native_close_retries_only_unfinished_current_or_retired_pool(self):
-        import asyncio
-        from unittest.mock import AsyncMock
-        from app.collection.native_experiment_depth import NativeExperimentDepth
-        from app.collection.pregame_owner import DepthClients
-
         for retired in (False, True):
             for error in (OSError, asyncio.CancelledError):
                 with self.subTest(retired=retired, error=error.__name__):
@@ -902,8 +800,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
                     self.assertEqual(replacement.aclose.await_count, int(retired))
 
     async def test_failed_release_cannot_publish_clean_terminal_state(self):
-        from unittest.mock import AsyncMock, call
-
         for operation in ('database', 'owner'):
             with self.subTest(operation=operation):
                 runtime = self.runtime()
@@ -926,12 +822,8 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
                 self.assertTrue(runtime.failed)
 
     def test_asyncio_teardown_joins_thread_before_correcting_terminal_status(self):
-        import asyncio
         from contextvars import ContextVar
-        from threading import Event
         from app.collection.bulk_checkpoint import owned_thread
-        from app.collection.shutdown import Cleanup
-
         runtime = self.runtime()
         release = Event()
         phases = []
@@ -962,10 +854,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         self.assertEqual(phases, [(phase, 'owner') for phase in ('stopping', 'stopped', 'failed')])
 
     async def test_late_clean_write_joined_before_failed_report(self):
-        import asyncio
-        from unittest.mock import AsyncMock
-        from app.collection.shutdown import Cleanup
-
         runtime = self.runtime()
         runtime.service = Mock(spec=CurrentService, cleanup_errors=[], cleanup_complete=True, close=AsyncMock())
         release = asyncio.Event()
@@ -992,10 +880,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         runtime.service.close.assert_awaited_once()
 
     async def test_stalled_monitor_keeps_locks_and_retry_joins_only_once(self):
-        import asyncio
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-
         runtime = self.runtime()
         runtime.service = Mock(spec=CurrentService, config={'cleanup_seconds': .01}, cleanup_errors=[],
                                cleanup_complete=True, close=AsyncMock())
@@ -1021,10 +905,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         db.close.assert_called_once()
 
     async def test_cancelling_closer_joins_resource_and_reports_original_error(self):
-        import asyncio
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
-
         runtime = self.runtime()
         entered, release = asyncio.Event(), asyncio.Event()
 
@@ -1052,10 +932,7 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         self.assertNotIn('SECRET', ' '.join(logs.output))
 
     async def test_client_retry_closes_only_failed_context_and_reports_final_write_error(self):
-        from unittest.mock import AsyncMock
         from app.collection.native_trading import NativeTrading
-        from app.collection.pregame_owner import PregameOwner
-
         owner = PregameOwner(None)
         owner.dashboard = NativeTrading(owner)
         owner.dashboard.note_receipt(dict(source='polymarket_us', receipt_id='fixture'))
@@ -1076,8 +953,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         owner.dashboard._write_receipts.assert_called_with([], 1, 'polymarket_us')
 
     async def test_shutdown_attempts_remaining_resources_after_worker_and_database_failure(self):
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock
         runtime=self.runtime();db=runtime.lock_connection
         original=OSError('SECRET worker')
         runtime.board=SimpleNamespace(close=AsyncMock(side_effect=original))
@@ -1095,8 +970,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         self.assertNotIn('SECRET',' '.join(logs.output))
 
     async def test_startup_primary_survives_secondary_cleanup_failure(self):
-        from unittest.mock import AsyncMock
-        from app.collection.data_runtime import DataRuntime
         original=OSError('SECRET startup')
         runtime=DataRuntime(connector=Mock(side_effect=original),owner=Mock())
         runtime.close=AsyncMock(side_effect=RuntimeError('SECRET cleanup'))
@@ -1106,7 +979,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         self.assertNotIn('SECRET',' '.join(logs.output))
 
     async def test_cancelled_resource_close_does_not_skip_later_cleanup(self):
-        import asyncio
         runtime=self.runtime()
         runtime.service.close.side_effect=asyncio.CancelledError()
         with self.assertLogs('app.collection.data_runtime',level='ERROR'):
@@ -1144,15 +1016,11 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         runtime.service.close.assert_awaited_once()
 
     async def test_estimate_and_coverage_task_deaths_are_detected(self):
-        import asyncio
-        from types import SimpleNamespace
-        from app.collection.data_runtime import DataRuntime
         async def fail():raise OSError('SECRET background')
         tasks=[asyncio.create_task(fail()) for _ in range(2)]
         await asyncio.sleep(0)
-        runtime=DataRuntime(service=SimpleNamespace(runtime_id='runtime',background_calculations={},status_accounting=lambda:{}))
+        runtime = heartbeat_runtime(SimpleNamespace(runtime_id='runtime',background_calculations={},status_accounting=lambda:{}))
         runtime.board=SimpleNamespace(task=None,estimate_task=tasks[0],coverage_task=tasks[1],error=None)
-        runtime.lock_connection=Mock();runtime.resource_guard=Mock();runtime.state=Mock()
         loop=asyncio.get_running_loop()
         runtime.state.write_snapshot.side_effect=lambda *a,**kw:loop.call_soon_threadsafe(runtime.stopping.set)
         with self.assertLogs('app.collection.data_runtime',level='ERROR') as logs:
@@ -1178,7 +1046,6 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         client.state.read.return_value=dict(runtime_id='runtime')
         client.state.submit.return_value='command'
         client.state.result.side_effect=OSError('SECRET ack')
-        from app.dashboard.current_state import SelectionError
         with self.assertLogs('app.collection.runtime_client',level='ERROR') as logs:
             with self.assertRaises(SelectionError) as caught:await client.stop()
         self.assertEqual(caught.exception.body['error'],'data_runtime_control_unknown')
@@ -1210,8 +1077,6 @@ def test_loop_profile_snapshot_survives_concurrent_new_stack_keys():
 
 
 def test_missing_images_and_replaceable_tails_do_not_veto_current_work():
-    from types import SimpleNamespace
-    from app.collection.data_runtime import DataRuntime
     metrics=dict(selected_markets=10,initial_images=10,stream_connected=True,derived_oldest_pending_seconds=6)
     worker=SimpleNamespace(closed=False,failed=False,metrics=metrics)
     runtime=DataRuntime.__new__(DataRuntime)
@@ -1236,8 +1101,6 @@ def test_missing_images_and_replaceable_tails_do_not_veto_current_work():
 
 
 def test_active_sgo_admission_defers_research_until_current_rows_finish():
-    from types import SimpleNamespace
-    from app.collection.data_runtime import DataRuntime
     runtime=DataRuntime.__new__(DataRuntime)
     ingress=SimpleNamespace(tasks={'accepted-sgo-page':object()})
     runtime.service=SimpleNamespace(dispatch=True,workers={},paused_sources=set(),ingress=ingress)
@@ -1249,8 +1112,6 @@ def test_active_sgo_admission_defers_research_until_current_rows_finish():
 
 
 def test_native_restore_defers_optional_work_until_the_source_can_stream():
-    from types import SimpleNamespace
-    from app.collection.data_runtime import DataRuntime
     worker = SimpleNamespace(closed=False, failed=False, metrics={'restoration': {'stage': 'admitting_saved_catalog'}})
     task = Mock()
     task.done.return_value = False
@@ -1268,7 +1129,6 @@ def test_native_restore_defers_optional_work_until_the_source_can_stream():
 
 def test_storage_interval_requires_measured_deferred_work_near_guard():
     from app.collection.data_runtime import needs_storage_interval
-    from app.collection.current_storage_policy import SQL_BYTE_CAP, MIB
     report=dict(after_bytes=SQL_BYTE_CAP-192*MIB,deferred=[dict(reason='rewrite_headroom',reusable_bytes=32*MIB)])
     assert needs_storage_interval(report)
     assert not needs_storage_interval(dict(report,after_bytes=report['after_bytes']-1))
@@ -1279,9 +1139,6 @@ def test_storage_interval_requires_measured_deferred_work_near_guard():
 
 
 def test_restricted_board_pressure_is_visible_at_existing_threshold():
-    from types import SimpleNamespace
-    from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, MIB, SQL_BYTE_CAP
-    from app.collection.data_runtime import DataRuntime
     from app.storage.database_roles import BOOTSTRAP, COLLECTOR
 
     runtime = DataRuntime(service=SimpleNamespace(issue=Mock(), workers={}))

@@ -12,12 +12,21 @@ from lane_targets import (
     SYSTEM_REPLAY_BROWSER,
 )
 
+TEST_PATTERNS = ("test_*.py", "*_test.py")
 TEST_ROOTS = ("tests/", "browser_tests/", "integration_tests/")
 
 
+def test_modules(root, directory):
+    return {
+        path.relative_to(root).as_posix()
+        for pattern in TEST_PATTERNS
+        for path in (root / directory).rglob(pattern)
+    }
+
+
 def is_test_module(path):
-    return path.startswith(TEST_ROOTS) and (
-        Path(path).match("test_*.py") or Path(path).match("*_test.py")
+    return path.startswith(TEST_ROOTS) and any(
+        Path(path).match(p) for p in TEST_PATTERNS
     )
 
 

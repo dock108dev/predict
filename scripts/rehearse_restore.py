@@ -7,6 +7,7 @@ cluster, production configuration or host directory can be supplied.
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import json
 import os
@@ -17,6 +18,8 @@ import stat
 import subprocess
 import time
 
+from app.storage.database_roles import BOOTSTRAP, ROLES, WEB
+
 ISOLATED = ("--platform", "linux/amd64", "--pull", "never", "--network", "none")
 ACCESS = (
     "-h",
@@ -24,7 +27,7 @@ ACCESS = (
     "-p",
     "55432",
     "-U",
-    "prediction_arb",
+    BOOTSTRAP,
     "-d",
     "prediction_arb",
 )
@@ -65,12 +68,13 @@ def check_shard(path, digest):
         validate_shard,
         _read_zstd,
         MAX_RAW_BYTES,
+        ZSTD_SUFFIX,
     )
     from deploy.offsite.odds import FEEDS
 
     feed, day = path.parts[-3:-1]
     require(
-        feed in FEEDS and path.name.endswith(".jsonl.zst"), "Unexpected archive path"
+        feed in FEEDS and path.name.endswith(ZSTD_SUFFIX), "Unexpected archive path"
     )
     with verified_file(path, digest) as source:
         raw = _read_zstd(source, MAX_RAW_BYTES)
@@ -145,7 +149,7 @@ def sandbox(run, pin):
             "-e",
             "POSTGRES_PASSWORD",
             "-e",
-            "POSTGRES_USER=prediction_arb",
+            f"POSTGRES_USER={BOOTSTRAP}",
             "-e",
             "POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8",
             "-v",
@@ -171,6 +175,21 @@ def sandbox(run, pin):
         run("volume", "rm", socket)
 
 
+def query(run, db, sql, **options):
+    return run(
+        "exec",
+        "-i",
+        db,
+        "psql",
+        "-XAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        *ACCESS,
+        input=sql.encode(),
+        **options,
+    )
+
+
 def ready(run, db):
     for _ in range(90):
         try:
@@ -183,13 +202,9 @@ def ready(run, db):
                 "/proc/1/comm",
                 stderr=subprocess.DEVNULL,
             )
-            version = run(
-                "exec",
+            version = query(
+                run,
                 db,
-                "psql",
-                "-XAtq",
-                *ACCESS,
-                "-c",
                 "SELECT current_setting('server_version_num') WHERE current_setting('listen_addresses')=''",
                 stderr=subprocess.DEVNULL,
             )
@@ -202,9 +217,7 @@ def ready(run, db):
 
 
 def app(run, socket, image, role, script, password=None):
-    access = (
-        ["--user", "0:0"] if role == "prediction_arb" else ["-e", "PREDICT_DB_PASSWORD"]
-    )
+    access = ["--user", "0:0"] if role == BOOTSTRAP else ["-e", "PREDICT_DB_PASSWORD"]
     return run(
         "run",
         "--rm",
@@ -234,14 +247,15 @@ def app(run, socket, image, role, script, password=None):
     )
 
 
-def split(run, db, query):
-    roles = ("predict_web", "predict_collector", "predict_archive", "predict_migrator")
-    passwords = {role: secrets.token_hex(32) for role in roles}
+def split(run, db):
+    passwords = {role: secrets.token_hex(32) for role in ROLES}
     query(
+        run,
+        db,
         "".join(
             f"ALTER ROLE {role} PASSWORD '{value}';\n"
             for role, value in passwords.items()
-        )
+        ),
     )
     for name in ("hba", "ident"):
         source = ROOT / f"deploy/postgres-split-{name}.conf"
@@ -256,7 +270,9 @@ def split(run, db, query):
             f'cat > "$PGDATA/pg_{name}.conf"',
             input=source.read_bytes(),
         )
-    require(query("SELECT pg_reload_conf()") == "t", "Could not reload role policy")
+    require(
+        query(run, db, "SELECT pg_reload_conf()") == "t", "Could not reload role policy"
+    )
     return passwords
 
 
@@ -276,19 +292,6 @@ def rehearse(args):
         with sandbox(run, report["postgres"]) as (db, socket):
             report["version"] = ready(run, db)
 
-            def query(sql):
-                return run(
-                    "exec",
-                    "-i",
-                    db,
-                    "psql",
-                    "-XAtq",
-                    "-v",
-                    "ON_ERROR_STOP=1",
-                    *ACCESS,
-                    input=sql.encode(),
-                )
-
             # With no live writers, an interrupted restore cannot create a
             # partially valid checkpoint. Never carry replica mode into reads.
             checkpoint = time.monotonic()
@@ -307,23 +310,13 @@ def rehearse(args):
                 stdin=source,
             )
             report["restore_seconds"] = round(time.monotonic() - checkpoint, 3)
-            bootstrap = (ROOT / "scripts/restore_checkpoint.py").read_bytes()
-            report["checkpoint"] = json.loads(
-                app(run, socket, web, "prediction_arb", bootstrap)
-            )
-            passwords = split(run, db, query)
+            probe = (ROOT / "scripts/restore_checkpoint.py").read_bytes()
+            client = partial(app, run, socket, web)
+            report["checkpoint"] = json.loads(client(BOOTSTRAP, probe))
+            passwords = split(run, db)
 
             def readback():
-                return json.loads(
-                    app(
-                        run,
-                        socket,
-                        web,
-                        "predict_web",
-                        bootstrap,
-                        passwords["predict_web"],
-                    )
-                )
+                return json.loads(client(WEB, probe, passwords[WEB]))
 
             first = readback()
             require(
@@ -352,11 +345,8 @@ def rehearse(args):
                 "Simulated incident predates recovered records",
             )
             # Exercise a misconfigured replacement without starting any services.
-            refused = app(
-                run,
-                socket,
-                web,
-                "predict_web",
+            refused = client(
+                WEB,
                 b"""
 from app.storage.store import connect
 import psycopg

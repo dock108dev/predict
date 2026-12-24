@@ -27,21 +27,17 @@ from lane_targets import (
     DA_SEPARATION_SQL,
     REGISTERED_SQL,
     BROWSER_SETUP,
-    DATA_FLOW_AUDIT_TEST,
     CURRENT_MARKET_SOURCES,
     CURRENT_MARKET_SQL,
     DASHBOARD_FOCUS_SQL,
     DASHBOARD_WORKSPACE_JOURNEYS,
     DASHBOARD_WORKSPACE_SUPPORT,
-    RECEIPT_AUDIT_API,
-    RECEIPT_AUDIT_SQL,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     SQL_BROWSER,
     SYSTEM_REPLAY_BROWSER,
     backend_targets,
     native_dashboard_path,
-    receipt_audit_backend_path,
     system_replay_support_path,
     workspace_browser,
     required_browser_targets,
@@ -179,10 +175,6 @@ def plan(root, paths, *, full=False):
         elif sql_module(path):
             sql.add(path)
             reasons.append(f"Changed SQL test {path}")
-        elif receipt_audit_backend_path(path):
-            unit.update({RECEIPT_AUDIT_API, DATA_FLOW_AUDIT_TEST})
-            sql.add(RECEIPT_AUDIT_SQL)
-            reasons.append(f"Receipt audit API, storage and evidence: {path}")
         elif native_dashboard_path(path) or path in CURRENT_MARKET_SOURCES:
             unit.update(
                 portable
