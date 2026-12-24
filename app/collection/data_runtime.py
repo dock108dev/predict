@@ -123,7 +123,7 @@ class DataRuntime:
         value=self.state.snapshot(self.service,state=phase,paused_sources=self.paused_sources,
                                   global_stopped=self.global_stopped)
         from .bulk_checkpoint import owned_thread
-        await owned_thread(self.state.write_snapshot, value)
+        await owned_thread(self.state.write_snapshot, value, terminal=phase in ('stopped', 'failed'))
 
     async def persist_heartbeat(self):
         from .bulk_checkpoint import owned_thread
@@ -536,8 +536,8 @@ class DataRuntime:
                     except asyncio.CancelledError:
                         pass
                 await attempt(f'data_runtime_{name}_close', join)
-        if self.service is not None:
-            if self.store:
+        if self.service is not None and 'data_runtime_owner_release' not in cleanup.completed:
+            if self.store and 'data_runtime_terminal_status' not in cleanup.completed | cleanup.pending.keys():
                 await attempt('data_runtime_stopping_status', lambda: self.persist_control('stopping'))
             # Both owners have their own bounded drains (including the longer
             # maintenance allowance) inside the process shutdown deadline.
@@ -555,21 +555,43 @@ class DataRuntime:
         unresolved = isinstance(self.service, CurrentService) and not self.service.cleanup_complete
         if unresolved:
             self.failed = True
-        # A still-running earlier write must not race a terminal snapshot.
+        clean = 'data_runtime_stopped_status'
+        failed = 'data_runtime_terminal_status'
+        database = 'data_runtime_database_close'
+        owner = 'data_runtime_owner_release'
+        drains = cleanup.pending.keys() - {clean, failed, database, owner}
+        blocked = drains or (isinstance(self.service, CurrentService) and (cleanup.errors or unresolved))
+        if not blocked:
+            if self.lock_connection is not None:
+                if await attempt(database, self.lock_connection.close):
+                    self.lock_connection = None
+            if self.lock_connection is None or not isinstance(self.service, CurrentService):
+                await attempt(owner, self.owner.release)
+
+        # No clean terminal status before both releases. An older pending write
+        # must finish before a failure report can supersede it on retry.
         if self.store and 'data_runtime_stopping_status' not in cleanup.pending:
-            await attempt('data_runtime_terminal_status', lambda: self.persist_control(
-                'failed' if self.failed else 'stopped'), remember=False)
-        if cleanup.pending or (isinstance(self.service, CurrentService) and (cleanup.errors or unresolved)):
-            # Preserve both runtime locks until a confirmed retry or process exit.
-            cleanup.finish()
-            raise RuntimeError('data_runtime_source_cleanup_unresolved')
-        if self.lock_connection is not None:
-            if await attempt('data_runtime_database_close', self.lock_connection.close):
-                self.lock_connection = None
-            elif isinstance(self.service, CurrentService):
-                cleanup.finish()
-        await attempt('data_runtime_owner_release', self.owner.release)
+            async def report_clean():
+                try:
+                    await self.persist_control('stopped')
+                finally:
+                    # The bounded wait expired. Correct a late write even
+                    # when asyncio.run cancels this task during teardown.
+                    if self.failed:
+                        try:
+                            await self.persist_control('failed')
+                        except (Exception, asyncio.CancelledError) as exc:
+                            failure(__name__, failed, exc)
+                        else:
+                            cleanup.completed.add(failed)
+
+            if not self.failed or clean in cleanup.pending:
+                await attempt(clean, report_clean)
+            if self.failed and clean not in cleanup.pending:
+                await attempt(failed, lambda: self.persist_control('failed'))
         cleanup.finish()
+        if unresolved:
+            raise RuntimeError('data_runtime_source_cleanup_unresolved')
 
 
 def needs_storage_interval(report, *, sql_bytes=None):

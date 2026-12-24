@@ -13,7 +13,7 @@ from uuid import uuid4
 import zlib
 from psycopg.types.json import Jsonb
 from app.storage.store import connect
-from .current_policy import RETIRED_ODDS_SOURCE
+from .current_policy import DEFAULT, RETIRED_ODDS_SOURCE
 
 HEARTBEAT_SECONDS = 8
 COMMAND_SECONDS = 12
@@ -382,7 +382,7 @@ class RuntimeState:
             except LockNotAvailable:
                 return False
 
-    def write_snapshot(self, value, *, heartbeat=False):
+    def write_snapshot(self, value, *, heartbeat=False, terminal=False):
         from psycopg.errors import LockNotAvailable
         from .runtime_work import novig_interruption
         with self.connector() as db:
@@ -415,7 +415,16 @@ class RuntimeState:
                     return False
                 return bool(changed)
             with db.transaction():
+                if terminal:
+                    db.execute("SELECT set_config('statement_timeout', %s, true)",
+                               (str(int(DEFAULT['cleanup_seconds'] * 1000)),))
                 db.execute('SELECT pg_advisory_xact_lock(%s)', (AUTHORITY_LOCK,))
+                # A delayed final report may run after replacement. Compare
+                # this generation under the same lock used by startup.
+                if terminal and not db.execute("""SELECT 1 FROM data_runtime WHERE singleton
+                        AND runtime_id=%s AND started_at=%s AND owner_pid=%s FOR UPDATE""",
+                        (value['runtime_id'], self.started_at, os.getpid())).fetchone():
+                    return False
                 self._write_authority(db, value)
 
     def _write_authority(self, db, value):
