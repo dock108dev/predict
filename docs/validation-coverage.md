@@ -38,7 +38,8 @@ The existing twelve offline parts produce one branch database. Four
 PostgreSQL shards, ordinary Chromium tests and PostgreSQL-backed Chromium
 tests add six more inputs. A Python process inherits the
 [CI startup hook](../scripts/ci/sitecustomize.py) and writes a unique data
-file. The replay checks the original web process, both replacements and the
+file. Each ordinary browser group must provide both its execution report and
+its own coverage. The replay checks the original web process, both replacements and the
 collector separately. Abrupt termination can lose a process file. Unrelated
 subprocesses with isolated environments may remain unmeasured. The
 [coverage.py process guide](https://coverage.readthedocs.io/en/latest/subprocess.html)

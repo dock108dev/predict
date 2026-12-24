@@ -11,6 +11,8 @@ from xml.etree import ElementTree as ET
 from lane_targets import SQL_BROWSER
 from reporting import junit
 
+ORDINARY_GROUPS = ("group-1", "group-2")
+
 # Approximate call times from Full validation 51673933333. The SQL group
 # took 206 seconds and ordinary modules took 418 seconds in series.
 SECONDS = {
@@ -40,8 +42,8 @@ SECONDS = {
 
 
 def groups(paths):
-    parts = [[], []]
-    totals = [0, 0]
+    parts = [[] for _ in ORDINARY_GROUPS]
+    totals = [0] * len(parts)
 
     def cost(path):
         return SECONDS.get(Path(path).stem, 4)
@@ -58,8 +60,8 @@ def groups(paths):
 def combine(root):
     result = ET.Element("testsuites")
     seen = set()
-    for index in (1, 2):
-        path = root / f"group-{index}" / "junit.xml"
+    for group in ORDINARY_GROUPS:
+        path = root / group / "junit.xml"
         cases, _, _ = junit(path)
         for case in cases:
             key = case.attrib["classname"], case.attrib["name"]
@@ -89,10 +91,10 @@ def main():
     parts = groups(paths - SQL_BROWSER)
     root.mkdir(parents=True, exist_ok=True)
 
-    def run(index, inputs):
-        workspace = root / (f"group-{index}" if index else "workspace-sql")
+    def run(group, inputs):
+        workspace = root / group
         env = dict(os.environ, PREDICT_CI_REPORT_ROOT=str(workspace.resolve()))
-        if index:
+        if group in ORDINARY_GROUPS:
             workspace.mkdir()
             command = [
                 sys.executable,
@@ -112,13 +114,14 @@ def main():
                 "--tests",
                 *inputs,
             ]
-        print("Browser group", index, inputs, flush=True)
+        print("Browser group", group, inputs, flush=True)
         return subprocess.run(command, env=env).returncode
 
     # Keep all failures and diagnostics. A rerun replaces the entire browser
     # job, so reports never cross GitHub run attempts within a group.
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        codes = list(pool.map(run, range(3), [sorted(SQL_BROWSER), *parts]))
+    workspaces = ["workspace-sql", *ORDINARY_GROUPS]
+    with ThreadPoolExecutor(max_workers=len(workspaces)) as pool:
+        codes = list(pool.map(run, workspaces, [sorted(SQL_BROWSER), *parts]))
     combine(root)
     if any(codes):
         raise SystemExit(f"Browser group exit codes {codes}")

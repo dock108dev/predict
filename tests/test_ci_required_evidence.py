@@ -455,6 +455,24 @@ def test_measurement_union_requires_distinct_accepted_lane_inputs(
         raw.add_arcs({source: [(1, 2), (2, 3)] if lane == "storage-2" else [(1, 2)]})
         raw.write()
         raw.close()
+        if lane == "browser":
+            for group in ("group-1", "group-2"):
+                # A surviving group must not define its own inventory when
+                # another group's report and measurement are both absent.
+                with pytest.raises(ValueError, match="browser group"):
+                    measurement.pack(directory, lane)
+                (directory / group).mkdir()
+                (directory / group / "junit.xml").touch()
+                if group == "group-2":
+                    with pytest.raises(ValueError, match="Missing application"):
+                        measurement.pack(directory, lane)
+                child = coverage.CoverageData(
+                    basename=str(path.parent / (".coverage." + group))
+                )
+                child.set_context(".browser:" + group)
+                child.add_arcs({source: [(1, 2)]})
+                child.write()
+                child.close()
         if lane == "browser-sql":
             for role, module in (
                 ("web-0", "app/dashboard/web_runtime.py"),
@@ -483,6 +501,12 @@ def test_measurement_union_requires_distinct_accepted_lane_inputs(
     monkeypatch.setattr(coverage.Coverage, "json_report", inspect)
     measurement.union(inputs, tmp_path / "combined.json")
     assert sorted(observed) == [(1, 2), (2, 3)]
+    # The artifact consumer independently checks retained group reports.
+    second = tmp_path / "browser/group-2/junit.xml"
+    second.unlink()
+    with pytest.raises(ValueError, match="browser group"):
+        measurement.union(inputs, tmp_path / "combined.json")
+    second.touch()
     for wrong in (
         inputs[:-1],
         [*inputs, inputs[0]],
