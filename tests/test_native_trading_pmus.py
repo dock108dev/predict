@@ -3,11 +3,17 @@
 import asyncio
 from collections import Counter
 from datetime import timedelta
+from email.utils import format_datetime
+import gzip
+import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from app.collection import native_trading_pmus_stream as pmus
+from app.collection.native_experiment_depth import NativeExperimentDepth
+from app.collection.native_receipt_audit import observation_receipts
 from app.collection.native_trading import NativeTrading
 from app.comparison.native_observation import PMUS_STREAM, adopt
 from tests.test_dashboard_pmus_stream import AT, binding
@@ -164,6 +170,114 @@ def test_pmus_new_stream_image_during_fallback_uses_existing_publisher(monkeypat
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("status", [200, 429])
+def test_pmus_poll_records_encoded_and_decoded_cost_once_per_physical_market(status):
+    data = dict(marketSlug="line", state="MARKET_STATE_OPEN", transactTime=AT.isoformat(),
+                bids=[dict(px=dict(value=".48", currency="USD"), qty="10")],
+                offers=[dict(px=dict(value=".51", currency="USD"), qty="20")])
+    body = json.dumps(dict(marketData=data) if status == 200 else dict(message="slow down")).encode()
+    wire = gzip.compress(body)
+    assert len(wire) != len(body)
+
+    def serve(request):
+        return httpx.Response(status, headers={"Date": format_datetime(AT), "Content-Encoding": "gzip"},
+                              stream=httpx.ByteStream(wire))
+
+    async def exercise():
+        trader = NativeTrading(None, now=lambda: AT)
+        for side in ("Long", "Short"):
+            trader.bindings[side] = dict(binding("line", side=side), contract=dict(family="total"))
+        trader.priced_expiries["Long"] = AT + timedelta(seconds=1)
+        plan, _ = trader._book_plan("polymarket_us")
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=http, now=lambda: AT) as native:
+            books = await native.dashboard_call(
+                trader._read_ordinary_rest(native, plan, AT + timedelta(seconds=6)),
+                dict(requests_per_source=100, source_bytes=128*1024**2))
+            budget = native.ordinary_budget["usage"]["polymarket_us"]
+            assert budget["requests"] == 1 and budget["bytes"] == len(body)
+            row, = observation_receipts(books)
+            assert row["http_status"] == status and row["scope"]["market"] == "line"
+            assert row["response_bytes"] == len(body)
+            assert row["transfer_bytes"] == len(wire)
+            assert row["dispatch_consumer"] == "dashboard"
+            assert row["selection_reason"] == "renewal"
+            assert row["scope"]["family"] == "total"
+            assert row["scope"]["scheduled_start"] == trader.bindings["Long"]["scheduled_start"]
+            assert row["scope"]["line_class"] == "main"
+            assert native.pmus.counts["dashboard_book_transfer_bytes"] == len(wire)
+            assert native.pmus.counts["dashboard_book_response_bytes"] == len(body)
+            assert native.pmus.counts["dashboard_book_renewal_transfer_bytes"] == len(wire)
+            assert native.pmus.counts["dashboard_book_renewal_response_bytes"] == len(body)
+            if status == 429:
+                blocked = await trader._read_ordinary_rest(native, plan, AT + timedelta(seconds=6))
+                assert not list(observation_receipts(blocked))
+                assert native.pmus.counts["dashboard_book_sent"] == 1
+                assert native.pmus.counts["dashboard_book_transfer_bytes"] == len(wire)
+
+    asyncio.run(exercise())
+
+
+def test_late_pmus_refusal_retains_schedule_cost_but_cannot_supply_a_price():
+    async def exercise():
+        now = AT
+        cutoff = AT + timedelta(seconds=6)
+        body = b'{"error":"slow down"}'
+        trader = NativeTrading(None, now=lambda: now)
+        trader.bindings["one"] = binding("line")
+        plan, _ = trader._book_plan("polymarket_us")
+
+        def serve(request):
+            nonlocal now
+            now = cutoff + timedelta(milliseconds=50)
+            return httpx.Response(429, stream=httpx.ByteStream(body))
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=http, now=lambda: now) as native:
+            books = await trader._read_ordinary_rest(native, plan, cutoff)
+            assert books["one"]["reason"] == "cutoff_passed" and not books["one"]["receipts"]
+            assert native.pmus.counts["dashboard_book_ordinary_sent"] == 1
+            assert native.pmus.counts["dashboard_book_ordinary_429"] == 1
+            assert native.pmus.counts["dashboard_book_ordinary_response_bytes"] == len(body)
+            assert native.pmus.counts["dashboard_book_ordinary_transfer_bytes"] == len(body)
+
+    asyncio.run(exercise())
+
+
+def test_pmus_shared_checkpoint_get_does_not_charge_a_second_dashboard_request():
+    async def exercise():
+        started, release = asyncio.Event(), asyncio.Event()
+        body = b'{"marketData":{}}'
+
+        async def serve(request):
+            started.set()
+            await release.wait()
+            return httpx.Response(200, stream=httpx.ByteStream(body))
+
+        trader = NativeTrading(None, now=lambda: AT)
+        trader.bindings["one"] = binding("line")
+        plan, _ = trader._book_plan("polymarket_us")
+        cutoff = AT + timedelta(seconds=6)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=http, now=lambda: AT) as native:
+            first = asyncio.create_task(native.read_native(trader.bindings, cutoff))
+            await asyncio.wait_for(started.wait(), 1)
+            queued = asyncio.create_task(trader._read_ordinary_rest(native, plan, cutoff))
+            await asyncio.sleep(0)
+            release.set()
+            checkpoint, books = await asyncio.gather(first, queued)
+            row, = observation_receipts(books)
+            proof, = checkpoint["one"]["receipts"]
+            assert "_audit_book_cost" not in proof
+            assert row["receipt_id"] == proof["receipt_id"]
+            assert row["dispatch_consumer"] == "checkpoint" and row["selection_reason"] == "ordinary"
+            assert row["transfer_bytes"] == native.pmus.counts["checkpoint_book_transfer_bytes"] == len(body)
+            assert native.pmus.counts["dashboard_book_sent"] == 0
+            assert native.requests["polymarket_us"] == 1
+
+    asyncio.run(exercise())
+
+
 def test_ranked_refresh_pays_back_displaced_book_only_after_dispatch():
     async def exercise():
         now = AT
@@ -174,18 +288,27 @@ def test_ranked_refresh_pays_back_displaced_book_only_after_dispatch():
         trader.note_visible('pmus-ranked:' + ','.join(f'{i:064x}' for i in (19, 18, 16)))
         assert not trader.visible_offers() and not trader.view_requested
         attempts = []
+        dispatches = []
         async def read(books, cutoff, **kwargs):
             markets = list(dict.fromkeys(b['market_id'] for b in books.values()))
             assert len(books) == 12 and len(markets) == 6
             attempts.append(markets[0])
-            return {k: dict(b, receipts=[dict(requested_at=now.isoformat())]
+            proof = dict(requested_at=now.isoformat(), received_at=now.isoformat(), status=200,
+                         receipt_id=f"polymarket_us:{len(attempts)}", sha256="a"*64)
+            return {k: dict(b, receipts=[proof]
                             if sent and b['market_id'] == markets[0] else []) for k, b in books.items()}
 
         for sent in (False, True, False, True, True):
             plan, _ = trader._book_plan('polymarket_us')
-            await trader._read_ordinary_rest(SimpleNamespace(read_native=read), plan, now+timedelta(seconds=6))
+            books = await trader._read_ordinary_rest(SimpleNamespace(read_native=read), plan,
+                                                     now+timedelta(seconds=6))
+            dispatches.extend(observation_receipts(books))
             now += timedelta(seconds=10)
         assert attempts == ['9', '9', '0', '0', '8']
+        assert [r["selection_reason"] for r in dispatches] == ["ranked", "repayment", "ranked"]
+        assert dispatches[0]["displaced_market"] == "0"
+        assert all(len(r["items"][0]["destinations"]) == 2 for r in dispatches)
+        assert all(r.get("transfer_bytes") is None for r in dispatches)
         assert trader.progress['feed_activity']['polymarket_us']['ranked_book_requests'] == 2
         trader.pmus_priority_until = 0
         trader._book_plan('polymarket_us')

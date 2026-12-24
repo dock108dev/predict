@@ -233,7 +233,7 @@ async def _request_slot(worker, already_locked):
             yield
 
 
-async def acquire(worker, task, *, eligible=None, request_locked=False, batch=None):
+async def acquire(worker, task, *, eligible=None, request_locked=False, batch=None, verified_only=False):
     """Fetch exactly once after admission; preserve real dispatch/receipt clocks.
 
     Eligibility is checked by GuardedPageCollector again after account usage and
@@ -353,7 +353,7 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
                 eligible=check, eligible_after_reservation=reserved_check, receipt_retainer=retain,
                 protect_capacity=None if late else getattr(worker, 'checkpoint_capacity', None),
                 account_health=getattr(worker, 'record_account_admission', None), pace_known_window=not late,
-                plan_ordinary=task['checkpoint'] == 'early',
+                plan_ordinary=verified_only or task['checkpoint'] == 'early',
                 expected_reset_day=getattr(worker, 'expected_reset_day', None))
             if not await check(params):
                 raise CheckpointUnavailable('experiment_authority_or_window_closed')
@@ -478,9 +478,10 @@ def utc():
 
 class ExperimentAcquisition:
     """One browser-independent task, with durable claims owned by the store."""
-    def __init__(self, service, *, connector=connect):
+    def __init__(self, service, *, connector=connect, verified_only=False):
         self.service = service
         self.connector = connector
+        self.verified_only = verified_only
         self.closed = False
         self.task = None
         self.last_discovery = None
@@ -490,7 +491,8 @@ class ExperimentAcquisition:
         self.progress = dict(state='starting', version=VERSION)
 
     async def start(self):
-        self.task = asyncio.create_task(self.run(), name='predict-early-tminus10-experiment')
+        name = 'predict-verified-scores' if self.verified_only else 'predict-early-tminus10-experiment'
+        self.task = asyncio.create_task(self.run(), name=name)
 
     def _prepare(self, at):
         from app.research import experiment
@@ -512,15 +514,21 @@ class ExperimentAcquisition:
             return checkpoint_pressure(db, at)
 
     def _claim(self, at):
-        from app.research import experiment
+        from app.research import experiment, result_scope
         with self.connector() as db:
-            tasks = experiment.due(db, at=at, limit=1, recheck_clock=True)
+            games = None
+            if self.verified_only:
+                games = result_scope.verified_outcome_games(db, at=at, leagues=aggregate_scope(self.service.config))
+                if not games:
+                    return None
+            tasks = experiment.due(db, at=at, limit=1, recheck_clock=True, outcome_games=games)
             if not tasks and (self.last_outcome_recovery is None
                               or at - self.last_outcome_recovery >= OUTCOME_RECOVERY_INTERVAL):
                 self.last_outcome_recovery = at
                 if recovered := experiment.recover_refused_outcome(
-                        db, at=at, leagues=aggregate_scope(self.service.config), scope_reconciled=True):
-                    tasks = experiment.due(db, at=recovered, limit=1, recheck_clock=True)
+                        db, at=at, leagues=aggregate_scope(self.service.config), scope_reconciled=True,
+                        outcome_games=games):
+                    tasks = experiment.due(db, at=recovered, limit=1, recheck_clock=True, outcome_games=games)
             return tasks[0] if tasks else None
 
     def _claim_late(self, at):
@@ -545,7 +553,7 @@ class ExperimentAcquisition:
         from app.research import experiment
         def read():
             with self.connector() as db:
-                return experiment.task_authorized(db, task['token'], at=at)
+                return experiment.task_authorized(db, task['token'], at=at, verified_only=self.verified_only)
         return await owned_thread(read)
 
     async def _excluded_members(self, tasks, at):
@@ -579,7 +587,7 @@ class ExperimentAcquisition:
                 actual_event = event_metadata(page.events[0], page.receipt_sha256)
                 # Schedule mutations commit before the CPU-only calculation.
                 # The due task still has to pass the same schedule/token check.
-                if declaration_changed(task['event'], actual_event):
+                if not self.verified_only and declaration_changed(task['event'], actual_event):
                     experiment.discover(db, [actual_event], at=acquired['known_at'])
                 source = page.events[0]
                 if task['checkpoint'] != 'outcome' and (
@@ -865,6 +873,16 @@ class ExperimentAcquisition:
             self.progress = dict(state='source_stopped_or_paused', version=VERSION)
             return
         at = worker.now()
+        if self.verified_only:
+            # Never discover games, reserve late capacity, claim checkpoints
+            # or finish legacy comparisons in verified-only mode.
+            if late_protection_active(worker):
+                return
+            task = await owned_thread(self._claim, at)
+            if task is None:
+                self.progress = dict(self.progress, state='ready')
+                return
+            return await self._capture_one(worker, task)
         if self.last_discovery is None or (at-self.last_discovery).total_seconds() >= DISCOVERY_SECONDS:
             self.last_discovery = at
             try:
@@ -906,6 +924,9 @@ class ExperimentAcquisition:
                 self.last_comparison = at
                 await owned_thread(self._compare_pending, worker)
             return
+        return await self._capture_one(worker, task)
+
+    async def _capture_one(self, worker, task):
         self.progress = dict(self.progress, state='capturing', task={key:task.get(key) for key in
             ('game_id', 'checkpoint', 'target_at', 'deadline_at', 'attempt')})
         acquired = None
@@ -922,7 +943,8 @@ class ExperimentAcquisition:
                 worker.page_in_progress = True
                 try:
                     generation = getattr(worker, 'checkpoint_working_generation', lambda: None)()
-                    acquired = await acquire(worker, task, eligible=self._authorized, request_locked=True)
+                    acquired = await acquire(worker, task, eligible=self._authorized, request_locked=True,
+                                             verified_only=self.verified_only)
                     acquired['working_generation'] = generation
                     await self._complete_turn(worker, task, acquired)
                 finally:

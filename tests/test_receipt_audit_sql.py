@@ -361,15 +361,17 @@ class ReceiptAuditSQL(LatestBoardFixture):
             owner = SimpleNamespace(service=self.service, _near_checkpoint=lambda: False)
             trader = NativeTrading(owner, connector=self.connect, now=lambda: self.at)
             requests = []
+            body = b'{"error":"throttled"}'
 
             def respond(request):
                 requests.append(request.url.path)
-                return httpx.Response(429, headers={"Retry-After": "5"}, json={"error": "throttled"})
+                return httpx.Response(429, headers={"Retry-After": "5"}, stream=httpx.ByteStream(body))
 
             async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
                                              now=lambda: self.at) as native:
-                await trader.publish_exchange_books(native, None, {contract_id(match): binding}, {},
-                                                    self.at+timedelta(seconds=3))
+                trader.bindings[contract_id(match)] = binding
+                plan, _ = trader._book_plan("polymarket_us")
+                await trader.publish_exchange_books(native, None, plan, {}, self.at+timedelta(seconds=3))
                 await trader.flush_receipts("polymarket_us")
             self.assertEqual(requests, ["/v1/markets/fixture-book-slug/book"])
             rows = self.read_audit(folder, source="polymarket_us")["incoming"]["rows"]
@@ -385,6 +387,14 @@ class ReceiptAuditSQL(LatestBoardFixture):
             # Verify the reader also corrects evidence retained by the
             # first schema-146 release, without mutating the old row.
             with self.connect() as db:
+                facts = db.execute("SELECT facts FROM receipt_audit_native WHERE receipt_id=%s",
+                                   (receipt_id,)).fetchone()["facts"]
+                self.assertEqual(facts["selection_reason"], "ordinary")
+                self.assertEqual(facts["dispatch_consumer"], "dashboard")
+                self.assertEqual(facts["response_bytes"], len(body))
+                self.assertEqual(facts["transfer_bytes"], len(body))
+                self.assertEqual(facts["scope"]["family"], "moneyline")
+                self.assertEqual(facts["scope"]["line_class"], "main")
                 self.assertIsNone(db.execute("SELECT 1 FROM receipt_audit_item WHERE receipt_id=%s",
                                              (receipt_id,)).fetchone())
                 db.execute("""UPDATE receipt_audit_native SET facts=facts||%s WHERE receipt_id=%s""",
@@ -436,3 +446,42 @@ class ReceiptRotationSQL(LatestBoardFixture):
             write('next-cycle')
             self.assertEqual(db.execute("SELECT receipt_id FROM receipt_audit_native").fetchall(),
                              [dict(receipt_id='next-cycle')])
+
+    async def test_live_book_windows_rotate_only_new_diagnostics_before_the_shared_limit(self):
+        from app.storage import receipt_audit as audit
+
+        now = datetime.now(timezone.utc)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            # The prior release wrote no book expiry. Keep the full original
+            # window even for an old batch on a busy lane.
+            db.execute("""INSERT INTO receipt_audit_native
+                (receipt_id,source,lane,received_at,facts)
+                VALUES ('prior','kalshi','http_book_batch',%s,'{}')""", (now,))
+            audit.gap(db, 'kalshi', 'receipt', 'storage_capacity', 7)
+            audit.record_native(db, [
+                dict(receipt_id=key, source=venue, lane=lane, received_at=now.isoformat(),
+                     items=[dict(locator=key, disposition='accepted', last_stage='publication')])
+                for key, venue, lane in (
+                    ('batch', 'kalshi', 'http_book_batch'),
+                    ('poll', 'polymarket_us', 'http_fallback'),
+                    ('stream', 'polymarket_us', 'stream'),
+                    ('other', 'novig', 'http_fallback'),
+                )])
+            audit.record_publication(db, [dict(source='kalshi', revision='first',
+                                               published_at=now.isoformat(), receipts=['batch'])], [])
+
+            def remaining(minutes, expected):
+                audit.prune(db, now + timedelta(minutes=minutes))
+                native = db.execute('SELECT receipt_id FROM receipt_audit_native').fetchall()
+                items = db.execute('SELECT receipt_id FROM receipt_audit_item').fetchall()
+                assert {row['receipt_id'] for row in native} == expected
+                assert {row['receipt_id'] for row in items} == expected - {'prior'}
+
+            remaining(10, {'batch', 'poll', 'stream', 'other', 'prior'})
+            remaining(20, {'batch', 'poll', 'other', 'prior'})
+            assert not db.execute('SELECT revision FROM receipt_audit_use').fetchall()
+            remaining(21, {'poll', 'other', 'prior'})
+            remaining(90, {'poll', 'other', 'prior'})
+            remaining(91, {'other', 'prior'})
+            remaining(361, set())
+            assert db.execute("SELECT occurrences FROM receipt_audit_gap WHERE reason='storage_capacity'").fetchone()['occurrences'] == 7
