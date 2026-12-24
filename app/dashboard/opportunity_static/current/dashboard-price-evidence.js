@@ -59,7 +59,7 @@ export const exclusionLabels = {
   quantity: 'Below minimum size',
   waiting: 'Awaiting first recorded sportsbook update',
   line: 'Missing exact sportsbook line',
-  opposite: 'Missing opposite price at the same book',
+  opposite: 'One side missing at the same book',
   exact_pair: 'No usable pair on the exact line',
   trusted_books: reasons.reference_two_trusted_books_required,
   game: 'Game match unverified',
