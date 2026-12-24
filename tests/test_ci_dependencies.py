@@ -39,8 +39,7 @@ def targets(planner, path):
 @pytest.mark.parametrize("planner", ["affected", "fast_checks"])
 def test_novig_fixture_reaches_direct_and_transitive_consumers(planner):
     portable, sql, browser = targets(planner, "tests/novig_paper_fixture.py")
-    # Six SQL modules, one mixed module and two browser journeys import
-    # the fixture directly, including imports inside test functions.
+    # Representative direct consumers include imports inside test functions.
     direct_sql = {
         "tests/test_dashboard_focus_sql.py",
         "tests/test_native_trading_sql.py",
@@ -189,7 +188,13 @@ def test_nested_relative_helper_reaches_both_pytest_naming_conventions(tmp_path)
     expected = {"tests/sub/test_read.py", "tests/sub/price_test.py"}
     for path in expected:
         (tmp_path / path).write_text("from .chain import tools")
-    assert load("selection").helper_consumers(tmp_path, ["tests/sub/tools.py"]) == (
+    tool = load("selection")
+    trace = tool.fixture_report(tmp_path, "tests/sub/tools.py")
+    assert trace["direct_importers"] == ["tests/sub/chain.py"]
+    assert trace["test_modules"] == sorted(expected)
+    assert trace["uncertainties"] == []
+    assert tool.fixture_report(tmp_path, "tests/sub/unknown.py")["uncertainties"]
+    assert tool.helper_consumers(tmp_path, ["tests/sub/tools.py"]) == (
         expected,
         [],
     )

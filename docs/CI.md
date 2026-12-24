@@ -100,8 +100,17 @@ time than one runner.
 [Shared routing](../scripts/ci/selection.py) follows imports in reverse from
 changed Python tests or helpers, including relative imports, re-exporting
 test modules and cycles. It also records subprocess consumers that imports
-cannot describe. For example, changing `tests/novig_paper_fixture.py` reaches
-nine direct consumers and 22 test modules in total. The portable automation
+cannot describe. Inspect the fixture itself first, then the commands that exercise its consumers.
+
+```sh
+.venv/bin/python scripts/ci/selection.py tests/novig_paper_fixture.py
+.venv/bin/python scripts/ci/fast_checks.py --plan --paths tests/novig_paper_fixture.py
+```
+
+Direct importers include helpers. Reachable test modules include indirect
+consumers and omit helper-only files. The trace exits unsuccessfully on
+uncertain ownership. It cannot prove which tests executed. Check the selected
+commands and their JUnit results separately. The portable automation
 module excludes `AutomationSQL`, which runs in a disposable cluster. The
 browser and SQL consumers also include the signed-in system replay.
 
