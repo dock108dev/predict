@@ -797,6 +797,96 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
                 self.fail('partial start must not return')
         client.aclose.assert_awaited_once()
 
+    async def test_failed_release_cannot_publish_clean_terminal_state(self):
+        from unittest.mock import AsyncMock, call
+
+        for operation in ('database', 'owner'):
+            with self.subTest(operation=operation):
+                runtime = self.runtime()
+                runtime.service = Mock(spec=CurrentService, cleanup_errors=[], cleanup_complete=True, close=AsyncMock())
+                release = runtime.lock_connection.close if operation == 'database' else runtime.owner.release
+                first = OSError('SECRET release')
+                release.side_effect = first
+                runtime.persist_control.side_effect = [None, RuntimeError('SECRET status')]
+                with self.assertLogs('app.collection.data_runtime', level='ERROR') as logs:
+                    with self.assertRaises(OSError) as caught:
+                        await runtime.close()
+                self.assertIs(caught.exception, first)
+                self.assertNotIn('SECRET', ' '.join(logs.output))
+                self.assertEqual(runtime.persist_control.await_args_list, [call('stopping'), call('failed')])
+                if operation == 'database':
+                    runtime.owner.release.assert_not_called()
+                release.side_effect = runtime.persist_control.side_effect = None
+                await runtime.close()
+                runtime.persist_control.assert_awaited_with('failed')
+                self.assertTrue(runtime.failed)
+
+    def test_asyncio_teardown_joins_thread_before_correcting_terminal_status(self):
+        import asyncio
+        from contextvars import ContextVar
+        from threading import Event
+        from app.collection.bulk_checkpoint import owned_thread
+        from app.collection.shutdown import Cleanup
+
+        runtime = self.runtime()
+        release = Event()
+        phases = []
+        context = ContextVar('fixture')
+
+        def write(phase):
+            if phase == 'stopped':
+                self.assertTrue(release.wait(2))
+            phases.append((phase, context.get()))
+
+        async def persist(phase):
+            await owned_thread(write, phase)
+
+        async def run():
+            context.set('owner')
+            runtime.persist_control = persist
+            try:
+                await runtime.close()
+            finally:
+                # Teardown cancels every pending task before releasing the
+                # thread, like a supervisor exiting without a second close.
+                asyncio.get_running_loop().call_later(.02, release.set)
+
+        with patch.dict(Cleanup.attempt.__kwdefaults__, timeout=.05):
+            with self.assertLogs('app.collection.data_runtime', level='ERROR'):
+                with self.assertRaises(TimeoutError):
+                    asyncio.run(run())
+        self.assertEqual(phases, [(phase, 'owner') for phase in ('stopping', 'stopped', 'failed')])
+
+    async def test_late_clean_write_joined_before_failed_report(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.collection.shutdown import Cleanup
+
+        runtime = self.runtime()
+        runtime.service = Mock(spec=CurrentService, cleanup_errors=[], cleanup_complete=True, close=AsyncMock())
+        release = asyncio.Event()
+        phases = []
+
+        async def persist(phase):
+            if phase == 'stopped':
+                runtime.owner.release.assert_called_once()
+                self.assertIsNone(runtime.lock_connection)
+                await release.wait()
+            phases.append(phase)
+
+        runtime.persist_control = persist
+        with patch.dict(Cleanup.attempt.__kwdefaults__, timeout=.02):
+            with self.assertLogs('app.collection.data_runtime', level='ERROR'):
+                with self.assertRaises(TimeoutError):
+                    await runtime.close()
+        self.assertEqual(phases, ['stopping'])
+        release.set()
+        await runtime.close()
+        self.assertEqual(phases, ['stopping', 'stopped', 'failed'])
+        self.assertTrue(runtime.failed)
+        runtime.owner.release.assert_called_once()
+        runtime.service.close.assert_awaited_once()
+
     async def test_stalled_monitor_keeps_locks_and_retry_joins_only_once(self):
         import asyncio
         from types import SimpleNamespace
