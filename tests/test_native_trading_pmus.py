@@ -207,6 +207,45 @@ def test_pmus_poll_records_encoded_and_decoded_cost_once_per_physical_market(sta
             assert row["scope"]["line_class"] == "main"
             assert native.pmus.counts["dashboard_book_transfer_bytes"] == len(wire)
             assert native.pmus.counts["dashboard_book_response_bytes"] == len(body)
+            if status == 429:
+                blocked = await trader._read_ordinary_rest(native, plan, AT + timedelta(seconds=6))
+                assert not list(observation_receipts(blocked))
+                assert native.pmus.counts["dashboard_book_sent"] == 1
+                assert native.pmus.counts["dashboard_book_transfer_bytes"] == len(wire)
+
+    asyncio.run(exercise())
+
+
+def test_pmus_shared_checkpoint_get_does_not_charge_a_second_dashboard_request():
+    async def exercise():
+        started, release = asyncio.Event(), asyncio.Event()
+        body = b'{"marketData":{}}'
+
+        async def serve(request):
+            started.set()
+            await release.wait()
+            return httpx.Response(200, stream=httpx.ByteStream(body))
+
+        trader = NativeTrading(None, now=lambda: AT)
+        trader.bindings["one"] = binding("line")
+        plan, _ = trader._book_plan("polymarket_us")
+        cutoff = AT + timedelta(seconds=6)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=http, now=lambda: AT) as native:
+            first = asyncio.create_task(native.read_native(trader.bindings, cutoff))
+            await asyncio.wait_for(started.wait(), 1)
+            queued = asyncio.create_task(trader._read_ordinary_rest(native, plan, cutoff))
+            await asyncio.sleep(0)
+            release.set()
+            checkpoint, books = await asyncio.gather(first, queued)
+            row, = observation_receipts(books)
+            proof, = checkpoint["one"]["receipts"]
+            assert "_audit_book_cost" not in proof
+            assert row["receipt_id"] == proof["receipt_id"]
+            assert row["dispatch_consumer"] == "checkpoint" and row["selection_reason"] == "ordinary"
+            assert row["transfer_bytes"] == native.pmus.counts["checkpoint_book_transfer_bytes"] == len(body)
+            assert native.pmus.counts["dashboard_book_sent"] == 0
+            assert native.requests["polymarket_us"] == 1
 
     asyncio.run(exercise())
 

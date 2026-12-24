@@ -717,6 +717,8 @@ class NativeExperimentDepth:
         # the latest failure per venue, caller and endpoint in the heartbeat.
         endpoint = request_endpoint(url, venue)
         result = await self._dispatch(venue, url, waiters, attempt, endpoint, params, body_limit)
+        if result[1] is not None and 'book_cost' in attempt:
+            result[1]['_audit_book_cost'] = attempt['book_cost']
         if reason := result[2]:
             caller = attempt.get('consumer', 'unknown')
             if reason == 'throttled':
@@ -746,6 +748,7 @@ class NativeExperimentDepth:
             consumer = attempt['consumer'] = 'dashboard' if waiter.ordinary else 'checkpoint'
             client = self.client if self.client is not None else self.clients[venue]
             size = 0
+            response = None
             receipt_id = f'{venue}:{uuid4().hex}'
 
             def begin():
@@ -808,6 +811,19 @@ class NativeExperimentDepth:
                 return self._failed_read(url, sent, 'native_book_unavailable', receipt_id)
             finally:
                 self.active_reads[client].discard(task)
+                if venue == 'polymarket_us' and endpoint == 'book' and 'requested_at' in attempt:
+                    # The budget charges decoded bytes. HTTPX measures encoded
+                    # body bytes separately, excluding HTTP framing and TLS.
+                    transferred = getattr(response, 'num_bytes_downloaded', None)
+                    prefix = f'{consumer}_book'
+                    self.pmus.counts[f'{prefix}_response_bytes'] += size
+                    cost = dict(dispatch_consumer=consumer, response_bytes=size)
+                    if type(transferred) is int and (transferred > 0 or transferred == size == 0):
+                        self.pmus.counts[f'{prefix}_transfer_bytes'] += transferred
+                        cost['transfer_bytes'] = transferred
+                    else:
+                        self.pmus.counts[f'{prefix}_transfer_unknown'] += 1
+                    attempt['book_cost'] = cost
                 if window is not None:
                     window['reserved'] -= body_limit
                     window['bytes'] += size
@@ -920,6 +936,9 @@ class NativeExperimentDepth:
         slug = bindings[0]['route']
         url = polymarket_us.GATEWAY + '/v1/markets/' + quote(slug, safe='') + '/book'
         body, evidence, reason = await self._read('polymarket_us', url, cutoff, paced=paced)
+        if not dashboard and evidence and '_audit_book_cost' in evidence:
+            # A paper checkpoint can share this GET. Preserve its frozen proof.
+            evidence = {key: value for key, value in evidence.items() if key != '_audit_book_cost'}
         receipts = [evidence] if evidence else []
         source_at = None
         if not reason:

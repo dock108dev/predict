@@ -1425,13 +1425,15 @@ class NativeTrading:
                 if monotonic() >= self.pmus_priority_until:
                     self.pmus_overdue = []
                 priority.prioritize(self, due, selected, at)
-            for due_at, _, key, _, _, bindings in renewals + selected:
+            for due_at, starts, key, hot, near, bindings in renewals + selected:
                 # A first observation or a renewal picked by expiry has no
                 # elapsed interval from an ordinary scheduled due time.
                 ordinary_due = due_at if key in self.attempted and key not in renewing else None
                 planned[key[1:]] = (at, ordinary_due)
                 if venue not in ("novig", "polymarket_us"):
                     self.attempted[key] = at
+                if venue == "polymarket_us":
+                    bindings = priority.planned_bindings(self, key, bindings, starts, hot, near)
                 result.update(bindings)
         return result, stream_pmus
 

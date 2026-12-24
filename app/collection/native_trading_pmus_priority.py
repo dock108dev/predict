@@ -7,6 +7,29 @@ from datetime import timedelta
 PROMOTION_RETRY = timedelta(minutes=5)
 
 
+def planned_bindings(trader, key, bindings, starts, hot, near):
+    """Snapshot the plan before dispatch clears a swap or repays a displaced market."""
+    if trader.pmus_swap and key == trader.pmus_swap[0]:
+        reason = 'ranked'
+    elif key == trader.pmus_displaced:
+        reason = 'repayment'
+    elif key[2] in trader.pmus_renewals:
+        reason = 'renewal'
+    else:
+        reason = 'ordinary'
+    line = 'unknown'
+    if trader._main_line(bindings):
+        line = 'main'
+    elif all(b['_record'].get('comparison_source_metadata', {}).get('alternate') is True
+             for b in bindings.values()):
+        line = 'alternate'
+    plan = dict(selection_reason=reason, scheduled_start=starts.isoformat(), line_class=line,
+                coverage_cohort='hot' if hot else 'near' if near else 'distant')
+    if reason == 'ranked':
+        _, plan['displaced_event'], plan['displaced_market'] = trader.pmus_swap[1]
+    return {cid: dict(binding, _audit_poll_plan=plan) for cid, binding in bindings.items()}
+
+
 def prioritize(trader, due, selected, at):
     """Exchange one slot within a cohort. Give the displaced book first refusal next time."""
     trader.pmus_swap = None
