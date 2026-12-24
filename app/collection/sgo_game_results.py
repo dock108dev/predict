@@ -54,9 +54,12 @@ def observations(page, *, known_at):
         canonical = event_record(event, page.receipt_sha256, received, registry)
         # Resolve the uncorrected roles with the same dated team evidence as
         # event_record. A schedule correction can still reverse those roles.
+        evidence = {}
         provider_roles = participant_ids(event['teams'], event['league'], event['event_id'], registry,
-                                         start=event['starts_at'])
-        if any(canonical[role] != provider_roles[role] for role in ('home', 'away')):
+                                         start=event['starts_at'], evidence=evidence)
+        # Equal event-local placeholders cannot clear an explicit identity dispute.
+        if any(canonical[role] != provider_roles[role] or evidence[role]['status'] in ('conflicting', 'ambiguous')
+               for role in ('home', 'away')):
             reason = 'sporting_result_canonical_role_mapping_changed'
         item = dict(version=VERSION, source='sportsgameodds', kind='sporting_result',
                     event_id=event['event_id'], league=event['league'],

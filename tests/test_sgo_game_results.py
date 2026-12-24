@@ -100,3 +100,19 @@ def test_college_score_uses_the_scheduled_game_team_evidence(final, reason):
     assert item['reason'] == reason
     assert item['final'] is final
     assert (item['home_score'], item['away_score']) == ('99', '98')
+
+
+@pytest.mark.parametrize(('league', 'label', 'team_id', 'status'), [
+    ('NCAAF', 'Alabama', 'CINCINNATI_NCAAF', 'conflicting'),
+    ('NCAAB', 'Loyola', 'home', 'ambiguous'),
+])
+def test_matching_placeholder_roles_cannot_clear_disputed_team_evidence(league, label, team_id, status):
+    raw = page()
+    event = raw['data'][0]
+    event['leagueID'] = league
+    event['teams']['home'].update(teamID=team_id, names={'long': label})
+
+    item, = result(raw)
+    assert item['canonical_event']['participant_evidence']['home']['status'] == status
+    assert not item['final']
+    assert item['reason'] == 'sporting_result_canonical_role_mapping_changed'
