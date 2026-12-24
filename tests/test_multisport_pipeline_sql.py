@@ -8,6 +8,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from fractions import Fraction
 from tempfile import TemporaryDirectory
+from threading import Lock
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
@@ -28,6 +29,21 @@ from app.storage.current_rows import CurrentRowStore
 from app.comparison.estimated_policy import DEFAULT_POLICY
 from tests import test_latest_board_sql as sql_fixtures
 from tests.multisport_fixtures import SPORTS, FAMILIES, source_case, fake_discovery, current_book
+
+
+class FixtureRuntimeState(RuntimeState):
+    """Order heartbeat captures with the test's explicit control changes."""
+
+    def __init__(self, connector):
+        super().__init__(connector)
+        self._writer = Lock()
+
+    def write(self, service, **kwargs):
+        # The database lock only protects the commit. Serializing from
+        # snapshot through commit prevents an older heartbeat overtaking a
+        # restored control, then revoking the next HTTP read.
+        with self._writer:
+            return super().write(service, **kwargs)
 
 
 @skipUnless(sql_fixtures.SOCKET, 'Explicit disposable multi-sport PostgreSQL lane required')
@@ -52,7 +68,7 @@ class AutomaticMultisportSQL(IsolatedAsyncioTestCase):
         self.service.status=lambda:dict(issues=[],exclusions=[],database=dict(state='available'))
         self.store=CurrentStore(self.service);self.service.store=self.store
         self.service.sink=DatabaseIngressSink(self.store,self.config)
-        self.state=RuntimeState(self.connect);self.state.write(self.service)
+        self.state=FixtureRuntimeState(self.connect);self.state.write(self.service)
         async def heartbeat():
             while True:
                 await asyncio.to_thread(self.state.write,self.service)
