@@ -1078,7 +1078,30 @@ class SgoDeliverySQL(PregameFixture):
                 board = native_trading.dashboard(db, at=at, until=at + native_trading.HORIZON, view="ranked")
                 return [row for row in board["rows"] if row["id"] in offers]
 
+        def coverage(reason, *, no_frame=False):
+            from app.dashboard.dashboard_snapshot import DashboardSnapshot, DEFAULT_VIEW
+
+            with self.connect() as db, db.transaction(force_rollback=True):
+                if no_frame:
+                    db.execute("DELETE FROM sgo_event_evidence WHERE kind='frame' AND event_id='distant-target'")
+                at = clock()
+                board = native_trading.dashboard(db, at=at, until=at + native_trading.HORIZON,
+                                                  view="upcoming", worktable=True, snapshot_cache={})
+                board["rows"] = [row for row in board["rows"] if row["id"] in offers]
+                selected = DashboardSnapshot(dict(board, read_at=at.isoformat())).select(None, None, None, **DEFAULT_VIEW)
+                counts = selected["valuation_coverage"]
+                self.assertEqual(selected["stored_offers"], 2)
+                self.assertEqual(counts["rank_exclusions"], {reason: 2} if reason else {})
+                self.assertEqual(counts["priced_with_ev"], 0 if reason else 2)
+
         self.assertEqual(ranked_groups(), [])
+        coverage("waiting", no_frame=True)
+        coverage("line")
+        for name in ("fanduel", "draftkings"):
+            target["odds"][HOME]["byBookmaker"][name]["altLines"] = [
+                dict(odds="-110", spread="-2.5", available=True, lastUpdatedAt=clock().isoformat())]
+        self.ingest_page([target])
+        coverage("opposite")
         for market in target["odds"].values():
             home = market["sideID"] == "home"
             for name in ("fanduel", "draftkings"):
@@ -1088,11 +1111,15 @@ class SgoDeliverySQL(PregameFixture):
                     odds="-110", spread="-2.5" if home else "2.5", available=True, lastUpdatedAt=clock().isoformat())]
         self.ingest_page([target])
         self.assertEqual(ranked_groups(), [])
+        coverage("trusted_books")
         for oid in offers:
             self.assertEqual(self.snapshot(oid)["snapshot"]["reference_reason"], "reference_two_trusted_books_required")
         target["odds"]["points-away-game-sp-away"]["byBookmaker"]["draftkings"]["altLines"] = [
             dict(odds="-110", spread="2.5", available=True, lastUpdatedAt=clock().isoformat())]
-        self.ingest_page([target])
+        self.ingest_page([target], revalue=False)
+        coverage("processing")
+        self.drain_references()
+        coverage(None)
         group, = ranked_groups()
         members = [group, *group["other_quotes"]]
         self.assertCountEqual([row["id"] for row in members], offers)

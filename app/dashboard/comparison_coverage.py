@@ -35,6 +35,6 @@ _REASONS = {
 def comparison_gap(row):
     """Prefer a current publication verdict to the underlying snapshot reason."""
     reason = row.get("eligibility_reason") or (row.get("calculation") or {}).get("reason")
-    if reason == "reference_exact_pair_unavailable" and row.get("reference_gap"):
+    if reason in {"reference_exact_pair_unavailable", "reference_source_interrupted"} and row.get("reference_gap"):
         return row["reference_gap"]
     return _REASONS.get(reason, "unknown")

@@ -54,6 +54,14 @@
 }
 .dashboard-board-meta:not(:has(> :not([hidden]))) { display: none; }
 .dashboard-board-meta > p { margin: 0; }
+#dashboard-comparisons { max-width: 100%; font-size: .875rem; color: var(--ink); }
+#dashboard-comparisons summary { cursor: pointer; color: var(--p-accent); font-weight: 600; padding-block: 12px; width: fit-content; }
+#dashboard-comparisons[open] { flex-basis: 100%; }
+#dashboard-comparisons > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 12px 48px; padding-bottom: 12px; }
+#dashboard-comparisons p { grid-column: 1 / -1; color: var(--muted); margin: 0; }
+#dashboard-comparisons h2 { font: inherit; font-weight: 650; margin: 0 0 8px; }
+#dashboard-comparisons dl { display: grid; grid-template-columns: 1fr max-content; gap: 4px 12px; margin: 0; }
+#dashboard-comparisons dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 .dashboard-ranked-count { order: -1; color: var(--ink); font-weight: 650; }
 .dashboard-new-offers { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: .6rem;
   min-height: 2.6rem; border-block-start: 1px solid var(--line); font-size: .82rem; }
