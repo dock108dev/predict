@@ -109,9 +109,9 @@ def test_live_grade_after_tab_return(screen, panel):
     with page.expect_request("**" + API + "?*") as initial:
         page.goto(STUDY + panel + "&sort=ev")
     assert "sort=ev" in urlparse(initial.value.url).query.split("&")
-    expect(page.get_by_role("link", name="Active trades", exact=True)).to_have_attribute(
-        "aria-current", "page"
-    )
+    expect(
+        page.get_by_role("link", name="Active trades", exact=True)
+    ).to_have_attribute("aria-current", "page")
     trade = page.locator(".portfolio-trade > summary")
     expect(trade).to_contain_text("Pending")
     page.evaluate("hide(true)")
