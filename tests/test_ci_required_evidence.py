@@ -540,3 +540,13 @@ def test_javascript_function_ranges_do_not_credit_generated_or_unmapped_code(
     for expected in ({"node-fixture": 2}, {"node-fixture": 1, "node-missing": 1}):
         with pytest.raises(ValueError):
             js.summarize(tmp_path, expected)
+
+
+def test_manual_measurement_compares_only_the_tested_commit(monkeypatch):
+    measurement = load("validation_coverage")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/validation/sample")
+    monkeypatch.setattr(measurement, "first_parent", lambda root, sha: "b" * 40)
+    assert (
+        measurement.measurement_base(".", "a" * 40, "workflow_dispatch", {}) == "b" * 40
+    )
+    assert measurement.base_sha(".", "a" * 40, "workflow_dispatch", {}) is None

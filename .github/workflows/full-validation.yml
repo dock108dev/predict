@@ -312,10 +312,10 @@ jobs:
       - name: Offline ordinary journey and keyboard checks
         id: browser
         env:
-          PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
-          PREDICT_CI_REPORT_ROOT: test-results/browser
           PREDICT_CI_MEASURE_BROWSER: ${{ inputs.measure_coverage }}
           PYTHONPATH: ${{ inputs.measure_coverage && format('{0}/scripts/ci', github.workspace) || '' }}
+          PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
+          PREDICT_CI_REPORT_ROOT: test-results/browser
         run: |
           mkdir -p test-results/browser
           targets=$(python -c 'from scripts.ci.lane_targets import SQL_BROWSER; print("\n".join(sorted(SQL_BROWSER)))')
@@ -328,16 +328,16 @@ jobs:
             --junitxml=test-results/browser/junit.xml
           python scripts/ci/postgres.py --report-dir test-results/browser/workspace-sql \
             --tests "${sql_browser[@]}"
-      - name: Bind browser execution to this measurement
-        if: inputs.measure_coverage
-        run: |
-          python scripts/ci/validation_coverage.py --pack browser test-results/browser
-          python scripts/ci/validation_coverage.py --pack browser-sql test-results/browser/workspace-sql
       - name: Browser summary
         if: always()
         env:
           CHECK_OUTCOMES: ${{ toJSON(steps) }}
         run: python scripts/ci/quality_report.py --browser
+      - name: Bind browser execution to this measurement
+        if: inputs.measure_coverage
+        run: |
+          python scripts/ci/validation_coverage.py --pack browser test-results/browser
+          python scripts/ci/validation_coverage.py --pack browser-sql test-results/browser/workspace-sql
       - name: Retain browser diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

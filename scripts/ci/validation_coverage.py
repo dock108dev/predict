@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from js_measurement import summarize
 from required_evidence import evaluate, offline_clients
-from signals_context import base_sha
+from signals_context import base_sha, first_parent
 from signals_evidence import changed_coverage, patch_lines, ratio, totals
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -198,6 +198,14 @@ def node_attempts(directory, attempt):
     return versions
 
 
+def measurement_base(root, sha, event_name, event):
+    # The opt-in artifact compares this commit alone, including manual runs
+    # outside main. Do not change the baseline used by the readiness trend.
+    if event_name == "workflow_dispatch":
+        return first_parent(root, sha)
+    return base_sha(root, sha, event_name, event)
+
+
 def report(inputs, output):
     sha, run, attempt = (
         os.environ[name]
@@ -234,7 +242,7 @@ def report(inputs, output):
         for field in ("num_statements", "num_branches")
     ):
         raise ValueError("Different executable application inventories")
-    base = base_sha(
+    base = measurement_base(
         ROOT,
         sha,
         os.environ["GITHUB_EVENT_NAME"],

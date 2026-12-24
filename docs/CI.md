@@ -70,6 +70,8 @@ collection until a safe window exists.
 
 ## Offline checks
 
+For the optional cross-lane report, see [validation coverage](validation-coverage.md).
+
 Full validation runs the entire offline inventory across twelve standard Linux
 runners. [Recorded durations](../scripts/ci/offline_shards.py) distribute the
 longer modules first. Each Python module still gets its own process. A new

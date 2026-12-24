@@ -24,14 +24,18 @@ def commit(value):
     )
 
 
+def first_parent(root, sha):
+    try:
+        return commit(git(root, "rev-parse", f"{sha}^1").decode().strip())
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def base_sha(root, sha, event_name, event):
     if event_name == "pull_request":
         # The test runs on GitHub's generated merge commit. Its first parent
         # is the exact destination tree used to create the tested candidate.
-        try:
-            return commit(git(root, "rev-parse", f"{sha}^1").decode().strip())
-        except (OSError, subprocess.SubprocessError):
-            return None
+        return first_parent(root, sha)
     if event_name == "merge_group":
         return commit(event.get("merge_group", {}).get("base_sha"))
     if event_name == "push":
@@ -40,10 +44,7 @@ def base_sha(root, sha, event_name, event):
         event_name == "workflow_dispatch"
         and os.environ.get("GITHUB_REF") == "refs/heads/main"
     ):
-        try:
-            return commit(git(root, "rev-parse", f"{sha}^1").decode().strip())
-        except (OSError, subprocess.SubprocessError):
-            return None
+        return first_parent(root, sha)
     return None
 
 
