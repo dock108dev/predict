@@ -395,3 +395,132 @@ class ReceiptAuditBrowser(LatestBoardFixture):
             )
             await expect(tab.locator("#audit-scope")).to_contain_text("Kalshi")
             await browser.close()
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class ArchiveHealthBrowser(LatestBoardFixture):
+    async def test_storage_queue_from_committed_receipt_to_admin_and_back(self):
+        import os
+        from tempfile import TemporaryDirectory
+        from app.storage import odds_archive as archive
+        from app.storage import odds_archive_export as export
+
+        tmp_path = Path(self.enterContext(TemporaryDirectory()))
+        now = datetime.now(timezone.utc)
+        at = (now - timedelta(seconds=950)).isoformat()
+        record = archive.observation(
+            "kalshi", "top", ["winner"], "fixture", at, at, ["receipt"], ["0.51"]
+        )
+        marker = "fixture-mount"
+        (tmp_path / export.MARKER).write_text(marker)
+        destination = export.DirectoryArchive(tmp_path, marker)
+        self.enterContext(
+            patch("app.dashboard.workspace_collection.connect", self.connect)
+        )
+        self.enterContext(patch("app.collection.activity_mode.connect", self.connect))
+        provider = InjectedTestProvider()
+        provider.status = lambda: dict(
+            dispatch_enabled=False,
+            issues=[],
+            config=dict(enabled=True),
+            data_runtime=dict(healthy=True, reason_code="data_runtime_not_dispatching"),
+        )
+        app = create_app(provider, owner())
+        errors, writes, pages = [], [], []
+        async with TestServer(app) as server, async_playwright() as playwright:
+            base = str(server.make_url("/")).rstrip("/")
+            browser = await playwright.chromium.launch()
+            with self.connect() as db:
+                archive.record(db, "kalshi", [record])
+                archive.note_gap(db, "kalshi", 1, "archive_staging_limit")
+            for width in (390, 1360):
+                page = await browser.new_page(
+                    viewport=dict(width=width, height=844), timezone_id="UTC"
+                )
+                pages.append(page)
+                page.on("pageerror", lambda error: errors.append(str(error)))
+
+                async def serve(route):
+                    request = route.request
+                    if request.method != "GET" or not request.url.startswith(
+                        base + "/"
+                    ):
+                        writes.append(request.url)
+                        await route.abort()
+                    elif urlsplit(request.url).path in (
+                        "/api/workspace/status",
+                        "/api/research/workspace/execution",
+                    ):
+                        await route.fulfill(json={})
+                    else:
+                        await route.continue_()
+
+                await page.route("**/*", serve)
+                await page.goto(base + "/admin")
+                await expect(page.locator("#admin-collection-state")).to_have_text(
+                    "Dispatch blocked"
+                )
+                async with page.expect_response("**/api/admin/storage") as response:
+                    await page.get_by_role(
+                        "link", name="Archive queue and gaps"
+                    ).click()
+                queue = (await (await response.value).json())["odds_archive"]
+                assert queue["state"] == "delayed" and not queue["lag_check_failed"]
+                assert queue["oldest_id"] == record["id"]
+                await expect(page.locator("#collection-state")).to_have_text(
+                    "Dispatch blocked"
+                )
+                await expect(page.locator("#archive-now")).to_have_text("Delayed")
+                await expect(page.locator("#archive-history")).to_contain_text(
+                    "1 skipped"
+                )
+                progress = page.locator("#archive-progress")
+                await expect(progress).to_contain_text(record["id"][:12])
+                await expect(progress).to_contain_text(f"{record['bytes']} bytes")
+                await expect(progress).to_contain_text(
+                    str(queue["oldest_age_seconds"]) + " s"
+                )
+                revision = await progress.get_attribute("data-oldest-id")
+                with self.connect() as db:
+                    body = db.execute(
+                        "SELECT body FROM odds_archive_stage WHERE id=%s",
+                        (bytes.fromhex(revision),),
+                    ).fetchone()["body"]
+                    assert archive.digest(body) == queue["oldest_id"]
+                await page.locator("#archive-now").scroll_into_view_if_needed()
+                await expect(page.locator("#archive-now")).to_be_in_viewport()
+                assert await page.evaluate(
+                    "document.documentElement.scrollWidth <= window.innerWidth"
+                )
+                if output := os.getenv("PREDICT_CI_REPORT_ROOT"):
+                    await page.locator("#archive-health").screenshot(
+                        path=Path(output) / f"archive-{width}.png"
+                    )
+            with self.connect() as db:
+                batch = export.claim(db)
+                receipt = destination.write(batch, export.load_batch(db, batch))
+                assert export.acknowledge(db, batch, receipt)
+            for page in pages:
+                await page.reload()
+                await expect(page.locator("#archive-now")).to_have_text("Queue empty")
+                await expect(page.locator("#archive-history")).to_contain_text(
+                    "1 skipped"
+                )
+                await expect(page.locator("#archive-history")).to_contain_text(
+                    "1 of 1 affected feeds"
+                )
+                assert not await page.locator("#archive-progress").get_attribute(
+                    "data-oldest-id"
+                )
+                await page.route(
+                    "**/api/admin/storage",
+                    lambda route: route.fulfill(status=503, json={}),
+                )
+                await page.locator("#settings-refresh").click()
+                await expect(page.locator("#archive-now")).to_have_text("Unknown")
+                await expect(page.locator("#archive-history")).to_have_text(
+                    "Skipped history unknown."
+                )
+                await page.close()
+            assert not errors and not writes, (errors, writes)
+            await browser.close()

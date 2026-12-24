@@ -40,6 +40,10 @@
 .operations-panel .research-detail-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.6fr); }
 .operations-panel .research-detail-grid dd { margin-block: 0; }
 .operations-panel dt { color: var(--p-muted); }
+#archive-health { padding-block-end: 8px; border-block-end: 1px solid var(--line); }
+#archive-now { font-weight: 650; }
+#archive-now[data-alert=true] { color: var(--workbench-warning); }
+#archive-progress dd { overflow-wrap: anywhere; }
 #collection-state { font-size: 1.2rem; font-weight: 650; }
 #collection-problem, #retention-readiness, #mens-d1-problem { color: var(--workbench-warning); }
 #settings-status, #control-result, #paper-recheck-status { margin-block: 8px; }

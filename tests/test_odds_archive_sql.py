@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import date
+from datetime import date, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -326,7 +326,13 @@ def test_archive_health_check_reports_staging_lag_and_recovers(db, tmp_path, mon
     item = observation(FEED, 'top', ['fixture-winner', 'away', 'asks'], 'fixture-event',
                        received_at, received_at, ['fixture-book'], ['0.51'])
     record(db, FEED, [item])
+    from app.storage.odds_archive import note_gap
+    note_gap(db, FEED, 1, 'archive_staging_limit')
     assert exporter.main() == 1
+    before = exporter.retention_status(db)
+    assert before['lag_check_failed'] and before['state'] == 'delayed'
+    assert before['oldest_id'] == item['id']
+    assert before['skipped_observations'] == 1
     assert [row['id'].hex() for row in staged(db)] == [item['id']]
 
     batch = exporter.claim(db)
@@ -334,6 +340,13 @@ def test_archive_health_check_reports_staging_lag_and_recovers(db, tmp_path, mon
     receipt = archive.write(batch, exporter.load_batch(db, batch))
     assert exporter.acknowledge(db, batch, receipt)
     assert exporter.main() == 0
+    after = exporter.retention_status(db)
+    assert after['staged_bytes'] == 0 and after['state'] == 'retaining'
+    assert after['oldest_id'] is None and after['lag_check_failed'] is False
+    assert after['skipped_observations'] == 1 and after['gap_feeds_with_later_export'] == 1
+    assert after['last_gap_at'] == before['last_gap_at']
+    assert after['last_verified_at'] == status(db)['last_verified_at'].astimezone(timezone.utc).isoformat()
+    assert receipt['path'] not in str(after)
 
 
 def test_exporter_reuses_verified_object_and_refuses_wrong_mount_or_content(tmp_path):

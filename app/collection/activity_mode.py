@@ -191,34 +191,9 @@ def read_status(db=None, *, at=None, connector=None):
 
 
 def retention_status(db):
-    from app.storage.odds_archive_export import status, MAX_WAIT, CHECK_INTERVAL
+    from app.storage.odds_archive_export import retention_status as archive_status
 
-    value = status(db)
-    feeds = value.get("feeds", [])
-    verified = sum(r["verified"] for r in feeds)
-    skipped = sum(r["skipped"] for r in feeds)
-    last = max(
-        (r["last_verified_at"] for r in feeds if r.get("last_verified_at")),
-        default=None,
-    )
-    age = value.get("oldest_age_seconds")
-    state = (
-        "gaps"
-        if skipped
-        else "delayed"
-        if age is not None and age > MAX_WAIT.total_seconds() + CHECK_INTERVAL
-        else "retaining"
-        if verified or value["staged_bytes"]
-        else "awaiting_first_capture"
-    )
-    return dict(
-        state=state,
-        staged_bytes=value["staged_bytes"],
-        verified_observations=verified,
-        skipped_observations=skipped,
-        oldest_age_seconds=age,
-        last_verified_at=last.astimezone(timezone.utc).isoformat() if last else None,
-    )
+    return archive_status(db)
 
 
 def expire(db, *, at=None):

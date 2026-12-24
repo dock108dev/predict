@@ -178,7 +178,28 @@ class ActivityModeSQL(LatestBoardFixture):
             )
             assert "private" not in str(retention)
             db.execute("UPDATE odds_archive_feed_status SET skipped=1")
-            assert mode.read_status(db, at=AT)["retention"]["state"] == "gaps"
+            after = mode.read_status(db, at=AT)["retention"]
+            assert after["state"] == "retaining"
+            assert after["skipped_observations"] == 1
+            assert after["last_gap_at"] is None
+            assert after["gap_feeds_with_later_export"] == 0
+
+    async def test_collector_probe_follows_the_runtime_heartbeat_and_explicit_stop(self):
+        from runpy import run_path
+        from app.collection import runtime_status
+
+        probe = run_path("deploy/check-health.py")["collector_health"]
+        with patch("app.storage.store.connect", self.connect), self.connect() as db:
+            db.execute("UPDATE data_runtime SET heartbeat_at=clock_timestamp(),dispatch=false,global_stopped=true")
+            assert probe()
+            db.execute("UPDATE data_runtime SET global_stopped=false")
+            assert not probe()
+            db.execute("UPDATE data_runtime SET dispatch=true,heartbeat_at=clock_timestamp()-interval '60 seconds'")
+            assert not probe()
+            with patch.object(runtime_status, "HEARTBEAT_SECONDS", 120):
+                assert probe()
+            db.execute("UPDATE data_runtime SET heartbeat_at=clock_timestamp()+interval '1 minute'")
+            assert not probe()
 
     async def test_http_settings_exact_payload_and_user_activity_only(self):
         from app.dashboard.activity_mode_api import mount
