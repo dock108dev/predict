@@ -377,7 +377,8 @@ def test_lifecycle_and_archive_owners_follow_the_operating_paths(planner):
         "pregame_owner",
         "data_runtime",
     ):
-        unit, _, _ = targets(planner, f"app/collection/{name}.py")
+        unit, sql, _ = targets(planner, f"app/collection/{name}.py")
+        assert "tests/test_storage_maintenance_sql.py" in sql
         assert "tests/test_data_runtime_unit.py" in unit
     for name in (
         "collection/activity_mode",
@@ -410,5 +411,32 @@ def test_lifecycle_and_archive_owners_follow_the_operating_paths(planner):
 
 
 def test_shutdown_cleanup_cannot_lose_its_indirect_runtime_owner():
-    unit, _ = load("lane_targets").backend_targets("app/collection/shutdown.py")
+    unit, sql = load("lane_targets").backend_targets("app/collection/shutdown.py")
+    assert "tests/test_storage_maintenance_sql.py" in sql
     assert "tests/test_data_runtime_unit.py" in unit
+
+
+def test_shared_thread_work_keeps_the_full_runtime_and_request_contracts():
+    import json
+
+    source = "app/owned_work.py"
+    local = load("affected").plan(ROOT, [source])
+    assert local["fallback"]
+    assert any("scripts/ci/run_checks.py" in c for c in local["commands"])
+    inventory = {
+        path
+        for group in json.loads((ROOT / "scripts/ci/suites.json").read_text())
+        for path in group["tests"]
+    }
+    focused = load("fast_checks").plan(ROOT, [source])
+    assert focused["fallback"]
+    checks = set(dict(focused["commands"])["portable"])
+    for name in (
+        "data_runtime_unit",
+        "coverage_worker",
+        "sc09_bulk_native",
+        "experiment_api",
+        "catalog_admission",
+        "security_hardening",
+    ):
+        assert f"tests/test_{name}.py" in inventory & checks
