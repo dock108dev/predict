@@ -3,6 +3,7 @@ import {number,readable,selection,venue} from './workspace-format.js';
 
 import {paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
 
+import {watchPaper} from './paper-live.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
 const api='/api/research/workspace/availability';
@@ -109,7 +110,7 @@ function choose(name,items,current) {
   return {label,select};
 }
 
-function controls(data,navigate,setStatus) {
+function controls(data,navigate,setStatus,beforeCommand) {
   const header=node('header',undefined,'experiment-header');
   const heading=node('div');
   const run=data.run, active=run&&!run.stopped_at;
@@ -124,6 +125,8 @@ function controls(data,navigate,setStatus) {
   if (run?.id===data.current?.id) {
     const change=async command=>{
       if (!bar.isConnected) return;
+      // A passive read must never re-enable Stop or obscure an unconfirmed command.
+      beforeCommand();
       for (const button of bar.querySelectorAll('button')) button.disabled=true;
       setStatus(active?'Stopping the run…':'Starting a new run…');
       try {
@@ -425,7 +428,12 @@ async function inspect(button,row) {
     dialog.remove();
     // Native close restores focus before this event. Don't steal it back if
     // the owner has already moved to the next observation.
-    if (document.activeElement===document.body) button.focus();
+    if (document.activeElement===document.body) {
+      const target=button.isConnected?button:
+        document.querySelector('[data-trade="'+row.id+'"] button')||
+        document.querySelector('.paper-portfolio [aria-current=page]');
+      target?.focus();
+    }
   };
   document.body.append(dialog);
   dialog.showModal();
@@ -654,6 +662,26 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
   setStatus();
   if (data.run) params.run=data.run.id;
   delete params.page;
+  const passive=new AbortController();
+  let chart;
+  navigationSignal.addEventListener('abort',()=>chart?.abort(),{once:true});
+  const paint=report=>{
+    const next=new AbortController();
+    const pane=availabilityPane(report,{...params},requested,sort,navigate,setStatus,next.signal,()=>passive.abort());
+    chart?.abort();
+    chart=next;
+    return pane;
+  };
+  const pane=paint(data);
+  root.replaceChildren(pane);
+  const panel=requested||paperTabs[0][0];
+  if (data.paper&&!params.through&&['active','settled','performance'].includes(panel)) {
+    request.set('run',data.run.id);
+    watchPaper({root,initial:data,endpoint:api+'?'+request,signal:AbortSignal.any([navigationSignal,passive.signal]),paint,setStatus,when});
+  }
+}
+
+function availabilityPane(data,params,requested,sort,navigate,setStatus,navigationSignal,beforeCommand) {
   const pinned=params.through;
   if (!data.paper) delete params.through;
   const sections=data.paper?paperTabs:tabs;
@@ -701,12 +729,17 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
   const layout=node('div',undefined,'experiment-study');
   layout.append(nav,body);
   const pane=node('section',undefined,'availability-study');
-  pane.append(controls(data,navigate,setStatus));
+  pane.append(controls(data,navigate,setStatus,beforeCommand));
   if (data.paper) {
     pane.classList.add('paper-portfolio');
-    pane.append(layout,node('p','Paper simulation · No real orders · Read '+when(data.as_of),'experiment-note'));
+    if (pinned||['active','settled','performance'].includes(active)) pane.dataset.paperRestore='';
+    const note=node('p','Paper simulation · No real orders · Read ','experiment-note');
+    const read=node('span',when(data.as_of));
+    read.dataset.paperRead='';
+    note.append(read);
+    pane.append(layout,note);
   } else {
     pane.append(headline(data),node('p','Pregame · −500 to +500 posted · Kalshi and Polymarket US vs SportsGameOdds · Read '+when(data.as_of),'experiment-note'),layout);
   }
-  root.replaceChildren(pane);
+  return pane;
 }
