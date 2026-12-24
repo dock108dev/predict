@@ -247,7 +247,12 @@ def test_guide_validation_follows_either_end_of_a_link(path):
 @pytest.mark.parametrize(
     "source,unit,storage,journey",
     [
-        ("deploy/check-health", "data_runtime_unit", None, "system_replay"),
+        (
+            "deploy/check-health",
+            "data_runtime_unit",
+            "activity_mode_sql",
+            "system_replay",
+        ),
         (
             "app/dashboard/comparison_coverage",
             "dashboard_comparison_coverage",
@@ -380,9 +385,30 @@ def test_lifecycle_and_archive_owners_follow_the_operating_paths(planner):
         "storage/odds_archive_export",
         "storage/odds_archive",
     ):
-        _, sql, browser = targets(planner, f"app/{name}.py")
+        unit, sql, browser = targets(planner, f"app/{name}.py")
+        assert "tests/test_activity_mode.py" in unit
         assert {
             "tests/test_activity_mode_sql.py",
             "tests/test_odds_archive_sql.py",
         } <= sql
         assert "browser_tests/test_admin_workspace.py" in browser
+        assert "browser_tests/test_receipt_audit.py" in browser
+    for asset in (
+        "settings.js",
+        "settings.css",
+        "settings.html",
+        "administration.js",
+        "administration.html",
+    ):
+        _, _, browser = targets(
+            planner, f"app/dashboard/opportunity_static/current/{asset}"
+        )
+        assert {
+            "browser_tests/test_admin_workspace.py",
+            "browser_tests/test_receipt_audit.py",
+        } <= browser
+
+
+def test_shutdown_cleanup_cannot_lose_its_indirect_runtime_owner():
+    unit, _ = load("lane_targets").backend_targets("app/collection/shutdown.py")
+    assert "tests/test_data_runtime_unit.py" in unit
