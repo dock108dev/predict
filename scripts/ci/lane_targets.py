@@ -310,6 +310,19 @@ FOCUSED_BACKEND_TESTS = {
 def backend_targets(path):
     """Combine obligations even when an existing owner covers the same source."""
     unit, sql = FOCUSED_BACKEND_TESTS.get(path, (set(), set()))
+    if path in COLLECTOR_SHUTDOWN | {RUNTIME_STATUS}:
+        sql = sql | {"tests/test_storage_maintenance_sql.py"}
+    if path == "app/owned_work.py":
+        # Cross-cutting helper with database, owner and background callers.
+        # Both planners retain their broad fallback for this module.
+        unit = unit | {
+            "tests/test_data_runtime_unit.py",
+            "tests/test_coverage_worker.py",
+            "tests/test_sc09_bulk_native.py",
+            "tests/test_experiment_api.py",
+            "tests/test_catalog_admission.py",
+            "tests/test_security_hardening.py",
+        }
     if path in COLLECTOR_SHUTDOWN:
         unit = unit | {"tests/test_data_runtime_unit.py"}
     if path == "app/collection/native_experiment_depth.py":

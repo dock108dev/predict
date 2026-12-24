@@ -259,7 +259,7 @@ def plan(root, paths, *, full=False):
             reasons.append(f"Shared fixture {path}")
         elif client_input(path) or path in CLIENT_WRAPPERS:
             reasons.append(f"Frontend or client test input: {path}")
-        elif not (owning_unit or owning_sql):
+        elif path == "app/owned_work.py" or not (owning_unit or owning_sql):
             broad = True
             reasons.append(
                 f"Unmodeled source/helper/configuration {path}: all behavior lanes"
