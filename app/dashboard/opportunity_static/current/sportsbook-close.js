@@ -11,7 +11,7 @@ const labels={
 const exchange=id=>['polymarket','polymarket_us'].includes(id)?'Polymarket US':venue(id);
 const reason=status=>labels[status]||labels.unavailable;
 const rate=value=>percent(value)||'Unavailable';
-const change=value=>rate(value).replace('%',' pp');
+const change=value=>rate(value).replaceAll('%',' pp');
 const share=(n,d)=>d?pct(n/d):'Unavailable';
 const age=s=>s==null?'Unavailable':Math.floor(s/60)+'m '+Math.floor(s%60)+'s';
 const note=text=>node('p',text,'experiment-note');
