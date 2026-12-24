@@ -28,7 +28,7 @@ retained successful job on a partial rerun. It verifies the revision, run,
 attempt, configuration, Python minor, coverage.py version, context and file
 digest. A missing or repeated lane, duplicate content, invalid context or
 different executable inventory stops the combined report. A rerun cannot
-substitute a different revision. Only compare changes where the base commit
+substitute a different revision. A manual measurement compares the tested commit with its first parent, even on a branch. This can cover just the latest commit in a multi-commit PR. Only compare changes where the base commit
 is available. A missing diff or no executable changes cannot establish
 changed-line coverage.
 
