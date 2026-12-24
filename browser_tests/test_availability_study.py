@@ -898,6 +898,7 @@ def seed_paper(db, run):
     original, result = source["original"], source["result"]
     original.update(verification="combined")
     original["row"]["liquidity"].update(size_status="full_size")
+    result["liquidity"].update(size_status="full_size")
     result.update(
         exchange=dict(disposition="confirmed", timely=True),
         sportsbook=dict(status="confirmed", timely=True, reference=result["reference"]),
@@ -943,6 +944,9 @@ def seed_paper(db, run):
                 state="loss",
                 result_head_id="final",
                 outcome_id="final",
+                home_score=101,
+                away_score=91,
+                observed_at=at(12345678),
                 staked_usd="27",
                 expected_usd="1107/1000",
                 pnl_usd="-27",
@@ -1021,6 +1025,9 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 stop = page.get_by_role("button", name="Stop paper experiment")
                 await expect(stop).to_be_visible()
                 await expect(review).to_have_count(0)
+                await expect(
+                    page.get_by_text("No simulated purchases yet.")
+                ).to_be_visible()
                 data = await (await page.request.get(api)).json()
                 self.assertEqual(data["settings"]["paper_policy"], "first-full-v1")
                 self.assertEqual(data["paper"]["run_attempts"], 0)
@@ -1054,7 +1061,30 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 self.assertEqual(float(row["execution_dispatch_ms"]), 23)
                 for width in (390, 540, 820, 1366):
                     await page.set_viewport_size(dict(width=width, height=900))
+                    await page.emulate_media(
+                        color_scheme="dark" if width in (390, 820) else "light"
+                    )
                     await page.goto(home)
+                    await expect(page.get_by_text("No active trades.")).to_be_visible()
+                    await page.get_by_role("link", name="Settled trades").first.click()
+                    trade = page.locator(".portfolio-trade > summary")
+                    await expect(trade).to_contain_text("Toronto")
+                    await expect(trade).to_contain_text("Loss")
+                    await expect(trade).to_contain_text("-$27.00")
+                    await expect(trade).to_contain_text("-$28.11")
+                    await check_layout(page, "portfolio-settled-" + str(width))
+                    await page.get_by_role(
+                        "link", name="Performance", exact=True
+                    ).click()
+                    figure = page.locator(".experiment-figure")
+                    await expect(figure).to_contain_text("-$27.00 actual")
+                    await expect(figure).to_contain_text("$1.11 expected")
+                    await page.get_by_text("Cumulative values").click()
+                    await expect(page.locator(".portfolio-values")).to_contain_text(
+                        "Toronto"
+                    )
+                    await check_layout(page, "portfolio-performance-" + str(width))
+                    await page.get_by_role("link", name="Diagnostics").click()
                     await expect(
                         page.get_by_text("1 simulated fill / 2 first attempts")
                     ).to_be_visible()
@@ -1090,5 +1120,17 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 self.assertIsNone(detail["paper"]["grade"])
                 await stop.click()
                 await expect(review).to_be_visible()
+                await expect(trade).to_contain_text("Pending")
+                await expect(trade).to_contain_text("+4.10%")
+                await expect(trade).not_to_contain_text("-$27.00")
+                await trade.press("Enter")
+                await expect(page.locator(".portfolio-path")).to_contain_text(
+                    "Result update pending"
+                )
+                await page.get_by_role("link", name="Performance", exact=True).click()
+                await expect(
+                    page.get_by_text("No matching wins or losses yet.")
+                ).to_be_visible()
+                await expect(figure).to_have_count(0)
                 self.assertFalse(errors)
             await browser.close()
