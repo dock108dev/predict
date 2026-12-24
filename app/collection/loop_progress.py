@@ -70,6 +70,10 @@ class LoopProgress:
         self.stopped.set()
         if self.task:
             self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
         if self.thread.is_alive():
             await asyncio.to_thread(self.thread.join)
+        if self.task:
+            try:
+                await self.task
+            except asyncio.CancelledError:
+                pass

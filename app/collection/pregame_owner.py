@@ -1,11 +1,30 @@
 """Recovery and schedule changes for the ingestion-owned current calculations."""
 
 import asyncio
-from contextlib import AsyncExitStack
 
 from app.diagnostics import failure
 from app.storage.current_games import utc
 from app.storage.store import connect
+from .shutdown import Cleanup
+
+
+class DepthClients:
+    """Each transport remains owned until its own exit succeeds."""
+
+    def __init__(self):
+        self.clients = {}
+        self.cleanup = Cleanup(__name__)
+
+    async def enter(self, venue, client):
+        opened = await client.__aenter__()
+        self.clients[venue] = client
+        return opened
+
+    async def aclose(self):
+        for venue, client in reversed(self.clients.items()):
+            await self.cleanup.attempt('pregame_' + venue + '_close',
+                                       lambda client=client: client.__aexit__(None, None, None))
+        self.cleanup.finish()
 
 
 class PregameOwner:
@@ -20,7 +39,9 @@ class PregameOwner:
         self.cohort_progress = {}
         self.dashboard = None
         self.availability = None
-        self.depth_clients = AsyncExitStack()
+        self.depth_clients = DepthClients()
+        self.cleanup = Cleanup(__name__)
+        self._closing = asyncio.Lock()
         self.experiment = None
         self.experiment_depth = None
         self.verified_scores = None
@@ -38,7 +59,8 @@ class PregameOwner:
         return self.research.coverage_error
 
     async def start(self):
-        await asyncio.to_thread(self.seed)
+        from .bulk_checkpoint import owned_thread
+        await owned_thread(self.seed)
         await self.research.start()
         from .native_experiment_depth import NativeExperimentDepth
         from .native_trading import NativeTrading
@@ -47,8 +69,8 @@ class PregameOwner:
         # The ordinary collector owns its own worker. Both consumers share
         # one set of venue limits, in-flight receipts and Retry-After state.
         self.dashboard = NativeTrading(self)
-        novig = await self.depth_clients.enter_async_context(NovigExperimentDepth())
-        native = await self.depth_clients.enter_async_context(NativeExperimentDepth(
+        novig = await self.depth_clients.enter('novig', NovigExperimentDepth())
+        native = await self.depth_clients.enter('native', NativeExperimentDepth(
             allowed=self.dashboard.enabled, cooldown_path=self.service.directory / 'pmus-cooldown.json'))
         await self.dashboard.start(novig, native)
         if self.service.config.get('requests_per_source'):
@@ -198,20 +220,25 @@ class PregameOwner:
         if getattr(sink, 'sgo_calculation_wake', None) == self.wake.set:
             sink.sgo_calculation_wake = None
         self.wake.set()
-        if self.availability:
-            await self.availability.close()
-        if self.experiment_depth:
-            await self.experiment_depth.close()
-        if self.dashboard:
-            await self.dashboard.close()
-        await self.depth_clients.aclose()
-        if self.dashboard:
-            # A shared transport can finish after the ordinary loop's final flush.
-            await self.dashboard.flush_receipts('polymarket_us')
-        if self.experiment:
-            await self.experiment.close()
-        if self.verified_scores:
-            await self.verified_scores.close()
-        await self.research.close()
-        if self.task:
-            await self.task
+        async with self._closing:
+            cleanup = self.cleanup
+            for name, owner in (('availability', self.availability), ('depth', self.experiment_depth),
+                                ('dashboard', self.dashboard)):
+                if owner:
+                    await cleanup.attempt('pregame_' + name + '_close', owner.close)
+            # Each actual transport has its own bounded wait inside aclose.
+            closed = await cleanup.attempt('pregame_clients_close', self.depth_clients.aclose, timeout=None)
+            if self.dashboard:
+                # A transport may finish after the ordinary loop. Flush now even
+                # on failure, and check for late receipts again on a retry.
+                async def flush():
+                    if await self.dashboard.flush_receipts('polymarket_us') is False:
+                        raise OSError('final_receipt_flush_incomplete')
+                await cleanup.attempt('pregame_receipts', flush, remember=closed and not cleanup.errors)
+            for name, owner in (('experiment', self.experiment), ('scores', self.verified_scores),
+                                ('research', self.research)):
+                if owner:
+                    await cleanup.attempt('pregame_' + name + '_close', owner.close)
+            if self.task:
+                await cleanup.attempt('pregame_recovery_close', lambda: self.task)
+            cleanup.finish()

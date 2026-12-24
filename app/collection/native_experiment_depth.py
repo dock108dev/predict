@@ -487,7 +487,17 @@ class NativeExperimentDepth:
 
     async def __aenter__(self):
         if self.client is None:
-            self.clients = {venue: self.client_factory(venue) for venue in VENUES}
+            try:
+                for venue in VENUES:
+                    self.clients[venue] = self.client_factory(venue)
+            except BaseException:
+                # __aexit__ is not called when __aenter__ fails.
+                try:
+                    await self.__aexit__(None, None, None)
+                except (Exception, asyncio.CancelledError) as error:
+                    from app.diagnostics import failure
+                    failure(__name__, 'native_depth_start_cleanup', error)
+                raise
         return self
 
     async def __aexit__(self, *_):
@@ -496,7 +506,11 @@ class NativeExperimentDepth:
         # leaves. Close the pool only after those requests have released it.
         await asyncio.gather(*(task for task, _ in self.inflight.values()), return_exceptions=True)
         clients = [self.client] if self.client is not None else list(self.clients.values())
-        await asyncio.gather(*(client.aclose() for client in clients), *self.retired.values())
+        results = await asyncio.gather(*(client.aclose() for client in clients), *self.retired.values(),
+                                       return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     def replace_transport(self, venue):
         """Switch new reads to this venue's new pool. Keep exact owned reads joinable."""

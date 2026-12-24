@@ -770,6 +770,8 @@ class NativeTrading:
                 failure(__name__, 'native_receipt_audit', error)
                 # This diagnostic write has no authority over the book.
                 self.receipt_gaps[venue] += dropped + len(pending)
+                return False
+        return True
 
     def _record_quote_rejection(self, observations, reason):
         from app.comparison.native_observation import revision
