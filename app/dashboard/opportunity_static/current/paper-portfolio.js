@@ -68,6 +68,7 @@ function path(row,{when,title,inspect}) {
 function measure(label,value) {
   const part=node('span',undefined,'study-metric');
   part.append(node('small',label),node('strong',value));
+  if (value===missing) part.classList.add('portfolio-missing');
   return part;
 }
 

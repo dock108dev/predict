@@ -480,6 +480,8 @@ dialog.study-detail {
 @container (max-width:23rem) {
   .portfolio-path { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .portfolio-tools { gap:4px 12px; }
+  .portfolio-rows:not(.settled) .portfolio-trade > summary:has(.portfolio-missing) .study-metric { grid-column:span 2; }
+  .portfolio-rows:not(.settled) .portfolio-trade > summary:has(.portfolio-missing) .study-metric:nth-child(odd) { grid-column:2/span 2; }
   .portfolio-trade .study-metric { font-size:.9rem; }
   .portfolio-trade .study-metric small { font-size:.76rem; }
 }

@@ -1022,10 +1022,24 @@ async def exercise_portfolio_replay(page, home, data):
     await expect(trade).to_contain_text("Unavailable")
     await expect(trade).not_to_contain_text("+3.16%")
     await check_layout(page, "portfolio-missing")
+    push = dict(
+        purchase(2, state="push"),
+        line="-10",
+        game="Chicago at Miami",
+        selection_label="Chicago",
+        canonical_game_id="other-game",
+    )
+    void = dict(
+        purchase(3, state="void"),
+        line="-3/2",
+        game="Denver at Boston",
+        selection_label="Denver",
+        canonical_game_id="cancelled-game",
+        grade_away_score=None,
+        grade_home_score=None,
+    )
     for state, expected in [("loss", "-$5.49"), ("win", "+$25.00")]:
-        await replay(
-            purchase(state=state), purchase(2, state="push"), purchase(3, state="void")
-        )
+        await replay(purchase(state=state), push, void)
         await page.goto(home + "&panel=settled")
         await expect(trade).to_have_count(3)
         await expect(trade.last).to_contain_text(expected)
