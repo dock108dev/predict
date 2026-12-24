@@ -32,6 +32,7 @@ from app.storage.current_rows import event_id as current_event_id
 from app.storage.store import exact_time, stamp
 from .public_fee_refresh import REVIEW_WINDOW
 from . import pmus_dispatch
+from .shutdown import Cleanup
 
 
 VENUES = ('kalshi', 'polymarket_us')
@@ -429,6 +430,8 @@ async def _join_control(task):
 
 
 class NativeExperimentDepth:
+    bounds_transport_cleanup = True
+
     def __init__(self, *, client=None, client_factory=None, now=None, concurrency=3, timeout=2.0, allowed=None,
                  cooldown_path=None):
         self.client = client
@@ -436,6 +439,9 @@ class NativeExperimentDepth:
             lambda _venue: httpx.AsyncClient(follow_redirects=False, trust_env=False))
         self.clients = {}
         self.retired = {}
+        self.retiring_clients = {}
+        self.cleanup = Cleanup(__name__)
+        self._closing = asyncio.Lock()
         self.active_reads = defaultdict(set)
         self.now = now or (lambda: datetime.now(timezone.utc))
         self.concurrency = concurrency
@@ -502,15 +508,33 @@ class NativeExperimentDepth:
 
     async def __aexit__(self, *_):
         self.closed = True
-        # Active requests own transport cleanup even after their last reader
-        # leaves. Close the pool only after those requests have released it.
-        await asyncio.gather(*(task for task, _ in self.inflight.values()), return_exceptions=True)
-        clients = [self.client] if self.client is not None else list(self.clients.values())
-        results = await asyncio.gather(*(client.aclose() for client in clients), *self.retired.values(),
-                                       return_exceptions=True)
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
+        async with self._closing:
+            clients = {'shared': self.client} if self.client is not None else self.clients
+            for venue, client in clients.items():
+                await self.cleanup.attempt('native_depth_' + venue + '_close',
+                    lambda venue=venue, client=client: self._close_transport(venue, client))
+            for venue in tuple(self.retiring_clients):
+                await self.cleanup.attempt('native_depth_' + venue + '_retired_close',
+                    lambda venue=venue: self._finish_retirement(venue))
+            self.cleanup.finish()
+
+    async def _close_transport(self, venue, client):
+        # Include detached reads still releasing their connection. An unrelated
+        # venue can close even when one of these reads outlives its allowance.
+        reads = [task for task, attempt in self.attempts.items()
+                 if self.client is not None or attempt['venue'] == venue]
+        await asyncio.gather(*reads, return_exceptions=True)
+        await client.aclose()
+
+    async def _finish_retirement(self, venue):
+        # Observe the original retirement once. If it failed, a later close
+        # must retry that pool, not the replacement and not a failed task.
+        task = self.retired.pop(venue, None)
+        if task is not None:
+            await task
+        else:
+            await self._retire_transport(self.retiring_clients[venue])
+        self.retiring_clients.pop(venue)
 
     def replace_transport(self, venue):
         """Switch new reads to this venue's new pool. Keep exact owned reads joinable."""
@@ -527,6 +551,7 @@ class NativeExperimentDepth:
         # A quarantined connection must not hold the new pool's read slots.
         # Work that was only queued rechecks the current semaphore at dispatch.
         self.semaphores[venue] = asyncio.Semaphore(self.concurrency)
+        self.retiring_clients[venue] = old
         self.retired[venue] = asyncio.create_task(self._retire_transport(old))
         return True
 

@@ -797,6 +797,110 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
                 self.fail('partial start must not return')
         client.aclose.assert_awaited_once()
 
+    async def test_partial_native_start_keeps_ownership_after_failed_unwind(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from app.collection.native_experiment_depth import NativeExperimentDepth
+        from app.collection.pregame_owner import DepthClients
+
+        for error in (OSError, asyncio.CancelledError):
+            with self.subTest(error=error.__name__):
+                start = RuntimeError('SECRET startup')
+                first = SimpleNamespace(aclose=AsyncMock(side_effect=[error('SECRET exit'), error(), None]))
+                depth = NativeExperimentDepth(client_factory=Mock(side_effect=[first, start]))
+                owners = DepthClients()
+                with self.assertLogs('app.collection', level='ERROR') as logs:
+                    with self.assertRaises(RuntimeError) as caught:
+                        await owners.enter('native', depth)
+                    self.assertIs(caught.exception, start)
+                    self.assertTrue(depth.closed)
+                    with self.assertRaises(error):
+                        await owners.aclose()
+                self.assertNotIn('SECRET', ' '.join(logs.output))
+                await owners.aclose()
+                await owners.aclose()
+                self.assertEqual(first.aclose.await_count, 3)
+
+    async def test_partial_native_start_timeout_retains_active_transport_close(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from app.collection.native_experiment_depth import NativeExperimentDepth
+        from app.collection.pregame_owner import DepthClients
+        from app.collection.shutdown import Cleanup
+
+        release = asyncio.Event()
+        first = SimpleNamespace(aclose=AsyncMock(side_effect=release.wait))
+        start = asyncio.CancelledError()
+        depth = NativeExperimentDepth(client_factory=Mock(side_effect=[first, start]))
+        owners = DepthClients()
+        try:
+            with patch.dict(Cleanup.attempt.__kwdefaults__, timeout=.02):
+                with self.assertLogs('app.collection', level='ERROR') as logs:
+                    with self.assertRaises(asyncio.CancelledError) as caught:
+                        await asyncio.wait_for(owners.enter('native', depth), 1)
+                    self.assertIs(caught.exception, start)
+                self.assertIn('TimeoutError', ' '.join(logs.output))
+                self.assertTrue(depth.cleanup.pending)
+        finally:
+            release.set()
+        await owners.aclose()
+        self.assertFalse(depth.cleanup.pending)
+        first.aclose.assert_awaited_once()
+
+    async def test_native_timeout_closes_sibling_before_return_and_joins_on_retry(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.collection.native_experiment_depth import NativeExperimentDepth
+        from app.collection.pregame_owner import DepthClients
+        from app.collection.shutdown import Cleanup
+
+        release = asyncio.Event()
+        stalled, other = AsyncMock(), AsyncMock()
+        stalled.aclose.side_effect = release.wait
+        depth = NativeExperimentDepth(client_factory=Mock(side_effect=[stalled, other]))
+        owners = DepthClients()
+        await owners.enter('native', depth)
+        try:
+            with patch.dict(Cleanup.attempt.__kwdefaults__, timeout=.02):
+                with self.assertLogs('app.collection', level='ERROR'):
+                    with self.assertRaises(TimeoutError):
+                        await asyncio.wait_for(owners.aclose(), 1)
+            other.aclose.assert_awaited_once()
+        finally:
+            release.set()
+        await owners.aclose()
+        self.assertFalse(depth.cleanup.pending)
+        stalled.aclose.assert_awaited_once()
+        other.aclose.assert_awaited_once()
+
+    async def test_native_close_retries_only_unfinished_current_or_retired_pool(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.collection.native_experiment_depth import NativeExperimentDepth
+        from app.collection.pregame_owner import DepthClients
+
+        for retired in (False, True):
+            for error in (OSError, asyncio.CancelledError):
+                with self.subTest(retired=retired, error=error.__name__):
+                    first, other, replacement = AsyncMock(), AsyncMock(), AsyncMock()
+                    first.aclose.side_effect = [error(), None]
+                    depth = NativeExperimentDepth(client_factory=Mock(side_effect=[first, other, replacement]))
+                    owners = DepthClients()
+                    await owners.enter('native', depth)
+                    if retired:
+                        self.assertTrue(depth.replace_transport('kalshi'))
+                    with self.assertLogs('app.collection', level='ERROR'):
+                        with self.assertRaises(error):
+                            await owners.aclose()
+                    other.aclose.assert_awaited_once()
+                    await owners.aclose()
+                    await owners.aclose()
+                    self.assertEqual(first.aclose.await_count, 2)
+                    other.aclose.assert_awaited_once()
+                    self.assertEqual(replacement.aclose.await_count, int(retired))
+
     async def test_failed_release_cannot_publish_clean_terminal_state(self):
         from unittest.mock import AsyncMock, call
 
