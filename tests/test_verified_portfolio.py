@@ -165,3 +165,12 @@ def test_invalid_full_size_proof_or_malformed_ev_never_falls_back_to_detection()
     assert view["active"]["expected_usd"] is None
     assert missing["execution_modeled_net_ev_pct"] is None
     assert missing["original_modeled_net_ev_pct"] == "4.56"
+
+
+def test_missing_start_and_rejected_grade_stay_inspectable():
+    incomplete = dict(purchase(1, state="win", modeled_stake_usd=None), kickoff=None)
+    view = portfolio([incomplete, purchase(2)], filters={"sort": "kickoff"})
+    first, last = view["active"]["rows"]
+    assert first["id"] == "2" and last["kickoff"] is None
+    assert last["source_grade_state"] == "win"
+    assert last["grade_state"] == "unresolved"

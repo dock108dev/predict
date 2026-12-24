@@ -417,7 +417,7 @@ def _bands(row):
         if row["original_modeled_net_ev_pct"]
         else F(row["original_modeled_net_ev"])
     )
-    lead = stamp(row["kickoff"]) - stamp(row["committed_at"])
+    lead = stamp(row["kickoff"]) - stamp(row["committed_at"]) if row["kickoff"] else None
     latency = row["result_ms"]
     return dict(
         venue=row["venue"],
@@ -437,7 +437,9 @@ def _bands(row):
         else "5% to <10%"
         if ev < F(1, 10)
         else "10% or more",
-        kickoff="Under 1 hour"
+        kickoff="Unavailable"
+        if lead is None
+        else "Under 1 hour"
         if lead < timedelta(hours=1)
         else "1 to <6 hours"
         if lead < timedelta(hours=6)

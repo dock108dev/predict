@@ -114,8 +114,12 @@ function controls(data,navigate,setStatus) {
   const heading=node('div');
   const run=data.run, active=run&&!run.stopped_at;
   const state=active?'Running':run?'Stopped':'Off';
-  heading.append(node('h2',data.paper?'Verified paper trading':'3% After-Fee EV — Availability Study'),
-    node('p',state+(run?' · '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):''):' · Starts with fresh quotes')));
+  if (data.paper&&data.runs.length>1&&active) {
+    heading.append(node('h2','Verified paper trading · '+state));
+  } else {
+    heading.append(node('h2',data.paper?'Verified paper trading':'3% After-Fee EV — Availability Study'),
+      node('p',state+(run?' · '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):''):' · Starts with fresh quotes')));
+  }
   const bar=node('div',undefined,'workspace-links');
   if (run?.id===data.current?.id) {
     const change=async command=>{
@@ -428,7 +432,8 @@ async function inspect(button,row) {
   try {
     const saved=await readJSON(api+'/'+row.id);
     const paperChanged=saved.paper&&(saved.paper.status!==row.paper_status||
-      (saved.paper.grade?.state??(saved.paper.status==='filled'?'pending':null))!==row.grade_state||
+      (saved.paper.grade?.state??(saved.paper.status==='filled'?'pending':null))!==(row.source_grade_state??row.grade_state)||
+      (saved.paper.grade?.outcome_id??null)!==row.grade_outcome_id||
       (saved.paper.grade?.result_head_id??null)!==row.grade_result_head_id);
     const changed=paperChanged||saved.disposition!==row.disposition||combined&&(
       (saved.result?.exchange?.persisted_at??null)!==row.exchange_persisted_at||

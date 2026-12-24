@@ -1,5 +1,6 @@
 """The real same-origin experiment controls and SQL report on a disposable database."""
 
+import asyncio
 import csv
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -975,6 +976,64 @@ def seed_paper(db, run):
     return ids["confirmed"]
 
 
+async def exercise_portfolio_replay(page, home, data):
+    """Inject a controlled read failure, then replay actual report projections."""
+    from app.research.availability_report import summarize
+    from tests.test_verified_portfolio import purchase
+
+    release = asyncio.Event()
+    path = "**/api/research/workspace/availability?*"
+
+    async def failed_read(route):
+        await release.wait()
+        await route.fulfill(status=503, json={"error": "Unavailable"})
+
+    await page.route(path, failed_read, times=1)
+    await page.goto(home)
+    await expect(page.get_by_text("Loading experiment…")).to_be_visible()
+    release.set()
+    retry = page.get_by_role("button", name="Retry experiment")
+    await expect(retry).to_be_visible()
+    await check_layout(page, "portfolio-retry")
+
+    async def replay(*rows):
+        payload = dict(data, **summarize(list(rows), paper=True))
+        await page.route(path, lambda route: route.fulfill(json=payload), times=1)
+
+    await replay(
+        purchase(), purchase(2, status="skipped"), purchase(3, status="unfilled")
+    )
+    await retry.press("Enter")
+    trade = page.locator(".portfolio-trade > summary")
+    await expect(trade).to_have_count(1)
+    await expect(trade).to_contain_text("Indiana −11.5")
+    await expect(trade).to_contain_text("17¢")
+    await expect(trade).to_contain_text("+3.16%")
+    await expect(trade).not_to_contain_text("+4.56%")
+    await trade.press("Enter")
+    path_steps = page.locator(".portfolio-path li")
+    await expect(path_steps.nth(0)).to_contain_text("+4.56%")
+    await expect(path_steps.nth(1)).to_contain_text("+3.16%")
+    await expect(path_steps.nth(3)).to_contain_text("+3.16%")
+    await check_layout(page, "portfolio-synthetic-active")
+    await replay(purchase(modeled_stake_usd=None))
+    await page.goto(home)
+    await expect(trade).to_contain_text("Unresolved")
+    await expect(trade).to_contain_text("Unavailable")
+    await expect(trade).not_to_contain_text("+3.16%")
+    await check_layout(page, "portfolio-missing")
+    for state, expected in [("loss", "-$5.49"), ("win", "+$25.00")]:
+        await replay(
+            purchase(state=state), purchase(2, state="push"), purchase(3, state="void")
+        )
+        await page.goto(home + "&panel=settled")
+        await expect(trade).to_have_count(3)
+        await expect(trade.last).to_contain_text(expected)
+        await expect(trade.first).to_contain_text("Void")
+        await expect(trade.nth(1)).to_contain_text("Push")
+        await check_layout(page, "portfolio-synthetic-" + state)
+
+
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class VerifiedPaperStudy(LatestBoardFixture):
     async def asyncSetUp(self):
@@ -1127,10 +1186,24 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 await expect(page.locator(".portfolio-path")).to_contain_text(
                     "Result update pending"
                 )
+                inspect = page.get_by_role("button", name=f"Inspect evidence #{oid}")
+                await inspect.press("Enter")
+                await expect(dialog).to_contain_text("Frozen evidence")
+                await page.keyboard.press("Escape")
+                await expect(inspect).to_be_focused()
+                async with page.expect_download() as download:
+                    await page.get_by_role("link", name="Export CSV").click()
+                with (await (await download.value).path()).open() as file:
+                    (active,) = list(csv.DictReader(file))
+                self.assertEqual(active["id"], str(oid))
+                self.assertEqual(active["grade_state"], "pending")
+                self.assertEqual(active["execution_modeled_net_ev_pct"], "4.10")
                 await page.get_by_role("link", name="Performance", exact=True).click()
                 await expect(
                     page.get_by_text("No matching wins or losses yet.")
                 ).to_be_visible()
                 await expect(figure).to_have_count(0)
+                await page.set_viewport_size(dict(width=390, height=844))
+                await exercise_portfolio_replay(page, home, data)
                 self.assertFalse(errors)
             await browser.close()

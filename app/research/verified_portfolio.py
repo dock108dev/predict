@@ -42,7 +42,9 @@ def project(row):
     if row["paper_status"] != "filled":
         return
     state = row["grade_state"]
-    row.update(missing_terms=False, grade_difference_usd=None)
+    # Inspect compares the retained grade with this snapshot. A deliberate
+    # abstention below must not look like a newly published correction.
+    row.update(source_grade_state=state, missing_terms=False, grade_difference_usd=None)
     try:
         stake, expected, win = _terms(row)
     except (ArithmeticError, TypeError, ValueError):
@@ -154,7 +156,8 @@ def _series(rows):
 
 def _order(row, sort):
     if sort == "kickoff":
-        return stamp(row["kickoff"]), _fill_time(row)
+        kickoff = stamp(row["kickoff"]) if row["kickoff"] else None
+        return kickoff is None, kickoff, _fill_time(row)
     if sort in ("ev", "stake"):
         key = (
             "execution_modeled_net_ev"
