@@ -207,11 +207,39 @@ def test_pmus_poll_records_encoded_and_decoded_cost_once_per_physical_market(sta
             assert row["scope"]["line_class"] == "main"
             assert native.pmus.counts["dashboard_book_transfer_bytes"] == len(wire)
             assert native.pmus.counts["dashboard_book_response_bytes"] == len(body)
+            assert native.pmus.counts["dashboard_book_renewal_transfer_bytes"] == len(wire)
+            assert native.pmus.counts["dashboard_book_renewal_response_bytes"] == len(body)
             if status == 429:
                 blocked = await trader._read_ordinary_rest(native, plan, AT + timedelta(seconds=6))
                 assert not list(observation_receipts(blocked))
                 assert native.pmus.counts["dashboard_book_sent"] == 1
                 assert native.pmus.counts["dashboard_book_transfer_bytes"] == len(wire)
+
+    asyncio.run(exercise())
+
+
+def test_late_pmus_refusal_retains_schedule_cost_but_cannot_supply_a_price():
+    async def exercise():
+        now = AT
+        cutoff = AT + timedelta(seconds=6)
+        body = b'{"error":"slow down"}'
+        trader = NativeTrading(None, now=lambda: now)
+        trader.bindings["one"] = binding("line")
+        plan, _ = trader._book_plan("polymarket_us")
+
+        def serve(request):
+            nonlocal now
+            now = cutoff + timedelta(milliseconds=50)
+            return httpx.Response(429, stream=httpx.ByteStream(body))
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=http, now=lambda: now) as native:
+            books = await trader._read_ordinary_rest(native, plan, cutoff)
+            assert books["one"]["reason"] == "cutoff_passed" and not books["one"]["receipts"]
+            assert native.pmus.counts["dashboard_book_ordinary_sent"] == 1
+            assert native.pmus.counts["dashboard_book_ordinary_429"] == 1
+            assert native.pmus.counts["dashboard_book_ordinary_response_bytes"] == len(body)
+            assert native.pmus.counts["dashboard_book_ordinary_transfer_bytes"] == len(body)
 
     asyncio.run(exercise())
 
