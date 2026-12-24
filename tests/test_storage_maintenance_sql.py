@@ -8,30 +8,12 @@ from app.collection.current_storage_policy import sql_usage,writer_subset_usage
 from app.collection import native_recovery
 
 
-class StorageMaintenanceSQL(LatestBoardFixture):
-    async def test_late_terminal_snapshot_cannot_replace_successor(self):
-        from app.collection.runtime_status import RuntimeState
+class StoragePressureSQL(LatestBoardFixture):
+    """Use a dedicated database because the pressure guard reads its entire size.
 
-        old = self.state.snapshot(self.service, state='failed')
-        self.state.write_snapshot(old, terminal=True)
-        with self.connect() as db:
-            self.assertEqual(db.execute('SELECT state FROM data_runtime').fetchone()['state'], 'failed')
-        from datetime import timedelta
-        for changed in ('runtime_id', 'started_at', 'owner_pid'):
-            # The fixture freezes the clock and reuses one OS process.
-            # Vary one generation field at a time.
-            successor = RuntimeState(self.connect)
-            self.service.runtime_id = 'replacement-runtime' if changed == 'runtime_id' else old['runtime_id']
-            if changed == 'started_at':
-                successor.started_at += timedelta(seconds=1)
-            successor.write(self.service, paused_sources={'novig'})
-            with self.connect() as db:
-                if changed == 'owner_pid':
-                    db.execute('UPDATE data_runtime SET owner_pid=owner_pid+1')
-                before = db.execute('SELECT * FROM data_runtime').fetchone()
-            self.assertFalse(self.state.write_snapshot(old, terminal=True))
-            with self.connect() as db:
-                self.assertEqual(db.execute('SELECT * FROM data_runtime').fetchone(), before)
+    Vacuuming another test's deleted rows after calibration can remove more
+    than the 1 MiB margin and prevent the child from requesting shutdown.
+    """
 
     async def test_stalled_collector_exits_with_ownership_and_supervisor_recovers_pressure(self):
         import asyncio
@@ -132,11 +114,15 @@ async def collect(deadline):
     runtime = DataRuntime(service=service, connector=connect, owner=LocalOwnership(root/'runtime.lock'),
         board_factory=(lambda _: StalledBoard()) if mode == 'stalled' else None,
         shutdown_deadline=deadline)
+    phase = root/'pressure-phase'
+    phase.write_text('starting runtime')
     await runtime.start()
     assert runtime.paused_sources == {'novig'}
     assert service.dispatch == (mode != 'stopped')
     if mode == 'stalled':
+        phase.write_text(f'waiting for storage interval, sql_bytes={runtime.sql_bytes}')
         await runtime.stopping.wait()
+        phase.write_text('closing runtime')
         assert runtime.storage_interval
     else:
         print(json.dumps(runtime.startup_maintenance), flush=True)
@@ -154,7 +140,14 @@ deadline.cancel()
 
             stalled = await launch('stalled')
             try:
-                self.assertEqual(await asyncio.wait_for(stalled.stdout.readline(), 12), b'cleanup stalled\n')
+                try:
+                    marker = await asyncio.wait_for(stalled.stdout.readline(), 12)
+                except TimeoutError as error:
+                    phase = root/'pressure-phase'
+                    detail = phase.read_text() if phase.exists() else 'before runtime startup'
+                    error.add_note(f'{detail}, calibrated bytes={before}')
+                    raise
+                self.assertEqual(marker, b'cleanup stalled\n')
                 with self.connect() as other:
                     self.assertFalse(other.execute('SELECT pg_try_advisory_lock(%s) held',
                                                    (RUNTIME_LOCK,)).fetchone()['held'])
@@ -193,6 +186,32 @@ deadline.cancel()
             self.assertEqual(stopped.returncode, 0, (output, errors))
             self.assertEqual(state.retained_controls(), ({'novig'}, True))
             self.assertEqual(ledger.status('fixture:window'), accounting)
+
+
+class StorageMaintenanceSQL(LatestBoardFixture):
+    async def test_late_terminal_snapshot_cannot_replace_successor(self):
+        from app.collection.runtime_status import RuntimeState
+
+        old = self.state.snapshot(self.service, state='failed')
+        self.state.write_snapshot(old, terminal=True)
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT state FROM data_runtime').fetchone()['state'], 'failed')
+        from datetime import timedelta
+        for changed in ('runtime_id', 'started_at', 'owner_pid'):
+            # The fixture freezes the clock and reuses one OS process.
+            # Vary one generation field at a time.
+            successor = RuntimeState(self.connect)
+            self.service.runtime_id = 'replacement-runtime' if changed == 'runtime_id' else old['runtime_id']
+            if changed == 'started_at':
+                successor.started_at += timedelta(seconds=1)
+            successor.write(self.service, paused_sources={'novig'})
+            with self.connect() as db:
+                if changed == 'owner_pid':
+                    db.execute('UPDATE data_runtime SET owner_pid=owner_pid+1')
+                before = db.execute('SELECT * FROM data_runtime').fetchone()
+            self.assertFalse(self.state.write_snapshot(old, terminal=True))
+            with self.connect() as db:
+                self.assertEqual(db.execute('SELECT * FROM data_runtime').fetchone(), before)
 
     async def test_low_rewrite_disk_headroom_defers_copy_and_retries_without_losing_rows(self):
         from types import SimpleNamespace
