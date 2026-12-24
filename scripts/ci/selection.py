@@ -106,11 +106,8 @@ def _imports(file, package, mtime_ns, size):
     return names
 
 
-def helper_consumers(root, paths):
-    """Return all reachable test modules and any uncertainty requiring fallback."""
-    changed = {p for p in paths if p.startswith(TEST_ROOTS) and p.endswith(".py")}
-    if not changed:
-        return set(), []
+def fixture_imports(root):
+    """Index direct importers once for both routing and inspection."""
     edges = defaultdict(set)
     errors = []
     for folder in (*TEST_ROOTS, "app"):
@@ -128,6 +125,20 @@ def helper_consumers(root, paths):
                     edges[name.replace(".", "/") + ".py"].add(path)
                 elif "." not in name and folder != "app":
                     edges[f"{path.rpartition('/')[0]}/{name}.py"].add(path)
+    return edges, errors
+
+
+def helper_consumers(root, paths):
+    """Return all reachable test modules and any uncertainty requiring fallback."""
+    changed = {p for p in paths if p.startswith(TEST_ROOTS) and p.endswith(".py")}
+    if not changed:
+        return set(), []
+    edges, errors = fixture_imports(root)
+    return reachable_tests(changed, edges, errors)
+
+
+def reachable_tests(changed, edges, errors):
+    errors = list(errors)
     # Resolve each changed root independently. A disconnected helper cycle
     # must still broaden even when another input has well-known consumers.
     consumers = set()
@@ -159,3 +170,37 @@ def helper_consumers(root, paths):
             errors.append(f"No known consumers of shared helpers in {origin}")
         consumers.update(targets)
     return consumers, sorted(set(errors))
+
+
+def fixture_report(root, path):
+    edges, errors = fixture_imports(root)
+    tests, errors = reachable_tests({path}, edges, errors)
+    direct = sorted(edges[path])
+    return dict(
+        fixture=path,
+        direct_importers=direct,
+        direct_count=len(direct),
+        test_modules=sorted(t for t in tests if is_test_module(t)),
+        uncertainties=errors,
+    )
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(
+        description="Trace importers and selected test modules"
+    )
+    parser.add_argument("fixture", help="Repository-relative Python test helper")
+    arg = parser.parse_args().fixture
+    if (
+        not arg.startswith(TEST_ROOTS)
+        or not arg.endswith(".py")
+        or ".." in Path(arg).parts
+    ):
+        parser.error("Supply a Python helper under a test root")
+    report = fixture_report(Path(__file__).resolve().parents[2], arg)
+    print(json.dumps({**report, "module_count": len(report["test_modules"])}, indent=2))
+    if report["uncertainties"]:
+        raise SystemExit(1)

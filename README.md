@@ -54,6 +54,14 @@ Administration shows source health, spending, holds, Stop/Resume and source paus
 
 ## Development and release
 
+Start with `.venv/bin/python scripts/ci/affected.py --plan` to preview checks
+for local changes. Run it without `--plan` to execute the selection.
+[Trace shared fixtures](docs/CI.md#selection-and-omissions) when a test
+appears to be missing. For an incident, check [release readback](docs/CI.md#release-readback),
+[collector ownership](docs/hetzner.md#collection-ownership-and-recovery)
+and [off-host restore](docs/odds-archive-operations.md#off-host-restore)
+before resuming work.
+
 Use the [development guide](docs/development.md) for locked tools, affected
 tests, frontend sources and disposable fixtures. Pushes to `main` can deploy
 through the private [release workflow](docs/CI.md#personal-release).
