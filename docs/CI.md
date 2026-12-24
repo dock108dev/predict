@@ -10,7 +10,7 @@ multiple users, onboarding, marketing or an enterprise release process.
 | --- | --- | --- |
 | Local `affected.py` | Index, worktree and untracked paths plus optional merge base | Selected local behavior. `--plan` only previews commands. |
 | [Full validation](../.github/workflows/full-validation.yml) on PRs to main | GitHub test merge with both parents verified | Source, discovery, security, package, clients, offline, Chromium, system replay and four PostgreSQL shards. `CI readiness` binds successful execution to the PR and tested tree. |
-| [CI](../.github/workflows/ci.yml) on main push | Identical PR tree, fresh combined validation, or direct push preflight | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
+| [CI](../.github/workflows/ci.yml) on main push | Identical PR tree or fresh combined validation | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
 | Manual Full validation | Dispatched SHA and run attempt | The same registered suites plus optional diagnostics. Cannot substitute for a PR run. |
 | Manual CI on main | Current main against a confirmed installed ancestor | Fresh focused preflight for recovery, publication or guarded schema maintenance. |
 | [Assurance](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Storage, audits and operational diagnostics. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
@@ -51,9 +51,10 @@ If the latest valid PR run tested an older ancestor of the push base,
 the verifier checks its original parents and tree but issues **no proof**.
 The candidate runs focused checks against the installed release. The same
 push must then pass [Full validation](../.github/workflows/full-validation.yml)
-on its exact SHA before preparation. This costs an additional validation run
-only on the changed-base path. To avoid it, update and test each PR after
-the previous merge. Direct pushes and manual recovery use focused checks.
+on its exact SHA before preparation. An empty PR lookup can mean either a direct
+push or a merge that GitHub has not indexed yet. Both run the same extra
+Full check. A failed or incomplete associated PR still blocks deployment.
+Manual recovery uses the existing focused checks.
 
 | Result | Next action |
 | --- | --- |

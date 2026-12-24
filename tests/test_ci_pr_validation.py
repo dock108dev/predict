@@ -293,7 +293,10 @@ def test_focused_plan_emits_exact_boolean_step_outputs(
     assert all(json.loads(value) is selection[key] for key, value in flags.items())
 
 
-def test_changed_base_needs_fresh_combined_checks(candidate, monkeypatch, tmp_path):
+@pytest.mark.parametrize("unindexed", [False, True])
+def test_missing_proof_needs_fresh_combined_checks(
+    candidate, monkeypatch, tmp_path, unindexed
+):
     newer, combined = "1" * 40, "2" * 40
     event = tmp_path / "push"
     event.write_text(json.dumps(dict(after=SHA, before=newer)))
@@ -313,9 +316,14 @@ def test_changed_base_needs_fresh_combined_checks(candidate, monkeypatch, tmp_pa
     candidate.responses["git/ref/heads/main"] = dict(object=dict(sha=SHA))
     comparison = dict(status="ahead", merge_base_commit=dict(sha=BASE))
     candidate.responses[f"compare/{BASE}...{newer}?per_page=1"] = comparison
+    if unindexed:
+        candidate.responses[f"commits/{SHA}/pulls"] = []
+        monkeypatch.setattr(candidate.tool.time, "sleep", lambda _: None)
     candidate.tool.main()
     assert (tmp_path / "outputs").read_text().splitlines() == ["combined=true"]
     assert "fresh" in (tmp_path / "summary").read_text()
+    if unindexed:
+        return
     (tmp_path / "outputs").write_text("")
     comparison["status"] = "diverged"
     with pytest.raises(ValueError):
