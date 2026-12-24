@@ -480,6 +480,7 @@
       "tests/test_current_rollover.py",
       "tests/test_current_retained.py",
       "tests/test_database_ingress_repair.py",
+      "tests/test_rehearse_restore.py",
       "tests/test_recovery_diagnostics.py"
     ]
   },
