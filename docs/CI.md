@@ -10,7 +10,7 @@ multiple users, onboarding, marketing or an enterprise release process.
 | --- | --- | --- |
 | Local `affected.py` | Index, worktree and untracked paths plus optional merge base | Selected local behavior. `--plan` only previews commands. |
 | [Full validation](../.github/workflows/full-validation.yml) on PRs to main | GitHub test merge with both parents verified | Source, discovery, security, package, clients, offline, Chromium, system replay and four PostgreSQL shards. `CI readiness` binds successful execution to the PR and tested tree. |
-| [CI](../.github/workflows/ci.yml) on main push | Merged PR and identical tested Git tree, or a direct push with its own preflight | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
+| [CI](../.github/workflows/ci.yml) on main push | Identical PR tree, fresh combined validation, or direct push preflight | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
 | Manual Full validation | Dispatched SHA and run attempt | The same registered suites plus optional diagnostics. Cannot substitute for a PR run. |
 | Manual CI on main | Current main against a confirmed installed ancestor | Fresh focused preflight for recovery, publication or guarded schema maintenance. |
 | [Assurance](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Storage, audits and operational diagnostics. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
@@ -47,13 +47,26 @@ Focused preflight still compares the complete selection and its plan ID to
 the commands regenerated from the checkout. Preparation requires exactly one
 of the PR proof and the focused selection before registry login.
 
-Missing, failed, cancelled, expired or mismatched PR evidence stops deployment.
-Refresh the branch before merging if main advances. For an already merged
-revision, rerun the push job after a valid PR run completes or manually
-dispatch CI on main for a fresh focused recovery check. A direct push with
-no associated PR runs focused validation. Neither path reuses a manual Full
-run. Image preparation and host handoff recheck the merged revision and
-tree, and retain the original PR run in the release receipt.
+If the latest valid PR run tested an older ancestor of the push base,
+the verifier checks its original parents and tree but issues **no proof**.
+The candidate runs focused checks against the installed release. The same
+push must then pass [Full validation](../.github/workflows/full-validation.yml)
+on its exact SHA before preparation. This costs an additional validation run
+only on the changed-base path. To avoid it, update and test each PR after
+the previous merge. Direct pushes and manual recovery use focused checks.
+
+| Result | Next action |
+| --- | --- |
+| Superseded | Follow the newest main run. The runner checks main before validation, build and handoff. The host checks again under its deployment lock before replacement. |
+| Validation failed | Inspect the latest readiness and test reports. Missing, failed, cancelled, expired, unrelated or inconsistent PR evidence cannot start a handoff. Correct the failure first. |
+| Maintenance required | Schedule the [guarded maintenance procedure](hetzner.md#releases) with backup and migration. Never rerun ordinary deployment to force a schema change. |
+| Installed | Read back the exact digests, migration checksums, worker heartbeat and source progress. A passing workflow alone cannot establish installation. |
+| Handoff uncertain | Reconcile the host marker, rollback logs and running digests before any retry. |
+
+Do not cancel an active handoff. A push arriving after the last locked
+freshness check can require a second installation. Replacement can interrupt
+collection even on a successful rollout. Hold merges requiring continuous
+collection until a safe window exists.
 
 ## Offline checks
 

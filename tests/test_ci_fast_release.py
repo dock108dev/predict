@@ -796,3 +796,27 @@ def test_remote_verification_cannot_be_satisfied_by_local_layers(
     assert "web-tag-retry" not in registry.calls
     assert "private-marker" not in json.dumps(release.result)
     assert "fixture-bearer" not in json.dumps(release.result)
+
+
+def test_burst_installs_only_current_revision(release, monkeypatch):
+    # First push starts preparing before the second arrives. The second is
+    # already stale at build. The third passes the fresh candidate checks.
+    installed = []
+    for revision, tips in [
+        ("a" * 40, ["a" * 40, "b" * 40]),
+        ("b" * 40, ["c" * 40]),
+        ("c" * 40, ["c" * 40, "c" * 40]),
+    ]:
+        monkeypatch.setenv("RELEASE_SHA", revision)
+        monkeypatch.setenv("RELEASE_SELECTION", json.dumps({"head": revision}))
+        current = type(release)()
+        current.checkout, current.tips = revision, tips
+        current.execute()
+        if current.result["status"] == "PASS":
+            current.handoff(dict(current.result))
+        if current.requests:
+            assert current.result["deployed"]
+            installed.append(current.result["sha"])
+        else:
+            assert current.result["status"] == "SKIPPED"
+    assert installed == ["c" * 40]

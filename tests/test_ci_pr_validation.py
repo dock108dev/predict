@@ -291,3 +291,45 @@ def test_focused_plan_emits_exact_boolean_step_outputs(
         "system_replay": str(broad).lower(),
     }
     assert all(json.loads(value) is selection[key] for key, value in flags.items())
+
+
+def test_changed_base_needs_fresh_combined_checks(candidate, monkeypatch, tmp_path):
+    newer, combined = "1" * 40, "2" * 40
+    event = tmp_path / "push"
+    event.write_text(json.dumps(dict(after=SHA, before=newer)))
+    for key, value in dict(
+        GITHUB_EVENT_NAME="push",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_SHA=SHA,
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_EVENT_PATH=str(event),
+        GITHUB_OUTPUT=str(tmp_path / "outputs"),
+        GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+    ).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(
+        candidate.tool, "git", {"HEAD": SHA, "HEAD^{tree}": combined}.__getitem__
+    )
+    candidate.responses["git/ref/heads/main"] = dict(object=dict(sha=SHA))
+    comparison = dict(status="ahead", merge_base_commit=dict(sha=BASE))
+    candidate.responses[f"compare/{BASE}...{newer}?per_page=1"] = comparison
+    candidate.tool.main()
+    assert (tmp_path / "outputs").read_text().splitlines() == ["combined=true"]
+    assert "fresh" in (tmp_path / "summary").read_text()
+    (tmp_path / "outputs").write_text("")
+    comparison["status"] = "diverged"
+    with pytest.raises(ValueError):
+        candidate.tool.main()
+    comparison["status"] = "ahead"
+    candidate.report["errors"] = ["missing"]
+    with pytest.raises(ValueError):
+        candidate.tool.main()
+    assert not (tmp_path / "outputs").read_text()
+    candidate.responses["git/ref/heads/main"]["object"]["sha"] = newer
+    candidate.tool.main()
+    assert (tmp_path / "outputs").read_text().strip() == "superseded=true"
+
+
+def test_same_base_different_resolution_never_qualifies(candidate):
+    with pytest.raises(ValueError):
+        candidate.tool.verify(REPO, SHA, BASE, "1" * 40)
