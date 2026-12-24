@@ -8,7 +8,7 @@ from aiohttp import web
 
 from app.collection.odds_http import BudgetStop
 from app.owned_work import joined_thread
-from app.research import availability_report, experiment_analytics, verified_report, workspace
+from app.research import availability_report, experiment_analytics, verified_portfolio, verified_report, workspace
 from app.storage import availability
 from app.research import novig_week_report, paper_campaigns, paper_capture_health, paper_ledger
 from app.storage.store import connect, encoded
@@ -88,7 +88,7 @@ def mount(app):
                 raise PublicRequestError('Choose Start or Stop for this study.')
             return _response(await work(availability.control, body['action'], study_run(body['expected_run']),
                                         read_only=False, lane=study_controls))
-        filters = {key:query[key] for key in ('venue','disposition','verification','search','paper_status') if key in query}
+        filters = {key:query[key] for key in ('venue','disposition','verification','search','paper_status','sort','portfolio') if key in query}
         page = query.get('page','1')
         through = query.get('through')
         history = query.get('history')
@@ -97,6 +97,8 @@ def mount(app):
                                             or not query.get('run') or not through)
                 or query.get('venue') not in (None,*availability.VENUES)
                 or query.get('disposition') not in (None,*availability_report.DISPOSITIONS)
+                or query.get('sort') not in (None,*verified_portfolio.SORTS)
+                or 'portfolio' in query and ('export' not in query or query['portfolio'] not in ('active','settled'))
                 or query.get('paper_status') not in (None,*verified_report.STATUSES)
                 or query.get('verification') not in (None,*availability_report.VERIFICATIONS)
                 or len(query.get('search','')) > 200 or query.get('export') not in (None,'1')

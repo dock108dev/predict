@@ -918,9 +918,9 @@ def seed_paper(db, run):
             (Jsonb(original), Jsonb(dict(reason=reason)), ids[key]),
         )
     db.execute(
-        """INSERT INTO ev_experiment_record(id,kind,payload_bytes,payload) VALUES
-        ('policy','policy',2,'{}'),('schedule','schedule',2,'{}'),
-        ('final','outcome',2,'{}'),('correction','outcome',2,'{}')"""
+        """INSERT INTO ev_experiment_record(id,kind,payload_bytes,payload,game_id) VALUES
+        ('policy','policy',2,'{}',NULL),('schedule','schedule',2,'{}','game'),
+        ('final','outcome',2,'{}','game'),('correction','outcome',2,'{}','game')"""
     )
     db.execute(
         """INSERT INTO ev_experiment_game(id,policy_id,provider,source_event_id,event,

@@ -17,7 +17,7 @@ from app.comparison.pregame_valuation import decimal_display
 from app.storage.availability import SETTINGS
 from app.storage.store import hashed, stamp
 from app.storage.verified_paper import POLICY
-from . import exchange_checks, verified_report
+from . import exchange_checks, verified_portfolio, verified_report
 from .workspace import UnknownSelection
 
 PAGE_SIZE = 25
@@ -160,6 +160,10 @@ COLUMNS = (
 # a later correction from an ordinary receipt.
 _CURRENT_GRADE = """
     CASE WHEN (p.grade->>'result_head_id') IS DISTINCT FROM g.outcome_id THEN NULL
+         WHEN p.grade->>'state' IN ('win','loss','push','void') AND NOT EXISTS (
+           SELECT 1 FROM public.ev_experiment_record proof WHERE proof.id=p.grade->>'outcome_id'
+             AND proof.kind='outcome' AND proof.game_id=p.game_id
+         ) THEN jsonb_build_object('state','unresolved','reason','inconsistent_grade_evidence')
          WHEN p.status='filled' AND COALESCE(p.grade->>'state','pending')='pending' THEN
            COALESCE((SELECT COALESCE(p.grade, jsonb_build_object()) ||
                        jsonb_build_object('state','unresolved','reason',
@@ -180,6 +184,7 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
             'status',p.status,'reason',p.reason,'pick',p.pick,'claimed_at',p.claimed_at,'finished_at',p.finished_at,
             'requested_at',COALESCE(p.execution#>>'{requests,0,requested_at}',p.execution#>>'{book,receipts,0,requested_at}'),
             'received_at',p.execution#>>'{book,received_at}','receipt',p.execution#>>'{book,receipts,0,sha256}',
+            'updating',(p.grade->>'result_head_id') IS DISTINCT FROM g.outcome_id,
             'liquidity',p.execution->'liquidity','grade',
             """ + _CURRENT_GRADE + """,
             'probability',p.execution#>>'{reference,probability}','book',p.execution#>>'{reference,book}') END AS paper,
@@ -339,6 +344,8 @@ def _selection_text(row):
 
 
 def _matches(row, filters):
+    if filters.get("portfolio") and verified_portfolio.section(row) != filters["portfolio"]:
+        return False
     for field in ("venue", "disposition", "verification", "paper_status"):
         if filters.get(field) and row.get(field) != filters[field]:
             return False
@@ -652,7 +659,8 @@ def summarize(records, *, page=1, filters=None, paper=False):
         for dimension, label in _bands(row).items():
             groups[dimension][label].update(total=1, confirmed=int(confirmed))
     return dict(
-        paper=attempts.summary() if attempts else None,
+        paper=attempts.summary(start=start, size=PAGE_SIZE, sort=(filters or {}).get("sort", "newest"))
+        if attempts else None,
         exchange_traffic=traffic.stats,
         total=all_count,
         confirmed=all_confirmed,
@@ -817,6 +825,8 @@ def detail(db, observation_id):
     ).fetchone()
     if not row:
         raise UnknownSelection("This observation is unavailable.")
+    if paper := row["paper"]:
+        paper["previous_final"] = verified_report.previous_final(db, row["original"], paper.get("grade"))
     for key in CLOCKS:
         if row[key]:
             row[key] = row[key].isoformat()

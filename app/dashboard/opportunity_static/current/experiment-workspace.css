@@ -383,3 +383,98 @@ dialog.study-detail {
   .study-check button { grid-column:2; grid-row:1; }
   .study-check > div:nth-child(3) { grid-column:1/-1; }
 }
+
+/* The portfolio lists individual fills. Keep prices aligned even on a phone. */
+.paper-portfolio .experiment-header { align-items:center; gap:8px 12px; }
+.paper-portfolio .experiment-header .workspace-links { margin:0; }
+.paper-portfolio .experiment-header label { flex:0 1 20rem; font-size:.875rem; }
+.paper-portfolio .experiment-nav { grid-template-columns:repeat(6,minmax(0,1fr)); }
+.paper-portfolio .experiment-analytics { gap:12px; }
+.paper-portfolio .experiment-note { max-width:none; margin-bottom:0; }
+.paper-portfolio .study-warning { color:var(--decision-warning); }
+.portfolio-figures {
+  display:grid;
+  grid-template-columns:repeat(5,minmax(0,1fr));
+  gap:8px 12px;
+  margin:0 0 8px;
+  font-variant-numeric:tabular-nums;
+}
+.portfolio-figures dt { color:var(--muted); font-size:.875rem; }
+.portfolio-figures dd { font-weight:650; font-size:clamp(1.12rem,2.4vw,1.5rem); margin:0; }
+.portfolio-tools { display:flex; align-items:center; gap:4px 16px; flex-wrap:wrap; font-size:.9375rem; }
+.portfolio-tools details { margin-right:auto; }
+.portfolio-tools details[open] { flex-basis:100%; }
+.portfolio-tools a,.portfolio-tools summary,.portfolio-values summary {
+  cursor:pointer;
+  width:fit-content;
+  min-height:44px;
+  align-content:center;
+  color:var(--p-accent);
+}
+.portfolio-trade > summary {
+  grid-template-columns:12px minmax(0,2.2fr) minmax(0,1.4fr) repeat(4,minmax(0,.78fr));
+  font-weight:400;
+}
+.settled .portfolio-trade > summary {
+  grid-template-columns:12px minmax(0,2.2fr) minmax(0,1.45fr) repeat(6,minmax(0,.8fr));
+}
+.portfolio-trade > summary:hover { background:var(--p-hover); outline:1px solid var(--p-accent); }
+.portfolio-trade .study-metric { font-size:1rem; }
+.portfolio-trade .study-metric strong { font-weight:550; }
+.portfolio-trade .study-metric:nth-child(5) strong { font-weight:700; }
+.portfolio-entry { font-size:.875rem; }
+.portfolio-details { padding:12px 8px; }
+.portfolio-details .portfolio-figures dd { font-size:1rem; }
+.portfolio-path {
+  display:grid;
+  grid-template-columns:repeat(5,minmax(0,1fr));
+  gap:12px;
+  padding:0 0 12px;
+  margin:0 0 12px;
+  border-bottom:1px solid var(--line);
+  font-size:.875rem;
+  list-style:none;
+}
+.portfolio-path span { display:block; margin-top:4px; }
+.portfolio-path small { font-size:.8rem; }
+@media (max-width:760px) {
+  .paper-portfolio .experiment-nav { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .paper-portfolio .experiment-nav a { padding:4px; font-size:.86rem; }
+}
+@container (max-width:63rem) {
+  .settled .portfolio-trade > summary { grid-template-columns:12px repeat(6,minmax(0,1fr)); }
+  .settled .portfolio-trade .study-pick-name { grid-column:2/6; }
+  .settled .portfolio-trade .portfolio-entry { grid-column:6/-1; }
+  .settled .portfolio-trade .study-metric { text-align:start; }
+  .portfolio-trade .study-metric:first-of-type,.settled .portfolio-entry + .study-metric { grid-column:2; }
+}
+@container (max-width:49rem) {
+  .portfolio-path { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .portfolio-trade > summary { grid-template-columns:12px repeat(4,minmax(0,1fr)); }
+  .portfolio-trade .study-pick-name { grid-column:2/5; }
+  .portfolio-trade .study-metric { text-align:start; }
+  .portfolio-trade .portfolio-entry + .study-metric { grid-column:2; }
+  .portfolio-trade .study-pick-name small { display:block; }
+  .portfolio-trade .study-pick-name small + small::before { content:none; }
+}
+@container (max-width:39rem) {
+  .portfolio-figures { grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+  .portfolio-figures dt { font-size:.81rem; }
+  .portfolio-trade > summary,.settled .portfolio-trade > summary { grid-template-columns:10px repeat(6,minmax(0,1fr)); gap:8px; }
+  .portfolio-rows .portfolio-trade .study-pick-name { grid-column:2/6; }
+  .portfolio-rows .portfolio-trade .portfolio-entry { grid-column:6/-1; }
+  .portfolio-rows .portfolio-trade .study-metric { grid-column:span 2; }
+  .portfolio-rows .portfolio-trade .study-metric:nth-child(3n) { grid-column:2/span 2; }
+  .portfolio-rows:not(.settled) .portfolio-trade > summary { grid-template-columns:10px repeat(4,minmax(0,1fr)); }
+  .portfolio-rows:not(.settled) .portfolio-trade .study-pick-name { grid-column:2/5; }
+  .portfolio-rows:not(.settled) .portfolio-trade .portfolio-entry { grid-column:5/-1; }
+  .portfolio-rows:not(.settled) .portfolio-trade .study-metric { grid-column:auto; }
+  .portfolio-rows:not(.settled) .portfolio-entry + .study-metric { grid-column:2; }
+}
+@container (max-width:23rem) {
+  .portfolio-figures,.portfolio-path { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .portfolio-rows:not(.settled) .portfolio-trade .study-pick-name { grid-column:2/4; }
+  .portfolio-rows:not(.settled) .portfolio-trade .portfolio-entry { grid-column:4/-1; }
+  .portfolio-trade .study-metric { font-size:.9rem; }
+  .portfolio-trade .study-metric small { font-size:.76rem; }
+}
