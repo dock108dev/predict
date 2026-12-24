@@ -2,7 +2,9 @@
 
 from datetime import timedelta
 
-from app.storage.native_trading_views import OVERDUE_SECONDS
+# Suppress repeated promotion through stale notices or a transient refusal.
+# Ordinary attempts and venue cooldowns retain their own independent clocks.
+PROMOTION_RETRY = timedelta(minutes=5)
 
 
 def prioritize(trader, due, selected, at):
@@ -42,7 +44,7 @@ def prioritize(trader, due, selected, at):
         if row is None or cid not in row[-1] or row in selected:
             continue
         attempted = trader.attempted.get(key)
-        if attempted and at - attempted < timedelta(seconds=OVERDUE_SECONDS):
+        if attempted and at - attempted < PROMOTION_RETRY:
             continue
         i = slots.get(row[3:5])
         if i is not None:
