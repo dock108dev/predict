@@ -728,7 +728,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     case 'settled':
       body.append(...tradeList(data,active,params,sort,{api,url,navigate,inspect,choose,when,title}));
       break;
-    case 'performance': body.append(...performanceReport(data.paper.portfolio,navigationSignal,title)); break;
+    case 'performance': body.append(...performanceReport(data.paper.portfolio,navigationSignal,title,data.closing)); break;
     case 'results': body.append(...results(data,params)); break;
     case 'observations': body.append(...observations(data,params,navigate,navigationSignal)); break;
     case 'breakdowns': body.append(...breakdowns(data)); break;

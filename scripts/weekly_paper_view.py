@@ -191,6 +191,146 @@ def trades_table(rows):
     )
 
 
+def closing_section(data):
+    closing = data.get("closing")
+    if closing is None:
+        return '<section id="close"><h2>Sportsbook close</h2><p>Closing evidence unavailable in this snapshot.</p></section>'
+
+    n = closing["matched"]
+    settled = closing["settled"]
+
+    def share(key):
+        return (
+            f"{closing[key]} / {n} ({number(F(100 * closing[key], n), 2)}%)"
+            if n
+            else "Unavailable"
+        )
+
+    def dollars(value):
+        return ("−" if F(value) < 0 else "") + "$" + number(abs(F(value)), 2)
+
+    grade_text = (
+        f"On {settled['n']} matched decisive grades, stake {dollars(settled['stake_usd'])}, "
+        f"entry expectation {dollars(settled['entry_usd'])}, closing expectation {dollars(settled['close_usd'])}, "
+        f"realized {dollars(settled['actual_usd'])}, realized ROI {number(settled['roi_pct'], 2)}%."
+        if settled["n"]
+        else "No matched wins or losses yet."
+    )
+    weight_text = (
+        f"Weighted by {dollars(closing['stake_usd'])} in matched stake."
+        if n
+        else "Closing EV unavailable."
+    )
+    coverage_text = (
+        f" ({number(closing['coverage_pct'], 2)}%)" if closing["elapsed"] else ""
+    )
+
+    metric_table = table(
+        "Matched sportsbook comparisons",
+        ["EV", "Entry %", "Close %", "Change pp"],
+        [
+            [
+                "Mean",
+                number(closing["entry_pct"], 2),
+                number(closing["close_pct"], 2),
+                number(closing["change_pp"], 2),
+            ],
+            [
+                "Weighted",
+                number(closing["weighted_entry_pct"], 2),
+                number(closing["weighted_close_pct"], 2),
+                number(closing["weighted_change_pp"], 2),
+            ],
+        ],
+    )
+    reasons = (
+        ", ".join(
+            f"{count} {key.replace('_', ' ')}"
+            for key, count in closing["missing"].items()
+        )
+        or "none"
+    )
+    trades = closing["trades"]
+    individual = table(
+        "Closing evidence by purchase",
+        [
+            "Trade",
+            "Game",
+            "Status",
+            "Entry %",
+            "Close %",
+            "Change pp",
+            "Selected book",
+            "Fair %",
+            "Oldest source (s)",
+            "Books changed",
+            "Grade",
+            "P&L $",
+        ],
+        [
+            [
+                f"#{r['id']}",
+                r["game"],
+                t["status"].replace("_", " "),
+                number(t["entry_pct"], 2),
+                number(t["close_pct"], 2),
+                number(t["change_pp"], 2),
+                t.get("book"),
+                number(t["probability_pct"], 2),
+                number(t["age_seconds"], 1),
+                {True: "Yes", False: "No", None: None}[t["books_changed"]],
+                r["grade_state"],
+                number(r["actual"]),
+            ]
+            for r in data["trades"]
+            for t in [trades[r["id"]]]
+        ],
+    )
+    categories = table(
+        "Sportsbook closing groups",
+        [
+            "Group",
+            "Segment",
+            "Matched / elapsed",
+            "Awaiting",
+            "Entry %",
+            "Close %",
+            "Change pp",
+            "Positive",
+        ],
+        [
+            [
+                key.replace("_", " "),
+                label,
+                f"{m['matched']} / {m['elapsed']}",
+                m["awaiting"],
+                number(m["entry_pct"], 2),
+                number(m["close_pct"], 2),
+                number(m["change_pp"], 2),
+                f"{m['positive']} / {m['matched']}" if m["matched"] else None,
+            ]
+            for key, groups in closing["breakdowns"].items()
+            for label, m in sorted(groups.items())
+        ],
+    )
+    return (
+        '<section id="close"><h2>Did the purchases beat the sportsbook close?</h2>'
+        f"<p>{n} / {closing['elapsed']} elapsed purchases matched{coverage_text}. "
+        f"{closing['awaiting']} awaiting kickoff out of {closing['total']} purchases. Missing by reason · {escape(reasons)}.</p>"
+        f"{metric_table}<small>{weight_text} Changes use percentage points.</small>"
+        f"<p>Positive {share('positive')} · Improved {share('improved')} · "
+        f"At least 3% {share('threshold')} · Negative {share('negative')}.</p>"
+        f"<p>{grade_text}</p>"
+        "<p>Keep the original quantity, price and fees. Use the lowest fair probability from at least two complete same-book pairs on the exact line. "
+        "The oldest qualifying source must be within 15 minutes of scheduled start. Clocks, original prices and contributors are in Exact values.</p>"
+        f"<p>Matched games · {closing['games']}. Games with multiple purchases across the study · {len(closing['correlated_games'])}. "
+        "Trades on the same game may be correlated. Missing lines may systematically exclude certain trades. Small samples cannot establish profitability.</p>"
+        f"<small>Scroll across for prices, ages and grades. A dash means unavailable.</small>{individual}"
+        "<details><summary>Closing coverage and movement by group</summary>"
+        f"<small>Closing age and book count apply only to matched purchases.</small>{categories}</details></section>"
+    )
+
+
 def render(data):
     total, active, settled, states = (
         data["total"],
@@ -204,7 +344,7 @@ def render(data):
     out = [
         HEAD,
         f"<small>Observation {escape(str(data['through'] or '—'))} · Report as of {stamp(data['as_of']).isoformat()}</small>",
-        '<nav><a href="#purchases">Purchases</a><a href="#days">Days</a><a href="#groups">Breakdowns</a><a href="#risk">Sensitivity</a><a href="#coverage">Coverage</a><a href="report.json">Exact values</a></nav>',
+        '<nav><a href="#close">Sportsbook close</a><a href="#purchases">Purchases</a><a href="#days">Days</a><a href="#groups">Breakdowns</a><a href="#risk">Sensitivity</a><a href="#coverage">Coverage</a><a href="report.json">Exact values</a></nav>',
         f"<section><h2>{total['matched']} of {n} purchases compared</h2>",
         f"<p>{settled['count']} settled · {states.get('win', 0)} wins · {states.get('loss', 0)} losses · {states.get('push', 0)} pushes · {states.get('void', 0)} voids. "
         f"{active['count']} active · {states.get('pending', 0)} pending · {states.get('unresolved', 0)} unresolved.</p>",
@@ -271,6 +411,7 @@ def render(data):
     out.append(
         f"<small>Drawdown measures the largest simulated decline from a prior peak including zero. The chart uses purchase order and current grades. Ordering current results by observation time and grouping ties gives a drawdown of ${number(data['grade_drawdown'])}. Both measures are retrospective.</small></section>"
     )
+    out.append(closing_section(data))
     out.append(
         '<section id="purchases"><h2>Frozen purchases</h2><p>Entry uses the modeled average price. Each trade shows its own expectation, including active positions. Scroll across for the three EV observations and grades.</p>'
     )
