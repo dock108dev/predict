@@ -203,7 +203,7 @@ class NativeTradingSQL(PregameFixture):
 
             for mark in live:
                 self.assertTrue(mark["quote"]["liquidity"]["qualifies"])
-                assert_dated(_apply_deadlines(mark["quote"], at, interrupted=True))
+                assert_dated(_apply_deadlines(mark["quote"], at, interrupted="reference_source_interrupted"))
             db.execute("""INSERT INTO current_row_state(kind,identity,state,received_at)
                 VALUES('source','sportsgameodds','{"state":"unavailable"}',%s)
                 ON CONFLICT(kind,identity) DO UPDATE SET state=excluded.state""", (at.isoformat(),))

@@ -11,7 +11,7 @@ from time import monotonic
 from uuid import uuid4
 from collections import Counter
 
-from .sportsgameodds_adapter import LEAGUES, parse_page
+from .sportsgameodds_adapter import AlternateLineError, LEAGUES, parse_page
 from .current_policy import PregameWindowClosed
 from .sportsgameodds_ledger import UsageMismatch
 from .sportsgameodds_schedule import daily_allowance, daily_retry_at, operating_day_start, ordinary_object_plan, response_object_charge
@@ -28,6 +28,8 @@ class InvalidProviderPage(TransportFailure):
 
     def __init__(self, message, *, stage='unknown', attempt_id=None):
         super().__init__(message)
+        self.rejected_event = None
+        self.exposure_reserved = False
         self.stage = stage
         self.attempt_id = attempt_id
 
@@ -41,6 +43,7 @@ PARSE_FAILURE_STAGES = {
     'event aliases': 'event',
     'odd shape': 'market', 'odd identity mismatch': 'market',
     'book shape or limit': 'bookmaker', 'book availability': 'bookmaker',
+    'alternate-line type': 'alternate_type',
     'alternate-line limit': 'alternate_bounds', 'alternate availability': 'alternate_shape',
     'invalid identity': 'field_identity', 'invalid number': 'field_number',
     'invalid source time': 'field_timestamp', 'timezone required': 'field_timestamp',
@@ -367,7 +370,9 @@ class GuardedPageCollector:
                 evidence.update(dispatch_at=dispatched_at.timestamp(),
                                 transport_outcome='incomplete' if incomplete is not None else 'outcome_unknown',
                                 transport_reason=getattr(exc, 'reason', None) or 'transport_unverified')
-            self.ledger.interrupt(attempt, evidence='scan ended without a verifiable object charge', trace=evidence)
+            reserved = self.ledger.interrupt(attempt, evidence='scan ended without a verifiable object charge', trace=evidence)
+            if isinstance(exc, InvalidProviderPage):
+                exc.exposure_reserved = reserved is True
             raise
 
     def _accept(self, attempt, params, response, now, timings, evidence, pull_id, dispatched_at):
@@ -391,7 +396,14 @@ class GuardedPageCollector:
             stage = PARSE_FAILURE_STAGES.get(str(exc), 'unknown')
             evidence.update(parse_state='rejected', parse_reason=stage,
                             parsed_at=datetime.now(timezone.utc).timestamp())
-            raise InvalidProviderPage('provider page could not be parsed', stage=stage, attempt_id=attempt) from exc
+            error = InvalidProviderPage('provider page could not be parsed', stage=stage, attempt_id=attempt)
+            if (isinstance(exc, AlternateLineError) and response.body_complete
+                    and evidence.get('item_count') == 1 and evidence.get('retention_state') == 'retained'
+                    and evidence.get('original_id') and params.get('includeAltLines') is True
+                    and params.get('limit') == 1 and params.get('eventIDs') == exc.event['event_id']
+                    and 'leagueID' not in params and 'cursor' not in params):
+                error.rejected_event = exc.event
+            raise error from exc
         timings['parse_seconds'] = monotonic()-tick
         tick = monotonic()
         charged = response_object_charge(len(page.events))

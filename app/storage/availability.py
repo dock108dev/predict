@@ -75,6 +75,13 @@ def health(db, at):
     return paused, pauses, _reference_health(db, at)
 
 
+def rejected(sgo, payload):
+    from .native_trading_eligibility import rejected_reference
+
+    return rejected_reference(sgo, (payload.get('game_link') or {}).get('sgo_event_id'),
+                              (payload.get('row') or {}).get('reference_checked_at'))
+
+
 def unavailable(payload, at, controls):
     row, book = payload['row'], payload['book']
     paused, pauses, sgo = controls
@@ -83,7 +90,7 @@ def unavailable(payload, at, controls):
         return 'source_paused'
     if venue in pauses and stamp(book['received_at']) <= pauses[venue]:
         return 'pre_pause_receipt'
-    if sgo['interrupted'] or (sgo['through'] and (not row.get('reference_checked_at')
+    if rejected(sgo, payload) or sgo['interrupted'] or (sgo['through'] and (not row.get('reference_checked_at')
             or stamp(row['reference_checked_at']) <= sgo['through'])):
         return 'reference_interrupted'
     if book.get('reason') or book.get('continuity_lost_at'):

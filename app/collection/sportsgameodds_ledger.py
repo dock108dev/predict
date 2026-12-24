@@ -564,6 +564,7 @@ class ObjectLedger:
             if changed:
                 self._record_disposition(db, reservation_id, trace)
             db.execute('COMMIT')
+            return changed == 1
 
     def recover_interrupted(self, account, *, now, minimum_age):
         """Call under exclusive runtime ownership. Preserve trace and exposure."""

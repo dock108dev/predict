@@ -239,6 +239,14 @@ def clock_sample(page, *, admitted_at=None):
     return counts
 
 
+class AlternateLineError(ValueError):
+    """Identify the enclosing event without returning any partial prices."""
+
+    def __init__(self, message, event):
+        super().__init__(message)
+        self.event = event
+
+
 def parse_page(body, received_at, *, leagues=LEAGUES, venues=None, validation=None):
     """Decode a bounded provider page; malformed supported facts fail closed.
 
@@ -362,14 +370,16 @@ def parse_page(body, received_at, *, leagues=LEAGUES, venues=None, validation=No
                 if not isinstance(book, dict) or not isinstance(book.get('available'), bool):
                     raise ValueError('book availability')
                 alternatives = book.get('altLines', [])
-                if not isinstance(alternatives, list) or len(alternatives) > 100:
-                    raise ValueError('alternate-line limit')
+                if not isinstance(alternatives, list):
+                    raise AlternateLineError('alternate-line type', event_row)
+                if len(alternatives) > 100:
+                    raise AlternateLineError('alternate-line limit', event_row)
                 alternate_rows += len(alternatives)
                 book_quotes = {}
                 conflicts = set()
                 for index, entry in enumerate([book, *alternatives]):
                     if not isinstance(entry, dict) or not isinstance(entry.get('available'), bool):
-                        raise ValueError('alternate availability')
+                        raise AlternateLineError('alternate availability', event_row)
                     price = line = source_at = None
                     reason = None
                     try:

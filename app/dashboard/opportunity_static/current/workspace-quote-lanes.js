@@ -41,10 +41,17 @@ export const quoteLanes = () => latest;
 export const quoteLaneState = row => row.state === 'quiet' && !row.next_due_at
   ? 'Quiet' : states[row.state] || 'Checking';
 export const quoteLaneStage = row => stageLabels[row.stage || row.phase];
-export const quoteLaneReason = row => reasons[row.reason];
+export function quoteLaneReason(row) {
+  const rejected = Object.keys(row.rejected_events || {}).length;
+  if (rejected && quietStates.has(row.state)) {
+    const games = rejected === 1 ? '1 game' : `${rejected} games`;
+    return `Alternate lines rejected for ${games}. Waiting for a valid update. Other games keep their own expiry.`;
+  }
+  return reasons[row.reason];
+}
 const suspended = row => ['stopped', 'paused', 'unavailable'].includes(row?.state);
 const authority = lanes => JSON.stringify(Object.keys(quoteLaneNames).map(lane => [lane,
-  suspended(lanes[lane]), lanes[lane]?.interrupted_through]));
+  suspended(lanes[lane]), lanes[lane]?.interrupted_through, lanes[lane]?.reference_barriers]));
 
 function interruptionPending(row, confirmed) {
   const through = row.interrupted_through;
@@ -56,13 +63,15 @@ export function quoteLaneAlert(row) {
   if (row.state === 'waiting' && row.reason === 'provider_retry_after') {
     return interruptionPending(row, row.last_committed_confirmation_at);
   }
-  return !quietStates.has(row.state);
+  return !quietStates.has(row.state) || Object.keys(row.rejected_events || {}).length > 0;
 }
 
 // A source recovery never advances a different instrument's evidence. Even
 // after the lane resumes, every price must clear its own interruption clock.
-export function quoteWasInterrupted(lane, confirmed, lanes = latest) {
+export function quoteWasInterrupted(lane, confirmed, lanes = latest, eventId) {
   const status = lanes[lane];
+  const rejected = status?.reference_barriers?.[eventId]?.received_at;
+  if (rejected && interruptionPending({interrupted_through:rejected}, confirmed)) return true;
   return Boolean(status && (suspended(status) || interruptionPending(status, confirmed)));
 }
 

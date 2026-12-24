@@ -23,7 +23,7 @@ from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES, quo
 from app.comparison.snapshot_fee_outcome import VENUES
 from .current_pregame_depth import unknown
 from .native_trading_eligibility import (
-    BOOK_CONFIRMATION_EXPIRED, BOOK_GAP, apply_market_deadlines, classify_head, current_reference_reason, dashboard_exclusion,
+    BOOK_CONFIRMATION_EXPIRED, BOOK_GAP, apply_market_deadlines, classify_head, current_reference_reason, dashboard_exclusion, rejected_reference,
     depth_candidates, in_odds_range, supports_stake,
 )
 from .native_trading_projection import (
@@ -134,6 +134,8 @@ def novig_availability(db, *, at=None):
     reference = _reference_health(db, at)
     # A recovered pair can be published before the next availability
     # poll. A prior outage cannot invalidate newer committed witnesses.
+    if reference.get('rejected_events'):
+        value['rejected_events'] = reference['rejected_events']
     through = reference['through']
     if reference['interrupted']:
         value['reference_interrupted'] = True
@@ -260,6 +262,8 @@ def _reference_health(db, at):
            (status#>>'{{{QUOTE_INTERRUPTION_TIMES},sportsgameodds}}')::timestamptz,
            (status#>>'{{worker_health,quote_lanes,sportsgameodds,interrupted_through}}')::timestamptz)
         FROM public.data_runtime WHERE singleton) AS through,
+        (SELECT state->'rejected_events' FROM public.current_source_status
+            WHERE venue='sportsgameodds') AS rejected_events,
         COALESCE(%s::timestamptz, statement_timestamp()) AS sampled_at""", (at, at)).fetchone()
 
 
@@ -1210,6 +1214,9 @@ def _current_market_heads(
     for found in rows:
         if found["bet_id"] is None:
             continue
+        if rejected_reference(health, (found.get('game_link') or {}).get('sgo_event_id'),
+                              found['committed_reference_checked_at']):
+            found['reference_publication_reason'] = 'reference_update_rejected'
         reference_interrupted = bool(health and health['interrupted'])
         if found["venue"] == "novig" and health["through"]:
             current_check = found["reference_checked_at"]
@@ -1879,6 +1886,8 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
         else:
             health = _reference_health(db, at)
             checked = value["row"].get("reference_checked_at")
+            if rejected_reference(health, game_link.get('sgo_event_id'), checked):
+                invalid = invalid or 'reference_update_rejected'
             interrupted = health["interrupted"] or health["through"] and (
                 not checked or stamp(checked) <= health["through"])
         if interrupted:
@@ -2171,6 +2180,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
     rows = db.execute(
         f"""SELECT o.venue,o.league,o.family,o.line_role,o.native_event_id,o.native_market_id,
         o.starts_at,o.active,o.reference_valid_until, assessed.eligible book_eligible,
+        o.game_link->>'sgo_event_id' AS source_event_id,
         {_reference_publication_reason()} reference_publication_reason,
         o.game_link->>'status' match_status,o.game_link->>'reason' match_reason,
         CASE WHEN checks.schedule_changed THEN 'native_schedule_changed'
@@ -2234,6 +2244,8 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
             if priority:
                 priority_books.add(book_key)
         reference_gap = current_reference_reason(row)
+        if rejected_reference(health, row['source_event_id'], row['checked_at']):
+            reference_gap = reference_gap or 'reference_update_rejected'
         if row["venue"] in net_win.VENUES and row["reference_valid_until"]:
             if row["reference_valid_until"] <= at:
                 reference_gap = reference_gap or "reference_stale"

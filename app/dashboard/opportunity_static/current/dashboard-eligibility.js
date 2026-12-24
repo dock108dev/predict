@@ -141,7 +141,7 @@ export function interruptedPrice(row, lanes) {
 
 export function interruptedReference(row, lanes) {
   const checked = row?.reference_checked_at || row?.reference_as_of;
-  return !row?.savedSnapshot && Boolean(checked) && quoteWasInterrupted('sportsgameodds', checked, lanes);
+  return !row?.savedSnapshot && Boolean(checked) && quoteWasInterrupted('sportsgameodds', checked, lanes, row?.source_event_id);
 }
 
 export function resolvePinned(prior, matching, now, checked, view) {

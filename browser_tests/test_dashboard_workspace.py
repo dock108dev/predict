@@ -604,6 +604,7 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
         observed_quantity="10625",
     )
     valid_until = clock(min(book_seconds, reference_seconds))
+    main["source_event_id"] = "target"
     alternate = quote("b", "Alternate comparison", 30, 17, alternate=True)
     interrupted = quote("c", "Interrupted book", 30, 15)
     interrupted.update(
@@ -826,6 +827,23 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(
         expect(alternate_row).to_contain_text("Saved EV")
         expect(interrupted_row).to_contain_text("Saved fair")
         if reference_seconds == 30:
+            lanes["sportsgameodds"] = dict(
+                state="quiet",
+                rejected_events={"other": dict(received_at=clock(1))},
+                reference_barriers={"other": dict(received_at=clock(1))},
+            )
+            with tab.expect_response("**/api/workspace/quote-lanes"):
+                tab.clock.run_for(5_100)
+            expect(tab.locator("#dashboard-quote-feeds")).to_contain_text(
+                "Alternate lines rejected for 1 game"
+            )
+            expect(main_row).not_to_contain_text("Saved EV")
+            lanes["sportsgameodds"]["reference_barriers"]["target"] = dict(
+                received_at=clock(1)
+            )
+            with tab.expect_response("**/api/workspace/quote-lanes"):
+                tab.clock.run_for(5_100)
+            expect(main_row).to_contain_text("Saved EV")
             # An unchanged row may lose its exact reference independently
             # of the board's ETag and its own action deadline.
             lanes["sportsgameodds"] = dict(

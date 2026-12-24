@@ -598,6 +598,14 @@ class SportsGameOddsWorker:
                 return
         self.metrics.update(state=state, reason_code=code)
 
+    @staticmethod
+    def reject_reference(event, reason):
+        from app.storage.current_row_state import reject_reference
+        from app.storage.store import connect
+
+        with connect() as db, db.transaction():
+            return reject_reference(db, event, reason)
+
     async def record_reference_interruption(self, exc):
         code = getattr(exc, 'reason_code', None)
         if code in {'sgo_account_usage_unreconciled', 'sgo_provider_interval_limit',
@@ -1249,6 +1257,10 @@ class SportsGameOddsWorker:
             admitted_at = self.now()
             trace['admission_state'] = 'committed' if trace.get('ingress_returned_at') else 'no_fact_rows'
             self.events = next_events
+            rejected = self.quote_lane.get('rejected_events', {})
+            for event_id in list(rejected):
+                if event_id not in next_events or any(e['event_id'] == event_id for e in admitted_page.events):
+                    del rejected[event_id]
             self.metrics['last_accepted_at'] = page.received_at
             if trace.get('sql_committed_at'):
                 self.note_quote_commit(trace, trace)
@@ -1319,6 +1331,8 @@ class SportsGameOddsWorker:
                             'cancelled' if isinstance(exc, asyncio.CancelledError) else 'failed',
                             bounded_failure_reason(exc), keep_cursor, (trace or {}).get('attempt_id'))
                     except Exception as disposition_error:
+                        if isinstance(exc, InvalidProviderPage):
+                            exc.rejected_event = None
                         failure(__name__, 'sgo_pull_disposition_unconfirmed', disposition_error)
                         if trace is not None:
                             trace['pull_disposition'] = 'unconfirmed'

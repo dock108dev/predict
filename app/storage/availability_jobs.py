@@ -63,6 +63,8 @@ def allowed(db, job, *, dispatch=False, sportsbook=False):
         return 'source_paused'
     if not fee_mode.read(db)['enabled']:
         return 'fees_disabled'
+    if (sportsbook or not checks.combined(job)) and ledger.rejected(sgo, job.get('original') or {}):
+        return 'reference_interrupted'
     if checks.combined(job):
         # A provider outage can invalidate fresh odds. The exchange can
         # still independently verify its price and size while feeds are enabled.
