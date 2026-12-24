@@ -279,3 +279,27 @@ def test_disposable_replay_can_use_separate_role_images_without_shared_image():
     assert "PREDICT_IMAGE" not in overlay
     for role in ("WEB", "COLLECTOR"):
         assert f"image: ${{PREDICT_{role}_IMAGE:?" in overlay
+
+
+def test_replay_releases_worker_state_after_stop_and_always_removes_volumes(tmp_path):
+    from tests.system_replay.compose import ComposeReplay
+
+    backend = object.__new__(ComposeReplay)
+    backend.workdir = tmp_path
+    calls = []
+
+    def compose(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "run":
+            raise RuntimeError("unavailable fixture owner")
+
+    backend.compose = compose
+    backend.close()
+    assert [args[0] for args in calls] == ["logs", "down"]
+    calls.clear()
+    (tmp_path / "collector-root").mkdir()
+    with pytest.raises(RuntimeError, match="unavailable fixture owner"):
+        backend.close()
+    assert [args[0] for args in calls] == ["logs", "stop", "run", "down"]
+    assert calls[2][:5] == ("run", "--rm", "--no-deps", "-T", "replay_provider")
+    assert calls[-1] == ("down", "--volumes", "--remove-orphans")
