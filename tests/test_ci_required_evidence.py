@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests.ci_support import load, readiness_evidence
 
@@ -272,6 +273,7 @@ class RequiredEvidenceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "FAIL")
                 self.assertIn(name, result["error"])
 
+    @patch.dict("os.environ", GITHUB_EVENT_NAME="pull_request")
     def test_reissued_job_ids_require_the_exact_prior_execution(self):
         from unittest.mock import Mock
 
@@ -331,6 +333,7 @@ class RequiredEvidenceTests(unittest.TestCase):
                     "owner/repo", "10", "2", Mock(side_effect=[inventory(copy), prior])
                 )
 
+    @patch.dict("os.environ", GITHUB_EVENT_NAME="pull_request")
     def test_rerun_inventory_truncation_or_duplicates_grants_no_reuse(self):
         from unittest.mock import patch
 
