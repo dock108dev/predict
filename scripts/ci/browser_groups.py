@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from xml.etree import ElementTree as ET
@@ -67,6 +68,12 @@ def combine(root):
             seen.add(key)
         tree = ET.parse(path).getroot()
         result.extend([tree] if tree.tag == "testsuite" else tree.findall("testsuite"))
+    # The readiness reporter reads this optional sample at the job root.
+    samples = list(root.glob("group-*/desk-paint.json"))
+    if len(samples) > 1:
+        raise ValueError("Ambiguous browser paint sample")
+    if samples:
+        shutil.copyfile(samples[0], root / "desk-paint.json")
     ET.ElementTree(result).write(root / "junit.xml", encoding="utf-8")
 
 

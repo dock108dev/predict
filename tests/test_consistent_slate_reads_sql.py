@@ -46,7 +46,8 @@ class ConsistentSlateReadsSQL(IsolatedAsyncioTestCase):
 
         # Hold an older snapshot before its SQL transaction. The newer
         # explicit restore must commit last, even if the first thread stalls.
-        state = type(self.state)(self.connect)
+        await self.stop_fixture_heartbeat()
+        state = self.state
         held, release, restoring = Event(), Event(), Event()
         original = state.write_snapshot
 
@@ -123,7 +124,7 @@ class ConsistentSlateReadsSQL(IsolatedAsyncioTestCase):
                     FROM data_runtime WHERE singleton""",(self.service.runtime_id,)).fetchone()
             self.fail(dict(expected=status, actual=reply.status, reason=result.get('reason'),
                            continuation=previous is not None, saved=saved,
-                           expected_observations=self.service.background_calculations['observations'],
+                           expected_observations=self.service.background_calculations.get('observations'),
                            expected_dispatch=self.service.dispatch))
         self.assertEqual(result['provider_requests'], 0)
         from app.dashboard.comparison_board import expand_price_fields,expand_odds

@@ -944,7 +944,12 @@ class BrowserGroupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Duplicate"):
                 tool.combine(root)
             write(2, "two")
+            (root / "group-1/desk-paint.json").write_text("sample")
             tool.combine(root)
+            self.assertEqual((root / "desk-paint.json").read_text(), "sample")
+            (root / "group-2/desk-paint.json").write_text("another")
+            with self.assertRaisesRegex(ValueError, "Ambiguous"):
+                tool.combine(root)
             self.assertEqual(
                 len(tool.ET.parse(root / "junit.xml").findall(".//failure")), 2
             )

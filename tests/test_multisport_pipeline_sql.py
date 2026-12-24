@@ -77,6 +77,7 @@ class AutomaticMultisportSQL(IsolatedAsyncioTestCase):
         async def stop_heartbeat():
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
+        self.stop_fixture_heartbeat = stop_heartbeat
         self.addAsyncCleanup(stop_heartbeat)
         for target in ('app.collection.current_database.connect','app.storage.latest_board.connect','app.dashboard.comparison_board_api.connect','app.collection.bulk_checkpoint.connect','app.collection.native_recovery.connect'):
             patched=patch(target,side_effect=self.connect);patched.start();self.addCleanup(patched.stop)
