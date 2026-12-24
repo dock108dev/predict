@@ -9,6 +9,30 @@ from app.collection import native_recovery
 
 
 class StorageMaintenanceSQL(LatestBoardFixture):
+    async def test_late_terminal_snapshot_cannot_replace_successor(self):
+        from app.collection.runtime_status import RuntimeState
+
+        old = self.state.snapshot(self.service, state='failed')
+        self.state.write_snapshot(old, terminal=True)
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT state FROM data_runtime').fetchone()['state'], 'failed')
+        from datetime import timedelta
+        for changed in ('runtime_id', 'started_at', 'owner_pid'):
+            # The fixture freezes the clock and reuses one OS process.
+            # Vary one generation field at a time.
+            successor = RuntimeState(self.connect)
+            self.service.runtime_id = 'replacement-runtime' if changed == 'runtime_id' else old['runtime_id']
+            if changed == 'started_at':
+                successor.started_at += timedelta(seconds=1)
+            successor.write(self.service, paused_sources={'novig'})
+            with self.connect() as db:
+                if changed == 'owner_pid':
+                    db.execute('UPDATE data_runtime SET owner_pid=owner_pid+1')
+                before = db.execute('SELECT * FROM data_runtime').fetchone()
+            self.assertFalse(self.state.write_snapshot(old, terminal=True))
+            with self.connect() as db:
+                self.assertEqual(db.execute('SELECT * FROM data_runtime').fetchone(), before)
+
     async def test_stalled_collector_exits_with_ownership_and_supervisor_recovers_pressure(self):
         import asyncio
         from datetime import timedelta

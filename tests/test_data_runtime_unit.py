@@ -707,6 +707,270 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         runtime.persist_control=AsyncMock()
         return runtime
 
+    async def test_monitor_cleanup_failure_still_drains_dispatch_and_reports_failure(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        for error in (OSError('SECRET monitor'), asyncio.CancelledError()):
+            with self.subTest(error=type(error).__name__):
+                runtime = self.runtime()
+                runtime.service.dispatch = True
+                runtime.paused_sources = {'novig'}
+                runtime.global_stopped = True
+
+                async def broken():
+                    self.assertFalse(runtime.service.dispatch)
+                    self.assertTrue(runtime.stopping.is_set())
+                    raise error
+
+                runtime.loop_progress = SimpleNamespace(close=broken)
+                runtime.selected_fees = SimpleNamespace(stop=AsyncMock(return_value=True))
+                runtime.account_projection = accounting = SimpleNamespace(close=AsyncMock())
+                runtime.board = SimpleNamespace(close=AsyncMock())
+                with self.assertRaises(type(error)):
+                    await runtime.close()
+                runtime.service.close.assert_awaited_once()
+                runtime.board.close.assert_awaited_once()
+                runtime.store.close.assert_awaited_once()
+                accounting.close.assert_awaited_once()
+                runtime.selected_fees.stop.assert_awaited_once()
+                self.assertEqual(runtime.service.cleanup_errors, [])
+                self.assertEqual(runtime.paused_sources, {'novig'})
+                self.assertTrue(runtime.global_stopped)
+                runtime.persist_control.assert_awaited_with('failed')
+
+    async def test_depth_cleanup_failure_flushes_before_later_owners_and_allows_retry(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from app.collection.pregame_owner import PregameOwner
+
+        for error in (OSError('SECRET transport'), asyncio.CancelledError()):
+            with self.subTest(error=type(error).__name__):
+                owner = PregameOwner(None)
+                order = []
+
+                async def close_clients():
+                    order.append('clients')
+                    if order.count('clients') == 1:
+                        raise error
+
+                owner.depth_clients.aclose = AsyncMock(side_effect=close_clients)
+                owner.dashboard = SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append('dashboard')),
+                    flush_receipts=AsyncMock(side_effect=lambda venue: order.append(venue)))
+                owner.experiment = SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append('experiment')))
+                owner.verified_scores = SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append('scores')))
+                owner.research.close = AsyncMock(side_effect=lambda: order.append('research'))
+                with self.assertRaises(type(error)):
+                    await owner.close()
+                self.assertEqual(order, ['dashboard', 'clients', 'polymarket_us', 'experiment', 'scores', 'research'])
+                await owner.close()
+                await owner.close()
+                self.assertEqual(order[6:], ['clients', 'polymarket_us'])
+
+    async def test_partial_monitor_start_unwinds_with_primary_failure(self):
+        import asyncio
+        from app.collection.data_runtime import DataRuntime
+
+        for error in (OSError('SECRET startup'), asyncio.CancelledError()):
+            runtime = DataRuntime(owner=Mock(), connector=Mock())
+            with patch('app.collection.loop_progress.LoopProgress') as monitor:
+                monitor.return_value.start.side_effect = error
+                monitor.return_value.close = unittest.mock.AsyncMock(side_effect=RuntimeError('SECRET cleanup'))
+                with self.assertRaises(type(error)) as caught:
+                    await runtime.start()
+                self.assertIs(caught.exception, error)
+                runtime.connector.assert_not_called()
+                monitor.return_value.close.assert_awaited_once()
+                runtime.owner.release.assert_called_once()
+
+    async def test_partial_native_client_start_releases_created_transports(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from app.collection.native_experiment_depth import NativeExperimentDepth
+
+        client = SimpleNamespace(aclose=AsyncMock())
+        depth = NativeExperimentDepth(client_factory=Mock(side_effect=[client, OSError('fixture factory')]))
+        with self.assertRaisesRegex(OSError, 'fixture factory'):
+            async with depth:
+                self.fail('partial start must not return')
+        client.aclose.assert_awaited_once()
+
+    async def test_failed_release_cannot_publish_clean_terminal_state(self):
+        from unittest.mock import AsyncMock, call
+
+        for operation in ('database', 'owner'):
+            with self.subTest(operation=operation):
+                runtime = self.runtime()
+                runtime.service = Mock(spec=CurrentService, cleanup_errors=[], cleanup_complete=True, close=AsyncMock())
+                release = runtime.lock_connection.close if operation == 'database' else runtime.owner.release
+                first = OSError('SECRET release')
+                release.side_effect = first
+                runtime.persist_control.side_effect = [None, RuntimeError('SECRET status')]
+                with self.assertLogs('app.collection.data_runtime', level='ERROR') as logs:
+                    with self.assertRaises(OSError) as caught:
+                        await runtime.close()
+                self.assertIs(caught.exception, first)
+                self.assertNotIn('SECRET', ' '.join(logs.output))
+                self.assertEqual(runtime.persist_control.await_args_list, [call('stopping'), call('failed')])
+                if operation == 'database':
+                    runtime.owner.release.assert_not_called()
+                release.side_effect = runtime.persist_control.side_effect = None
+                await runtime.close()
+                runtime.persist_control.assert_awaited_with('failed')
+                self.assertTrue(runtime.failed)
+
+    def test_asyncio_teardown_joins_thread_before_correcting_terminal_status(self):
+        import asyncio
+        from contextvars import ContextVar
+        from threading import Event
+        from app.collection.bulk_checkpoint import owned_thread
+        from app.collection.shutdown import Cleanup
+
+        runtime = self.runtime()
+        release = Event()
+        phases = []
+        context = ContextVar('fixture')
+
+        def write(phase):
+            if phase == 'stopped':
+                self.assertTrue(release.wait(2))
+            phases.append((phase, context.get()))
+
+        async def persist(phase):
+            await owned_thread(write, phase)
+
+        async def run():
+            context.set('owner')
+            runtime.persist_control = persist
+            try:
+                await runtime.close()
+            finally:
+                # Teardown cancels every pending task before releasing the
+                # thread, like a supervisor exiting without a second close.
+                asyncio.get_running_loop().call_later(.02, release.set)
+
+        with patch.dict(Cleanup.attempt.__kwdefaults__, timeout=.05):
+            with self.assertLogs('app.collection.data_runtime', level='ERROR'):
+                with self.assertRaises(TimeoutError):
+                    asyncio.run(run())
+        self.assertEqual(phases, [(phase, 'owner') for phase in ('stopping', 'stopped', 'failed')])
+
+    async def test_late_clean_write_joined_before_failed_report(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.collection.shutdown import Cleanup
+
+        runtime = self.runtime()
+        runtime.service = Mock(spec=CurrentService, cleanup_errors=[], cleanup_complete=True, close=AsyncMock())
+        release = asyncio.Event()
+        phases = []
+
+        async def persist(phase):
+            if phase == 'stopped':
+                runtime.owner.release.assert_called_once()
+                self.assertIsNone(runtime.lock_connection)
+                await release.wait()
+            phases.append(phase)
+
+        runtime.persist_control = persist
+        with patch.dict(Cleanup.attempt.__kwdefaults__, timeout=.02):
+            with self.assertLogs('app.collection.data_runtime', level='ERROR'):
+                with self.assertRaises(TimeoutError):
+                    await runtime.close()
+        self.assertEqual(phases, ['stopping'])
+        release.set()
+        await runtime.close()
+        self.assertEqual(phases, ['stopping', 'stopped', 'failed'])
+        self.assertTrue(runtime.failed)
+        runtime.owner.release.assert_called_once()
+        runtime.service.close.assert_awaited_once()
+
+    async def test_stalled_monitor_keeps_locks_and_retry_joins_only_once(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        runtime = self.runtime()
+        runtime.service = Mock(spec=CurrentService, config={'cleanup_seconds': .01}, cleanup_errors=[],
+                               cleanup_complete=True, close=AsyncMock())
+        db = runtime.lock_connection
+        release = asyncio.Event()
+        runtime.loop_progress = SimpleNamespace(close=AsyncMock(side_effect=release.wait))
+        with self.assertLogs('app.collection.data_runtime', level='ERROR') as logs:
+            with self.assertRaises(TimeoutError):
+                await runtime.close()
+        self.assertIn('last_completed=data_runtime_terminal_status', ' '.join(logs.output))
+        self.assertIn("pending=['data_runtime_loop_progress_close']", ' '.join(logs.output))
+        self.assertFalse(runtime.service.dispatch)
+        runtime.store.close.assert_awaited_once()
+        runtime.persist_control.assert_awaited_with('failed')
+        db.close.assert_not_called()
+        runtime.owner.release.assert_not_called()
+        release.set()
+        await runtime.close()
+        await runtime.close()
+        runtime.loop_progress.close.assert_awaited_once()
+        runtime.store.close.assert_awaited_once()
+        runtime.owner.release.assert_called_once()
+        db.close.assert_called_once()
+
+    async def test_cancelling_closer_joins_resource_and_reports_original_error(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        runtime = self.runtime()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def blocked():
+            entered.set()
+            await release.wait()
+
+        first = OSError('SECRET first')
+        runtime.loop_progress = SimpleNamespace(close=AsyncMock(side_effect=first))
+        runtime.board = SimpleNamespace(close=blocked)
+        runtime.account_projection = SimpleNamespace(close=AsyncMock(side_effect=OSError('SECRET last')))
+        with self.assertLogs('app.collection.data_runtime', level='ERROR') as logs:
+            close = asyncio.create_task(runtime.close())
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            close.cancel()
+            await asyncio.sleep(0)
+            self.assertFalse(close.done())
+            runtime.store.close.assert_not_awaited()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError) as caught:
+                await close
+        self.assertIs(caught.exception.__cause__, first)
+        runtime.store.close.assert_awaited_once()
+        runtime.persist_control.assert_awaited_with('failed')
+        self.assertNotIn('SECRET', ' '.join(logs.output))
+
+    async def test_client_retry_closes_only_failed_context_and_reports_final_write_error(self):
+        from unittest.mock import AsyncMock
+        from app.collection.native_trading import NativeTrading
+        from app.collection.pregame_owner import PregameOwner
+
+        owner = PregameOwner(None)
+        owner.dashboard = NativeTrading(owner)
+        owner.dashboard.note_receipt(dict(source='polymarket_us', receipt_id='fixture'))
+        first, second = AsyncMock(), AsyncMock()
+        second.__aexit__.side_effect = [OSError('SECRET client'), None]
+        await owner.depth_clients.enter('one', first)
+        await owner.depth_clients.enter('two', second)
+        owner.dashboard._write_receipts = Mock(side_effect=[OSError('SECRET audit'), None])
+        with self.assertLogs('app.collection', level='ERROR') as logs:
+            with self.assertRaisesRegex(OSError, 'client'):
+                await owner.close()
+        self.assertNotIn('SECRET', ' '.join(logs.output))
+        self.assertIn('pregame_receipts failed', ' '.join(logs.output))
+        self.assertEqual(owner.dashboard.receipt_gaps['polymarket_us'], 1)
+        await owner.close()
+        first.__aexit__.assert_awaited_once()
+        self.assertEqual(second.__aexit__.await_count, 2)
+        owner.dashboard._write_receipts.assert_called_with([], 1, 'polymarket_us')
+
     async def test_shutdown_attempts_remaining_resources_after_worker_and_database_failure(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
