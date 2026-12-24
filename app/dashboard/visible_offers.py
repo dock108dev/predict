@@ -1,4 +1,5 @@
 """Short-lived foreground priorities. Never accept prices or revisions from a browser."""
+import asyncio
 from time import monotonic
 
 from aiohttp import web
@@ -6,6 +7,8 @@ from aiohttp import web
 from app.diagnostics import failure
 from app.owned_work import joined_thread
 from app.storage.native_trading_views import VIEW_CAPACITY, VIEW_CHANNEL, VIEW_LIMIT, merge_view_deadlines, valid_view_ids
+from app.storage.native_trading_views import OVERDUE_SECONDS, RANKED_PREFIX
+from app.storage.store import stamp
 from .local_security import HEADERS, PublicRequestError, read_json
 
 DEDUP_SECONDS = 5
@@ -87,3 +90,41 @@ class VisibleOffers:
                 self.sending = False
         now = monotonic()
         return all(self.notified_until.get(cid, 0) > now for cid in ids)
+
+
+class RankedBooks:
+    """Coalesce default pages without making HTTP publication wait on a notification."""
+
+    def __init__(self, connector):
+        self.connector = connector
+        self.pending = asyncio.Queue(maxsize=1)
+
+    def offer(self, landing):
+        if self.pending.full():
+            self.pending.get_nowait()
+        self.pending.put_nowait(landing)
+
+    def _notify(self, landing):
+        at = stamp(landing['snapshot_built_at'])
+        ids = []
+        for row in landing['rows'][:VIEW_LIMIT]:
+            if (row.get('venue') != 'polymarket_us' or row.get('upcoming_unranked')
+                    or (row.get('calculation') or {}).get('net_ev_ratio') is None):
+                continue
+            received = (row.get('times') or {}).get('received_at')
+            if received and (at - stamp(received)).total_seconds() >= OVERDUE_SECONDS:
+                ids.append(row['id'])
+        if ids and not valid_view_ids(ids):
+            return
+        with self.connector() as db:
+            db.execute('SELECT pg_notify(%s, %s)', (VIEW_CHANNEL, RANKED_PREFIX + ','.join(ids)))
+
+    async def run(self):
+        while True:
+            landing = await self.pending.get()
+            try:
+                await joined_thread(__name__, 'ranked_book_notice', self._notify, landing)
+            except Exception as error:
+                failure(__name__, 'ranked_book_notice', error)
+            finally:
+                del landing

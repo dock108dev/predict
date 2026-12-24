@@ -292,3 +292,33 @@ def test_overlapping_tabs_consolidate_notices_and_never_write_source_rows():
         assert execute.call_args_list == [call("SELECT pg_notify(%s, %s)", (VIEW_CHANNEL, cid)) for cid in (A, B)]
 
     asyncio.run(run())
+
+
+def test_ranked_page_notices_use_exchange_age_and_clear_without_a_new_price():
+    from datetime import datetime, timedelta, timezone
+    from app.dashboard.visible_offers import RankedBooks
+
+    async def run():
+        db = NoticeDatabase()
+        publisher = RankedBooks(db.connect)
+        now = datetime.now(timezone.utc)
+        def quote(cid, age):
+            return dict(id=cid, venue='polymarket_us', calculation=dict(net_ev_ratio='0.1'),
+                        published_at=now.isoformat(), reference_checked_at=now.isoformat(),
+                        times=dict(received_at=(now-timedelta(seconds=age)).isoformat()))
+        stale = quote(A, 300)
+        fresh = quote(B, 299)
+        packet = dict(rows=[fresh, dict(stale, venue='kalshi'), dict(stale, upcoming_unranked=True), stale],
+                      snapshot_built_at=now.isoformat())
+        publisher.offer(dict(packet, rows=[]))
+        publisher.offer(packet)
+        task = asyncio.create_task(publisher.run())
+        try:
+            assert await asyncio.to_thread(db.entered.wait, 2)
+            assert db.attempts == [(0, ('pmus-ranked:' + A,))]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        publisher._notify(dict(packet, rows=[fresh]))
+        assert db.commits[-1] == (0, ('pmus-ranked:',))
+    asyncio.run(run())

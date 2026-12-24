@@ -162,3 +162,48 @@ def test_pmus_new_stream_image_during_fallback_uses_existing_publisher(monkeypat
             await stream.close()
 
     asyncio.run(run())
+
+
+def test_ranked_refresh_pays_back_displaced_book_only_after_dispatch():
+    async def exercise():
+        now = AT
+        trader = NativeTrading(None, now=lambda: now)
+        for i in range(10):
+            for side in ('Long', 'Short'):
+                trader.bindings[f'{2*i + (side == "Short"):064x}'] = binding(str(i), side=side, main=False)
+        trader.note_visible('pmus-ranked:' + ','.join(f'{i:064x}' for i in (19, 18, 16)))
+        assert not trader.visible_offers() and not trader.view_requested
+        attempts = []
+        async def read(books, cutoff, **kwargs):
+            markets = list(dict.fromkeys(b['market_id'] for b in books.values()))
+            assert len(books) == 12 and len(markets) == 6
+            attempts.append(markets[0])
+            return {k: dict(b, receipts=[dict(requested_at=now.isoformat())]
+                            if sent and b['market_id'] == markets[0] else []) for k, b in books.items()}
+
+        for sent in (False, True, False, True, True):
+            plan, _ = trader._book_plan('polymarket_us')
+            await trader._read_ordinary_rest(SimpleNamespace(read_native=read), plan, now+timedelta(seconds=6))
+            now += timedelta(seconds=10)
+        assert attempts == ['9', '9', '0', '0', '8']
+        assert trader.progress['feed_activity']['polymarket_us']['ranked_book_requests'] == 2
+        trader.pmus_priority_until = 0
+        trader._book_plan('polymarket_us')
+        assert trader.pmus_overdue == []
+
+    asyncio.run(exercise())
+
+
+def test_ranked_hints_cannot_displace_other_cohorts_main_lines_or_renewals():
+    trader = NativeTrading(None, now=lambda: AT)
+    for i in range(12):
+        cid = f'{i:064x}'
+        trader.bindings[cid] = binding(str(i).zfill(2), main=i < 6, hours=1 if i > 7 else 4)
+        if i > 7:
+            trader.references[cid] = AT + timedelta(seconds=60)
+    trader.priced_expiries[f'{7:064x}'] = AT + timedelta(seconds=5)
+    baseline, _ = trader._book_plan('polymarket_us')
+    trader.note_visible('pmus-ranked:' + f'{6:064x}')
+    plan, _ = trader._book_plan('polymarket_us')
+    assert len(plan) == 6 and plan == baseline
+    assert next(iter(plan)) == f'{7:064x}' and f'{6:064x}' not in plan

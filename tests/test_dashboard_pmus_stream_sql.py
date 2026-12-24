@@ -229,3 +229,57 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
             reverse = report(ReceiptScope(AT-timedelta(seconds=1), now[0], revision=revision),
                              connector=self.connect)
             self.assertEqual(reverse["sections"]["reverse"]["rows"][0]["receipt_id"], proof["receipt_id"])
+
+        # A default-page reprice can ask for a new book. Keep the old
+        # version until the regular paired reader receives the response.
+        import httpx
+        from app.collection.native_experiment_depth import NativeExperimentDepth
+        from app.dashboard.visible_offers import RankedBooks
+        from app.storage.native_trading_views import VIEW_CHANNEL
+
+        now[0] = AT + timedelta(minutes=17)
+        old = dict(row, calculation=dict(net_ev_ratio='0.1'), published_at=now[0].isoformat())
+        with self.connect() as listener:
+            listener.execute(f'LISTEN {VIEW_CHANNEL}')
+            RankedBooks(self.connect)._notify(dict(rows=[old], snapshot_built_at=now[0].isoformat()))
+            notice, = listener.notifies(timeout=1, stop_after=1)
+            trader.note_visible(notice.payload)
+        self.assertEqual(trader.pmus_overdue, [row['id']])
+        calls = []
+        def serve(request):
+            calls.append(request.url.path)
+            data = dict(marketSlug=slug, state='MARKET_STATE_OPEN', transactTime=now[0].isoformat(),
+                        bids=[dict(px=dict(value='0.49', currency='USD'), qty='200')],
+                        offers=[dict(px=dict(value='0.52', currency='USD'), qty='200')])
+            return httpx.Response(200, headers={'Date': format_datetime(now[0])}, json={'marketData': data})
+
+        from app.collection.native_receipt_audit import observation_receipts
+        linked = set()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=client, now=lambda: now[0]) as venue:
+            for _ in range(2):
+                for b in trader.bindings.values():
+                    b['terms_valid_until'] = (now[0]+timedelta(seconds=30)).isoformat()
+                plan, _ = trader._book_plan('polymarket_us')
+                fresh = await trader.read_exchanges(venue, None, plan, {}, now[0]+timedelta(seconds=6))
+                self.assertEqual(len(fresh), 2)
+                for physical in observation_receipts(fresh):
+                    trader.note_receipt(physical)
+                self.assertEqual(trader.write(fresh)['published'], 2)
+                await trader.flush_receipts('polymarket_us')
+                with self.connect() as db:
+                    db.execute('UPDATE public.data_runtime SET heartbeat_at=%s WHERE singleton', (now[0],))
+                    changed = native_trading.dashboard(db, at=now[0], until=now[0]+timedelta(days=1), view='all')
+                    self.assertEqual({r['side']: r['posted']['native_price_probability'] for r in changed['rows']},
+                                     {'away': '0.52', 'home': '0.51'})
+                    self.assertEqual({stamp(r['times']['received_at']) for r in changed['rows']}, {now[0]})
+                    pairs = db.execute('''SELECT u.revision, n.receipt_id
+                        FROM receipt_audit_use u JOIN receipt_audit_native n ON n.receipt_id=ANY(u.receipts)
+                        WHERE u.revision=ANY(%s)''', ([r['revision'] for r in changed['rows']],)).fetchall()
+                    self.assertEqual(len(pairs), 2)
+                    receipt = fresh[row['id']]['receipts'][0]['receipt_id']
+                    self.assertEqual({pair['receipt_id'] for pair in pairs}, {receipt})
+                    linked.add(receipt)
+                now[0] += timedelta(seconds=31)
+        self.assertEqual(len(linked), 2)
+        self.assertEqual(len(calls), 2)

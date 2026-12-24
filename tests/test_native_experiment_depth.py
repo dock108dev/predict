@@ -967,6 +967,8 @@ def test_synchronized_polymarket_uses_only_exact_outcomes_and_original_clocks():
 
     books = synchronized_native(DB(), selections, at=at, cutoff=cutoff)
     assert set(books) == {'official:exact', 'official:empty', 'official:halted'}
+    dashboard = synchronized_native(DB(), selections, at=at, cutoff=cutoff, dashboard_confirmation=True)
+    assert set(dashboard) == set(books)
     exact = books['official:exact']
     assert exact['levels'] == [dict(price='0.51', quantity='100')]
     assert exact['source_at'] == row['source_at'] and exact['received_at'] == row['received_at']
