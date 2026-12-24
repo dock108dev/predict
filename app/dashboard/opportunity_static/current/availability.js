@@ -656,7 +656,7 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
   if (!['observations','active','settled'].includes(requested)) delete params.page;
   const sort=['newest','ev','stake','kickoff'].includes(query.get('sort'))?query.get('sort'):null;
   const request=new URLSearchParams(params);
-  if (sort&&['active','settled'].includes(requested)) request.set('sort',sort);
+  if (sort) request.set('sort',sort);
   const data=await readJSON(api+'?'+request,{signal});
   if (signal.aborted) return;
   setStatus();
