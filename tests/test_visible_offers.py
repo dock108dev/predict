@@ -306,8 +306,8 @@ def test_ranked_page_notices_use_exchange_age_and_clear_without_a_new_price():
             return dict(id=cid, venue='polymarket_us', calculation=dict(net_ev_ratio='0.1'),
                         published_at=now.isoformat(), reference_checked_at=now.isoformat(),
                         times=dict(received_at=(now-timedelta(seconds=age)).isoformat()))
-        stale = quote(A, 300)
-        fresh = quote(B, 299)
+        stale = quote(A, 3600)
+        fresh = quote(B, 3599)
         packet = dict(rows=[fresh, dict(stale, venue='kalshi'), dict(stale, upcoming_unranked=True), stale],
                       snapshot_built_at=now.isoformat())
         publisher.offer(dict(packet, rows=[]))

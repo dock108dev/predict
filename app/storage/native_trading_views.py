@@ -28,4 +28,6 @@ def merge_view_deadlines(previous, ids, now):
 # plain contract IDs only. A notice never carries a price or execution proof.
 RANKED_PREFIX = 'pmus-ranked:'
 RANKED_TTL = 90
-OVERDUE_SECONDS = 300
+# A five-minute threshold repeatedly refreshed the same leaders at the
+# expense of discovery. Reserve substitutions for hour-old exchange prices.
+OVERDUE_SECONDS = 60 * 60

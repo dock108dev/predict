@@ -237,7 +237,7 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
         from app.dashboard.visible_offers import RankedBooks
         from app.storage.native_trading_views import VIEW_CHANNEL
 
-        now[0] = AT + timedelta(minutes=17)
+        now[0] = AT + timedelta(minutes=61)
         old = dict(row, calculation=dict(net_ev_ratio='0.1'), published_at=now[0].isoformat())
         with self.connect() as listener:
             listener.execute(f'LISTEN {VIEW_CHANNEL}')
