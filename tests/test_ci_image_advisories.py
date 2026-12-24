@@ -264,3 +264,18 @@ def test_existing_reports_are_preserved_even_if_new_scan_cannot_start(tmp_path):
     assert advisories.main(output=tmp_path) == 1
     assert prior.read_text() == "retained"
     assert not (tmp_path / "metrics.json").exists()
+
+
+def test_disposable_replay_can_use_separate_role_images_without_shared_image():
+    from tests.system_replay.compose import replay_images
+
+    images = {f"PREDICT_{role.upper()}_IMAGE": role for role in ROLES}
+    assert replay_images(images) == images
+    assert replay_images(dict(images, PREDICT_IMAGE="fallback")) == images
+    assert set(replay_images({"PREDICT_IMAGE": "shared"}).values()) == {"shared"}
+    with pytest.raises(ValueError, match="COLLECTOR"):
+        replay_images(dict(images, PREDICT_COLLECTOR_IMAGE=""))
+    overlay = (ROOT / "deploy/system-replay.compose.yml").read_text()
+    assert "PREDICT_IMAGE" not in overlay
+    for role in ("WEB", "COLLECTOR"):
+        assert f"image: ${{PREDICT_{role}_IMAGE:?" in overlay

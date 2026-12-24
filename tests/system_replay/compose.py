@@ -15,6 +15,18 @@ from psycopg.rows import dict_row
 from tests.system_replay.compose_proxy import ROOT, prepare_proxy
 
 
+def replay_images(environment):
+    """Resolve the legacy shared image before Compose interpolates required roles."""
+    roles = {}
+    for role in ("WEB", "COLLECTOR", "ARCHIVE"):
+        key = f"PREDICT_{role}_IMAGE"
+        image = environment.get(key) or environment.get("PREDICT_IMAGE")
+        if not image:
+            raise ValueError(f"Missing replay image for {role}")
+        roles[key] = image
+    return roles
+
+
 class ComposeReplay:
     def __init__(self, folder, report_dir):
         from tests.system_replay.fixture import PASSWORD_HASH, USERNAME
@@ -51,6 +63,7 @@ class ComposeReplay:
                 "PREDICT_ARCHIVE_IMAGE",
             }
         }
+        self.environment.update(replay_images(self.environment))
         self.environment.update(
             PREDICT_REPLAY_TESTS=str(ROOT / "tests"),
             PREDICT_ODDS_ARCHIVE_ID="predict-fixture",
