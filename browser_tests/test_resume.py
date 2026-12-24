@@ -100,19 +100,26 @@ def board(at, version):
     )
 
 
-def test_live_grade_after_tab_return(screen):
+@pytest.mark.parametrize("panel", ["active", "unknown-panel"])
+def test_live_grade_after_tab_return(screen, panel):
     page = screen
     at = datetime.now(timezone.utc)
     payload = portfolio(at, purchase())
     page.route("**" + API + "?*", lambda route: route.fulfill(json=payload))
-    page.goto(STUDY + "active")
+    with page.expect_request("**" + API + "?*") as initial:
+        page.goto(STUDY + panel + "&sort=ev")
+    assert "sort=ev" in urlparse(initial.value.url).query.split("&")
+    expect(
+        page.get_by_role("link", name="Active trades", exact=True)
+    ).to_have_attribute("aria-current", "page")
     trade = page.locator(".portfolio-trade > summary")
     expect(trade).to_contain_text("Pending")
     page.evaluate("hide(true)")
     payload = portfolio(at + timedelta(minutes=5), purchase(state="win"))
     page.clock.fast_forward(300_000)
-    with page.expect_request("**" + API + "?*"):
+    with page.expect_request("**" + API + "?*") as resumed:
         page.evaluate("hide(false)")
+    assert "sort=ev" in urlparse(resumed.value.url).query.split("&")
     expect(page.get_by_text("No active trades.", exact=True)).to_be_visible()
     expect(page.get_by_text("1 won", exact=False)).to_be_visible()
 
