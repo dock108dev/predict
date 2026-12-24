@@ -1710,6 +1710,9 @@ inspector.addEventListener('keydown', event => {
 function dashboardState(packet, hasRows) {
   const state = packet.availability || {};
   if (savedView()) return hasRows ? '' : 'No saved offers match these filters.';
+  if (rankedView() && !packet.live_total && state.reference_interrupted) {
+    return 'Rankings paused while sportsbook comparisons are unavailable. Prices will be ranked again when checks resume.';
+  }
   if (packet.source_authority === 'official_venue_apis' && !rankedView()) {
     if (hasRows) return '';
     return field('view').value === 'unavailable' ? 'No posted prices with EV unavailable match these filters.'
@@ -2150,6 +2153,8 @@ function render(packet) {
     showBoardStatus(expiredBoardMessage, 'unavailable');
   } else if (updating && !boardReadFailed) {
     showBoardStatus('Updating markets…', 'loading');
+  } else if (!boardReadFailed && ranked && !packet.live_total && packet.availability?.reference_interrupted) {
+    showBoardStatus(message, 'unavailable');
   } else if (packet.novig_only) {
     showBoardStatus(venue ? 'Showing recently read Novig quotes.'
       : 'Showing recently read Novig quotes while the full market list updates.', 'checked');

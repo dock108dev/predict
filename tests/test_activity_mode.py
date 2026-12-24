@@ -1887,3 +1887,34 @@ def test_distant_alternates_keep_object_pacing_and_restore_batches_after_a_slow_
         assert not await lane(status) and len(calls) == 5
 
     asyncio.run(scenario())
+
+
+def test_idle_working_scan_wakes_at_first_due_game_without_spending_a_turn():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+    from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+
+    async def scenario():
+        worker = Worker()
+        worker.page_limit = 2
+        worker.event_in_scope = lambda *_: True
+        worker.params = SportsGameOddsWorker.params.__get__(worker)
+        worker.metrics['quote_lane'] = {}
+        due = AT + timedelta(seconds=8)
+        worker.events = {'first': dict(league='NFL', starts_at=(AT + timedelta(hours=1)).isoformat(),
+                                       received_at=(due - timedelta(minutes=15)).isoformat())}
+        worker._fetch = AsyncMock(return_value=Page((dict(event_id='first'),), (), None,
+                                                    received_at=due.isoformat()))
+        lane = NativeReferenceRefresh(worker)
+        status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=dict(available=10, working_objects_per_day=2400))
+        assert not await lane(status)
+        assert lane.next_scan == due
+        assert worker.metrics['quote_lane']['next_working_check_at'] == due.isoformat()
+        worker.at = due - timedelta(microseconds=1)
+        assert not await lane(status)
+        worker._fetch.assert_not_awaited()
+        worker.at = due
+        assert await lane(status)
+        worker._fetch.assert_awaited_once()
+        assert lane.next_scan == due + timedelta(seconds=36)
+
+    asyncio.run(scenario())

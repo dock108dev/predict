@@ -85,6 +85,16 @@ def clock():
     return datetime.now(timezone.utc)
 
 
+def _can_resume_source():
+    from app.storage.store import connect
+
+    with connect() as db:
+        row = db.execute("""SELECT state FROM public.current_source_status
+            WHERE venue='sportsgameodds'""").fetchone()
+    return bool(row and row['state'].get('reason_code') == 'sgo_connecting'
+                and row['state'].get('can_resume') is True)
+
+
 def retained_schedule(scope, now, limit, *, include_live=False):
     """Seed polling from retained receipts; never restore quote authority.
 
@@ -560,6 +570,17 @@ class SportsGameOddsWorker:
         }
         reason = plan['reason']
         previous = self.metrics.get('reason_code')
+        # Only the first ordinary plan after a clean start may release the
+        # connecting status. Never issue a receipt or advance a quote clock.
+        if (previous == 'sgo_connecting' and self.metrics.get('retained_schedule_events')
+                and not self.metrics.get('resume_checked')):
+            self.metrics['resume_checked'] = True
+            if (not reason and plan['available'] and plan['working_objects_per_day']
+                    and not self.pending_publication and self.metrics.get('account_admission', {}).get('state') != 'blocked'
+                    and not any(self.controls().values()) and await asyncio.to_thread(_can_resume_source)
+                    and not any(self.controls().values())):
+                await self.publish_reference_state('available', 'sgo_schedule_resumed',
+                    'Sportsbook checks resumed. Existing comparisons retain their original receipt times.')
         if reason in reasons:
             await self.publish_reference_state('budget_delayed', reason, reasons[reason])
         elif previous in reasons:

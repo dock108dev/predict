@@ -208,6 +208,52 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 'SELECT * FROM native_trading_reference_pending ORDER BY event_id',
             ))
 
+    async def test_restart_releases_healthy_source_without_refreshing_quote_clocks(self):
+        from app.storage.native_trading_dashboard import _reference_health, dashboard
+
+        worker, transport, monitor = await self.monitor_fixture()
+        status = await monitor.status()
+        job = await monitor.new_job('monitor', status)
+        params = worker.params(league=LEAGUE, starts_after=job['run']['scope_start_at'])
+        transport.bodies.append(json.dumps(dict(success=True, data=authored_events(clock()))).encode())
+        await monitor.dispatch(job, dict(params, startsBefore=job['run']['scope_end_at']), status)
+        before = self.monitor_facts()
+        self.assertTrue(before[1])
+
+        def interrupted():
+            with self.connect() as db:
+                at = clock()
+                interrupted = _reference_health(db, at)['interrupted']
+                for view in ('ranked', 'upcoming'):
+                    empty = dashboard(db, at=at, until=at+timedelta(hours=1), view=view,
+                                      worktable=view == 'upcoming', include_schedule=False)
+                    self.assertFalse(empty['rows'])
+                    self.assertEqual(empty['availability']['reference_interrupted'], interrupted)
+                return interrupted
+
+        async def startup(**changes):
+            await worker.state('connecting', 'sgo_connecting', 'Initializing')
+            self.assertTrue(interrupted())
+            worker.metrics.update(retained_schedule_events=2, resume_checked=False)
+            plan = dict(reason=None, available=2, working_objects_per_day=2400)
+            plan.update(changes)
+            await worker.publish_ordinary_plan_status(plan)
+
+        await startup()
+        self.assertFalse(interrupted())
+        self.assertEqual(worker.metrics['reason_code'], 'sgo_schedule_resumed')
+        await startup()
+        self.assertFalse(interrupted())
+        await startup(available=0, reason='sgo_account_reservation_pending')
+        self.assertTrue(interrupted())
+        for state, code in [('unavailable', 'sgo_scan_interrupted'), ('stopped', 'aggregate_paused'),
+                            ('budget_delayed', 'sgo_provider_rate_limited')]:
+            await worker.state(state, code, 'Interrupted before restart')
+            await startup()
+            self.assertTrue(interrupted())
+        self.assertEqual(len(transport.receipts), 1)
+        self.assertEqual(self.monitor_facts(), before)
+
     async def test_manual_exact_refresh_retains_one_paid_receipt_and_reference_commit(self):
         from app.collection.native_reference_refresh import NativeReferenceRefresh
 

@@ -333,7 +333,9 @@ class DashboardSnapshot:
             valuation_coverage={key: totals[key] for key in ('priced', 'in_odds_range', 'at_price_minimum',
                                                              'current_reference', 'modeled', 'execution_recheck')},
             availability=dict(price_available=bool(totals['priced']), inputs_unavailable=bool(totals['unavailable']),
-                              pull_incomplete=False),
+                              pull_incomplete=False, reference_interrupted=bool(
+                                  (novig or {}).get('reference_interrupted')
+                                  or self.packet.get('availability', {}).get('reference_interrupted'))),
             scheduled_games=schedule, schedule_only=schedule_only,
             next_eligibility_at=None if view == 'all' else self._next_eligibility(at, horizon),
             positive_offers=[_display(row, view, True, False) for row in candidates],

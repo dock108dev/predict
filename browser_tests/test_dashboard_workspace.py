@@ -4193,6 +4193,8 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         priced=3, in_odds_range=3, at_price_minimum=0, current_reference=0, modeled=0
     )
 
+    recovering = False
+
     def serve(route):
         url = urlparse(route.request.url)
         query = {key: value[0] for key, value in parse_qs(url.query).items()}
@@ -4214,6 +4216,8 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
                 board = []
                 packet.update(
                     filters=dict(min_depth_usd="101/2", odds_min=-250, odds_max=250),
+                    availability=dict(reference_interrupted=recovering),
+                    live_total=0,
                     valuation_coverage=short_book,
                 )
             else:
@@ -4304,6 +4308,19 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
             filter_odds="1",
             odds_min="-250",
             odds_max="250",
+        )
+        recovering = True
+        page.get_by_role("button", name="Refresh Dashboard").click()
+        expect(page.locator("#dashboard-status")).to_contain_text(
+            "Rankings paused while sportsbook comparisons are unavailable"
+        )
+        page.set_viewport_size({"width": 1366, "height": 900})
+        expect(page.locator("#dashboard-status")).to_be_visible()
+        recovering = False
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.get_by_role("button", name="Refresh Dashboard").click()
+        expect(page.locator("#dashboard-status")).to_contain_text(
+            "No upcoming offers match these filters"
         )
         page.get_by_role("button", name="Open latest saved snapshot").click()
         assert reads[-1] == dict(limit="50", offset="0", view="all")

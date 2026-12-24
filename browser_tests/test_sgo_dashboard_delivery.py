@@ -920,7 +920,7 @@ class SGODashboardDelivery(PregameFixture):
             await same_current_values(changed, list_view=True)
             await tab.bring_to_front()
             for page in (tab, details):
-                await wait_frame(page, exact(changed))
+                await wait_frame(page, exact(changed), withdrawn=False)
 
             await asyncio.to_thread(
                 ingress.prepare,
@@ -1054,7 +1054,7 @@ class SGODashboardDelivery(PregameFixture):
                 row.locator(".market-size .dashboard-book-cue")
             ).to_contain_text("$600.00")
             for page in (tab, details):
-                await wait_frame(page, exact(withdrawn))
+                await wait_frame(page, exact(withdrawn), withdrawn=True)
             frames = await tab.evaluate("replayFrames") + await details.evaluate(
                 "replayFrames"
             )
@@ -1254,7 +1254,7 @@ class SGODashboardDelivery(PregameFixture):
                 row.locator(".market-size .dashboard-book-cue")
             ).to_contain_text("$310.00")
             for page in (tab, details):
-                await wait_frame(page, exact(short))
+                await wait_frame(page, exact(short), withdrawn=False)
             frames = await tab.evaluate("replayFrames") + await details.evaluate(
                 "replayFrames"
             )

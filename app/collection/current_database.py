@@ -732,6 +732,14 @@ class DatabaseIngressSink:
                         from app.storage.current_row_state import source_status
                         status = (dict(state=row['state'],reason_code=row['reason_code'],reason=row['reason'])
                                   if row['type']=='sgo_status' else dict(state='available',reason_code='sgo_page_received',reason=SGO_PAGE_ADMITTED))
+                        if status['reason_code'] == 'sgo_connecting':
+                            # Only a clean restart can resume an admitted source.
+                            # A pause, outage or incomplete startup needs a new page.
+                            prior = db.execute("""SELECT state FROM public.current_row_state
+                                WHERE kind='source' AND identity='sportsgameodds' FOR UPDATE""").fetchone()
+                            if (prior and prior['state'].get('state') == 'available'
+                                    and prior['state'].get('reason_code') in ('sgo_page_received', 'sgo_schedule_resumed')):
+                                status['can_resume'] = True
                         status_changed = source_status(db.execute, 'sportsgameodds', status, now)
                         if status_changed:
                             from app.storage.sportsgameodds_reference import notify_dashboard_reference_change
