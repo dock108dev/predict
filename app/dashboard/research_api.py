@@ -27,7 +27,7 @@ from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
 from .desk_delivery import gzip_allowed, timing_header
 from .local_security import HEADERS, PublicRequestError
 from .raw_price_api import RawReads
-from .visible_offers import VisibleOffers
+from .visible_offers import RankedBooks, VisibleOffers
 
 CATALOG_READ_CAPACITY = 4
 # The existing browser deadline is 15s and a SQL statement can consume 10s.
@@ -387,7 +387,9 @@ def mount(app, *, prepared=None):
         tasks = [asyncio.create_task(cleanup())]
         if worktable is not None:
             updates.start()
-            tasks.extend([asyncio.create_task(worktable.run(updates.wide_board_ready)), asyncio.create_task(worktable.refresh_availability())])
+            ranked = RankedBooks(reads.connector)
+            tasks.extend([asyncio.create_task(worktable.run(updates.wide_board_ready, ranked)),
+                          asyncio.create_task(ranked.run()), asyncio.create_task(worktable.refresh_availability())])
             tasks.append(asyncio.create_task(worktable.run_novig(updates.novig_board_ready)))
         yield
         for task in tasks:

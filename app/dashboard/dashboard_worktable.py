@@ -357,7 +357,9 @@ class DashboardWorktable:
             # This process can still serve its own completed frame.
             pass
 
-    async def run(self, notify=None):
+        return landing
+
+    async def run(self, notify=None, ranked=None):
         while True:
             self.wake.clear()
             now = monotonic()
@@ -379,14 +381,16 @@ class DashboardWorktable:
             snapshot = None
             try:
                 snapshot = await page.build()
-                await joined_thread(__name__, 'finish_dashboard_worktable', self._finish_wide,
-                                    snapshot, page.started, page is self.default)
+                landing = await joined_thread(__name__, 'finish_dashboard_worktable', self._finish_wide,
+                                              snapshot, page.started, page is self.default)
             except Exception as error:
                 if not page.failed:
                     failure(__name__, 'publish_dashboard_worktable', error)
                 page.failed = True
             else:
                 page.snapshot = snapshot
+                if ranked and landing is not None:
+                    ranked.offer(landing)
                 page.projection = None
                 page.failed = False
                 # An evicted custom stake can finish building in the background.

@@ -22,3 +22,10 @@ def merge_view_deadlines(previous, ids, now):
         if deadline > now:
             latest.setdefault(cid, deadline)
     return latest
+
+
+# Only the server-side default page emits this prefix. Browser demand accepts
+# plain contract IDs only. A notice never carries a price or execution proof.
+RANKED_PREFIX = 'pmus-ranked:'
+RANKED_TTL = 90
+OVERDUE_SECONDS = 300

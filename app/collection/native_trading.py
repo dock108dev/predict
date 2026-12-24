@@ -16,9 +16,11 @@ from app.comparison.native_observation import (
 )
 from app.comparison.source_clock import native_dashboard_refresh_lead
 from app.diagnostics import failure, failure_details
+from app.storage.native_trading_views import RANKED_PREFIX, RANKED_TTL
 from app.storage.native_trading_views import VIEW_CHANNEL, merge_view_deadlines, valid_view_ids
 from app.storage.store import connect, stamp
 
+from . import native_trading_pmus_priority as priority
 from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
 from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
@@ -98,6 +100,10 @@ class NativeTrading:
         self.bindings = {}
         self.attempted = {}
         self.pmus_rotation = 0
+        self.pmus_displaced = None
+        self.pmus_swap = None
+        self.pmus_overdue = []
+        self.pmus_priority_until = 0
         self.pmus_renewals = set()
         self.planned_books = {}
         self.discovered = {}
@@ -249,6 +255,13 @@ class NativeTrading:
                 key = book["venue"], book["event_id"], book["market_id"]
                 sent = stamp(book["receipts"][0]["requested_at"])
                 self.attempted[key] = max(sent, self.attempted.get(key, sent))
+                if self.pmus_swap and key == self.pmus_swap[0]:
+                    self.pmus_displaced = self.pmus_swap[1]
+                    self.pmus_swap = None  # Count the physical book once across both sides.
+                    activity = self.progress["feed_activity"].setdefault("polymarket_us", {})
+                    activity["ranked_book_requests"] = activity.get("ranked_book_requests", 0) + 1
+                if key == self.pmus_displaced:
+                    self.pmus_displaced = None
                 dispatched = True
         if dispatched:
             self.pmus_rotation += 1
@@ -428,6 +441,13 @@ class NativeTrading:
         return tuple(self.view_deadlines)
 
     def note_visible(self, payload):
+        if payload.startswith(RANKED_PREFIX):
+            value = payload.removeprefix(RANKED_PREFIX)
+            ids = value.split(',') if value else []
+            if not ids or valid_view_ids(ids):
+                self.pmus_overdue = ids
+                self.pmus_priority_until = monotonic() + RANKED_TTL
+            return
         ids = payload.split(',')
         if not valid_view_ids(ids):
             return
@@ -1295,7 +1315,7 @@ class NativeTrading:
             **books,
         }
 
-    def _novig_main_line(self, sides):
+    def _main_line(self, sides):
         for cid, binding in sides.items():
             alternate = binding["_record"].get("comparison_source_metadata", {}).get("alternate")
             if alternate is False or (alternate is None and self.reference_main_lines.get(cid)):
@@ -1398,10 +1418,14 @@ class NativeTrading:
             hot_count = min(len(hot), limit - sum(not row[3] for row in reserved))
             near_count = min(len(near), limit - hot_count - distant_reserve)
             selected = (
-                renewals + _choose_books(hot, hot_count) + _choose_books(near, near_count)
+                _choose_books(hot, hot_count) + _choose_books(near, near_count)
                 + _choose_books(distant, limit - hot_count - near_count)
             )
-            for due_at, _, key, _, _, bindings in selected:
+            if venue == "polymarket_us":
+                if monotonic() >= self.pmus_priority_until:
+                    self.pmus_overdue = []
+                priority.prioritize(self, due, selected, at)
+            for due_at, _, key, _, _, bindings in renewals + selected:
                 # A first observation or a renewal picked by expiry has no
                 # elapsed interval from an ordinary scheduled due time.
                 ordinary_due = due_at if key in self.attempted and key not in renewing else None
@@ -1557,6 +1581,8 @@ class NativeTrading:
 
         for key in pmus_markets(bindings) - pmus_markets(pending):
             self.attempted[key] = self.now()
+            if key == self.pmus_displaced:
+                self.pmus_displaced = None
         if pending and stream is not None and stream_pmus and publish_ready is not None:
             # Start the fallback once. Drain newly arriving images in bounded
             # batches under the same publisher while the book allowance is
@@ -1902,7 +1928,7 @@ class NativeTrading:
                     break
                 outcome = outcomes[eid, mid]
                 starts = outcome['starts_at']
-                pregame_main = starts and at < starts and self._novig_main_line(sides)
+                pregame_main = starts and at < starts and self._main_line(sides)
                 # These clocks belong to the previously accepted market and
                 # phase metadata. Refresh them normally as they approach expiry.
                 usable_through = at + timedelta(seconds=REQUEST_SPACING_SECONDS)
@@ -1971,7 +1997,7 @@ class NativeTrading:
                                 yield True, revoke(witness, unavailable, sides), None
                                 continue
                     at = self.now()
-                    due_main = starts and at < starts and self._novig_main_line(sides)
+                    due_main = starts and at < starts and self._main_line(sides)
                     result = await read_detail(eid, mid, sides, due_main=bool(due_main))
                     if result is not None:
                         for cid in result[1]:

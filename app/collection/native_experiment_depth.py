@@ -392,7 +392,10 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
                       stamp(b['scheduled_start']), stamp(b['terms_valid_until']))
         if not confirmed <= received <= at <= cutoff:
             continue
-        if not dashboard_confirmation and not floor <= confirmed <= cutoff < expires:
+        # An expired active Polymarket image must not consume a scheduled
+        # refresh. Keep explicit halts and the Kalshi confirmation policy.
+        needs_current = not dashboard_confirmation or (venue == 'polymarket_us' and row['state'] == 'active')
+        if needs_current and not floor <= confirmed <= cutoff < expires:
             continue
         ladder = row['levels'] or []
         if not all(price_unit == 'usd_per_contract' and size_unit == 'contracts'
