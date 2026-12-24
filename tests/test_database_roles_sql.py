@@ -410,3 +410,44 @@ def test_restricted_pressure_keeps_heartbeat_and_protected_writes(db, monkeypatc
             assert not runtime.failed
 
         asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('already_granted', [False, True])
+def test_receipt_recovery_upgrade_from_166(db, tmp_path, monkeypatch, already_granted):
+    """The release runner only invokes migration when the ledger has a pending version."""
+    from app.storage import receipt_audit
+
+    boundary = '166_verified_paper.sql'
+    prior = tmp_path / 'migrations'
+    prior.mkdir()
+    for path in Path(store.__file__).with_name('migrations').glob('*.sql'):
+        if path.name <= boundary:
+            (prior / path.name).symlink_to(path)
+    db.execute('DROP SCHEMA pregame_monitor, pregame_live, pregame_combined, retained, public CASCADE')
+    db.execute('CREATE SCHEMA public AUTHORIZATION pg_database_owner')
+    with monkeypatch.context() as revision:
+        revision.setattr(store, '__file__', str(tmp_path / 'store.py'))
+        store.Store(db).migrate()
+        roles.enable(db)
+    with (connection(db, roles.WEB) as web, connection(db, roles.COLLECTOR) as collector,
+          connection(db, roles.MIGRATOR) as migrator):
+        if not already_granted:
+            migrator.execute('''REVOKE TRUNCATE ON public.receipt_audit_native,
+                public.receipt_audit_item, public.receipt_audit_use FROM predict_collector''')
+        collector.execute("INSERT INTO public.receipt_audit_use VALUES ('kept', now(), ARRAY['real'])")
+        receipt_tables = set(receipt_audit.TABLES)
+
+        def granted():
+            return {r['relname'] for r in web.execute("""SELECT relname FROM pg_class
+                WHERE relnamespace='public'::regnamespace AND relkind='r'
+                  AND has_table_privilege('predict_collector',oid,'TRUNCATE')""")}
+
+        assert granted() == (receipt_tables if already_granted else set())
+        assert store.Store(web).pending_migrations() > 0
+        # Check the SQL itself before the general role policy could mask a missing grant.
+        store.Store(migrator).migrate(through='167_receipt_recovery_grants.sql')
+        assert granted() == receipt_tables
+        roles.migrate(migrator)
+        assert store.Store(web).pending_migrations() == 0
+        assert granted() == receipt_tables
+        assert collector.execute("SELECT revision FROM public.receipt_audit_use").fetchall() == [{'revision': 'kept'}]
