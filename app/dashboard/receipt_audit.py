@@ -258,7 +258,11 @@ def _native(db, scope, *, receipt=None):
     for row in items:
         # The first audit release incorrectly counted the requested market
         # for an unparsed HTTP error. Transport and request scope still hold.
-        if row.get('parse_disposition') == 'not_parsed':
+        # A late 200 can instead have explicit decisions for each requested
+        # side. These describe the reader cutoff, never a parsed quote.
+        expired = (row['lane'] == 'http_fallback' and row.get('http_status') == 200
+                   and row.get('parse_reason') in ('poll_reader_cutoff', 'poll_reader_cancelled'))
+        if row.get('parse_disposition') == 'not_parsed' and not expired:
             row['item_count'] = None
     return items, error or ('candidate_limit' if len(items) == CANDIDATE_LIMIT else None)
 

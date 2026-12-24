@@ -330,6 +330,36 @@ class ReceiptAuditSQL(LatestBoardFixture):
                                           (market,)).fetchone()["snapshot_id"]
                     self.assertIn(head, {dest.get("revision") for dest in by_key[market]["destinations"]})
 
+    async def test_late_success_shows_rejected_reader_sides_without_claiming_a_parsed_price(self):
+        from tests.test_dashboard_pmus_stream import binding
+
+        # Keep this receipt outside the shared fixture’s five-minute live query.
+        self.at = datetime.now(timezone.utc) - timedelta(minutes=15)
+        trader = NativeTrading(None, connector=self.connect, now=lambda: self.at)
+        with patch("tests.test_dashboard_pmus_stream.AT", self.at):
+            trader.bindings = {side: binding("line", side=side) for side in ("Long", "Short")}
+        plan, _ = trader._book_plan("polymarket_us")
+
+        def respond(request):
+            self.at += timedelta(seconds=4)
+            return httpx.Response(200, stream=httpx.ByteStream(b'{}'))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            async with NativeExperimentDepth(client=client, now=lambda: self.at) as native:
+                await trader._read_ordinary_rest(native, plan, self.at+timedelta(seconds=3))
+                receipt_id, = trader.receipt_evidence["polymarket_us"]
+                await trader.flush_receipts("polymarket_us")
+        with TemporaryDirectory() as directory:
+            sections = self.read_audit(Path(directory), receipt=receipt_id)
+        receipt, = sections["receipt"]["rows"]
+        self.assertEqual(receipt["parse_disposition"], "not_parsed")
+        self.assertEqual(receipt["last_stage"], "validation")
+        self.assertEqual(receipt["accounted_count"], 1)
+        item, = sections["items"]["rows"]
+        self.assertEqual(item["reason"], "poll_reader_cutoff")
+        self.assertEqual({(d["side"], d["disposition"]) for d in item["destinations"]},
+                         {("Long", "rejected"), ("Short", "rejected")})
+
     async def test_throttled_http_fallback_keeps_scope_without_fabricating_an_item(self):
         from psycopg.types.json import Jsonb
 

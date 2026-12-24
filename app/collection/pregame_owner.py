@@ -205,6 +205,9 @@ class PregameOwner:
         if self.dashboard:
             await self.dashboard.close()
         await self.depth_clients.aclose()
+        if self.dashboard:
+            # A shared transport can finish after the ordinary loop's final flush.
+            await self.dashboard.flush_receipts('polymarket_us')
         if self.experiment:
             await self.experiment.close()
         if self.verified_scores:
