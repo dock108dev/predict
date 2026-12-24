@@ -75,6 +75,17 @@ def execution_jobs(repo, run, attempt, fetch):
                 raise ValueError("Unverified retained job execution")
             original = prior
         resolved.append(original)
+    # Reusable workflow job names include the caller. Match the complete
+    # names above before projecting only the combined validation jobs.
+    if os.environ.get("GITHUB_EVENT_NAME") == "push":
+        prefix = "Validate combined main / "
+        resolved = [
+            dict(job, name=job["name"].removeprefix(prefix))
+            for job in resolved
+            if job["name"].startswith(prefix)
+        ]
+        if not resolved or len({job["name"] for job in resolved}) != len(resolved):
+            raise ValueError("Missing or duplicate combined validation jobs")
     return dict(jobs=resolved, total_count=len(resolved))
 
 

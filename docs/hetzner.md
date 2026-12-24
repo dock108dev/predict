@@ -141,7 +141,8 @@ curl -sS -D - -o /dev/null https://predict.dock108.dev/api/bet-journal
 ## Releases
 
 Push to `main` to run **CI**. For merged PRs the candidate job verifies
-Full validation on the identical tree. Direct pushes and manual recovery
+Full validation on the identical tree. A valid earlier base triggers fresh
+focused checks and Full validation of the combined revision. Direct pushes and manual recovery
 select and verify the affected portable, PostgreSQL, and Chromium cases. The release job checks
 the exact candidate evidence, exercises the private proxy, builds or reuses
 role images, publishes pinned digests, and deploys through restricted SSH.

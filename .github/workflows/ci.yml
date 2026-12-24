@@ -36,6 +36,8 @@ jobs:
       actions: read
       contents: read
     outputs:
+      combined: ${{ steps.validation.outputs.combined }}
+      superseded: ${{ steps.validation.outputs.superseded }}
       proof: ${{ steps.validation.outputs.proof }}
       selection: ${{ steps.plan.outputs.selection }}
       verified_sha: ${{ steps.preflight.outputs.verified_sha }}
@@ -53,14 +55,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/pr_validation.py
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.validation.outputs.proof == ''
+        if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
         with:
           python-version: '3.14'
       # A validated merge skips planning. Actions can still expand skipped
       # step env, so read scalar flags instead of parsing a missing selection.
       - name: Compare the candidate with the installed release
         id: plan
-        if: steps.validation.outputs.proof == ''
+        if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_BROADEN_VALIDATION: ${{ inputs.broaden_validation || false }}
@@ -69,18 +71,18 @@ jobs:
           printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
           printf 'Release selection (execution pending)\n\n    %s\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.github/actions/setup
-        if: steps.validation.outputs.proof == ''
+        if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
         with:
           python: '3.14'
           browser: ${{ steps.plan.outputs.browser }}
       - name: Install the focused browser engine
-        if: steps.validation.outputs.proof == '' && steps.plan.outputs.browser == 'true'
+        if: steps.validation.outputs.proof == '' && steps.plan.outputs.browser == 'true' && steps.validation.outputs.superseded != 'true'
         run: python -m playwright install --with-deps chromium
       - uses: ./.github/actions/replay-proxy
-        if: steps.validation.outputs.proof == '' && steps.plan.outputs.system_replay == 'true'
+        if: steps.validation.outputs.proof == '' && steps.plan.outputs.system_replay == 'true' && steps.validation.outputs.superseded != 'true'
       - name: Run selected browser, PostgreSQL and portable tests
         id: preflight
-        if: steps.validation.outputs.proof == ''
+        if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
         env:
           PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
           RELEASE_SELECTION: ${{ steps.plan.outputs.selection }}
@@ -110,10 +112,25 @@ jobs:
           path: test-results/fast-browser/
           if-no-files-found: error
           retention-days: 7
+      - name: Explain failed validation
+        if: failure()
+        run: echo "Validation failed. Inspect checks and missing evidence before recovery. No handoff." >> "$GITHUB_STEP_SUMMARY"
+  combined:
+    name: Validate combined main
+    needs: candidate
+    if: needs.candidate.outputs.combined == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/full-validation.yml
   prepare:
     name: Prepare checked personal release
-    needs: candidate
-    if: github.ref == 'refs/heads/main'
+    needs: [candidate, combined]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.candidate.result == 'success' && needs.candidate.outputs.superseded != 'true' &&
+      ((needs.candidate.outputs.combined == 'true' && needs.combined.result == 'success') ||
+       (needs.candidate.outputs.combined == '' && needs.combined.result == 'skipped'))
     runs-on: ubuntu-24.04
     outputs:
       manifest: ${{ steps.prepare.outputs.manifest }}
@@ -157,7 +174,7 @@ jobs:
   personal:
     name: Personal beta checks and deploy
     needs: prepare
-    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.manifest != '' && !inputs.publish_only && vars.HETZNER_DEPLOY_ENABLED == 'true'
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && github.ref == 'refs/heads/main' && needs.prepare.outputs.manifest != '' && !inputs.publish_only && vars.HETZNER_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-24.04
     environment: hetzner
     permissions:
@@ -188,7 +205,7 @@ jobs:
   advisory:
     name: Exact release image advisories
     needs: prepare
-    if: needs.prepare.outputs.manifest != ''
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.manifest != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: true
