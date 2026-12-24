@@ -737,6 +737,7 @@ def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, sl
 
         monkeypatch.setattr(collector, "novig_discover", novig_discover)
         monkeypatch.setattr(collector, "pmus", empty_discovery)
+        monkeypatch.setattr(trader, "_restart_hints", lambda *_: [])
         monkeypatch.setattr(trader.catalog, "read", kalshi_discover)
         monkeypatch.setattr(trader, "products", lambda: {})
         monkeypatch.setattr(trader, "save", save)

@@ -102,6 +102,27 @@ def exchange_book(db, at, venue, *, price=".25", size="1000"):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_restart_reads_only_in_scope_active_pregame_windows_not_stored_books(self):
+        at = stamp(AT)
+        with self.connect() as db:
+            self.ingest(db, page())
+            books = {venue: exchange_book(db, at, venue) for venue in ("kalshi", "polymarket_us")}
+            with patch("app.storage.native_trading.reference",
+                       return_value=(None, None, "reference_exact_pair_unavailable")):
+                self.assertEqual(native_trading.publish(db, books, at=at)["published"], 2)
+            kickoff = stamp(books["kalshi"]["_record"]["event"]["scheduled_start"])
+            trader = NativeTrading(None, connector=self.connect)
+            venues = list(books)
+            self.assertEqual(trader._restart_hints(at, venues, ["NBA"], {"spread"}), [("NBA", kickoff)])
+            self.assertFalse(trader._restart_hints(at, venues, ["NFL"], {"spread"}))
+            self.assertFalse(trader._restart_hints(at, venues, ["NBA"], {"total"}))
+            self.assertFalse(trader._restart_hints(kickoff, venues, ["NBA"], {"spread"}))
+            self.assertFalse(trader._restart_hints(kickoff - timedelta(days=1), venues, ["NBA"], {"spread"}))
+            db.execute("UPDATE native_trading_offer SET active=false WHERE venue='kalshi'")
+            self.assertFalse(trader._restart_hints(at, ["kalshi"], ["NBA"], {"spread"}))
+            self.assertEqual(trader._restart_hints(at, venues, ["NBA"], {"spread"}), [("NBA", kickoff)])
+            self.assertFalse(trader.bindings or trader.attempted)
+
     async def test_wide_projection_reuses_only_reference_free_snapshots(self):
         """Mutable heads, pending references, closure and new prices win without a wake."""
         at = stamp(AT)

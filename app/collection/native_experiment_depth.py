@@ -1,7 +1,7 @@
 """Bounded public book reads for native markets matched to frozen paper offers."""
 
 import asyncio
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from fractions import Fraction as F
 from hashlib import sha256
+from statistics import median
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
@@ -453,6 +454,9 @@ class NativeExperimentDepth:
         self.attempts = {}
         self.ordinary_budget = None
         self.last_pmus_dispatch = float('-inf')
+        # Learn from a turn's worth of completed Dashboard book bodies.
+        # No forecast until we have an actual response from this process.
+        self.pmus_book_times = deque(maxlen=PMUS_CHECKPOINT_MARKET_LIMIT)
         self.last_study_dispatch = float('-inf')
         self.closed = False
 
@@ -667,7 +671,7 @@ class NativeExperimentDepth:
                 return None, None, 'cutoff_passed'
             async with asyncio.timeout(seconds):
                 body, evidence, reason = await asyncio.shield(task)
-                if reason == 'native_dashboard_source_budget' and not waiter.ordinary:
+                if reason in ('native_dashboard_source_budget', 'poll_response_window') and not waiter.ordinary:
                     key = self._read_key(venue, url, params, body_limit)
                     current = self.inflight.get(key)
                     if current and current[0] is task:
@@ -777,6 +781,15 @@ class NativeExperimentDepth:
                 counters[f'{prefix}_transfer_unknown'] += 1
         return cost
 
+    def _poll_too_late(self, waiters, sent):
+        if not self.pmus_book_times:
+            return False
+        # A slow transport must never reserve more than one book interval.
+        # Preserve a shared GET if any live checkpoint or later reader needs it.
+        estimate = min(pmus_dispatch.BOOK_INTERVAL, median(self.pmus_book_times))
+        return all(w.ordinary and (w.cutoff - sent).total_seconds() <= estimate
+                   for w in waiters if w.cutoff > sent and not w.owner.done() and not w.owner.cancelling())
+
     async def _dispatch(self, venue, url, waiters, attempt, endpoint, params, body_limit):
         if waiters:
             attempt['consumer'] = 'dashboard' if next(iter(waiters)).ordinary else 'checkpoint'
@@ -797,6 +810,8 @@ class NativeExperimentDepth:
                     sent, blocked, _ = self._admission(venue, waiters)
                     if blocked:
                         raise pmus_dispatch.NotDispatched(blocked)
+                    if endpoint == 'book' and self._poll_too_late(waiters, sent):
+                        raise pmus_dispatch.NotDispatched('poll_response_window')
                 budget_stop = {}
                 window, deferred = self._reserve_dashboard_read(venue, body_limit, waiter.budget,
                                                                evidence=budget_stop)
@@ -837,6 +852,9 @@ class NativeExperimentDepth:
                         body = b''.join(chunks)
                         received = self.now()
                         status = response.status_code
+                        if (venue == 'polymarket_us' and endpoint == 'book' and waiter.ordinary
+                                and status == 200 and received > sent):
+                            self.pmus_book_times.append((received - sent).total_seconds())
                         headers = {name: response.headers[name] for name in HEADER_FIELDS if name in response.headers}
                         evidence = dict(requested_at=sent.isoformat(), received_at=received.isoformat(),
                             path=response.url.path, url=str(response.url), status=status, headers=headers,
