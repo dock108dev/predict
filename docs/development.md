@@ -139,6 +139,28 @@ and these modules.
 - `integration_tests/test_verified_settlement.py`
 - `browser_tests/test_availability_study.py`
 
+### Returning to a live view
+
+Ranked EV rechecks the published board when the page becomes visible,
+connectivity returns or a suspended page resumes. During a recheck the
+last displayed market is still from the previous read. A matching unchanged
+response confirms that version. The exchange receipt age and the board
+check time answer different questions.
+
+Active trades, Settled trades and Performance read the selected paper run
+again on return. While visible they also check one minute after each
+completed read. This cadence limits repeat work on a report covering the
+whole run. It does not bound provider or grading latency. A grade or
+correction can change without a new observation ID. A failed read keeps
+the previous results and their read time visible. A pending owner command
+takes precedence over automatic reads. If its outcome is unclear, use
+Refresh to read the saved run state.
+
+An explicit `through` value pins the observation list, including on
+later pages. Refresh returns to the current first page with the same
+selection. Grading remains independent of the observation cutoff. A new
+download can include later grade corrections.
+
 ## Frozen replay
 
 Open saved capture and quote bookmarks in Data. For a dated paper run, use

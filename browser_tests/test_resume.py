@@ -325,3 +325,57 @@ def test_ranked_foreground_wake_offline_and_out_of_order(screen):
     expect(value).to_have_text("+4.00%")
     assert calls == [1, 2, 0, 3, -2, -1, 4]
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_passive_read_cannot_interfere_with_stop(screen):
+    page = screen
+    at = datetime.now(timezone.utc)
+    methods, held = [], []
+
+    def serve(route):
+        methods.append(route.request.method)
+        if route.request.method == "POST":
+            held.append(route)
+        else:
+            route.fulfill(json=portfolio(at, purchase()))
+
+    page.route("**" + API + "*", serve)
+    page.goto(STUDY + "active")
+    stop = page.get_by_role("button", name="Stop paper experiment")
+    with page.expect_request("**" + API):
+        stop.click()
+    page.evaluate("hide(true); hide(false); dispatchEvent(new Event('online'))")
+    page.clock.fast_forward(30_000)
+    expect(stop).to_be_disabled()
+    status = page.locator("#experiments-status")
+    expect(status).to_contain_text("Stopping")
+    held.pop().fulfill(status=503, json={"error": "Unknown result"})
+    expect(status).to_contain_text("Could not confirm")
+    page.clock.fast_forward(120_000)
+    expect(status).to_contain_text("Could not confirm")
+    expect(page.get_by_role("button", name="Refresh", exact=True)).to_be_enabled()
+    assert methods == ["GET", "POST"]
+
+
+def test_pinned_restore_retains_expansion_and_focus(screen):
+    page = screen
+    calls = []
+
+    def serve(route):
+        calls.append(route.request.url)
+        route.fulfill(json=portfolio(datetime.now(timezone.utc), purchase()))
+
+    page.route("**" + API + "?*", serve)
+    page.goto(STUDY + "active&through=1")
+    page.locator(".portfolio-trade summary").click()
+    inspect = page.get_by_role("button", name="Inspect evidence #1")
+    inspect.focus()
+    page.evaluate(
+        "dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}))"
+    )
+    page.clock.fast_forward(300_000)
+    page.evaluate(
+        "dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))"
+    )
+    expect(inspect).to_be_focused()
+    assert len(calls) == 1 and "through=1" in calls[0]

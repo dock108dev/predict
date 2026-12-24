@@ -156,6 +156,7 @@ let updateBatchTimer;
 let updatesDelay = initialUpdatesDelay;
 let refreshAfterRead = false;
 let closed = false;
+let frozen = false;
 let selectedQuote;
 let verificationRead;
 let verificationPaperRead;
@@ -2906,7 +2907,7 @@ async function refresh(resetOrder = false, manual = false) {
     restoreDashboardWindow(Boolean(returnQuotePosition));
     if (preserve && !usingWorktable) recoverBoardScopes();
   } finally {
-    if (read === controller && !closed) {
+    if (read === controller && !closed && !frozen) {
       read = undefined;
       reload.disabled = retry.disabled = false;
       previous.disabled = !snapshot || offset === 0;
@@ -2995,7 +2996,7 @@ function stopCoverageRead() {
   coverageRefresh.disabled = false;
 }
 function resumeVisibleReads() {
-  if (closed || document.hidden || (read && read === resumeRead && !read.signal.aborted)) return;
+  if (closed || frozen || document.hidden || (read && read === resumeRead && !read.signal.aborted)) return;
   if (snapshot && rankedView() && !expiredWorktable()) {
     checkingBoard = true;
     showBoardStatus('Checking for updated prices… Showing the last board.', 'saved');
@@ -3071,11 +3072,11 @@ document.addEventListener('visibilitychange', () => {
     clearTimeout(refreshTimer);
     clearTimeout(displayTimer);
   }
-  else if (!closed) {
+  else if (!closed && !frozen) {
     lastTick = Date.now();
     if (snapshot) render(snapshot);
     scheduleDisplay();
-    watchUpdates();
+    if (!updates) watchUpdates();
     resumeVisibleReads();
   }
 });
@@ -3092,7 +3093,13 @@ window.addEventListener('pagehide', event => {
   connectionEpoch++;
   stopUpdates();
   read?.abort();
-  if (event.persisted) return;
+  if (event.persisted) {
+    frozen = true;
+    clearTimeout(refreshTimer);
+    clearTimeout(displayTimer);
+    stopCoverageRead();
+    return;
+  }
   closed = true;
   evidenceRead?.abort();
   selectedQuote?.presentation?.abort();
@@ -3104,11 +3111,12 @@ window.addEventListener('pagehide', event => {
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) {
+    frozen = false;
     lastTick = Date.now();
     returnQuotePosition = takeQuotePosition();
     if (snapshot) render(snapshot);
     scheduleDisplay();
-    watchUpdates();
+    if (!updates) watchUpdates();
     resumeVisibleReads();
   }
 });

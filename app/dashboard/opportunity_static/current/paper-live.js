@@ -31,9 +31,10 @@ function restoreReadingPosition(root, next) {
     if (!replacement) continue;
     replacement.open = true;
     replacement.ontoggle();
-    if (trade === focusedTrade) {
-      target = replacement.querySelector(active.matches('button') ? 'button' : 'summary');
-    }
+  }
+  if (focusedTrade) {
+    const replacement = next.querySelector('[data-trade="' + focusedTrade.dataset.trade + '"]');
+    target = replacement?.querySelector(active.matches('button') ? 'button' : 'summary');
   }
   if (previous?.open && next.querySelector('.portfolio-values')) {
     next.querySelector('.portfolio-values').open = true;
@@ -71,7 +72,7 @@ export function watchPaper({root,initial,endpoint,signal,paint,setStatus,when}) 
   const saved = () => 'Showing results read ' + when(shown.as_of) + '.';
   const schedule = () => {
     clearTimeout(timer);
-    if (!paused && !signal.aborted) timer = setTimeout(() => refresh(false), interval);
+    if (!paused && !signal.aborted) timer = setTimeout(refresh, interval);
   };
   function cancel() {
     clearTimeout(timer);
@@ -86,13 +87,13 @@ export function watchPaper({root,initial,endpoint,signal,paint,setStatus,when}) 
     cancel();
     setStatus('Offline. ' + saved());
   }
-  async function refresh(resume) {
+  async function refresh() {
     if (signal.aborted || document.hidden || paused || read) return;
     clearTimeout(timer);
     if (!navigator.onLine) return offline();
     const controller = new AbortController();
     read = controller;
-    if (resume) setStatus('Checking paper results… ' + saved());
+    setStatus('Checking paper results… ' + saved());
     try {
       const data = await readJSON(endpoint, {
         signal:AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
@@ -121,11 +122,9 @@ export function watchPaper({root,initial,endpoint,signal,paint,setStatus,when}) 
   function resume() {
     if (!document.hidden) {
       paused = false;
-      void refresh(true);
+      void refresh();
     }
   }
-  root.dataset.livePaper = '';
-  signal.addEventListener('abort', () => {delete root.dataset.livePaper;}, {once:true});
   signal.addEventListener('abort', cancel, {once:true});
   document.addEventListener('visibilitychange', () => document.hidden ? pause() : resume(), options);
   window.addEventListener('offline', offline, options);
