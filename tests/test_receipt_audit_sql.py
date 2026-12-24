@@ -441,7 +441,7 @@ class ReceiptRotationSQL(LatestBoardFixture):
         from app.storage import receipt_audit as audit
 
         now = datetime.now(timezone.utc)
-        with self.connect() as db:
+        with self.connect() as db, db.transaction(force_rollback=True):
             # The prior release wrote no book expiry. Keep the full original
             # window even for an old batch on a busy lane.
             db.execute("""INSERT INTO receipt_audit_native
