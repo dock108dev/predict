@@ -161,7 +161,7 @@ publication and deployment times. An intentional stale/disabled skip is explicit
 
 Normal releases use the fast image-manifest protocol. They check for pending
 migrations before rollout and again after database verification. A late
-change also blocks automatic migration. With collection enabled, a fast
+change also blocks automatic migration. With collection enabled, an ordinary
 release refuses any change requiring replacement of the running collector.
 Do not use the maintenance switch to bypass a continuity refusal. Maintenance
 can stop acquisition and requires an authorized disruptive window.
@@ -318,16 +318,47 @@ references. A release preserves a running service's image when its build inputs
 match. Dashboard assets and dedicated web entry points roll only web. If a
 Compose change affects only the expanded web definition, the host verifies
 PostgreSQL with `--no-recreate` and keeps the collector out of both rollout
-and rollback. A fast release with collection enabled checks the same single
+and rollback. An ordinary release with collection enabled checks the same single
 running container, image ID and start time before and after rollout.
 
 Changing collector inputs, shared Compose settings, archive or role
-configuration, or the database pin can require quiescing writers. A fast
+configuration, or the database pin can require quiescing writers. An ordinary
 release with collection enabled refuses those changes before service
 replacement. The existing collector revokes dispatch on shutdown and a
 successor needs new source evidence. There is no qualified live transfer
 for those changes. Preserve current images and verify source timestamps,
 Stop, pauses and paper activity before deciding on maintenance.
+
+### Collector image maintenance
+
+A changed collector image needs separate owner authorization for downtime.
+Use the checked main release with the same schema, database, role settings,
+archive settings, Compose and Caddy site. The installed handler must match
+the candidate after the guard handshake. A root operator can authorize one
+replacement during an approved window. Never automate permission on push.
+
+1. Verify the approved main SHA and the deployed collector digest, health,
+   runtime start and ownership. Check current source schedules, pending
+   paper work, active paid requests, holds and Stop. Wait for protected work
+   to finish. Record the original controls and last usable source clocks.
+2. Under the host deploy lock, create a new root-only mode 0600 file
+   `/srv/predict/collector-replacement.once` without overwriting an earlier
+   one. Its first line is the full approved main SHA. Its second line is
+   the exact output of `collector_identity` against the installed manifest
+   (container ID, image ID, running state and Docker start timestamp).
+   Terminate both lines with a newline. The file expires after 15 minutes.
+3. Release the lock. The checked handoff verifies the binding twice,
+   waits for the other services, rechecks main and probes the proxy.
+   The host consumes the file before replacing the collector. If refused,
+   reconcile the release log and remove any unused permit under the lock.
+   Never repeat an uncertain handoff. Startup failure invokes rollback
+   in the same maintenance window.
+4. Verify one owner, image IDs, controls and account totals. Check fresh
+   native and sportsbook receipts and eligibility on both venues. Report
+   the full loss of coverage including recovery, even after rollback.
+   Never label a pre-restart publication as new.
+
+### Database image maintenance
 
 Before replacing the database image, verify free space for a recovery dump,
 check [disposable image qualification](CI.md#image-qualification), and schedule

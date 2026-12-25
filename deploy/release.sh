@@ -238,7 +238,7 @@ collector_identity() {
     local container expected observed
     container=$(compose ps --all --quiet collector) || return 1
     [[ -n $container && $container != *$'\n'* ]] || return 1
-    expected=$(docker image inspect --format '{{.Id}}' "${previous[1]}") || return 1
+    expected=$(docker image inspect --format '{{.Id}}' "${1:-${previous[1]}}") || return 1
     [[ $expected =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
     observed=$(docker inspect --format '{{.Image}} {{.State.Status}} {{.State.StartedAt}}' "$container") || return 1
     [[ $observed == "$expected running "?* ]] || return 1
@@ -329,7 +329,7 @@ release() {
     local header registry_user registry_token candidate_sha freshness index extra label pending
     local host_changed=0 web_changed=0 compose_scope='' incumbent='' archive_was_running='' collector_was_running='' registry_config staging
     local archive_settings archive_changed=0 archive_rollout=0 unhealthy_service='unknown' fast_release=0
-    local split_roles=0 profile roles_settings roles_changed=0
+    local split_roles=0 profile roles_settings roles_changed=0 replace_collector=0
     local previous_db candidate_db db_changed=0 db_attempted=0 prior_cluster='' role running
     local prior_roles=()
     local services=() previous=('' '' '') images=() inputs=('' '' '') db_flags=(--wait)
@@ -430,15 +430,21 @@ release() {
     require_current_main || freshness=$?
     if (( freshness == 2 )); then return 0; fi
     (( freshness == 0 )) || return 1
-    unset registry_token
     if (( fast_release )) && [[ -f collection-enabled ]]; then
-        # The installed pre-handoff runtime revokes every source on SIGTERM.
-        # A successful image check does not authorize a break in acquisition.
+        # Only the operator can authorize a single image replacement. Never
+        # stretch that decision to a database, configuration or role change.
         if [[ -z ${previous[0]} ]] || (( db_changed )) || needs_rollout 1; then
-            echo 'Collection continuity unavailable. No services changed. Keep the running owner and review the handoff or maintenance plan.' >&2
-            return 1
+            if [[ -z ${previous[1]} || ${previous[1]} == "${images[1]}" || ! -f collector-replacement.once ]] ||
+                (( db_changed || host_changed || roles_changed || archive_changed )) ||
+                ! incumbent=$(collector_identity) || ! verify_health collector ||
+                ! python3 -I "$staging/managed-config.py" check-collector-window "$candidate_sha" "$incumbent"; then
+                echo 'Collection continuity unavailable. No services changed. Keep the running owner and review the handoff or maintenance plan.' >&2
+                return 1
+            fi
+            replace_collector=1
+        else
+            incumbent=$(collector_identity) || return 1
         fi
-        incumbent=$(collector_identity) || return 1
     elif (( fast_release )); then
         running=$(compose ps --status running --quiet collector) || return 1
         if [[ -n $running ]]; then
@@ -542,6 +548,30 @@ release() {
     fi
     [[ ! -f collection-enabled ]] || health_services+=(collector)
     [[ ! -f archive.env ]] || health_services+=(archive)
+    if (( replace_collector )); then
+        # Wait for every other role before spending the one authorized gap.
+        # Any earlier failure rolls back only those roles. No automatic retry.
+        if ! cmp -s "$staging/compose.yml" compose.yml ||
+            ! cmp -s "$staging/predict.Caddyfile" "$CADDY_DIRECTORY/predict.Caddyfile" ||
+            ! cmp -s "$staging/release.sh" release.sh ||
+            ! verify_health "${health_services[@]}" || ! require_current_main ||
+            [[ ! -f collection-enabled || $(collector_identity) != "$incumbent" ]] ||
+            ! python3 -I "$staging/managed-config.py" consume-collector-window "$candidate_sha" "$incumbent"; then
+            (( archive_rollout == 0 )) || services+=(archive)
+            failed_release 'Collector maintenance preconditions changed.' "${services[@]-}"
+            return 1
+        fi
+        echo 'PREDICT_COLLECTOR_MAINTENANCE_STARTED'
+        incumbent=''
+        services+=(collector)
+        if ! compose up -d --no-deps --wait --wait-timeout 180 collector ||
+            ! collector_identity "${images[1]}" >/dev/null; then
+            (( archive_rollout == 0 )) || services+=(archive)
+            failed_release 'Replacement collector failed its health check.' "${services[@]}"
+            return 1
+        fi
+    fi
+    unset registry_token
     if [[ -n $incumbent ]] && [[ $(collector_identity) != "$incumbent" ]]; then
         (( archive_rollout == 0 )) || services+=(archive)
         failed_release 'Collector identity changed during release.' "${services[@]-}"
@@ -555,7 +585,9 @@ release() {
         failed_release "Configured service is not healthy: $unhealthy_service" "${services[@]-}"
         return 1
     fi
-    if ! install_managed; then
+    # A maintenance permit requires byte-identical installed configuration
+    # and probes the owner socket before replacement. Avoid a second reload.
+    if (( ! replace_collector )) && ! install_managed; then
         (( archive_rollout == 0 )) || services+=(archive)
         (( host_changed == 0 )) || services+=(db)
         failed_release 'Managed host configuration installation/reload failed; inspect configuration recovery.' "${services[@]-}"

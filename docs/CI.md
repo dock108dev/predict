@@ -67,8 +67,9 @@ Manual recovery uses the existing focused checks.
 
 Do not cancel an active handoff. A push arriving after the last locked
 freshness check can require a second installation. With collection enabled,
-the [host guard](hetzner.md#bootstrap-the-v2-release-guard) allows a fast
-release only with the existing collector. Verify continuing source progress
+the [host guard](hetzner.md#bootstrap-the-v2-release-guard) keeps the
+existing collector through ordinary releases. A collector image change
+requires a [separate maintenance decision](hetzner.md#collector-image-maintenance). Verify continuing source progress
 and fresh eligible comparisons separately. A stable container ID and start
 time alone cannot establish uninterrupted coverage.
 

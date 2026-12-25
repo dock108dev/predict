@@ -9,6 +9,7 @@ import select
 import stat
 import subprocess
 import sys
+import time
 from uuid import UUID
 
 
@@ -18,7 +19,7 @@ FILES = ("compose.yml", "predict.Caddyfile", "release.sh", "managed-config.py", 
 HOST_ROOT = Path("/srv/predict")
 OLD_HANDLER = "1f72059a6c406f52b7550df4817ad208969d9a76795cb8c48a3fae0e2275b6e5"
 PRE_CONTINUITY_HANDLER = "831885b6e7481a3965c11dd8db3c3e48bc270bc8b5d4d25d2af0a5ea164df232"
-DATABASE_HANDLER = "bdb6124772bd0351257b1d2cd2ea0ce84f86785f08f84554b670e5024bd5167e"
+DATABASE_HANDLER = "e3531ac15f2b1debe4be3b1ef3419b8dcc6ba6686fb00762e603d1a00037f80f"
 DATABASE_CHANGE = (
     "postgres:16-bookworm@sha256:a49f7438ba03589f9b1ca062f2da82e899b48ea1dc50d2449fa09a70be83ebca",
     "postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa",
@@ -243,6 +244,14 @@ def stage_caddy(main, site, destination):
     Path(destination).write_text(source)
 
 
+def sync_directory(directory):
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def atomic_write(path, body, mode, owner=None):
     path = Path(path)
     temporary = path.with_name(path.name + ".release-" + str(os.getpid()))
@@ -255,11 +264,7 @@ def atomic_write(path, body, mode, owner=None):
         if owner is not None:
             os.chown(temporary, *owner)
         os.replace(temporary, path)
-        descriptor = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -335,6 +340,22 @@ def install(directory, root, caddy_directory):
         raise
 
 
+def collector_window(action, sha, incumbent):
+    """Host-only maintenance decision, checked under the deployment lock."""
+    path = Path("collector-replacement.once")
+    info = path.lstat()
+    expected = f"{sha}\n{incumbent}\n".encode()
+    if not (stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_uid == os.geteuid() and info.st_nlink == 1
+            and 0 <= time.time() - info.st_mtime <= 900
+            and info.st_size == len(expected) and path.read_bytes() == expected):
+        raise ValueError("Collector replacement requires a current owner maintenance decision")
+    if action == "consume-collector-window":
+        owner_proxy_probe()
+        path.unlink()
+        sync_directory(path.parent)
+
+
 def main():
     import json
 
@@ -366,6 +387,8 @@ def main():
         for manifest in (config, installed):
             manifest["services"].pop("web")
         print(*images, "web" if config == installed else "shared")
+    elif action in ("check-collector-window", "consume-collector-window"):
+        collector_window(action, *args)
     elif action == "database-profile":
         print(database_profile(json.loads(Path(args[0]).read_text()), args[1]))
     elif action == "stage-caddy":

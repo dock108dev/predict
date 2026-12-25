@@ -517,7 +517,10 @@ docker() {
     printf '%s\n' "$*" >> invocations
     case "$1 $2" in
         'image inspect')
-            if [[ $4 == '{{.Id}}' && $5 == ghcr.io/* ]]; then db_id 42; return; fi
+            if [[ $4 == '{{.Id}}' && $5 == ghcr.io/* ]]; then
+                if [[ $5 == *'eeeeeeee' && $database_fault == wrong-image ]]; then db_id 43; else db_id 42; fi
+                return
+            fi
             case "$5" in
                 postgres:*11111111) db_id 1 ;;
                 postgres:*22222222) db_id 2 ;;
@@ -593,6 +596,7 @@ docker() {
                         elif [[ $database_fault != rollback ]]; then db_id 1 > running-db
                         fi
                     fi
+                    if [[ $database_fault == startup && ${*: -1} == collector && $PREDICT_COLLECTOR_IMAGE == *'eeeeeeee' ]]; then return 1; fi
                     if [[ $bad_web == 1 && $PREDICT_WEB_IMAGE == "$candidate_web" && "${*: -1}" == web ]]; then return 1; fi
                     if [[ $bad_archive == 1 && $PREDICT_ARCHIVE_IMAGE == *'ffffffff' && "${*: -1}" == archive ]]; then return 1; fi
                     ;;
@@ -1152,6 +1156,98 @@ def test_automatic_release_refuses_unsafe_collection_replacement(release_host, c
     else:
         assert installed.read_text() == image_env(previous)
     assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
+
+
+def collector_permit(installed):
+    root = installed.parent
+    shutil.copyfile(RELEASE, root / "release.sh")
+    shutil.copyfile(root / "bundle/predict.Caddyfile", root / "caddy/predict.Caddyfile")
+    path = installed.with_name("collector-replacement.once")
+    path.write_text(f"{SHA}\nfixture-collector sha256:{42:064d} running first\n")
+    path.chmod(0o600)
+    return path
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "startup", "proxy", "restart", "stale", "archive", "wrong-image"]
+)
+def test_collector_window_is_consumed_once_after_other_roles(release_host, fault):
+    previous, candidate, installed, image_env, run = release_host
+    permit = collector_permit(installed)
+    if fault == "proxy":
+        installed.with_name("caddy").joinpath("predict.Caddyfile").write_text("other")
+    result, commands = run(
+        changed=set(ROLES),
+        fast=True,
+        database_fault=fault,
+        bad_proxy=fault == "proxy",
+        bad_archive=fault == "archive",
+        tip_sequence=[SHA, SHA, "b" * 40 if fault == "stale" else SHA],
+    )
+    assert (result.returncode == 0) == (not fault), result.stderr
+    assert installed.read_text() == image_env(previous if fault else candidate)
+    started = fault in ("", "startup", "wrong-image")
+    assert permit.exists() != started
+    assert ("PREDICT_COLLECTOR_MAINTENANCE_STARTED" in result.stderr) == started
+    updates = [
+        line.split("180 ")[-1] for line in commands if " up " in line and "180 " in line
+    ]
+    if started:
+        assert updates[:3] == ["web", "archive", "collector"]
+        assert updates[3:] == (["web collector archive"] if fault else [])
+        if fault:
+            retry, retried = run(changed=set(ROLES), fast=True)
+            assert retry.returncode != 0 and not any(" up " in c for c in retried)
+    else:
+        assert all("collector" not in update for update in updates)
+    assert not any(" migrate" in c or " stop " in c for c in commands)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "revision",
+        "worker",
+        "expired",
+        "future",
+        "unsafe",
+        "link",
+        "config",
+        "database",
+        "late",
+        "unhealthy",
+    ],
+)
+def test_collector_window_rejects_drift(release_host, fault):
+    previous, _, installed, image_env, run = release_host
+    permit = collector_permit(installed)
+    if fault == "revision":
+        permit.write_text(permit.read_text().replace(SHA, "b" * 40))
+    if fault == "worker":
+        permit.write_text(permit.read_text().replace("first", "other"))
+    if fault == "expired":
+        os.utime(permit, (1, 1))
+    if fault == "future":
+        os.utime(permit, (4102444800, 4102444800))
+    if fault == "unsafe":
+        permit.chmod(0o644)
+    if fault == "link":
+        original = permit.rename(permit.with_name("other"))
+        permit.symlink_to(original)
+    if fault == "config":
+        installed.with_name("applied-archive-env").write_text("changed")
+    result, commands = run(
+        fast=True,
+        changed=set(ROLES),
+        database_change=fault == "database",
+        database_fault=fault,
+        unhealthy_reused="collector" if fault == "unhealthy" else "",
+    )
+    assert result.returncode != 0
+    assert not any(
+        " stop " in c or (" up " in c and not c.endswith(" db")) for c in commands
+    )
+    assert permit.exists() and installed.read_text() == image_env(previous)
 
 
 def test_compose_change_quiesces_writers_before_database_reconfiguration(release_host):
