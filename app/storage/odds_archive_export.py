@@ -15,7 +15,9 @@ from threading import Event
 from time import monotonic
 
 from .odds_archive import FEEDS, STAGING_MAX, digest
-from .odds_archive_compaction import MAX_BYTES as COMPACT_MAX_BYTES, MAX_SHARDS as COMPACT_MAX_SHARDS, compact, sync_directory
+from .odds_archive_compaction import (
+    MAX_BYTES as COMPACT_MAX_BYTES, MAX_SHARDS as COMPACT_MAX_SHARDS, compact, sync_directory as _sync_directory,
+)
 from .odds_archive_shards import (
     GZIP_SUFFIX, SHARD_BYTES, SHARD_ROWS, ZSTD_SUFFIX, alternate_shard_path, read_raw_with_path,
 )
@@ -98,7 +100,7 @@ class DirectoryArchive:
         target.parent.mkdir(parents=True, exist_ok=True)
         # Persist directory entries as well as the data file before ACK.
         for directory in reversed(tuple(target.parents)[:4]):
-            sync_directory(directory)
+            _sync_directory(directory)
         if not target.exists() and not alternate_shard_path(target).exists():
             compressed = gzip.compress(raw, compresslevel=6, mtime=0)
             if shutil.disk_usage(self.path).free < len(compressed)+512*1024*1024:
@@ -111,7 +113,7 @@ class DirectoryArchive:
                     os.link(temporary.name, target)
                 except FileExistsError:
                     pass
-                sync_directory(target.parent)
+                _sync_directory(target.parent)
         try:
             actual, verified, size = read_raw_with_path(target, max_bytes=len(raw))
         except ValueError as exc:
