@@ -111,8 +111,9 @@ cannot describe. Inspect the fixture itself first, then the commands that exerci
 Use the same module for portable Python, client and syntax report identities.
 Update suite membership in `scripts/ci/suites.json`, omissions in
 `python-policy.json` and owner mappings in `lane_targets.py`.
-The runner and evidence reader share names. The reader still checks actual
-JUnit identities, omissions, part membership and completion independently.
+The runner and evidence reader share names. The combiner verifies ordered
+part membership. The reader independently checks required completion,
+JUnit identities and counts against collection.
 
 Direct importers include helpers. Reachable test modules include indirect
 consumers and omit helper-only files. The trace exits unsuccessfully on
