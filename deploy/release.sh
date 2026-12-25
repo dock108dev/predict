@@ -245,6 +245,21 @@ collector_identity() {
     printf '%s %s\n' "$container" "$observed"
 }
 
+# The predecessor cannot fence new work atomically. Recheck open claims and
+# commands just before shutdown, even when maintenance was approved earlier.
+collector_idle() {
+    local idle
+    idle=$(compose exec -T db psql -qXAt -v ON_ERROR_STOP=1 -h /run/predict-postgres -p 55432 -U prediction_arb -d prediction_arb -c "
+SET statement_timeout='3s';
+SELECT NOT EXISTS (SELECT FROM public.availability_observation o JOIN public.availability_run r ON r.id=o.run_id
+    WHERE r.stopped_at IS NULL AND o.disposition IN ('pending','checking'))
+AND NOT EXISTS (SELECT FROM public.verified_paper_attempt p JOIN public.availability_run r ON r.id=p.run_id
+    WHERE r.stopped_at IS NULL AND p.status IN ('waiting','checking'))
+AND NOT EXISTS (SELECT FROM public.data_runtime_command WHERE state='pending');
+") || return 1
+    [[ $idle == t ]]
+}
+
 needs_rollout() {
     local index=$1
     if (( host_changed || (index == 0 && web_changed) || pending > 0 || (roles_changed || (index != 0 && archive_changed)) )) \
@@ -556,6 +571,7 @@ release() {
             ! cmp -s "$staging/release.sh" release.sh ||
             ! verify_health "${health_services[@]}" || ! require_current_main ||
             [[ ! -f collection-enabled || $(collector_identity) != "$incumbent" ]] ||
+            ! collector_idle ||
             ! python3 -I "$staging/managed-config.py" consume-collector-window "$candidate_sha" "$incumbent"; then
             (( archive_rollout == 0 )) || services+=(archive)
             failed_release 'Collector maintenance preconditions changed.' "${services[@]-}"

@@ -5,6 +5,7 @@ import sys
 import json
 import os
 import shutil
+import sqlite3
 from hashlib import sha256
 
 import pytest
@@ -561,6 +562,10 @@ docker() {
                     fi
                     echo "fixture-${*: -1}" ;;
                 exec)
+                    if [[ $* == *'public.verified_paper_attempt'* ]]; then
+                        if [[ $database_fault == paper ]]; then echo f; else echo t; fi
+                        return
+                    fi
                     if [[ $* == *' pg_restore '* ]]; then
                         [[ $(cat) == dump && $database_fault != dump ]]
                         return
@@ -1158,8 +1163,17 @@ def test_automatic_release_refuses_unsafe_collection_replacement(release_host, c
     assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
 
 
-def collector_permit(installed):
+def collector_permit(installed, reservation="interrupted"):
     root = installed.parent
+    ledger = root / "state/predict-odds/sportsgameodds-ledger.sqlite3"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    if reservation != "missing":
+        db = sqlite3.connect(ledger, isolation_level=None)
+        try:
+            db.execute("CREATE TABLE sgo_object_reservation(status text)")
+            db.execute("INSERT INTO sgo_object_reservation VALUES (?)", (reservation,))
+        finally:
+            db.close()
     shutil.copyfile(RELEASE, root / "release.sh")
     shutil.copyfile(root / "bundle/predict.Caddyfile", root / "caddy/predict.Caddyfile")
     path = installed.with_name("collector-replacement.once")
@@ -1206,6 +1220,10 @@ def test_collector_window_is_consumed_once_after_other_roles(release_host, fault
 @pytest.mark.parametrize(
     "fault",
     [
+        "held",
+        "overrun",
+        "paper",
+        "missing",
         "revision",
         "worker",
         "expired",
@@ -1220,7 +1238,7 @@ def test_collector_window_is_consumed_once_after_other_roles(release_host, fault
 )
 def test_collector_window_rejects_drift(release_host, fault):
     previous, _, installed, image_env, run = release_host
-    permit = collector_permit(installed)
+    permit = collector_permit(installed, fault)
     if fault == "revision":
         permit.write_text(permit.read_text().replace(SHA, "b" * 40))
     if fault == "worker":
@@ -1244,9 +1262,13 @@ def test_collector_window_rejects_drift(release_host, fault):
         unhealthy_reused="collector" if fault == "unhealthy" else "",
     )
     assert result.returncode != 0
-    assert not any(
-        " stop " in c or (" up " in c and not c.endswith(" db")) for c in commands
-    )
+    if fault in ("paper", "held", "overrun", "missing"):
+        assert not any(" up " in c and c.endswith(" collector") for c in commands)
+        assert "Collector maintenance preconditions changed" in result.stderr
+    else:
+        assert not any(
+            " stop " in c or (" up " in c and not c.endswith(" db")) for c in commands
+        )
     assert permit.exists() and installed.read_text() == image_env(previous)
 
 

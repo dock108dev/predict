@@ -6,6 +6,8 @@ from pathlib import Path
 import os
 import re
 import select
+import sqlite3
+from contextlib import closing
 import stat
 import subprocess
 import sys
@@ -19,7 +21,7 @@ FILES = ("compose.yml", "predict.Caddyfile", "release.sh", "managed-config.py", 
 HOST_ROOT = Path("/srv/predict")
 OLD_HANDLER = "1f72059a6c406f52b7550df4817ad208969d9a76795cb8c48a3fae0e2275b6e5"
 PRE_CONTINUITY_HANDLER = "831885b6e7481a3965c11dd8db3c3e48bc270bc8b5d4d25d2af0a5ea164df232"
-DATABASE_HANDLER = "e3531ac15f2b1debe4be3b1ef3419b8dcc6ba6686fb00762e603d1a00037f80f"
+DATABASE_HANDLER = "215637b7c02bbf0c0bfe7943395f06148e1144ea63687187fe857c4338336deb"
 DATABASE_CHANGE = (
     "postgres:16-bookworm@sha256:a49f7438ba03589f9b1ca062f2da82e899b48ea1dc50d2449fa09a70be83ebca",
     "postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa",
@@ -352,6 +354,11 @@ def collector_window(action, sha, incumbent):
         raise ValueError("Collector replacement requires a current owner maintenance decision")
     if action == "consume-collector-window":
         owner_proxy_probe()
+        ledger = Path("state/predict-odds/sportsgameodds-ledger.sqlite3")
+        with closing(sqlite3.connect(ledger.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            if db.execute("SELECT 1 FROM sgo_object_reservation WHERE status IN ('held','overrun') LIMIT 1").fetchone():
+                raise ValueError("Wait for provider work to settle before replacement")
         path.unlink()
         sync_directory(path.parent)
 

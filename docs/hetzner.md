@@ -349,6 +349,9 @@ replacement during an approved window. Never automate permission on push.
    Terminate both lines with a newline. The file expires after 15 minutes.
 3. Release the lock. The checked handoff verifies the binding twice,
    waits for the other services, rechecks main and probes the proxy.
+   Pending verification, execution, commands or held provider work prevent
+   replacement. These final reads cannot exclude a new request arriving
+   before shutdown. Reconcile all attempts and reservations afterward.
    The host consumes the file before replacing the collector. If refused,
    reconcile the release log and remove any unused permit under the lock.
    Never repeat an uncertain handoff. Startup failure invokes rollback
