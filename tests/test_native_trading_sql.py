@@ -345,12 +345,21 @@ class NativeTradingSQL(PregameFixture):
             refs = [value["reference_keys"] for value in initial.values()]
             self.assertEqual(refs[0], refs[1])
             identity = refs[0][0][0]
-            for change in (
-                "facts=jsonb_set(facts,'{available}','false')",
-                "facts=jsonb_set(facts,'{provider_available}','false')",
-                "facts=jsonb_set(facts,'{price_american}','305')",
-                "checked_order=received_order+9999, checked_receipt_sha256=repeat('a',64)",
-                "is_current=false",
+            with db.transaction(force_rollback=True):
+                db.execute("""UPDATE native_trading_snapshot SET payload=jsonb_set(
+                    payload,'{reference,required_input_prices,0,input_id}','false')
+                    WHERE offer_id=ANY(%s)""", (list(books),))
+                for value in read(False).values():
+                    self.assertEqual(value["reference_keys"], refs[0][1:])
+                    self.assertIsNone(value["reference_checked_at"])
+            # Both screens now share the witness query. Independently pin
+            # withdrawal, supersession and missing-confirmation semantics.
+            for change, current, changed in (
+                ("facts=jsonb_set(facts,'{available}','false')", False, False),
+                ("facts=jsonb_set(facts,'{provider_available}','false')", False, False),
+                ("facts=jsonb_set(facts,'{price_american}','305')", True, True),
+                ("checked_order=received_order+9999, checked_receipt_sha256=repeat('a',64)", True, False),
+                ("is_current=false", True, False),
             ):
                 with self.subTest(change=change), db.transaction(force_rollback=True):
                     self.assertEqual(db.execute(
@@ -359,6 +368,10 @@ class NativeTradingSQL(PregameFixture):
                     updated = read(True)
                     self.assertEqual(updated, read(False))
                     self.assertNotEqual(initial, updated)
+                    for value in updated.values():
+                        self.assertEqual(value["reference_current"], current)
+                        self.assertEqual(value["reference_changed"], changed)
+                        self.assertIsNone(value["reference_checked_at"])
             self.assertEqual(db.execute(
                 """INSERT INTO sgo_line_presence
                        (quote_id,event_id,bookmaker_id,odd_id,last_seen,scope_received,superseded_at)

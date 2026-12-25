@@ -26,7 +26,6 @@ from .native_trading_dashboard import (
     SOURCE_EVENT as SOURCE_EVENT,
     DashboardLiveCapacity as DashboardLiveCapacity,
     _coverage_access as _coverage_access,
-    _dashboard_book_reason as _dashboard_book_reason,
     coverage as coverage,
     dashboard as dashboard,
     dashboard_books as dashboard_books,
