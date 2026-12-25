@@ -13,6 +13,7 @@ from app.storage.odds_archive import digest
 from app.storage.odds_archive_shards import compress_zstd
 from scripts import rehearse_db_image as images
 from scripts import rehearse_restore as restore
+from scripts import restore_checkpoint as probe
 
 
 class RestoreTests(unittest.TestCase):
@@ -68,6 +69,66 @@ class RestoreTests(unittest.TestCase):
         with patch.dict("os.environ", {"DOCKER_HOST": "ssh://example.invalid"}):
             with self.assertRaisesRegex(ValueError, "local Docker"):
                 restore.local_docker()
+
+    def test_current_dump_requires_identical_schema_and_grade_proofs(self):
+        current = dict(
+            migrations=168,
+            pending=0,
+            grades={"sha256": "outcome"},
+            fingerprints={"schema_migration": [168, "new"]},
+        )
+        restore.verify_transition(current, current)
+        for changed in (
+            dict(current, fingerprints={"schema_migration": [168, "changed"]}),
+            dict(current, grades={"sha256": "changed"}),
+        ):
+            with self.assertRaisesRegex(ValueError, "Protected records"):
+                restore.verify_transition(current, changed)
+
+    def test_only_pending_upgrade_can_advance_ledger(self):
+        records = {"execution_order_intent": [1, "open"]}
+        before = dict(
+            migrations=167,
+            pending=1,
+            grades={},
+            fingerprints=dict(records, schema_migration=[167, "old"]),
+        )
+        after = dict(
+            migrations=168,
+            pending=0,
+            grades={},
+            fingerprints=dict(records, schema_migration=[168, "new"]),
+        )
+        restore.verify_transition(before, after)
+        for invalid in (before, dict(after, migrations=169)):
+            with self.assertRaisesRegex(ValueError, "migration count"):
+                restore.verify_transition(before, invalid)
+        after["fingerprints"]["execution_order_intent"] = [1, "changed"]
+        with self.assertRaisesRegex(ValueError, "Protected records"):
+            restore.verify_transition(before, after)
+
+    def test_web_cannot_change_grades_and_archive_cannot_insert_intents(self):
+        db = Mock()
+        rows = [
+            dict(rolname="predict_web", insert_intent=True),
+            dict(rolname="predict_collector", grade=True),
+            dict(rolname="predict_archive", delete_stage=True),
+            dict(
+                rolname="predict_migrator",
+                delete_attempt=True,
+                delete_stage=True,
+                grade=True,
+                migrate=True,
+                insert_intent=True,
+            ),
+        ]
+        db.execute.return_value.fetchall.return_value = rows
+        self.assertEqual(probe.permissions(db)["predict_web"], ["insert_intent"])
+        for row, right in ((rows[0], "grade"), (rows[2], "insert_intent")):
+            row[right] = True
+            with self.assertRaisesRegex(ValueError, "permissions"):
+                probe.permissions(db)
+            del row[right]
 
     def test_interruption_cleans_only_newly_created_ids(self):
         socket, db = "a" * 64, "b" * 64

@@ -302,6 +302,27 @@ def split(run, db):
     return passwords
 
 
+def verify_transition(checkpoint, application):
+    before, after = (
+        checkpoint["fingerprints"].copy(),
+        application["fingerprints"].copy(),
+    )
+    require(
+        application["pending"] == 0
+        and application["migrations"]
+        == checkpoint["migrations"] + checkpoint["pending"],
+        "Unexpected migration count after restore",
+    )
+    # The probe checks every packaged checksum. Only an actual upgrade may
+    # change the migration ledger, never the protected application records.
+    if checkpoint["pending"]:
+        del before["schema_migration"], after["schema_migration"]
+    require(
+        before == after and checkpoint["grades"] == application["grades"],
+        "Protected records changed during restore",
+    )
+
+
 def rehearse(args):
     started = time.monotonic()
     report = dict(
@@ -327,10 +348,7 @@ def rehearse(args):
                 return json.loads(client(WEB, probe, passwords[WEB]))
 
             first = readback()
-            require(
-                first["fingerprints"] == report["checkpoint"]["fingerprints"],
-                "Protected records changed during upgrade",
-            )
+            verify_transition(report["checkpoint"], first)
             report["application"] = first
             report["verified_seconds"] = round(time.monotonic() - started, 3)
             clocks = dict(

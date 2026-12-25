@@ -27,6 +27,48 @@ a production Docker context, mount a project database or start services.
    its existing digest. Capture exact image IDs. The rehearsal never pulls
    images. Keep the incident, copies, digests and reports private.
 
+## Establish one recovery point
+
+For a planned read-only exercise, bracket the cutoff with two inventories
+of the collector state, original responses, market packs, source controls
+and archive paths. Record file identity, size, nanosecond modification and
+change times. Pre-read changing files into private memory within the bracket.
+Reject a changing set, a nonempty SQLite journal or WAL, missing members,
+links, partial transfers or failed integrity checks. Never hold a writer lock
+through a network transfer. A raw copy of a changing [SQLite database](https://www.sqlite.org/howtocorrupt.html)
+can mix pages from different commits. Use a consistent backup mechanism
+when stable input cannot be established.
+
+Inside that bracket take a read-only repeatable-read
+[PostgreSQL snapshot](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION).
+Keep the exporting session open until
+[pg_dump](https://www.postgresql.org/docs/16/app-pgdump.html) imports its
+`--snapshot`. Use bounded lock waits. Save the source row counts and sorted
+row hashes using the checkpoint probe's encoding. Bind the UTC cutoff,
+software revision, schema, dump and external file digests to the same
+protected record. Recheck file identities through transfer, including any
+reused objects. Never substitute later files or grades. Identify newer
+activity separately. A one-time exercise does not change scheduled backups.
+
+On isolated copies verify all of the following before declaring coverage.
+
+- Recompute the active provider window from its initial usage, adjustments
+  and resolved charges. Compare with the last meter and subsequent charges.
+  Include held, overrun and interrupted obligations across windows. Check
+  request, reservation, pull and original-response identities, any staged
+  publication and the separate legacy quota ledger. Preserve uncertain
+  dispatch, account restrictions and every Stop or pause.
+- Match every packed market pull to the restored manifest by pull, batch,
+  content hash and raw and compressed sizes. Check original-response packs,
+  archive membership, staging totals and closed-day offsite coverage
+  separately. Compare actual native prices and sizes with the restored
+  offer and snapshot revision. Status-only rows cannot witness a quote.
+- Match frozen attempts, outcomes, observation identities, study settings,
+  commands and grants against the source. Have a second operator repeat
+  the procedure from the same protected inputs. Retain the measured age of
+  each source, rejected inputs and reconciliation gaps. Without an intact
+  independent copy, recovery from host loss remains unproven.
+
 ## Run each copy independently
 
 Set `DUMP`, `PLAINTEXT_SHA256`, `WEB_IMAGE`, `INCIDENT`, `SHARD` and
