@@ -18,6 +18,7 @@ from app.collection.prediction_producer import PredictionBudget
 from app.collection.source_bindings import required_cells
 from app.collection.source_session import normalize_native_scopes
 from app.collection.run_spec import preflight
+from app.collection.v1_comparison import POLICY as COMPARISON_POLICY
 from tests.test_native_http_reader import server, fixed
 from tests.test_ordinary_native_transport import configuration
 
@@ -50,6 +51,10 @@ class ScopeValidation(unittest.TestCase):
 class OrdinaryTypedHTTP(unittest.IsolatedAsyncioTestCase):
     async def run_scope(self,cells,requests=48,venue='kalshi',market_failure=False):
         calls=[];rows=[];stops=[];value=spec(cells,requests)
+        if venue == 'polymarket_us':
+            # This case asks for the documented locator. The wire fixture
+            # disables that optional comparison policy by default.
+            value['v1_comparison_policy'] = COMPARISON_POLICY
         value['native_discovery']['native_scopes']={venue:cells}
         selected={};schedule=(datetime.now(timezone.utc)+timedelta(days=3)).isoformat()
         async def deliver(writer):

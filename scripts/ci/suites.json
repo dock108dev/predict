@@ -799,5 +799,16 @@
       "tests/test_workspace_sessions.py",
       "tests/test_workspace_settings_accounting.py"
     ]
+  },
+  {
+    "name": "acquisition-boundaries",
+    "tests": [
+      "tests/test_supervised.py",
+      "tests/test_supervised_live.py",
+      "tests/test_integrated_acquisition.py",
+      "tests/test_journal_efficiency.py",
+      "tests/test_native_scope_bindings.py",
+      "tests/test_native_scope_discovery.py"
+    ]
   }
 ]
