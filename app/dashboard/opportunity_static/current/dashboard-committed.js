@@ -3,6 +3,12 @@
 export const betKey = row => row.ranked_bet_id || row.bet_id || row.id;
 export const venueOfferKey = row => JSON.stringify([betKey(row), row.venue, row.id]);
 
+// Include the same committed quotes for expiry, paint and delivery evidence.
+export function dashboardQuotes(packet) {
+  return [...(packet.rows || []).flatMap(row => [row, ...(row.other_quotes || [])]),
+    ...(packet.tracked_offers || []), ...(packet.positive_offers || []), ...(packet.ranked_offers || [])];
+}
+
 export function withPreparedCompatibility(packet) {
   if (!packet.snapshot_built_at || packet.schema !== 'predict-dashboard-1') return packet;
   const mark = row => ({...row, legacy_execution: true});

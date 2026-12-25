@@ -2,10 +2,9 @@ import {dateTime,venue,readable,percent,odds,selection,fairOdds,number} from './
 import {nativeVenuePrice} from './pregame-prices.js';
 import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-evidence.js';
 import {evidenceClock} from './pregame-liquidity.js';
-import {makeRowClickable} from './workspace-ui.js';
+import {makeRowClickable,node} from './workspace-ui.js';
 import {nativePriceMath,priceMath} from './price-math.js';
 
-const node=(tag,text,cls)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(cls)value.className=cls;return value;};
 function cell(row,label,...values){const cell=node('td');cell.dataset.label=label;for(const [i,value]of values.filter(v=>v!==null&&v!==undefined&&v!=='').entries())cell.append(node(i?'small':'strong',value));row.append(cell);return cell;}
 const venueName=offer=>venue(offer.venue||offer.represented_venue||offer.book);
 const offerPrice=offer=>odds(offer.price,offer.price_units,offer.calculation_payload?.display?.posted_odds,

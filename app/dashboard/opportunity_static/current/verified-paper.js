@@ -1,7 +1,5 @@
-import {count,node,pairs,pct,usd} from './workspace-ui.js';
-import {number} from './workspace-format.js';
+import {count,node,pairs,pct,money} from './workspace-ui.js';
 
-const money=value=>number(value)==null?'Unavailable':usd(value);
 const note=text=>node('p',text,'experiment-note');
 const first='Each exchange gets one attempt per game, period, market, side and exact line. The first quote with enough contracts to win $25 after fees uses that attempt, even if verification fails.';
 const after='Both fresh checks must pass within 5 seconds. Predict then requests a new exchange book and has up to 5 more seconds, before the original cutoff, to record a simulated fill.';

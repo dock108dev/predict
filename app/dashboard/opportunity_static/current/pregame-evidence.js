@@ -21,13 +21,19 @@ export function freshnessText(row,now=Date.now()){
  if(row.reference)texts.push('Reference '+(Number.isFinite(reference)?ageText(new Date(reference).toISOString(),now):'age unknown'));
  return texts.join(' · ');
 }
+let freshnessTimer;
 export function freshness(row){
+ // Only the retained pregame views render these clocks. The Dashboard imports fees.
+ freshnessTimer ??= setInterval(() => {
+   for (const e of document.querySelectorAll('[data-evidence]')) {
+     e.textContent = freshnessText(JSON.parse(e.dataset.evidence));
+   }
+ }, 30000);
  const e=node('span',freshnessText(row),'quote-evidence');
  e.dataset.evidence=JSON.stringify({times:row.times,reference:row.reference?{prices:row.reference.prices}:null});
  e.title='Original quote: '+(row.times?.source_at||'not supplied')+'. Reference timestamps: '+((row.reference?.prices||[]).map(p=>p.source_at||'unknown').join(', ')||'not supplied')+'. Calculation time does not renew these prices.';
  return e;
 }
-setInterval(()=>{for(const e of document.querySelectorAll('[data-evidence]')){e.textContent=freshnessText(JSON.parse(e.dataset.evidence));}},30000);
 
 export function feeAssumption(mode,available){
  if(mode?.enabled===false)return 'Fees excluded';

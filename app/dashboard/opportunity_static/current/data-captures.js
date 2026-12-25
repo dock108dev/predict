@@ -1,9 +1,8 @@
 import {referenceOnly,tradingContext} from './workspace-scope.js';
 import {priceWithAmerican} from './workspace-format.js';
-import {makeRowClickable} from './workspace-ui.js';
+import {recordedDetails,makeRowClickable,node} from './workspace-ui.js';
 // Compatibility inspection for immutable saved captures. Reads only existing
 // evidence APIs; never invokes snapshot refresh/recalculation controls.
-const node=(tag,text)=>{const element=document.createElement(tag);if(text!==undefined)element.textContent=text;return element;};
 const known=value=>value==null||value===''?'Unavailable':String(value);
 const text=value=>known(value).replaceAll('_',' ');
 function price(row) {
@@ -15,7 +14,6 @@ function price(row) {
 }
 const json=value=>JSON.stringify(value,null,2);
 async function get(url){const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(20000)}),value=await response.json();if(!response.ok)throw Error(value.error||value.reason||`Saved evidence unavailable (${response.status})`);return value;}
-function evidence(root,label,value){const details=node('details');details.append(node('summary',label),node('pre',json(value)));root.append(details);}
 function facts(root,values){const dl=node('dl');dl.className='research-detail-grid';for(const [name,value]of Object.entries(values))dl.append(node('dt',name),node('dd',known(value)));root.append(dl);}
 function download(root,label,value){const link=node('a',label),url=URL.createObjectURL(new Blob([json(value)+'\n'],{type:'application/json'}));link.className='research-button';link.href=url;link.download='predict-saved-capture-evidence.json';root.append(link);return ()=>URL.revokeObjectURL(url);}
 function position(row){const market=row.market||{};return row.selection_label||row.position||[text(market.market||row.family),text(row.side||row.outcome),row.line??market.line].filter(value=>value!=null).join(' · ');}
@@ -39,9 +37,9 @@ export async function renderSavedCapture(root,query,{inspectRoot,inspectTitle,di
    facts(inspectRoot,{Capture:result.captured_at,Book:row.venue,'Exact bet':position(row),'Source price':price(row),'Source time':row.times?.source_at,'Receipt time':row.times?.received_at,'Calculation status':reference?'Reference only':context?'Trading market · calculation unavailable':row.calculation_status||row.reason,'Quoted EV':reference?'Reference only':context?'Unavailable':row.conditional_return_percent??row.net_return_percent??row.gross_return_percent});
    inspectRoot.append(node('p',reference?'Reference only. This sportsbook observation is retained as price evidence for prediction market calculations.':context?'This retained exchange observation is trading-side context. Numeric calculation support for this market is unavailable.':'This saved prediction market calculation uses its recorded assumptions. Missing reference, fee and settlement inputs remain unavailable.'));
    cleanups.push(download(inspectRoot,'Export this exact saved observation',result));
-   evidence(inspectRoot,reference?'Retained source and calculation history · reference only':context?'Retained source history · unsupported trading market':'Probability, fees, cashflows and calculation',result.inspection||row);
-   evidence(inspectRoot,'Underlying received source evidence',result.originals||result);
-   evidence(inspectRoot,'Complete captured result',result);
+   inspectRoot.append(recordedDetails(reference?'Retained source and calculation history · reference only':context?'Retained source history · unsupported trading market':'Probability, fees, cashflows and calculation',result.inspection||row));
+   inspectRoot.append(recordedDetails('Underlying received source evidence',result.originals||result));
+   inspectRoot.append(recordedDetails('Complete captured result',result));
   }catch(error){if(isCurrent()&&generation===detailGeneration)inspectRoot.replaceChildren(node('p',error.message+' No latest observation has been substituted.'));}
  }
  const table=node('table'),thead=node('thead'),head=node('tr'),tbody=node('tbody');table.className='catalog-table';for(const name of ['Game / exact bet','Book','Price / calculation','Clocks','Inspect'])head.append(node('th',name));thead.append(head);

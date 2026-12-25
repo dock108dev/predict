@@ -1,3 +1,5 @@
+import {dashboardQuotes} from './dashboard-committed.js';
+
 export function quoteClock() {
   let serverOffset;
   let earliestServerOffset = -Infinity;
@@ -106,8 +108,7 @@ function deliveredQuotes(surface, packet) {
   if (surface === 'games') return packet.rows.flatMap(game => Object.values(game.markets)
     .flatMap(market => Object.values(market).filter(Array.isArray).flat()));
   if (surface === 'inspector') return [packet.result?.preview_offer].filter(Boolean);
-  return [...(packet.rows || []).flatMap(row => [row, ...(row.other_quotes || [])]),
-    ...(packet.tracked_offers || []), ...(packet.positive_offers || []), ...(packet.ranked_offers || [])];
+  return dashboardQuotes(packet);
 }
 
 export function inViewport(element) {

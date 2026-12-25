@@ -1,6 +1,6 @@
 // Build a page from one committed packet, filter selection and clock sample.
 // The controller owns DOM focus, subscriptions, timers and request generations.
-import {compareReadTimes, withLiveRanking} from './dashboard-committed.js';
+import {compareReadTimes, dashboardQuotes, withLiveRanking} from './dashboard-committed.js';
 import {gameStart, hasLiveEV, isRankedView, marketDeadline, productionAuthority,
   quoteAgeClock, visibleQuote} from './dashboard-eligibility.js';
 import {number} from './workspace-format.js';
@@ -55,19 +55,22 @@ export function selectPage(packet, {view, sort, offset, limit, now, lanes}) {
     .filter(liveEV)
     .map(row => !view ? {...row, upcoming: true} : row) : [];
   const publishedRows = packet.worktable ? packet.rows : withLiveRanking(packet.rows, currentRanking);
-  const page = publishedRows.flatMap(group => {
+  // The worktable already orders offers. Keep that order within each
+  // eligibility group instead of rechecking eligibility in a sort comparator.
+  const page = [], unranked = [];
+  for (const group of publishedRows) {
     const quotes = [group, ...(group.other_quotes || [])].map(row => visibleQuote(row, now, view)).filter(Boolean);
-    if (!quotes.length) return [];
-    if (rankLocally || !view && !liveEV(quotes[0]) && quotes.slice(1).some(liveEV)) {
+    if (!quotes.length) continue;
+    if (quotes.length > 1 && (rankLocally || !view && !liveEV(quotes[0]) && quotes.slice(1).some(liveEV))) {
       quotes.sort(compareRankedOffers);
     }
     const [first, ...other_quotes] = quotes;
-    return [{...first, other_quotes}];
-  });
+    const target = packet.worktable && !view && !liveEV(first) ? unranked : page;
+    target.push({...first, other_quotes});
+  }
   if (rankLocally) page.sort(compareRankedOffers);
-  else if (packet.worktable && !view) page.sort((a, b) => Number(liveEV(b)) - Number(liveEV(a)));
   if (currentRanking.length) page.splice(limit);
-  return page;
+  return unranked.length ? page.concat(unranked) : page;
 }
 
 const freshnessNoticeMs = 5 * 60_000;
@@ -88,8 +91,7 @@ export function eligibilityDeadline(packet, view) {
 }
 
 export function nextDisplayChange(packet, selected, eligibility, now) {
-  const quotes = [...packet.rows.flatMap(row => [row, ...(row.other_quotes || [])]),
-    ...(packet.tracked_offers || []), ...(packet.positive_offers || []), ...(packet.ranked_offers || [])];
+  const quotes = dashboardQuotes(packet);
   if (selected) quotes.push(selected);
   // Quote content changes on publication. A visible freshness or market
   // lifecycle boundary can also require a redraw without a new receipt.

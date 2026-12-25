@@ -4,9 +4,17 @@ export const byId = id => document.getElementById(id);
 export const text = value => value == null || value === '' ? 'Unknown' : String(value);
 export const label = value => text(value).replaceAll('_', ' ');
 export const count = value => value == null ? 'Unknown' : Number(value).toLocaleString('en-US');
-const currency = new Intl.NumberFormat('en-US', {style:'currency', currency:'USD'});
-export const usd = value => number(value) == null ? 'Unknown' : currency.format(number(value));
-export const pct = value => number(value) == null ? 'Unavailable' : (100 * number(value)).toFixed(2) + '%';
+export const currency = new Intl.NumberFormat('en-US', {style:'currency', currency:'USD'});
+function dollars(value, missing) {
+  const amount = number(value);
+  return amount == null ? missing : currency.format(amount);
+}
+export const usd = value => dollars(value, 'Unknown');
+export const money = value => dollars(value, 'Unavailable');
+export function pct(value) {
+  const ratio = number(value);
+  return ratio == null ? 'Unavailable' : (100 * ratio).toFixed(2) + '%';
+}
 const eastern = new Intl.DateTimeFormat('en-US', {
   timeZone:'America/New_York', month:'short', day:'numeric', year:'numeric',
   hour:'numeric', minute:'2-digit', timeZoneName:'short',
@@ -64,11 +72,13 @@ export function pairs(values, className = 'research-detail-grid') {
   }
   return element;
 }
-export function details(title, value) {
+// Preserve omission (blank) separately from a recorded JSON null in raw evidence.
+export function recordedDetails(title, value) {
   const element = node('details');
-  element.append(node('summary', title), node('pre', JSON.stringify(value ?? null, null, 2)));
+  element.append(node('summary', title), node('pre', JSON.stringify(value, null, 2)));
   return element;
 }
+export const details = (title, value = null) => recordedDetails(title, value);
 export function table(headers, rows) {
   const scroll = node('div', undefined, 'catalog-scroll');
   const element = node('table', undefined, 'catalog-table workspace-table');
