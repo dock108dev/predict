@@ -4,7 +4,9 @@ from bisect import bisect_right
 from datetime import timedelta
 from fractions import Fraction
 from collections import Counter, defaultdict
-from itertools import chain
+from heapq import merge
+from itertools import chain, islice
+from operator import itemgetter
 import re
 
 from app.comparison import net_win
@@ -266,7 +268,8 @@ class DashboardSnapshot:
         # A page can change without a new publication. Cache only membership,
         # ordering and counts for matching scopes between clock boundaries.
         # Health text, pagination and the visible quotes are rendered anew.
-        key = (sport, family, venue, view, term, sort, odds_min, odds_max, filter_odds,
+        ask_first = current_book_first and upcoming and sort is None
+        key = (ask_first, sport, family, venue, view, term, sort, odds_min, odds_max, filter_odds,
                bool(schedule), matching_members if term else None,
                (novig or {}).get('unknown'), (novig or {}).get('interrupted_through'),
                (novig or {}).get('reference_interrupted_through'),
@@ -285,12 +288,12 @@ class DashboardSnapshot:
                          bisect_right(block.kickoffs, at), bisect_right(block.kickoffs, until))
             if block.cache is None or block.cache[0] != selection:
                 result = self._match(block.groups, sport, family, venue, view, term, sort, earliest, latest,
-                                     filter_odds, schedule, matching_members, novig, at, until, ranked, pending_heads)
+                                     filter_odds, schedule, matching_members, novig, at, until, ranked, pending_heads, ask_first)
                 block.cache = selection, result
             members, matches, positive, known, books, last, counts = block.cache[1]
             totals.update(counts)
             represented.update(members)
-            options.extend(matches)
+            options.append(matches)
             candidates.extend(positive)
             for name, keys in known.items():
                 known_markets[name].update(keys)
@@ -300,13 +303,16 @@ class DashboardSnapshot:
                     bucket[market] = max(bucket.get(market, ''), deadline)
             for name, clock in last.items():
                 last_priced[name] = max(last_priced.get(name, ''), clock)
-        options.sort(key=lambda entry: entry[0])
-        options = [group for _, group in options]
-        if current_book_first and upcoming and sort is None:
-            # A current ask can have no exact reference, or exactly zero EV.
-            options.sort(key=lambda group: not any(has_ask for _, _, _, _, _, has_ask in group))
+        # Age keys are simple timestamps. A direct sort avoids walking the
+        # heap through every prior page when inspecting the oldest records.
+        if sort:
+            ordered = sorted(chain.from_iterable(options), key=itemgetter(0))
+        else:
+            # Merge ranked blocks only through this page. Counts and
+            # arrivals still cover every side in the eligibility window.
+            ordered = merge(*options, key=itemgetter(0))
         rows = []
-        for group in options[offset:offset + limit]:
+        for _, group in islice(ordered, offset, offset + limit):
             first, *others = [
                 _display(row, view, ev, outside)
                 for row, _, ev, outside, _, _ in group]
@@ -334,8 +340,8 @@ class DashboardSnapshot:
                             rank_exclusions={key[1]: value for key, value in totals.items()
                                              if isinstance(key, tuple) and key[0] == 'excluded'})
         return dict(
-            self.packet, rows=rows, total=len(options), offset=offset, stored_offers=totals['stored_offers'],
-            live_total=sum(group[0][2] is not None for group in options) if ranked else 0,
+            self.packet, rows=rows, total=sum(map(len, options)), offset=offset, stored_offers=totals['stored_offers'],
+            live_total=totals['live_total'],
             filters=dict(min_depth_usd=str(self.stake),
                          odds_min=odds_min, odds_max=odds_max) if ranked else None,
             valuation_coverage=coverage,
@@ -353,7 +359,7 @@ class DashboardSnapshot:
         )
 
     def _match(self, groups, sport, family, venue, view, term, sort, earliest, latest,
-               filter_odds, schedule, matching_members, novig, at, until, ranked, pending_heads):
+               filter_odds, schedule, matching_members, novig, at, until, ranked, pending_heads, ask_first):
         represented, options, candidates = set(), [], []
         book_markets = defaultdict(dict)
         known_markets = defaultdict(set)
@@ -440,7 +446,14 @@ class DashboardSnapshot:
             if kept:
                 if len(kept) > 1:
                     kept.sort(key=lambda item: _order(item, view, sort))
-                options.append((_order(kept[0], view, sort), kept))
+                priority = _order(kept[0], view, sort)
+                if ask_first:
+                    # A current ask can have no exact reference, or exactly zero EV.
+                    priority = (not any(item[5] for item in kept), priority)
+                options.append((priority, kept))
+                counts['live_total'] += kept[0][2] is not None
+        if not sort:
+            options.sort(key=itemgetter(0))
         counts.update(priced=priced, modeled=modeled, execution_recheck=rechecks, in_odds_range=in_range,
                       at_price_minimum=at_size, current_reference=referenced, stored_offers=visible_offers,
                       unavailable=unavailable)
