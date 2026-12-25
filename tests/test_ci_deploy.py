@@ -938,7 +938,10 @@ def test_fast_release_refuses_new_pending_schema_after_recheck(release_host):
     assert "Schema changed during fast release" in result.stderr
     assert any(" up -d --wait --no-recreate db" in c for c in commands)
     assert not any(
-        " stop " in c or " pg_dump " in c or "app.storage migrate" in c or " up -d --no-deps" in c
+        " stop " in c
+        or " pg_dump " in c
+        or "app.storage migrate" in c
+        or " up -d --no-deps" in c
         for c in commands
     )
     assert installed.read_text() == image_env(previous)
@@ -1107,7 +1110,17 @@ def test_web_compose_change_never_restarts_collector_on_failure_or_rollback(
 
 @pytest.mark.parametrize(
     "change",
-    ["collector", "db", "shared", "drift", "archive", "missing", "unapplied", "unmarked", "unverified"],
+    [
+        "collector",
+        "db",
+        "shared",
+        "drift",
+        "archive",
+        "missing",
+        "unapplied",
+        "unmarked",
+        "unverified",
+    ],
 )
 def test_automatic_release_refuses_unsafe_collection_replacement(release_host, change):
     previous, _, installed, image_env, run = release_host
