@@ -153,6 +153,12 @@ An over-budget upload stays pending. This checks a byte limit only. A bucket lis
 headroom. Without the file the scheduled job retains the existing
 database-only behavior.
 
+Coordinated capture requires PostgreSQL 16 tools built with zstd support
+on both the writer and recovery host. The custom dump uses zstd level 8.
+The envelope also compresses the original response packs while retaining
+their exact bytes and hashes. Check the size of the encrypted result
+before transfer. Existing database-only backups retain their original format.
+
 With the file present the uploader brackets one PostgreSQL snapshot
 with stable file inventories. The same encrypted envelope includes the
 custom dump, source row fingerprints, accounting, controls, retained

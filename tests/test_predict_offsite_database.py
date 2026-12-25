@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 import fcntl
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 from types import SimpleNamespace
+import zipfile
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -665,11 +667,29 @@ for line in sys.stdin:
             assert program == "pg_dump"
             if any(arg.startswith("--snapshot") for arg in args):
                 assert "--snapshot=A-B-C" in args
+                assert "--compress=zstd:8" in args
             script = f"import sys; sys.stdout.buffer.write({DAILY_BYTES!r})"
         return [sys.executable, "-c", script]
 
     monkeypatch.setattr(database, "database_command", command)
     return root, storage, ledger
+
+
+def test_checkpoint_compresses_original_packs_without_rewriting_them():
+    pack = io.BytesIO()
+    with zipfile.ZipFile(pack, "w") as original:
+        original.writestr("receipt.json", b'{"ok":true}')
+    data = pack.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    name = f"{checkpoint.ORIGINALS}/archive-v1/{digest}.zip"
+    target = io.BytesIO()
+    metadata = {"members": {}}
+    with zipfile.ZipFile(target, "w") as archive:
+        checkpoint.add_member(archive, metadata, name, io.BytesIO(data))
+    with zipfile.ZipFile(target) as archive:
+        assert archive.getinfo(name).compress_type == zipfile.ZIP_ZSTANDARD
+        assert archive.read(name) == data
+    assert metadata["members"][name] == [len(data), digest]
 
 
 def test_coordinated_daily_roundtrip_and_uncertain_retry(coordinated, recovery_certificate):

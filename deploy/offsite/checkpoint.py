@@ -203,9 +203,12 @@ def add_member(archive, metadata, name, source):
     size = 0
     digest = hashlib.sha256()
     entry = zipfile.ZipInfo(name)
-    if not name.endswith((".dump", ".gz", ".zst", ".zip")):
+    # The retained originals are ZIP packs with compressible records.
+    # Preserve each pack byte-for-byte inside the outer compressed stream.
+    original_pack = name.startswith(ORIGINALS + "/") and name.endswith(".zip")
+    if original_pack or not name.endswith((".dump", ".gz", ".zst", ".zip")):
         entry.compress_type = zipfile.ZIP_ZSTANDARD
-        entry.compress_level = 4
+        entry.compress_level = 8 if original_pack else 4
     with archive.open(entry, "w", force_zip64=True) as target:
         while chunk := source.read(1024**2):
             if not size and name == "database.dump" and not chunk.startswith(b"PGDMP"):
@@ -250,7 +253,9 @@ def write_bundle(root, day, connection, stream, objects):
             else:
                 with member(path, details) as source:
                     add_member(archive, metadata, name, source)
-        command = database.database_command("pg_dump", "-Fc", "-Z1", "--lock-wait-timeout=1s", "--snapshot=" + token)
+        command = database.database_command(
+            "pg_dump", "-Fc", "--compress=zstd:8", "--lock-wait-timeout=1s", "--snapshot=" + token,
+        )
         with subprocess.Popen(command, stdout=subprocess.PIPE) as dump:
             try:
                 add_member(archive, metadata, "database.dump", dump.stdout)
