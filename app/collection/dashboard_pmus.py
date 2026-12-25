@@ -24,39 +24,7 @@ IDENTITY_AGE = timedelta(seconds=60)
 DOCUMENT_BYTES = 3 * 1024 * 1024
 PAGE_SIZE = 20
 MAX_PAGES = 3
-MAX_BOOKS = 4
-MAX_TRACKED_SLOTS = 128
 WINNER = re.compile(r'^This market will settle to the winner of the (.+?) vs\.? (.+?) game\b')
-
-
-class BookSelector:
-    """Rotate a small REST book allowance across main and alternate strikes."""
-
-    def __init__(self):
-        self.offsets = {}
-
-    def select(self, scope, bindings, events):
-        slated = {cid: b for cid, b in bindings.items() if b['venue'] == 'polymarket_us' and not b['reason']}
-        if not slated:
-            return bindings
-        main = {slated[cid]['market_id'] for rows in events.values() for cid, _, record in rows
-                if cid in slated and (record.get('comparison_source_metadata') or {}).get('alternate') is False}
-        alternate = {b['market_id'] for b in slated.values()} - main
-        main_count = min(len(main), MAX_BOOKS - int(bool(alternate)))
-        alternate_count = min(len(alternate), MAX_BOOKS - main_count)
-        main_count = min(len(main), MAX_BOOKS - alternate_count)
-        main_offset, alternate_offset = self.offsets.pop(scope, (0, 0))
-
-        def rotate(values, offset, count):
-            ordered = sorted(values)
-            return {ordered[(offset+position) % len(ordered)] for position in range(count)}
-
-        selected = rotate(main, main_offset, main_count) | rotate(alternate, alternate_offset, alternate_count)
-        self.offsets[scope] = main_offset+main_count, alternate_offset+alternate_count
-        if len(self.offsets) > MAX_TRACKED_SLOTS:
-            self.offsets.pop(next(iter(self.offsets)))
-        return {cid: dict(b, reason='native_book_capacity') if cid in slated and b['market_id'] not in selected else b
-                for cid, b in bindings.items()}
 
 
 def _open(row):

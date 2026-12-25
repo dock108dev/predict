@@ -197,28 +197,3 @@ def test_checkpoint_discovery_reports_partial_error_and_filters_exact_game():
     assert {book['contract']['family'] for book in found.values()} == {'moneyline', 'total'}
     assert unrelated == {}
     assert gaps == {'polymarket_us:spread': 'native_book_unavailable'}
-
-
-def test_slot_selector_rotates_unique_markets_and_keeps_both_sides():
-    selector = dashboard_pmus.BookSelector()
-    markets = {f'{market}-{side}': dict(venue='polymarket_us', market_id=str(market), reason=None)
-        for market in range(8) for side in ('long', 'short')}
-    markets['other'] = dict(venue='kalshi', market_id='2', reason=None)
-    markets['unknown'] = dict(venue='polymarket_us', market_id='bad', reason='fee_unverified')
-    events = {'sgo': [(cid, 'current', dict(comparison_source_metadata=dict(alternate=int(cid[0]) >= 4)))
-                      for cid in markets if cid[0].isdigit()]}
-
-    def selected(scope):
-        result = selector.select(scope, markets, events)
-        assert result['other'] is markets['other'] and result['unknown'] is markets['unknown']
-        picks = {b['market_id'] for cid, b in result.items() if cid[0].isdigit() and b['reason'] is None}
-        assert len(picks) == 4 and sum(int(m) >= 4 for m in picks) == 1
-        for market in range(8):
-            expected = None if str(market) in picks else 'native_book_capacity'
-            assert result[f'{market}-long']['reason'] == result[f'{market}-short']['reason'] == expected
-        return picks
-
-    first = selected(('NBA', 'slot-1'))
-    assert selected(('NBA', 'slot-2')) == first
-    assert first == {'0', '1', '2', '4'}
-    assert selected(('NBA', 'slot-1')) == {'0', '1', '3', '5'}
