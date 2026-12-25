@@ -579,6 +579,34 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
 
 
 class RuntimeFailureHandling(IsolatedRuntimeClient):
+    async def test_availability_joins_all_verifiers_before_closing_reader_watch(self):
+        from app.collection.availability_worker import AvailabilityWorker
+
+        worker = AvailabilityWorker(None)
+        interrupted, release = asyncio.Event(), asyncio.Event()
+
+        async def persist_interruption():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                interrupted.set()
+                await release.wait()
+
+        worker.tasks = [asyncio.create_task(persist_interruption()),
+                        asyncio.create_task(asyncio.Event().wait())]
+        watch = asyncio.create_task(asyncio.Event().wait())
+        worker.reader_watch.tasks.add(watch)
+        close = asyncio.create_task(worker.close())
+        try:
+            await asyncio.wait_for(interrupted.wait(), 1)
+            self.assertTrue(worker.tasks[1].cancelling())
+            self.assertFalse(watch.cancelling())
+            self.assertFalse(close.done())
+        finally:
+            release.set()
+            await close
+        self.assertTrue(all(task.cancelled() for task in [*worker.tasks, watch]))
+
     async def test_paper_process_launch_retries_and_stop_clears_lane_retry_deadlines(self):
         import json
         from app.collection import data_runtime

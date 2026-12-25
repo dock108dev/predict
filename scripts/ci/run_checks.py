@@ -16,7 +16,13 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 from offline_shards import PARTS, combine, node_client, partition
-from selection import portable_exclusions
+from selection import (
+    offline_modules,
+    offline_clients,
+    offline_omissions,
+    syntax_checks,
+    portable_exclusions,
+)
 from reporting import (
     behavior_table,
     case_id,
@@ -331,7 +337,6 @@ def main():
         )
     output.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    groups = json.loads((ROOT / "scripts/ci/suites.json").read_text())
     policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
     commands = [
         (
@@ -345,10 +350,10 @@ def main():
             False,
         ),
     ]
-    for source in sorted((ROOT / "app/dashboard").rglob("*.js")):
+    for name, source in syntax_checks(ROOT).items():
         commands.append(
             (
-                "syntax-" + source.relative_to(ROOT).as_posix().replace("/", "-"),
+                name,
                 ["node", "--check", str(source)],
                 False,
             )
@@ -356,35 +361,31 @@ def main():
     # Each invocation owns its coverage DB; parallel/local checks cannot erase
     # or inherit a prior measurement from the checkout.
     os.environ["COVERAGE_FILE"] = str(output / ".coverage")
-    for group in groups:
-        for source in group["tests"]:
-            name = group["name"] + "__" + Path(source).stem
-            commands.append(
-                (
-                    name,
-                    [
-                        sys.executable,
-                        "-m",
-                        "pytest",
-                        "-q",
-                        "--tb=short",
-                        "-o",
-                        "faulthandler_timeout=30",
-                        "--cov=app",
-                        "--cov-branch",
-                        "--cov-append",
-                        "--cov-report=",
-                        f"--junitxml={output / (name + '.xml')}",
-                        *portable_exclusions([source], policy),
-                        source,
-                    ],
-                    True,
-                )
+    for name, source in offline_modules(ROOT).items():
+        commands.append(
+            (
+                name,
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "--tb=short",
+                    "-o",
+                    "faulthandler_timeout=30",
+                    "--cov=app",
+                    "--cov-branch",
+                    "--cov-append",
+                    "--cov-report=",
+                    f"--junitxml={output / (name + '.xml')}",
+                    *portable_exclusions([source], policy),
+                    source,
+                ],
+                True,
             )
-    browser = json.loads((ROOT / "scripts/ci/browser-suites.json").read_text())
-    for name in browser["required"]:
-        source = ROOT / "tests" / name
-        commands.append((source.stem, ["node", str(source)], False))
+        )
+    for name, source in offline_clients(ROOT).items():
+        commands.append((name, ["node", str(ROOT / "tests" / source)], False))
     reports = [
         (
             "coverage-json",
@@ -438,21 +439,7 @@ def main():
                 "tests": None,
                 "reason": reason,
             }
-            for name, reason in browser["deferred"].items()
-        )
-        records.extend(
-            {
-                "name": name,
-                "status": "SKIPPED",
-                "required": False,
-                "tests": None,
-                "reason": reason,
-            }
-            for name, reason in {
-                **policy["deferred"],
-                **policy.get("sql", {}),
-                **policy["archival_nodes"],
-            }.items()
+            for name, reason in offline_omissions(ROOT, policy).items()
         )
     write_report(output, records, started)
     for index, (name, command, junit) in enumerate(commands, len(previous)):

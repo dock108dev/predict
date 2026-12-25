@@ -16,6 +16,7 @@ from .activity_collector import ActivityBudgetDelayed, budget_admit
 from .current_policy import aggregate_provider, aggregate_scope
 from .experiment_acquisition import late_protection_until
 from .native_reference_refresh import DISTANT_EVENT_BATCH
+from .shutdown import cancel_and_join
 from .sportsgameodds_adapter import matches_single_event
 from .sportsgameodds_collector import AccountAdmissionDelayed, GuardedPageCollector, InvalidProviderPage
 from .sportsgameodds_schedule import operating_day_start, response_object_charge
@@ -182,9 +183,7 @@ class ReaderWatch:
             del recent[:-TRACE_LIMIT]
 
     async def close(self):
-        for task in self.tasks:
-            task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await cancel_and_join(*self.tasks)
 
 
 def _check_event(page, event_id, league, start):

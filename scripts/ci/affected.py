@@ -20,6 +20,7 @@ from selection import (
     helper_consumers,
     mixed_nodes,
     portable_exclusions,
+    portable_suites,
     sql_module,
     TEST_ROOTS,
 )
@@ -108,9 +109,8 @@ def changes(root, base=None):
 
 
 def plan(root, paths, *, full=False):
-    groups = json.loads((root / "scripts/ci/suites.json").read_text())
-    by_name = {g["name"]: g["tests"] for g in groups}
-    portable = {p for g in groups for p in g["tests"]}
+    by_name = portable_suites(root)
+    portable = {path for tests in by_name.values() for path in tests}
     policy = json.loads((root / "scripts/ci/python-policy.json").read_text())
     unit, sql, browser, reasons = set(), set(), set(), []
     docs = False

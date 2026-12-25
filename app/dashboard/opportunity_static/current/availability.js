@@ -1,4 +1,4 @@
-import {count,details,link,node,pairs,pct,readJSON,stack,table,usd} from './workspace-ui.js';
+import {count,details,link,node,pairs,pct,readJSON,stack,table,money} from './workspace-ui.js';
 import {number,readable,selection,venue} from './workspace-format.js';
 
 import {paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
@@ -49,7 +49,6 @@ const laneNames={kalshi_rest:'Kalshi books',polymarket_us_rest:'Polymarket US bo
   polymarket_us_stream:'Polymarket US stream',sportsgameodds:'SportsGameOdds'};
 const title=value=>labels[value]||readable(value).replace(/^sgo /,'SportsGameOdds ').replace(/^./,letter=>letter.toUpperCase());
 const signed=value=>value==null?missing:String(value).replace(/^-/, '−');
-const money=value=>number(value)==null?missing:usd(value);
 const units=value=>number(value)?.toLocaleString('en-US',{maximumFractionDigits:6})??missing;
 const latency=value=>value==null?missing:units(value)+' ms';
 const rate=(confirmed,total)=>total?pct(confirmed/total):'No observations';

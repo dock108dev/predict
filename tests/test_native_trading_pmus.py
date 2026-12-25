@@ -19,6 +19,25 @@ from app.comparison.native_observation import PMUS_STREAM, adopt
 from tests.test_dashboard_pmus_stream import AT, binding
 
 
+def test_empty_pmus_turn_clears_old_plan_and_renewals_but_keeps_repayment():
+    trader = NativeTrading(None, now=lambda: AT)
+    debt = ('polymarket_us', 'event', 'former')
+    trader.pmus_displaced = debt
+    trader.pmus_swap = (debt, debt)
+    trader.pmus_overdue = ['former']
+    trader.pmus_renewals = {'former'}
+    trader.attempted = {debt: AT, ('kalshi', 'event', 'market'): AT}
+    scopes = []
+    stream = SimpleNamespace(matches_scope=lambda books: scopes.append(books))
+
+    assert trader._book_plan('polymarket_us', stream) == ({}, {})
+    assert scopes == [{}]
+    assert trader.pmus_renewals == set() and trader.pmus_swap is None
+    assert trader.pmus_overdue == [] and trader.pmus_displaced == debt
+    assert trader.attempted == {('kalshi', 'event', 'market'): AT}
+    assert trader.progress['quote_lanes']['polymarket_us_rest']['reason'] == 'no_eligible_rest_markets'
+
+
 def test_pmus_rotation_serves_both_sides_including_the_last_selected_market():
     async def run():
         now = AT

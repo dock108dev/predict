@@ -25,6 +25,7 @@ from .venue_access import ENDPOINTS, load_credentials
 from .current_sink import utc
 from .current_policy import aggregate_provider, live_enabled, native_scope, native_markets
 from .odds_http import BudgetStop
+from .shutdown import cancel_and_join
 
 # Re-export existing helper imports while keeping socket ownership in this module.
 from .current_native_catalog import (
@@ -301,7 +302,7 @@ class NativeWorker:
         self.publication_handle=None
         if self.publication_task and not self.publication_task.done():return
         if self.closed or self.failed or not self.service.dispatch:
-            self.withdraw_pending(list(self.pending_books),'cancellation')
+            self.withdraw_pending(self.pending_books, 'cancellation')
             return
         if self.invalidation_boundary:
             self.publication_handle=asyncio.get_running_loop().call_later(.01,self.flush_books)
@@ -1449,8 +1450,7 @@ class NativeWorker:
                 self.lifecycle.begin_connection(self.metrics['connections'])
                 self.confirmations.begin(self.metrics['connections'])
                 self.synchronization.begin(self.metrics['connections'], market_index)
-                if self.publication_handle:self.publication_handle.cancel()
-                self.publication_handle=None;self.withdraw_pending(list(self.pending_books),'resync')
+                self._withdraw_publication('resync')
                 self.image_versions={mid:version for mid,version in self.image_versions.items() if mid in market_index}
                 self.derived_versions={mid:version for mid,version in self.derived_versions.items() if mid in market_index}
                 await call(self.service, self.service.source_state, self.venue, 'resyncing', 'Waiting for a complete native book image.')
@@ -1912,11 +1912,7 @@ class NativeWorker:
                 self.metrics['stream_cleanup_stage']='reconstruction'
                 if reconstruction:await reconstruction.close()
                 self.metrics['stream_cleanup_stage']='publication'
-                if self.publication_handle:self.publication_handle.cancel()
-                self.publication_handle=None;self.withdraw_pending(list(self.pending_books),'resync')
-                if self.publication_task and not self.publication_task.done():
-                    self.publication_task.cancel()
-                    await asyncio.gather(self.publication_task,return_exceptions=True)
+                await self._stop_publication('resync')
                 self.metrics['stream_cleanup_stage']='socket'
                 if self.socket:
                     await self.socket.close()
@@ -1932,17 +1928,24 @@ class NativeWorker:
             # Local socket pacing must not abort a checkpointed HTTP traversal.
             await asyncio.sleep(delay)
 
+    def _withdraw_publication(self, reason):
+        if self.publication_handle:
+            self.publication_handle.cancel()
+        self.publication_handle = None
+        self.withdraw_pending(self.pending_books, reason)
+
+    async def _stop_publication(self, reason):
+        self._withdraw_publication(reason)
+        if self.publication_task and not self.publication_task.done():
+            await cancel_and_join(self.publication_task)
+
     async def stop_stream(self, reason='cancellation'):
         self.synchronization.revoke('stopped')
         # Revoke callbacks before joining publication: a joined SQL worker can
         # take time, during which the old stream must not admit another image.
         task, self.stream_task = self.stream_task, None
         if task:task.cancel()
-        if self.publication_handle:self.publication_handle.cancel()
-        self.publication_handle=None;self.withdraw_pending(list(self.pending_books),reason)
-        if self.publication_task and not self.publication_task.done():
-            self.publication_task.cancel()
-            await asyncio.gather(self.publication_task,return_exceptions=True)
+        await self._stop_publication(reason)
         if task:
             await asyncio.gather(task, return_exceptions=True)
         if self.socket:

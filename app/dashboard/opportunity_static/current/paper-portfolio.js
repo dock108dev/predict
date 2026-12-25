@@ -1,11 +1,10 @@
 // All amounts, rankings and comparable populations come from the same frozen report.
-import {count,link,node,pct,stack,table,usd} from './workspace-ui.js';
+import {count,link,node,pct,stack,table,money} from './workspace-ui.js';
 import {number,readable,selection,venue} from './workspace-format.js';
 import {closingDetail,closingLabel,closingReport} from './sportsbook-close.js';
 import {performanceFigure} from './experiment-analysis.js';
 
 const missing='Unavailable';
-const money=value=>number(value)==null?missing:usd(value);
 const positive=value=>number(value)>0?'+':'';
 const profit=value=>positive(value)+money(value);
 const rate=value=>positive(value)+pct(value);

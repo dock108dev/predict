@@ -748,7 +748,7 @@ class SportsGameOddsWorker:
                         records=records,sgo_reference_rows=reference_rows,sgo_event_frames=event_frames,
                         receipt_sha256=page.receipt_sha256,event_scopes=event_scopes,complete_venues=[],received_at=received_at,
                         collection_mode=(collection_run or {}).get('kind','monitor'), collection_run=collection_run)
-        if packed_size(envelope) > ingress_bytes:
+        if packed_size(envelope, record_depth=2) > ingress_bytes:
             raise ValueError('SGO current page exceeds ingress bound')
         prepared = dict(sport=sport, records=records, reference_rows=reference_rows, event_frames=event_frames,
                         received_at=received_at, receipt_sha256=page.receipt_sha256, event_scopes=event_scopes, collection_run=collection_run)

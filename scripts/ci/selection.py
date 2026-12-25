@@ -1,6 +1,8 @@
 """Shared fixture dependency traversal and test runtime ownership."""
 
 import ast
+import json
+import re
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +16,61 @@ from lane_targets import (
 
 TEST_PATTERNS = ("test_*.py", "*_test.py")
 TEST_ROOTS = ("tests/", "browser_tests/", "integration_tests/")
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def portable_suites(root):
+    groups = json.loads((root / "scripts/ci/suites.json").read_text())
+    suites = {group["name"]: group["tests"] for group in groups}
+    if not groups or any(not group["tests"] for group in groups):
+        raise ValueError("Empty required Python suite")
+    if len(suites) != len(groups):
+        raise ValueError("Duplicate required suite or Python input")
+    return suites
+
+
+def offline_modules(root=ROOT):
+    """Bind each portable report to its test file before starting any part."""
+    modules = {}
+    for suite, tests in portable_suites(root).items():
+        for source in tests:
+            name = suite + "__" + Path(source).stem
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+                raise ValueError("Invalid Python report name: " + name)
+            if name in modules:
+                raise ValueError("Duplicate required suite or Python input: " + name)
+            modules[name] = source
+    return modules
+
+
+def offline_clients(root=ROOT):
+    required = json.loads((root / "scripts/ci/browser-suites.json").read_text())[
+        "required"
+    ]
+    clients = {Path(name).stem: name for name in required}
+    if len(clients) != len(required):
+        raise ValueError("Duplicate client input or client report name collision")
+    return clients
+
+
+def syntax_checks(root):
+    checks = {}
+    for path in sorted((root / "app/dashboard").rglob("*.js")):
+        name = "syntax-" + path.relative_to(root).as_posix().replace("/", "-")
+        if name in checks:
+            raise ValueError("Duplicate syntax report: " + name)
+        checks[name] = path
+    return checks
+
+
+def offline_omissions(root, policy):
+    clients = json.loads((root / "scripts/ci/browser-suites.json").read_text())
+    return (
+        clients["deferred"]
+        | policy["deferred"]
+        | policy.get("sql", {})
+        | policy["archival_nodes"]
+    )
 
 
 def test_modules(root, directory):

@@ -30,6 +30,7 @@ from .native_trading_novig import discover as novig_discover, bindings as novig_
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
 from .novig_experiment_depth import REQUEST_SPACING_SECONDS, book_depth
 from .runtime_status import clock
+from .shutdown import cancel_and_join
 
 DISCOVERY_SECONDS = 45
 READ_SECONDS = 6
@@ -302,8 +303,7 @@ class NativeTrading:
 
     async def close(self):
         if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+            await cancel_and_join(self.task)
 
     def products(self):
         from app.fees.product_schedules import read_all
@@ -1418,117 +1418,100 @@ class NativeTrading:
 
     def _book_plan(self, venue_filter, stream=None):
         at = self.now()
-        self.planned_books[venue_filter] = planned = {}
-        by_venue = defaultdict(dict)
+        venue = venue_filter
+        self.planned_books[venue] = planned = {}
+        groups = defaultdict(dict)
         for cid, binding in self.bindings.items():
-            if binding["venue"] != venue_filter:
-                continue
-            if binding.get("reason"):
-                continue
-            venue = binding["venue"]
-            key = venue, binding["event_id"], binding["market_id"]
-            by_venue[venue].setdefault(key, {})[cid] = binding
+            if binding["venue"] == venue and not binding.get("reason"):
+                groups[venue, binding["event_id"], binding["market_id"]][cid] = binding
         self.attempted = {
-            key: value
-            for key, value in self.attempted.items()
-            if key[0] != venue_filter or key in by_venue[venue_filter]
+            key: value for key, value in self.attempted.items()
+            if key[0] != venue or key in groups
         }
-        self.progress["feed_activity"].setdefault(venue_filter, {})["bindings"] = bool(by_venue[venue_filter])
-        if venue_filter in REST_LANES and not by_venue[venue_filter]:
-            self.progress["quote_lanes"][REST_LANES[venue_filter]].update(
-                state="quiet", reason="no_eligible_rest_markets", next_due_at=None)
-
-        def rank(item):
-            key, bindings = item
-            starts = min(
-                stamp(b["_record"]["event"]["scheduled_start"])
-                for b in bindings.values()
-            )
-            due = self.attempted.get(key, at - timedelta(days=1))
-            exact_ref = any(
-                self.references.get(cid) and self.references[cid] > at
-                for cid in bindings
-            )
-            near = starts <= at + timedelta(hours=2)
-            hot = exact_ref and near
-            due += timedelta(seconds=3) if hot else COLD_BOOK_INTERVAL
-            return due, starts, key, hot, near, bindings
-
+        self.progress["feed_activity"].setdefault(venue, {})["bindings"] = bool(groups)
         result, stream_pmus = {}, {}
-        for venue, groups in by_venue.items():
-            if venue == "polymarket_us":
-                stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
-                    at=at, references=self.references)
-                if stream is not None and stream.matches_scope(stream_pmus):
-                    # Quiet synchronized images need no fallback slot. An
-                    # incomplete image or a subscription change can need REST.
-                    groups = {key: sides for key, sides in groups.items() if not all(
-                        cid in stream_pmus and stream.covers(b) for cid, b in sides.items()
-                    )}
-            ranked = [rank(item) for item in groups.items()]
-            if venue in REST_LANES:
-                lane = self.progress["quote_lanes"][REST_LANES[venue]]
-                due = min((max(at, row[0]) for row in ranked if at < row[1]), default=None)
-                lane["next_due_at"] = due.isoformat() if due else None
-                if due is None or due > at:
-                    if due is None or lane.get("state") not in ("deferred", "stalled", "recovering", "backoff", "failed"):
-                        lane.update(state="quiet", reason="waiting_for_scheduled_book_turn" if due
-                                    else "no_eligible_rest_markets")
-            limit = BOOKS_PER_TURN[venue]
-            oldest = at - COLD_BOOK_INTERVAL
-            lead = native_dashboard_refresh_lead(venue)
-            last_attempt = at - timedelta(seconds=TURN_PAUSE_SECONDS)
-            renewal = []
-            for row in ranked if lead else ():
-                _, starts, key, _, near, sides = row
-                expiries = (self.priced_expiries.get(cid) for cid in sides)
-                expiry = max((value for value in expiries if value), default=None)
-                can_renew = (
-                    at < starts
-                    and expiry
-                    and oldest < expiry <= at + lead
-                    and self.attempted.get(key, oldest) <= last_attempt
-                )
-                if can_renew:
+        if venue == "polymarket_us":
+            stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
+                at=at, references=self.references)
+            if stream is not None and stream.matches_scope(stream_pmus):
+                # Quiet synchronized images need no fallback slot. An
+                # incomplete image or a subscription change can need REST.
+                groups = {key: sides for key, sides in groups.items() if not all(
+                    cid in stream_pmus and stream.covers(b) for cid, b in sides.items()
+                )}
+
+        limit = BOOKS_PER_TURN[venue]
+        lead = native_dashboard_refresh_lead(venue)
+        oldest = at - COLD_BOOK_INTERVAL
+        last_attempt = at - timedelta(seconds=TURN_PAUSE_SECONDS)
+        unattempted = at - timedelta(days=1)
+        near_until = at + timedelta(hours=2)
+        hot_interval = timedelta(seconds=3)
+        next_due = None
+        ready, renewal = [], []
+        for key, sides in groups.items():
+            starts = min(stamp(b["_record"]["event"]["scheduled_start"]) for b in sides.values())
+            if starts <= at:
+                continue
+            near = starts <= near_until
+            hot = near and any(self.references.get(cid) and self.references[cid] > at for cid in sides)
+            attempted = self.attempted.get(key, unattempted)
+            due_at = attempted + (hot_interval if hot else COLD_BOOK_INTERVAL)
+            if next_due is None or due_at < next_due:
+                next_due = due_at
+            row = due_at, starts, key, hot, near, sides
+            if due_at <= at:
+                ready.append(row)
+            if lead and attempted <= last_attempt:
+                expiry = max((value for cid in sides if (value := self.priced_expiries.get(cid))), default=None)
+                if expiry and oldest < expiry <= at + lead:
                     renewal.append((expiry <= at, not near, expiry, row))
-            share = min(limit, max(1, BOOKS_PER_TURN[venue] // 4))
-            # Keep a share of the existing turn for previously priced books
-            # nearing expiry, even if the sportsbook reference is missing.
-            renewals = [row for _, _, _, row in sorted(renewal)[:share]]
-            renewing = {row[2] for row in renewals}
+        if venue in REST_LANES:
+            lane = self.progress["quote_lanes"][REST_LANES[venue]]
+            if next_due is None:
+                lane.update(state="quiet", reason="no_eligible_rest_markets", next_due_at=None)
+            else:
+                lane["next_due_at"] = max(at, next_due).isoformat()
+                if next_due > at and lane.get("state") not in ("deferred", "stalled", "recovering", "backoff", "failed"):
+                    lane.update(state="quiet", reason="waiting_for_scheduled_book_turn")
+        share = min(limit, max(1, limit // 4))
+        # Keep a share of the existing turn for previously priced books
+        # nearing expiry, even if the sportsbook reference is missing.
+        renewals = [row for _, _, _, row in sorted(renewal)[:share]]
+        renewing = {row[2] for row in renewals}
+        if venue == "polymarket_us":
+            self.pmus_renewals = {market for _, _, market in renewing}
+        due = sorted(row for row in ready if row[2] not in renewing)
+        hot = [row for row in due if row[3]]
+        near = [row for row in due if row[4] and not row[3]]
+        distant = [row for row in due if not row[4]]
+        limit -= len(renewals)
+        distant_reserve = min(len(distant), share - sum(not row[4] for row in renewals))
+        near_reserve = min(len(near), share - sum(row[4] and not row[3] for row in renewals))
+        # A renewal can leave only two slots for three cohorts. Include
+        # the oldest referenced book so repeated renewals cannot starve it.
+        reserved = sorted(hot[:1] + near[:near_reserve] + distant[:distant_reserve])[:limit]
+        distant_reserve = sum(not row[4] for row in reserved)
+        hot_count = min(len(hot), limit - sum(not row[3] for row in reserved))
+        near_count = min(len(near), limit - hot_count - distant_reserve)
+        selected = (
+            _choose_books(hot, hot_count) + _choose_books(near, near_count)
+            + _choose_books(distant, limit - hot_count - near_count)
+        )
+        if venue == "polymarket_us":
+            if monotonic() >= self.pmus_priority_until:
+                self.pmus_overdue = []
+            priority.prioritize(self, due, selected, at)
+        for due_at, starts, key, hot, near, bindings in renewals + selected:
+            # A first observation or a renewal picked by expiry has no
+            # elapsed interval from an ordinary scheduled due time.
+            ordinary_due = due_at if key in self.attempted and key not in renewing else None
+            planned[key[1:]] = (at, ordinary_due)
+            if venue not in ("novig", "polymarket_us"):
+                self.attempted[key] = at
             if venue == "polymarket_us":
-                self.pmus_renewals = {market for _, _, market in renewing}
-            due = sorted(row for row in ranked if row[0] <= at < row[1] and row[2] not in renewing)
-            hot = [row for row in due if row[3]]
-            near = [row for row in due if row[4] and not row[3]]
-            distant = [row for row in due if not row[4]]
-            limit -= len(renewals)
-            distant_reserve = min(len(distant), share - sum(not row[4] for row in renewals))
-            near_reserve = min(len(near), share - sum(row[4] and not row[3] for row in renewals))
-            # A renewal can leave only two slots for three cohorts. Include
-            # the oldest referenced book so repeated renewals cannot starve it.
-            reserved = sorted(hot[:1] + near[:near_reserve] + distant[:distant_reserve])[:limit]
-            distant_reserve = sum(not row[4] for row in reserved)
-            hot_count = min(len(hot), limit - sum(not row[3] for row in reserved))
-            near_count = min(len(near), limit - hot_count - distant_reserve)
-            selected = (
-                _choose_books(hot, hot_count) + _choose_books(near, near_count)
-                + _choose_books(distant, limit - hot_count - near_count)
-            )
-            if venue == "polymarket_us":
-                if monotonic() >= self.pmus_priority_until:
-                    self.pmus_overdue = []
-                priority.prioritize(self, due, selected, at)
-            for due_at, starts, key, hot, near, bindings in renewals + selected:
-                # A first observation or a renewal picked by expiry has no
-                # elapsed interval from an ordinary scheduled due time.
-                ordinary_due = due_at if key in self.attempted and key not in renewing else None
-                planned[key[1:]] = (at, ordinary_due)
-                if venue not in ("novig", "polymarket_us"):
-                    self.attempted[key] = at
-                if venue == "polymarket_us":
-                    bindings = priority.planned_bindings(self, key, bindings, starts, hot, near)
-                result.update(bindings)
+                bindings = priority.planned_bindings(self, key, bindings, starts, hot, near)
+            result.update(bindings)
         return result, stream_pmus
 
     def _identity_scope(self, venue, attempted):
@@ -1537,33 +1520,41 @@ class NativeTrading:
         distant = {}
         urgent = set()
         subscribed = self.stream.wanted if venue == "polymarket_us" and self.stream is not None else ()
+        if not self.bindings:
+            return None
+        recheck = at + IDENTITY_RECHECK_LEAD
+        latest_start = at + DASHBOARD_DISCOVERY_WINDOW
+        priority_until = at + IDENTITY_PRIORITY_WINDOW
+        price_floor = at - COLD_BOOK_INTERVAL
+        read_until = at + timedelta(seconds=READ_SECONDS)
         for cid, binding in self.bindings.items():
             if binding["venue"] != venue:
                 continue
             event = binding["_record"]["event"]
             start = stamp(event["scheduled_start"])
             key = event["competition"], start
-            if not at < start <= at + DASHBOARD_DISCOVERY_WINDOW:
+            if not at < start <= latest_start:
                 continue
             deadline = binding.get("terms_valid_until")
-            if deadline and stamp(deadline) > at + IDENTITY_RECHECK_LEAD:
+            deadline = stamp(deadline) if deadline else None
+            if deadline and deadline > recheck:
                 continue
             if key in attempted and at - attempted[key] < IDENTITY_RETRY_WAIT:
                 continue
             exact = bool(self.references.get(cid) and self.references[cid] > at)
-            if start > at + IDENTITY_PRIORITY_WINDOW:
+            if start > priority_until:
                 main = binding["_record"].get("comparison_source_metadata", {}).get("alternate") is False
                 if deadline and not binding.get("reason") and (exact or main):
                     distant[key] = min(distant.get(key, not exact), not exact)
                 continue
             priced_until = self.priced_expiries.get(cid)
             if binding.get("route") in subscribed or (
-                deadline and priced_until and priced_until > at - COLD_BOOK_INTERVAL
-                and stamp(deadline) <= at + timedelta(seconds=READ_SECONDS)
+                deadline and priced_until and priced_until > price_floor
+                and deadline <= read_until
             ):
                 urgent.add(key)
-            priced = bool(venue == "kalshi" and priced_until and priced_until > at - COLD_BOOK_INTERVAL)
-            expires = stamp(deadline) if priced and deadline else at
+            priced = bool(venue == "kalshi" and priced_until and priced_until > price_floor)
+            expires = deadline if priced and deadline else at
             # Preserve an in-window priced book before refreshing an
             # unpriced identity. This only reorders already-due scopes.
             priority = (not priced, not exact, priced and expires <= at, expires)
@@ -1582,7 +1573,7 @@ class NativeTrading:
         # and priced near occurrences whose terms can expire during a read.
         if urgent:
             return min(urgent, key=lambda key: (scopes[key], key[1], key[0]))
-        if any(start > at + IDENTITY_PRIORITY_WINDOW and at - previous < DISTANT_IDENTITY_INTERVAL
+        if any(start > priority_until and at - previous < DISTANT_IDENTITY_INTERVAL
                for (_, start), previous in attempted.items()):
             return near
         if subscribed:

@@ -77,3 +77,12 @@ def test_same_sides_reconcile_as_new_exact_pairs_arrive():
         assert coverage["rank_exclusions"] == {
             label: total for label, total in [("trusted_books", single), ("line", empty)] if total
         }
+
+
+def test_ask_priority_changes_on_the_same_snapshot_across_blocks():
+    snapshot = board([side(f"empty-{i:03}", price=None) for i in range(130)] + [side("priced")])
+    for priority, expected in [(False, "empty-000"), (True, "priced"), (False, "empty-000")]:
+        page = snapshot.select(None, None, None, current_book_first=priority, **dict(DEFAULT_VIEW, limit=1))
+        assert (page["total"], page["live_total"]) == (131, 0)
+        assert page["rows"][0]["id"] == expected
+        assert page["valuation_coverage"]["rank_exclusions"] == {"no_price": 130, "unknown": 1}

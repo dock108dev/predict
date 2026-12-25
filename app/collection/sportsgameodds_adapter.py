@@ -178,24 +178,25 @@ def clock_sample(page, *, admitted_at=None):
 
     events = {e['event_id']: e for e in page.events}
     starts = {eid: datetime.fromisoformat(event['starts_at']) for eid, event in events.items()}
-    eligible_live = {eid for eid, event in events.items()
-                     if sporting_phase({'status': sgo_event_status(event['status'])})['state'] == 'live'}
+    eligible_live = {eid: sporting_phase({'status': sgo_event_status(event['status'])})['state'] == 'live'
+                     for eid, event in events.items()}
     reference_books = {'pinnacle', *BEST_BOOKS}
     counts, reference = {}, defaultdict(list)
+    empty = dict(observations=0, available=0, within_900_seconds=0, within_15_seconds=0,
+                 live_available=0, live_post_start=0, live_fresh=0, live_fresh_at_admission=0,
+                 live_with_exact_pinnacle_pair=0, live_with_post_start_pinnacle_pair=0,
+                 live_with_pinnacle_clocks=0, live_with_pinnacle_clocks_at_admission=0,
+                 live_with_exact_sportsbook_pair=0, live_with_post_start_sportsbook_pair=0,
+                 live_with_sportsbook_clocks=0, live_with_sportsbook_clocks_at_admission=0)
     live_offers = []
     for quote in page.quotes:
         venue, event_id = quote['venue'], quote['event_id']
         if venue not in P2P_BOOKS and venue not in reference_books:
             continue
-        event = events[event_id]
         cohort = (quote['league'], quote['phase'], quote['market'], venue)
-        tally = counts.setdefault(cohort, dict(observations=0, available=0, within_900_seconds=0,
-            within_15_seconds=0,
-            live_available=0, live_post_start=0, live_fresh=0, live_fresh_at_admission=0,
-            live_with_exact_pinnacle_pair=0, live_with_post_start_pinnacle_pair=0,
-            live_with_pinnacle_clocks=0, live_with_pinnacle_clocks_at_admission=0,
-            live_with_exact_sportsbook_pair=0, live_with_post_start_sportsbook_pair=0,
-            live_with_sportsbook_clocks=0, live_with_sportsbook_clocks_at_admission=0))
+        if cohort not in counts:
+            counts[cohort] = empty.copy()
+        tally = counts[cohort]
         tally['observations'] += 1
         tally['available'] += int(quote['available'])
         source = quote['source_at']
@@ -206,7 +207,11 @@ def clock_sample(page, *, admitted_at=None):
             tally['within_900_seconds'] += 1
         if quote['available'] and 0 <= age <= LIVE_SECONDS:
             tally['within_15_seconds'] += 1
-        live_available = quote['available'] and event_id in eligible_live
+        # Pairing never crosses events. Pregame references cannot supply
+        # a live pair, but unavailable sides of a live event still count.
+        if not eligible_live[event_id]:
+            continue
+        live_available = quote['available']
         post_start = live_available and age >= 0 and clock >= starts[event_id]
         fresh = post_start and age <= LIVE_SECONDS
         fresh_at_admission = fresh and (admitted_at is not None and

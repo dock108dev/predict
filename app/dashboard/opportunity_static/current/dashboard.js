@@ -1,5 +1,5 @@
 import {ageNode, updateRelativeAges} from './board-elements.js';
-import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey, withPreparedCompatibility} from './dashboard-committed.js';
+import {betKey, compareReadTimes, dashboardQuotes, mergeCommittedOffers, venueOfferKey, withPreparedCompatibility} from './dashboard-committed.js';
 import {deliveryHeaders, inViewport, markDelivery, noteDeliveryResponse, quoteClock} from './dashboard-delivery.js';
 import {current, currentArrival, ev, gameStart, hasLiveEV, interruptedPrice, interruptedReference,
   isRankedView, marketDeadline, productionAuthority, quoteAgeClock, resolvePinned as projectPin,
@@ -13,8 +13,8 @@ import {verificationBookReason, verificationPaperCard, verificationProductionCar
   verificationSavedCard} from './dashboard-verification.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
 import {nativeHistoryPanel} from './data-market.js';
-import {clock} from './desk-preferences.js';
-import {isRowClick} from './workspace-ui.js';
+import {clock, timezone} from './desk-preferences.js';
+import {byId, currency as cash, isRowClick, link, node} from './workspace-ui.js';
 import {adjustViewport, captureQuotePosition, rememberQuotePosition, showPhoneResults, takeQuotePosition,
   visibleDashboardRow, visibleRowPosition} from './dashboard-position.js';
 import {quoteFeeAssumption} from './pregame-evidence.js';
@@ -27,7 +27,6 @@ import {rememberDashboardScan} from './workspace-nav.js';
 import {quoteFreshnessChanges, quoteLaneAlert, quoteLaneChanges, quoteLaneNames, quoteLaneReason, quoteLaneStage, quoteLaneState,
   quoteLanes} from './workspace-quote-lanes.js';
 
-const byId = id => document.getElementById(id);
 const rows = byId('dashboard-rows');
 const status = byId('dashboard-status');
 const loadingBoard = byId('dashboard-loading');
@@ -259,13 +258,6 @@ function writeLocation(replace = false) {
   rememberMarketNavigation(url.searchParams);
 }
 
-function node(tag, text, className) {
-  const element = document.createElement(tag);
-  if (text !== undefined) element.textContent = text;
-  if (className) element.className = className;
-  return element;
-}
-
 function cell(tr, heading, ...values) {
   const td = node('td');
   td.dataset.label = heading;
@@ -421,10 +413,9 @@ function bet(row) {
 }
 
 const quoteKey = row => `${row.pull_id}:${row.id}`;
-const focusKey = row => row.native_source ? JSON.stringify([betKey(row), row.venue, row.id]) : quoteKey(row);
+const focusKey = row => row.native_source ? venueOfferKey(row) : quoteKey(row);
 const exactKey = row => JSON.stringify([row.market_id, row.pull_id, row.id, row.revision]);
 const instrumentKey = row => JSON.stringify([row.market_id, row.venue, row.id]);
-const cash = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
 
 const liveEV = row => hasLiveEV(row, dashboardClock.now(), quoteLanes());
 const compareRankedOffers = (a, b) => compareOffers(a, b, dashboardClock.now(), quoteLanes());
@@ -1073,12 +1064,6 @@ function facts(entries) {
   const dl = node('dl', undefined, 'dashboard-facts');
   for (const [key, value] of entries) dl.append(node('dt', key), node('dd', value ?? 'Not recorded'));
   return dl;
-}
-
-function link(text, href) {
-  const a = node('a', text);
-  a.href = href;
-  return a;
 }
 
 function savedLiquidity(row) {
@@ -1755,6 +1740,7 @@ function dashboardState(packet, hasRows) {
 }
 
 let showFullSchedule = false;
+let renderedSchedule;
 function renderSchedule(games = [], missing = [], showSlate = false) {
   const cutoff = dashboardClock.now();
   const scheduled = games.filter(game => Date.parse(game.kickoff) > cutoff);
@@ -1770,6 +1756,9 @@ function renderSchedule(games = [], missing = [], showSlate = false) {
     showFullSchedule = !showFullSchedule;
     renderSchedule(games, missing, showSlate);
   };
+  // Recheck kickoff and the user's zone on every refresh, but retain focused links.
+  const state = JSON.stringify([timezone(), visible]);
+  if (renderedSchedule === state) return;
   scheduleGames.replaceChildren(...visible.map(game => {
     const item = node('li');
     item.append(link(game.title, '/games?' + new URLSearchParams({
@@ -1777,6 +1766,7 @@ function renderSchedule(games = [], missing = [], showSlate = false) {
     })), ` · ${game.league} · ${dateTime(game.kickoff)}`);
     return item;
   }));
+  renderedSchedule = state;
 }
 
 function resolvePinned(prior, matching, now, checked = snapshot.tracked_offers && snapshotPins.has(prior.id)) {
@@ -1905,7 +1895,7 @@ function renderArrivals(packet, now) {
   }
 }
 
-function reconcileRows(groups, protectedBets) {
+function reconcileRows(groups, protectedBets, hasRanked) {
   const bases = groups.filter(row => !row.price_is_saved && !row.last_seen &&
     !interruptedPrice(row) &&
     afterFeeOdds(row.savedLiquidity || row.liquidity))
@@ -1914,9 +1904,9 @@ function reconcileRows(groups, protectedBets) {
   effectiveBasis.hidden = !sharedBasis;
   effectiveBasis.textContent = sharedBasis ? `After fees · ${sharedBasis}` : '';
   const byBet = new Map(groups.map(row => [betKey(row), row]));
-  const ordered = groups.every((row, index) => !index || compareRankedOffers(groups[index - 1], row) <= 0);
-  const hasLive = !rankedView() || groups.some(row => liveEV(row));
-  const evOrder = hasLive && ordered && sortsByEV() ? 'descending' : 'none';
+  const ordered = hasRanked && sortsByEV() &&
+    groups.every((row, index) => !index || compareRankedOffers(groups[index - 1], row) <= 0);
+  const evOrder = ordered ? 'descending' : 'none';
   if (evHeading.getAttribute('aria-sort') !== evOrder) evHeading.setAttribute('aria-sort', evOrder);
 
   const existing = new Map([...rows.children].map(row => [row.dataset.bet, row]));
@@ -2178,7 +2168,7 @@ function render(packet) {
     rememberRemoved(ranked ? quotes : quotes.filter(row => current(row, dashboardClock.now()) && !quoteStatus(row)));
   }
   else updateInspectorStatus();
-  reconcileRows(currentRows, protectedBets);
+  reconcileRows(currentRows, protectedBets, rankedHere.length > 0);
   compareSelectedVenues();
   openSnapshot.hidden = updating || !ranked || Boolean(currentRows.length) || needSlate;
   table.hidden = !currentRows.length;
@@ -2644,12 +2634,7 @@ async function get(path, params, signal, knownVersion) {
 }
 
 function visibleBoardRevisions(packet) {
-  const published = new Set([
-    ...(packet.rows || []).flatMap(row => [row, ...(row.other_quotes || [])]),
-    ...(packet.tracked_offers || []),
-    ...(packet.positive_offers || []),
-    ...(packet.ranked_offers || []),
-  ].map(row => row.revision));
+  const published = new Set(dashboardQuotes(packet).map(row => row.revision));
   return [...rows.querySelectorAll('button[data-exact-quote]')]
     .filter(inViewport)
     .map(button => activationOffers.get(button)?.revision)
@@ -3096,34 +3081,43 @@ const ageTimer = setInterval(() => {
   // After sleep the browser can resume timers without a visibility event.
   const elapsed = Date.now() - lastTick;
   lastTick = Date.now();
-  if (elapsed > worktableReadDelay && !document.hidden && !read && rankedView()) resumeVisibleReads();
+  if (document.hidden || frozen) return;
+  if (elapsed > worktableReadDelay && !read && rankedView()) resumeVisibleReads();
+  updateAges();
+}, 1000);
+function updateAges() {
   const now = dashboardClock.now();
   updateRelativeAges(rows, now);
   updateRelativeAges(savedAsOf, now);
   if (inspector.open) updateRelativeAges(content, now);
-}, 1000);
+}
 dashboardClock.addEventListener('change', () => {
   if (snapshot) render(snapshot);
   scheduleDisplay();
 });
 quoteLaneChanges.addEventListener('change', renderQuoteFeeds);
 quoteFreshnessChanges.addEventListener('change', () => { if (snapshot) render(snapshot); });
+function suspendBoard() {
+  connectionEpoch++;
+  stopUpdates();
+  read?.abort();
+  stopCoverageRead();
+  clearTimeout(refreshTimer);
+  clearTimeout(displayTimer);
+}
+
+function resumeBoard() {
+  lastTick = Date.now();
+  if (snapshot) render(snapshot);
+  updateAges();
+  scheduleDisplay();
+  if (!updates) watchUpdates();
+  resumeVisibleReads();
+}
+
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    connectionEpoch++;
-    stopUpdates();
-    read?.abort();
-    stopCoverageRead();
-    clearTimeout(refreshTimer);
-    clearTimeout(displayTimer);
-  }
-  else if (!closed && !frozen) {
-    lastTick = Date.now();
-    if (snapshot) render(snapshot);
-    scheduleDisplay();
-    if (!updates) watchUpdates();
-    resumeVisibleReads();
-  }
+  if (document.hidden) suspendBoard();
+  else if (!closed && !frozen) resumeBoard();
 });
 window.addEventListener('offline', () => {
   if (!snapshot || closed || !rankedView()) return;
@@ -3135,34 +3129,22 @@ window.addEventListener('online', resumeVisibleReads);
 window.addEventListener('pagehide', event => {
   saveDashboardWindow();
   resetVerification();
-  connectionEpoch++;
-  stopUpdates();
-  read?.abort();
+  suspendBoard();
   if (event.persisted) {
     frozen = true;
-    clearTimeout(refreshTimer);
-    clearTimeout(displayTimer);
-    stopCoverageRead();
     return;
   }
   closed = true;
   evidenceRead?.abort();
   selectedQuote?.presentation?.abort();
-  stopCoverageRead();
-  clearTimeout(refreshTimer);
-  clearTimeout(displayTimer);
   clearTimeout(activationRelease);
   clearInterval(ageTimer);
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) {
     frozen = false;
-    lastTick = Date.now();
     returnQuotePosition = takeQuotePosition();
-    if (snapshot) render(snapshot);
-    scheduleDisplay();
-    if (!updates) watchUpdates();
-    resumeVisibleReads();
+    resumeBoard();
   }
 });
 returnQuotePosition = takeQuotePosition();

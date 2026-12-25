@@ -12,11 +12,16 @@ export function timezone() {
   return readPreference('timezone') || 'America/New_York';
 }
 
+let formattedZone, formatter;
 export function clock(at, zone = timezone()) {
   if (!at) return 'Time unavailable';
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone: zone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
-  }).format(new Date(at));
+  if (zone !== formattedZone) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+    });
+    formattedZone = zone;
+  }
+  return formatter.format(new Date(at));
 }
 
 export function applyTheme() {

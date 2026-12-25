@@ -9,13 +9,14 @@ import tempfile
 from run_checks import ROOT, execute
 from reporting import require_client_report
 from validate_contract import validate
+from selection import offline_clients
 
 
 def inventory():
-    clients = json.loads((ROOT / "scripts/ci/browser-suites.json").read_text())
-    if not clients["required"]:
+    clients = offline_clients(ROOT)
+    if not clients:
         raise ValueError("Empty client contract")
-    return ["generated", *clients["required"]]
+    return ["generated", *clients.values()]
 
 
 def validate_results(path):

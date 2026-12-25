@@ -50,6 +50,7 @@ class _FocusedTurn:
     key: tuple | None
     task: asyncio.Task
     waiters: int = 0
+    waiting_split: bool = False
 
 
 class _FocusedReads:
@@ -57,13 +58,27 @@ class _FocusedReads:
 
     def __init__(self):
         self.active = None
+        self.closed = False
 
-    async def read(self, key, fetch):
+    async def read(self, key, fetch, *, split=False):
         turn = self.active
+        # Two tabs can reach different children of a large scope. One child
+        # may wait for the current query instead of restarting the entire sport.
+        # Never adopt the other child's result or cancel its database task.
+        if (split and not self.closed and key is not None and turn and turn.key is not None and key != turn.key
+                and not turn.task.done() and not turn.waiting_split and turn.waiters < MAX_STREAMS):
+            turn.waiting_split = True
+            try:
+                await asyncio.wait((turn.task,), timeout=0.5)
+            finally:
+                turn.waiting_split = False
+            turn = self.active
+        if self.closed:
+            raise web.HTTPServiceUnavailable(reason='Live offer reads are closed.')
         if turn is None or turn.task.done():
             turn = self.active = _FocusedTurn(key, asyncio.create_task(fetch()))
             turn.task.add_done_callback(self._completed)
-        elif key is None or key != turn.key or turn.waiters >= MAX_STREAMS:
+        elif key is None or key != turn.key or turn.waiters + turn.waiting_split >= MAX_STREAMS:
             raise web.HTTPServiceUnavailable(reason='Live offer reads are busy.', headers={'Retry-After': '1'})
         turn.waiters += 1
         try:
@@ -78,6 +93,7 @@ class _FocusedReads:
             self.active = None
 
     async def close(self):
+        self.closed = True
         if self.active:
             await asyncio.gather(self.active.task, return_exceptions=True)
 
@@ -637,7 +653,7 @@ def mount(app, *, prepared=None):
             if revision is not None:
                 filters = tuple((name, query[name]) for name in sorted(set(query) - {'pins'}))
                 key = (revision, filters, tuple(sorted(set(pins))))
-            body, measured = await focused_reads.read(key, fetch)
+            body, measured = await focused_reads.read(key, fetch, split=len(update_scope) > 1)
         else:
             async with admission():
                 body, measured = await fetch()

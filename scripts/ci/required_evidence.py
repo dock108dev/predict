@@ -15,7 +15,14 @@ from lane_targets import (
     required_browser_targets,
 )
 from postgres import shard_targets
-from selection import mixed_nodes, test_modules
+from selection import (
+    mixed_nodes,
+    test_modules,
+    offline_modules,
+    offline_clients,
+    offline_omissions,
+    syntax_checks,
+)
 from retained_jobs import actions, execution_jobs
 from signals_context import inherited_artifact_attempts
 from signals_evidence import artifacts
@@ -40,37 +47,13 @@ QUALITY_CHECKS = {
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def offline_modules():
-    groups = json.loads((ROOT / "scripts/ci/suites.json").read_text())
-    return {
-        group["name"] + "__" + Path(source).stem: source
-        for group in groups
-        for source in group["tests"]
-    }
-
-
-def offline_clients():
-    policy = json.loads((ROOT / "scripts/ci/browser-suites.json").read_text())
-    return {Path(name).stem for name in policy["required"]}
-
-
 def offline_inventory():
-    browser = json.loads((ROOT / "scripts/ci/browser-suites.json").read_text())
     policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
     required = {"suite-contract", "compile", "coverage-json", "coverage-xml"}
-    required.update(offline_modules())
-    required.update(
-        "syntax-" + path.relative_to(ROOT).as_posix().replace("/", "-")
-        for path in (ROOT / "app/dashboard").rglob("*.js")
-    )
-    required.update(offline_clients())
-    optional = (
-        set(browser["deferred"])
-        | set(policy["deferred"])
-        | set(policy["sql"])
-        | set(policy["archival_nodes"])
-    )
-    return required, optional
+    required.update(offline_modules(ROOT))
+    required.update(syntax_checks(ROOT))
+    required.update(offline_clients(ROOT))
+    return required, set(offline_omissions(ROOT, policy))
 
 
 def inherited(repo, run, attempt):

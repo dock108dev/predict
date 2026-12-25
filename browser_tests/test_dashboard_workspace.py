@@ -4873,8 +4873,9 @@ def test_delivery_export_keeps_first_paint_across_mark_rotation_and_reports_gaps
     from playwright.sync_api import sync_playwright
 
     def serve(route):
-        if urlparse(route.request.url).path == "/dashboard-delivery.js":
-            route.fulfill(path=ASSETS / "dashboard-delivery.js")
+        path = urlparse(route.request.url).path
+        if path in ("/dashboard-delivery.js", "/dashboard-committed.js"):
+            route.fulfill(path=ASSETS / path[1:])
         else:
             route.fulfill(body="<body></body>", content_type="text/html")
 
@@ -5309,8 +5310,16 @@ def test_visible_worktable_retry_uses_fresh_viewport_and_preserves_heartbeat(
                 book_status="fresh",
                 calculation=dict(status="positive", net_ev_percent="1"),
             )
+            game = dict(
+                title="Upcoming matchup",
+                event_id="initial" if version < 3 else "replacement",
+                league="NBA",
+                kickoff=(at + timedelta(hours=2)).isoformat(),
+            )
             route.fulfill(
                 json=dict(
+                    scheduled_games=[game],
+                    schedule_only=[game],
                     rows=[row],
                     total=1,
                     offset=0,
@@ -5387,12 +5396,17 @@ def test_visible_worktable_retry_uses_fresh_viewport_and_preserves_heartbeat(
 
         # Neither an unchanged conditional read nor a metadata-only 200
         # should orphan the last paint or reset its successful heartbeat.
+        schedule = page.locator("#dashboard-schedule-games a")
+        expect(schedule).to_have_attribute("href", re.compile("upcoming_game=initial"))
+        link = schedule.element_handle()
         with page.expect_response("**/api/research/dashboard?*") as unchanged:
             page.evaluate("stream.onmessage({data:JSON.stringify({resumed:true})})")
         assert unchanged.value.status == 304
         page.locator("#dashboard-reload").click()
         expect(page.locator("#dashboard-reload")).to_be_enabled()
         assert reads[-1] is None
+        # A conditional or metadata-only read must not detach schedule links.
+        assert link.evaluate("node => node.isConnected")
         page.clock.run_for(9999)
         assert len(calls) == 2
         page.clock.run_for(1)
@@ -5412,6 +5426,9 @@ def test_visible_worktable_retry_uses_fresh_viewport_and_preserves_heartbeat(
         version = 3
         page.locator("#dashboard-reload").click()
         expect(row).to_have_attribute("data-bet", "offer-3")
+        expect(schedule).to_have_attribute(
+            "href", re.compile("upcoming_game=replacement")
+        )
         page.clock.run_for(50)
         expect(html).to_have_attribute("data-reports", "503,204,503,204,204,204")
         assert calls == [[first]] * 5 + [[second]]

@@ -11,7 +11,9 @@ from unittest.mock import Mock, patch
 
 from app.storage.odds_archive import digest
 from app.storage.odds_archive_shards import compress_zstd
+from scripts import rehearse_db_image as images
 from scripts import rehearse_restore as restore
+from scripts import restore_checkpoint as probe
 
 
 class RestoreTests(unittest.TestCase):
@@ -68,6 +70,66 @@ class RestoreTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "local Docker"):
                 restore.local_docker()
 
+    def test_current_dump_requires_identical_schema_and_grade_proofs(self):
+        current = dict(
+            migrations=168,
+            pending=0,
+            grades={"sha256": "outcome"},
+            fingerprints={"schema_migration": [168, "new"]},
+        )
+        restore.verify_transition(current, current)
+        for changed in (
+            dict(current, fingerprints={"schema_migration": [168, "changed"]}),
+            dict(current, grades={"sha256": "changed"}),
+        ):
+            with self.assertRaisesRegex(ValueError, "Protected records"):
+                restore.verify_transition(current, changed)
+
+    def test_only_pending_upgrade_can_advance_ledger(self):
+        records = {"execution_order_intent": [1, "open"]}
+        before = dict(
+            migrations=167,
+            pending=1,
+            grades={},
+            fingerprints=dict(records, schema_migration=[167, "old"]),
+        )
+        after = dict(
+            migrations=168,
+            pending=0,
+            grades={},
+            fingerprints=dict(records, schema_migration=[168, "new"]),
+        )
+        restore.verify_transition(before, after)
+        for invalid in (before, dict(after, migrations=169)):
+            with self.assertRaisesRegex(ValueError, "migration count"):
+                restore.verify_transition(before, invalid)
+        after["fingerprints"]["execution_order_intent"] = [1, "changed"]
+        with self.assertRaisesRegex(ValueError, "Protected records"):
+            restore.verify_transition(before, after)
+
+    def test_web_cannot_change_grades_and_archive_cannot_insert_intents(self):
+        db = Mock()
+        rows = [
+            dict(rolname="predict_web", insert_intent=True),
+            dict(rolname="predict_collector", grade=True),
+            dict(rolname="predict_archive", delete_stage=True),
+            dict(
+                rolname="predict_migrator",
+                delete_attempt=True,
+                delete_stage=True,
+                grade=True,
+                migrate=True,
+                insert_intent=True,
+            ),
+        ]
+        db.execute.return_value.fetchall.return_value = rows
+        self.assertEqual(probe.permissions(db)["predict_web"], ["insert_intent"])
+        for row, right in ((rows[0], "grade"), (rows[2], "insert_intent")):
+            row[right] = True
+            with self.assertRaisesRegex(ValueError, "permissions"):
+                probe.permissions(db)
+            del row[right]
+
     def test_interruption_cleans_only_newly_created_ids(self):
         socket, db = "a" * 64, "b" * 64
         run = Mock(side_effect=[socket, db, "", ""])
@@ -80,5 +142,25 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(start[start.index("--network") + 1], "none")
         self.assertIn("listen_addresses=", start)
         self.assertIn(socket + ":/var/run/postgresql", start)
+        self.assertIn("/var/lib/postgresql/data", start)
+        self.assertIn("predict.restore_sandbox=" + socket, start)
         self.assertEqual(remove_db, ("rm", "-fv", db))
         self.assertEqual(remove_socket, ("volume", "rm", socket))
+
+    def test_image_reopen_cannot_impersonate_a_fresh_restore(self):
+        socket, data, db = "a" * 64, "b" * 64, "c" * 64
+        pin = restore.postgres_pin()
+        with patch.object(restore, "local_docker") as docker:
+            for previous in (pin, "postgres:latest"):
+                with self.assertRaises(ValueError):
+                    images.rehearse(previous)
+            docker.assert_not_called()
+        run = Mock(side_effect=[db, "", "170001", ""])
+        with self.assertRaisesRegex(ValueError, "Unexpected server"):
+            with images.server(run, pin, socket, data):
+                self.fail("Wrong server reached application verification")
+        start = run.call_args_list[0].args
+        self.assertIn(data + ":/var/lib/postgresql/data", start)
+        self.assertNotIn("predict.restore_sandbox=" + socket, start)
+        self.assertEqual(run.call_args_list[-1].args, ("rm", "-fv", db))
+        self.assertFalse(any(c.args[:2] == ("volume", "rm") for c in run.call_args_list))

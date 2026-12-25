@@ -472,6 +472,27 @@ class SuiteContractTests(unittest.TestCase):
                 json.dumps(dict(required=["test_unit.cjs"], deferred={}))
             )
             module.validate(root)
+            # Distinct paths can still overwrite one JUnit report.
+            suites = root / "scripts/ci/suites.json"
+            original = suites.read_text()
+            suites.write_text(
+                json.dumps(
+                    [
+                        dict(
+                            name="unit",
+                            tests=["tests/test_unit.py", "tests/a/test_unit.py"],
+                        )
+                    ]
+                )
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate required suite"):
+                module.validate(root)
+            suites.write_text(
+                json.dumps([dict(name="../unit", tests=["tests/test_unit.py"])])
+            )
+            with self.assertRaisesRegex(ValueError, "Invalid Python report name"):
+                module.validate(root)
+            suites.write_text(original)
             client_policy = root / "scripts/ci/browser-suites.json"
             valid = client_policy.read_text()
             client_policy.write_text(

@@ -511,14 +511,15 @@ def _observe(group, row):
     # Records arrive newest first. For a tied high, show when it first appeared.
     ev = row["original_modeled_net_ev"]
     group["first_at"] = row["committed_at"]
-    if F(ev) >= F(group["high"]):
+    exact = F(ev)
+    if exact >= F(group["high"]):
         group.update(
             high=ev,
             high_pct=row["original_modeled_net_ev_pct"],
             high_at=row["committed_at"],
             high_venue=row["venue"],
         )
-    if F(ev) < F(group["low"]):
+    if exact < F(group["low"]):
         group.update(low=ev, low_pct=row["original_modeled_net_ev_pct"])
     if row.get("paper_status"):
         paper = group.setdefault("paper", Counter())
@@ -582,8 +583,14 @@ def history(records, key, *, page, filters):
     return dict(rows=rows, has_next=n > start + PAGE_SIZE, page=page)
 
 
+def _count_result(bucket, confirmed):
+    bucket["total"] += 1
+    bucket["confirmed"] += confirmed
+
+
 def summarize(records, *, page=1, filters=None, paper=False, fills=None):
     """One denominator for each view, including outstanding and inconclusive checks."""
+    filters = filters or {}
     attempts = verified_report.PaperReport() if paper else None
     traffic = exchange_checks.Traffic()
     summary = Counter()
@@ -607,8 +614,8 @@ def summarize(records, *, page=1, filters=None, paper=False, fills=None):
         confirmed = row["disposition"] == "confirmed"
         all_count += 1
         all_confirmed += confirmed
-        rules[row["verification"]].update(total=1, confirmed=int(confirmed))
-        matched = _matches(row, filters or {})
+        _count_result(rules[row["verification"]], confirmed)
+        matched = _matches(row, filters)
         if attempts:
             attempts.observe(row, matched)
         if not matched:
@@ -659,11 +666,11 @@ def summarize(records, *, page=1, filters=None, paper=False, fills=None):
             if row[key] is not None:
                 values.append(row[key])
         for dimension, label in _bands(row).items():
-            groups[dimension][label].update(total=1, confirmed=int(confirmed))
+            _count_result(groups[dimension][label], confirmed)
     if attempts and fills is not None:
         fills.extend(attempts.fills)
     return dict(
-        paper=attempts.summary(start=start, size=PAGE_SIZE, sort=(filters or {}).get("sort", "newest"))
+        paper=attempts.summary(start=start, size=PAGE_SIZE, sort=filters.get("sort", "newest"))
         if attempts else None,
         exchange_traffic=traffic.stats,
         total=all_count,

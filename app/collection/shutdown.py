@@ -7,6 +7,13 @@ from app.diagnostics import failure
 from .current_policy import DEFAULT
 
 
+async def cancel_and_join(*tasks):
+    """Cancel the whole group before joining, leaving caller cancellation visible."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 class Cleanup:
     """Keep unfinished closes joinable on retry, even after caller cancellation."""
 

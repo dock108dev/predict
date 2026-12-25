@@ -18,9 +18,9 @@ STATES = ('connecting','available','not_offered','unavailable','budget_delayed',
 MAX_BYTES = 64 * 1024 * 1024
 
 
-def _canonical_chunks(node, encoder, depth=0):
+def _canonical_chunks(node, encoder, levels):
     # Module recursion has no self-referencing closure to await collection.
-    if depth>=3 or not isinstance(node,(dict,list,tuple)) or not node:
+    if levels <= 0 or not isinstance(node,(dict,list,tuple)) or not node:
         content=encoder.encode(node)
         if len(content)<=1024*1024 or not isinstance(node,(dict,list,tuple)):
             yield content
@@ -31,21 +31,25 @@ def _canonical_chunks(node, encoder, depth=0):
         for index,key in enumerate(sorted(node)):
             if index:yield ','
             yield encoder.encode(key);yield ':'
-            yield from _canonical_chunks(node[key],encoder,depth+1)
+            yield from _canonical_chunks(node[key],encoder, levels-1)
         yield '}'
     elif isinstance(node,(list,tuple)):
         yield '['
         for index,item in enumerate(node):
             if index:yield ','
-            yield from _canonical_chunks(item,encoder,depth+1)
+            yield from _canonical_chunks(item,encoder, levels-1)
         yield ']'
     else:yield encoder.encode(node)
 
 
-def canonical_chunks(value):
-    # Exact canonical chunks shared by synchronous and sealed HTTP consumers.
+def canonical_chunks(value, *, record_depth=3):
+    """Stream canonical JSON, encoding one record at a time at the chosen depth.
+
+    Keep the default for HTTP bodies. A bounded page of rows can encode each
+    row as a unit without staging the entire page or walking each field here.
+    """
     encoder=json.JSONEncoder(sort_keys=True,separators=(',', ':'),ensure_ascii=False,allow_nan=False)
-    yield from _canonical_chunks(value,encoder)
+    yield from _canonical_chunks(value, encoder, record_depth)
 
 
 def _small_graph(value):
@@ -70,7 +74,7 @@ def _small_graph(value):
 def packed(value):
     if _small_graph(value):
         return json.dumps(value,sort_keys=True,separators=(',', ':'),ensure_ascii=False,allow_nan=False).encode()
-    size=sum(len(chunk.encode()) for chunk in canonical_chunks(value))
+    size=packed_size(value)
     # Stable staging sizes avoid allocating a new large region for every
     # harmless age-digit change. At most one MiB of staging slack; the returned
     # body and all input/output limits still use the exact counted size.
@@ -84,9 +88,9 @@ def packed(value):
     return bytes(memoryview(output)[:size])
 
 
-def packed_size(value):
+def packed_size(value, *, record_depth=3):
     """Count canonical UTF-8 bytes without staging a body that nobody reads."""
-    return sum(len(chunk.encode()) for chunk in canonical_chunks(value))
+    return sum(len(chunk.encode()) for chunk in canonical_chunks(value, record_depth=record_depth))
 
 
 def identity(kind, value):

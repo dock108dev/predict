@@ -1238,7 +1238,12 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                     if row.get('receipt_sha256') == digest and not held:
                         current.execute('SELECT pg_advisory_lock(%s)', (CURRENT_LOCK,))
                         held = True
-                    return prepare(row, *args, **kwargs)
+                    prepared = prepare(row, *args, **kwargs)
+                    if row.get('receipt_sha256') == digest:
+                        # The page owns SQL facts. It leaves the native
+                        # projection intact even when admission retries.
+                        self.assertIs(prepared[0], sink.reducer)
+                    return prepared
 
                 with patch.object(sink, 'prepare', hold_at_ingress):
                     pending = asyncio.create_task(monitor.dispatch(job, params, status))

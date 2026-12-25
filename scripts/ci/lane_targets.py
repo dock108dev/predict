@@ -322,9 +322,19 @@ FOCUSED_BACKEND_TESTS = {
 }
 
 
+DATABASE_REHEARSALS = {
+    "deploy/rehearse-db-image.sh",
+    "scripts/rehearse_db_image.py",
+    "scripts/rehearse_restore.py",
+    "scripts/restore_checkpoint.py",
+}
+
+
 def backend_targets(path):
     """Combine obligations even when an existing owner covers the same source."""
     unit, sql = FOCUSED_BACKEND_TESTS.get(path, (set(), set()))
+    if path in DATABASE_REHEARSALS:
+        unit = unit | {"tests/test_ci_deploy.py", "tests/test_rehearse_restore.py"}
     if path in COLLECTOR_SHUTDOWN | {RUNTIME_STATUS}:
         sql = sql | {"tests/test_storage_maintenance_sql.py"}
     if path == "app/owned_work.py":

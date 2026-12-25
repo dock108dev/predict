@@ -503,6 +503,22 @@ process after changing its backend code.
 [Architecture](architecture.md) describes module ownership. Preserve public
 imports, packaged asset paths, protocol versions, and applied migration files.
 
+For a missing ranked offer, start with [collector health](collector-health.md)
+and trace the exact contract, reference revision and receipt. `NativeTrading`
+owns exchange discovery and book selection. The SportsGameOdds worker admits
+frames through `current_database.py`. Storage's `native_trading.py` pairs
+eligible inputs and records the offer and snapshot. Use
+`native_trading_dashboard.py` for current SQL projections, `dashboard_worktable.py`
+for publication and `dashboard_snapshot.py` for page order, counts and expiry.
+Inspect `research_api.py` and the current Dashboard modules for transport and
+display. A missing study cannot explain a missing Dashboard offer.
+
+For a settled trade start with the frozen attempt and its matched grade in
+`verified_portfolio.py` and `availability_report.py`. Preserve the sealed v2
+and v3 readers selected by `native_book_comparison.py`. Check
+[affected tests](validation-selection.md) for the owner changed. Investigate
+[shutdown](collector-shutdown.md) separately from [recovery](restore-rehearsal.md).
+
 Keep database queries in `current_pregame_read.py` separate from calculation and
 recovery writes in `current_pregame.py`. The public read facade preserves the
 clock and route resolver. Local-selector tests live in `tests/test_ci_affected.py`;

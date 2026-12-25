@@ -15,7 +15,9 @@ from threading import Event
 from time import monotonic
 
 from .odds_archive import FEEDS, STAGING_MAX, digest
-from .odds_archive_compaction import MAX_BYTES as COMPACT_MAX_BYTES, MAX_SHARDS as COMPACT_MAX_SHARDS, compact
+from .odds_archive_compaction import (
+    MAX_BYTES as COMPACT_MAX_BYTES, MAX_SHARDS as COMPACT_MAX_SHARDS, compact, sync_directory as _sync_directory,
+)
 from .odds_archive_shards import (
     GZIP_SUFFIX, SHARD_BYTES, SHARD_ROWS, ZSTD_SUFFIX, alternate_shard_path, read_raw_with_path,
 )
@@ -72,14 +74,6 @@ def load_batch(db, batch):
         if digest(row['body']) != identity:
             raise ValueError('odds_archive_change_hash_conflict')
     return b''.join(encoded([identity,*row['body']])+b'\n' for identity,row in zip(ids,rows))
-
-
-def _sync_directory(path):
-    descriptor = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 class DirectoryArchive:

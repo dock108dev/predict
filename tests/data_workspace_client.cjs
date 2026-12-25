@@ -76,7 +76,7 @@ function harness(query=initial,{mobile=false}={}){
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable,fairOdds};})()',context));
  for(const [file,exports] of [
   ['workspace-ui.js','byId,link,makeRowClickable,node,readJSON'],
-  ['dashboard-committed.js','compareReadTimes'],
+  ['dashboard-committed.js','compareReadTimes,dashboardQuotes'],
   ['workspace-quote-lanes.js','quoteFreshnessChanges,quoteWasInterrupted'],
   ['dashboard-price-evidence.js','calculationReason,quoteExecutionReason,novigDepth,afterFeeOdds'],
   ['dashboard-delivery.js','quoteClock,markDelivery,noteDeliveryResponse,inViewport,deliveryHeaders'],
