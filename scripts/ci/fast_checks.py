@@ -24,6 +24,7 @@ from selection import (
     helper_consumers,
     mixed_nodes,
     portable_exclusions,
+    portable_suites,
     sql_module,
     TEST_ROOTS,
 )
@@ -175,9 +176,7 @@ def plan(root, paths, *, broad=False):
     browser = set()
     policy = json.loads((root / "scripts/ci/python-policy.json").read_text())
     contracted_portable = {
-        test
-        for suite in json.loads((root / "scripts/ci/suites.json").read_text())
-        for test in suite["tests"]
+        test for tests in portable_suites(root).values() for test in tests
     } | set(policy["quality"])
     archived = policy["deferred"] | policy.get("sql", {})
     # A missing base runs each focused application selector. The historical Full

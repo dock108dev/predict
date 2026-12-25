@@ -10,7 +10,7 @@ from pathlib import Path
 
 import lane_targets as lanes
 from required_evidence import collected_nodes
-from selection import test_modules
+from selection import test_modules, offline_modules, offline_clients
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -148,13 +148,9 @@ def validate_collection(root, collected, portable, policy):
 
 
 def validate(root, collected=None):
-    groups = json.loads((root / "scripts/ci/suites.json").read_text())
     policy = json.loads((root / "scripts/ci/python-policy.json").read_text())
-    names = [g["name"] for g in groups]
-    selected = [name for g in groups for name in g["tests"]]
-    if not groups or any(not g["tests"] for g in groups):
-        raise ValueError("Empty required Python suite")
-    if len(set(names)) != len(names) or len(set(selected)) != len(selected):
+    selected = list(offline_modules(root).values())
+    if len(set(selected)) != len(selected):
         raise ValueError("Duplicate required suite or Python input")
     sql = policy.get("sql", {})
     if collected is not None or "sql" in policy:
@@ -202,18 +198,14 @@ def validate(root, collected=None):
     ):
         raise ValueError("Unexplained Python omission")
     browser = json.loads((root / "scripts/ci/browser-suites.json").read_text())
-    active, deferred = set(browser["required"]), set(browser["deferred"])
-    if len(active) != len(browser["required"]) or any(
-        not reason.strip() for reason in browser["deferred"].values()
-    ):
+    active, deferred = set(offline_clients(root).values()), set(browser["deferred"])
+    if any(not reason.strip() for reason in browser["deferred"].values()):
         raise ValueError("Duplicate client input or unexplained client omission")
     actual_browser = {
         p.relative_to(root / "tests").as_posix()
         for suffix in ("cjs", "mjs", "js")
         for p in (root / "tests").rglob(f"test_*.{suffix}")
     }
-    if len({Path(name).stem for name in active}) != len(active):
-        raise ValueError("Client report name collision")
     if active & deferred or active | deferred != actual_browser or not active:
         raise ValueError("Browser test classification drift")
     if collected is not None:
