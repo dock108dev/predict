@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from checkpoint import status as checkpoint_status
-from database import protected_capture_pending, upload_database
+from database import protected_capture_pending, review_retention, upload_database
 from market_evidence import upload_market_evidence, upload_original_evidence
 from odds import upload_odds
 from r2_storage import R2Storage
@@ -140,6 +140,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--status', action='store_true')
     mode.add_argument('--restore-key')
+    mode.add_argument('--retire-database', choices=('preview', 'apply'))
     parser.add_argument('--sha256')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
@@ -153,6 +154,11 @@ def main():
         parser.error('--sha256 and --output require --restore-key')
     if not 1 <= args.max_odds_files <= 1024:
         parser.error('Select between 1 and 1024 odds files per run.')
+    if args.retire_database:
+        state = args.root / 'r2'
+        report = review_retention(state, R2Storage(state / 'credentials.json'), apply=args.retire_database == 'apply')
+        print(json.dumps(report))
+        return int(bool(report['deferred'] or report.get('retirement_pending_reason')))
     if args.status:
         path = args.root / 'r2' / 'last-run.json'
         report = json.loads(path.read_bytes()) if path.exists() else dict(state='awaiting_first_run')

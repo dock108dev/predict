@@ -112,7 +112,7 @@ uploader sends and verifies it again before removing the local copy. Unpublished
 invalid, and unverified dumps stay on disk. The job reports reclaimed filenames,
 their corresponding R2 keys, and older local files still waiting for verification.
 
-R2 retains three verified recovery points across daily and migration dumps,
+By default R2 retains three verified recovery points across daily and migration dumps,
 including the newest verified daily when available. The older migration copies
 remain subject to this rotation.
 Before retirement, reverify the retained ciphertext against its associated
@@ -126,11 +126,44 @@ blocks uploads and deletions. The result records the blocking reason and the
 last successful verification time from an eligible upload receipt. Odds
 archives and database backups share the R2 storage budget.
 
+### Latest-only remote database retention
+
+When the owner selects the latest copy only, first check the existing ledger and
+remote pairs under the normal upload lock. Keep this output private.
+
+```bash
+sudo python3 /srv/predict/r2/uploader.pyz --retire-database preview
+```
+
+Review `would_keep`, `would_retire`, unqualified receipts and any deferrals.
+The preview opens the ledger read-only. It verifies each proposed retirement
+and replacement against the complete remote bytes and sidecars. Resolve
+mismatches before proceeding. Enable this policy only by installing the
+private root-owned file `/srv/predict/r2/database-retention` containing
+exactly `latest`. The next database job applies the policy. For a separate
+retirement before enabling coordinated uploads run the following command.
+
+```bash
+sudo python3 /srv/predict/r2/uploader.pyz --retire-database apply
+```
+
+This mode can retire pre-existing offsite database pairs, including formerly
+pinned ones. It preserves the latest daily and the last coordinated point
+when a newer database-only fallback exists. A subsequently verified migration
+stays protected until the next daily or migration. A confirmed coordinated
+copy supersedes a plain daily from the same date. Every retirement requires
+a complete replacement. Interrupted deletions resume under the same checks.
+Neither command creates uploads, changes the local migration rollback policy,
+nor removes original evidence, market packs, odds shards or receipt history.
+Removing the policy file restores the default for future runs. Previously
+retired remote objects remain retired.
+
 ### Coordinated daily protection
 
-The optional coordinated daily replaces the next eligible UTC daily.
-The hourly timer and pre-migration jobs still apply. Before the first
-coordinated run the uploader records the existing active offsite backups
+The optional coordinated daily runs on the next eligible job, including
+when a plain daily has already succeeded on that UTC date. The hourly
+timer and pre-migration jobs still apply. Under default retention, before
+the first coordinated run the uploader records the existing active offsite backups
 and local migration files separately from the rolling three. Fallback
 and deactivation preserve that baseline. The rotation also keeps the
 latest verified coordinated point when newer database-only copies
@@ -139,16 +172,17 @@ protected records. Leave the operator setting absent unless the
 following preflight is satisfied.
 
 Verify the account allocation, storage class, other usage, operations and
-growth through the next capacity review. Include all existing backups,
-three future points and the incoming ciphertext and checksum before
-retirement. Check the local dump runway separately. Do not count future
-deletions as free space, shorten retention or remove existing copies.
+growth through the next capacity review. Include every retained copy,
+the configured rolling count and the incoming ciphertext and checksum
+before retirement. Allow room for fallback and migration overlap. Check
+the local dump runway separately. Never count a future deletion as free
+space. Recheck the actual inventory after a confirmed retirement.
 `/srv/predict/r2/coordinated-budget-bytes` is a private operator file
 containing the approved peak bucket allocation in decimal bytes after
 reserving growth and other usage. The timer checks a complete bucket
 listing and sealed length before every database upload, including
-fallbacks and migrations. Once baseline copies are pinned the last
-configured limit persists after coordinated capture is disabled.
+fallbacks and migrations. The last configured limit persists after
+coordinated capture is disabled.
 An over-budget upload stays pending. This checks a byte limit only. A bucket listing cannot prove account-wide billing
 headroom. Without the file the scheduled job retains the existing
 database-only behavior.
@@ -172,8 +206,10 @@ Budget the initial readback and normal turnover before activation.
 Off-host restore independently verifies every dependency from its bytes.
 
 If capture fails before transfer, the normal encrypted database daily
-can proceed subject to its existing checks. The coordinated lane still
-reports failure. An ambiguous transfer keeps its sealed spool and
+can proceed subject to its existing checks. Later jobs retry the
+coordinated capture without resending a verified plain daily. The
+coordinated lane still reports failure until it succeeds. An ambiguous
+transfer keeps its sealed spool and
 original digest for retry. Never regenerate a second copy for that UTC
 date. Removing the operator setting leaves pending transfers untouched.
 An older pending spool can delay a new dump when it consumes the local
@@ -182,8 +218,7 @@ recheck capacity without deleting backups.
 
 Run the documented `--status` command independently of the timer. A
 nonzero exit marks a failed or blocked job, missing or overdue coordinated
-point, or an already verified database-only daily preventing today's
-coordinated capture. The latest verified UTC day comes from the receipt
+point, or a database-only daily still awaiting coordinated coverage. The latest verified UTC day comes from the receipt
 ledger even after an unrelated job. `due` means yesterday's daily is
 still the latest. `overdue` means at least one complete UTC day elapsed
 without a new point. Inspect the timer, journal and per-lane report for

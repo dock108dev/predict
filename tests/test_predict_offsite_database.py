@@ -282,8 +282,11 @@ def write_migration(root, sequence):
     return source, key
 
 
-def test_migration_backlog_drains_one_per_run_without_losing_latest_daily(backup_root, recovery_certificate):
+@pytest.mark.parametrize("latest", [False, True])
+def test_migration_backlog_drains_one_per_run_without_losing_latest_daily(backup_root, recovery_certificate, latest):
     root, ledger = backup_root
+    if latest:
+        (root / "r2" / database.RETENTION).write_text("latest")
     storage = FakeBucket()
     migrations = [write_migration(root, sequence) for sequence in range(1, 6)]
     newest, newest_key = migrations[-1]
@@ -353,8 +356,11 @@ def test_reclaim_preserves_source_replaced_after_remote_readback(backup_root, mo
     assert old.read_bytes() == replacement
 
 
-def test_retired_copy_is_reverified_off_host_before_removing_local_source(backup_root, recovery_certificate):
+@pytest.mark.parametrize("latest", [False, True])
+def test_retired_copy_is_reverified_off_host_before_removing_local_source(backup_root, recovery_certificate, latest):
     root, ledger = backup_root
+    if latest:
+        (root / "r2" / database.RETENTION).write_text("latest")
     storage = FakeBucket()
     old, key = write_migration(root, 1)
     original = old.read_bytes()
@@ -378,6 +384,8 @@ def test_retired_copy_is_reverified_off_host_before_removing_local_source(backup
     assert not old.exists()
     assert decrypt(storage.values[key], recovery_certificate) == original
     assert key in report["kept"]
+    for _ in range(2):
+        assert not database.upload_database(root, storage, ledger, now=at)["uploaded"]
 
 
 def test_reclaim_reopens_daily_spool_headroom_after_migration(backup_root, monkeypatch):
@@ -833,7 +841,8 @@ def test_opt_in_freezes_existing_backups_separately_from_rolling_three(backup_ro
     assert "checkpoint_error" in first
     assert not storage.deletions
     second = database.upload_database(root, storage, ledger, now=NOW)
-    assert second["checkpoint_error"] == "database_only_today"
+    assert second["checkpoint_error"] == first["checkpoint_error"]
+    assert not second["uploaded"]
     (root / "r2" / checkpoint.BUDGET).unlink()
     for i in range(1, 5):
         write_migration(root, 1900000000 + i)
@@ -872,3 +881,82 @@ def test_reference_verification_rejects_same_length_drift_and_caches_only_matche
     assert result["checkpoint_error"] == "OSError"
     assert result["kept"] == ["databases/daily/2026-12-03.dump.cms"]
     assert checkpoint.status(root / "r2", NOW)["state"] == "database_only"
+
+
+@pytest.mark.parametrize("latest", [False, True])
+def test_same_day_upgrade_retries_capture_and_keeps_plain_until_verified(coordinated, latest):
+    root, storage, ledger = coordinated
+    state = root / "r2"
+    if latest:
+        (state / database.RETENTION).write_text("latest")
+    budget = state / checkpoint.BUDGET
+    budget.unlink()
+    first = database.upload_database(root, storage, ledger, now=NOW)
+    plain, = first["kept"]
+    budget.write_text("1000000")
+    journal = root / (checkpoint.LEDGER + "-wal")
+    journal.write_bytes(b"busy")
+    for _ in range(2):
+        pending = database.upload_database(root, storage, ledger, now=NOW)
+        assert pending["checkpoint_error"] == "ValueError"
+        assert pending["kept"] == [plain] and not pending["uploaded"]
+        assert checkpoint.status(state, NOW)["state"] == "database_only"
+    journal.unlink()
+    storage.interrupt = ".joint.dump.cms.sha256.json"
+    with pytest.raises(OSError, match="interrupted"):
+        database.upload_database(root, storage, ledger, now=NOW)
+    assert plain in storage.values and not storage.deletions
+    joint = plain.removesuffix(".dump.cms") + ".joint.dump.cms"
+    sealed = storage.values[joint]
+    report = database.upload_database(root, storage, ledger, now=NOW)
+    assert storage.values[joint] == sealed
+    assert storage.attempts.count(plain) == 1 and storage.attempts.count(joint) == 2
+    assert checkpoint.status(state, NOW)["state"] == "current"
+    assert set(report["kept"]) == ({joint} if latest else {joint, plain})
+    assert report["retired"] == ([plain] if latest else [])
+    assert not database.upload_database(root, storage, ledger, now=NOW)["uploaded"]
+
+
+def test_latest_only_retention_preview_apply_and_interrupted_delete(backup_root):
+    root, _ = backup_root
+    state = root / "r2"
+    (state / "upload.lock").touch()
+    ledger = state / "uploads.sqlite3"
+    storage, migration, migration_key, oldest, recent, unrelated = existing_backups((root, ledger))
+    database.upload_database(root, storage, ledger, now=NOW - timedelta(days=1))
+    previous = storage.values.copy()
+    before = ledger.read_bytes()
+    plan = database.review_retention(state, storage)
+    assert set(plan["would_retire"]) == {oldest, migration_key}
+    assert not storage.deletions and ledger.read_bytes() == before
+    with pytest.raises(ValueError, match="explicit"):
+        database.review_retention(state, storage, apply=True)
+    (state / database.RETENTION).write_text("latest")
+    storage.values[recent] = b"x" * len(previous[recent])
+    assert database.review_retention(state, storage, apply=True)["retention_blocked"]
+    assert storage.deletions == []
+    storage.values[recent] = previous[recent]
+    storage.interrupt_delete = plan["would_retire"][0]
+    blocked = database.review_retention(state, storage, apply=True)
+    assert blocked["retention_blocked"] and blocked["retirement_pending"]
+    final = database.review_retention(state, storage, apply=True)
+    assert not final["retention_blocked"] and final["kept"] == [recent]
+    assert set(final["retired"]) == {oldest, migration_key}
+    assert migration.exists()
+    assert storage.values == {k: previous[k] for k in (recent, unrelated, database.checksum_key(recent),
+                                                       database.checksum_key(unrelated))}
+    assert not database.review_retention(state, storage, apply=True)["retired"]
+
+
+def test_latest_only_keeps_joint_during_later_fallback_and_migration(coordinated, monkeypatch):
+    root, storage, ledger = coordinated
+    (root / "r2" / database.RETENTION).write_text("latest")
+    joint, = database.upload_database(root, storage, ledger, now=NOW)["kept"]
+    (root / "r2" / checkpoint.BUDGET).unlink()
+    monkeypatch.setattr(database, "encrypt_daily", lambda out, _: out.write(b"legacy daily"))
+    for number in range(1, 5):
+        write_migration(root, number)
+        current = NOW + timedelta(days=number)
+        result = database.upload_database(root, storage, ledger, now=current)
+        assert set(result["kept"]) == {joint, f"databases/daily/{current.date()}.dump.cms"}
+    assert joint not in storage.deletions

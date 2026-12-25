@@ -32,6 +32,7 @@ BACKUP_TIMEOUT_SECONDS = 600
 DEPLOY_LOCK_WAIT_SECONDS = 15
 DATABASE_BACKUPS_TO_KEEP = 3
 LOCAL_MIGRATION_BACKUPS_TO_KEEP = 2
+RETENTION = "database-retention"
 PROTECTION = """
 SET statement_timeout='4s';
 SELECT CASE WHEN EXISTS (
@@ -391,12 +392,23 @@ def verify_remote_backup(storage, row: sqlite3.Row, *, partial=False) -> tuple[b
     return has_dump, True
 
 
-def rotate_database_backups(connection: sqlite3.Connection, storage, result: dict) -> bool:
+def latest_only(state):
+    policy = state / RETENTION
+    if not policy.exists() and not policy.is_symlink():
+        return False
+    if policy.is_symlink() or not policy.is_file() or policy.read_text().strip() != "latest":
+        raise ValueError("Invalid database retention policy")
+    return True
+
+
+def rotate_database_backups(connection: sqlite3.Connection, storage, result: dict, *, preview=False) -> bool:
+    latest = result.get("latest_only", False)
+    count = 1 if latest else DATABASE_BACKUPS_TO_KEEP
     receipts = active_backups(connection)
     eligible = [row for row in receipts if qualified_backup(connection, row["object_key"])]
     result["unqualified_backups"] = [row["object_key"] for row in receipts if row not in eligible]
     result["last_verified_backup_at"] = eligible[0]["verified_at"] if eligible else None
-    pinned = {row[0] for row in connection.execute("SELECT identity FROM checkpoint_baseline")}
+    pinned = set() if latest else {row[0] for row in connection.execute("SELECT identity FROM checkpoint_baseline")}
     complete = [row for row in eligible if row["retirement_started_at"] is None and row["object_key"] not in pinned]
     # Verifying an older migration today must not push the newest daily
     # snapshot out of rotation.
@@ -408,13 +420,21 @@ def rotate_database_backups(connection: sqlite3.Connection, storage, result: dic
                        key=lambda row: row["object_key"], default=None)
     if newest_joint is not None and newest_joint != newest_daily:
         kept.append(newest_joint)
-    kept += [row for row in complete if row not in kept][:DATABASE_BACKUPS_TO_KEEP - len(kept)]
+    # A newly verified rollback dump can be newer than today's checkpoint.
+    # Keep it until the next daily, without displacing that checkpoint.
+    if latest and complete and complete[0]["object_key"].startswith("databases/migrations/"):
+        kept.append(complete[0])
+    kept += [row for row in complete if row not in kept][:max(0, count - len(kept))]
     retire = [row for row in reversed(eligible) if row not in kept and row["object_key"] not in pinned]
+    if preview:
+        result["would_keep"] = [row["object_key"] for row in kept]
     result["retirement_pending_reason"] = None
-    if retire and len(kept) < DATABASE_BACKUPS_TO_KEEP:
+    if retire and len(kept) < count:
         # An upgraded job can inherit a partial retirement whose old replacements
         # are no longer eligible. Permit a new backup to supply the missing point.
-        result["retirement_pending_reason"] = "fewer than three eligible replacement backups"
+        result["retirement_pending_reason"] = (
+            "no complete replacement backup" if latest else "fewer than three eligible replacement backups"
+        )
         retire = []
     suspect = None
     try:
@@ -428,6 +448,10 @@ def rotate_database_backups(connection: sqlite3.Connection, storage, result: dic
             has_dump, has_checksum = verify_remote_backup(
                 storage, old, partial=old["retirement_started_at"] is not None,
             )
+
+            if preview:
+                result["would_retire"].append(key)
+                continue
 
             # Persist the exact deletion intent before the first delete so an
             # interrupted run can distinguish a partial retirement from lost evidence.
@@ -462,6 +486,21 @@ def rotate_database_backups(connection: sqlite3.Connection, storage, result: dic
         and row["object_key"] not in result["unqualified_backups"]
     ]
     return result["retention_blocked"] is None
+
+
+def review_retention(state, storage, *, apply=False):
+    """Check the existing ledger under the timer lock. Never create a backup or touch local rollbacks."""
+    if apply and not latest_only(state):
+        raise ValueError("Latest-only retirement requires explicit configuration")
+    result = dict(latest_only=True, would_retire=[], retired=[], deferred=[], retention_blocked=None)
+    mode = "rw" if apply else "ro"
+    uri = (state / "uploads.sqlite3").resolve().as_uri() + "?mode=" + mode
+    with (state / "upload.lock").open("rb") as lock, closing(sqlite3.connect(uri, uri=True)) as connection:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        connection.row_factory = sqlite3.Row
+        if may_start_backup(result):
+            rotate_database_backups(connection, storage, result, preview=not apply)
+    return result
 
 
 def reclaim_verified_migrations(root, connection, storage, migrations, result):
@@ -522,7 +561,9 @@ def migration_to_upload(connection, migrations, result):
     active = {row["object_key"] for row in connection.execute(
         "SELECT object_key FROM offsite_database WHERE retired_at IS NULL",
     )}
-    return next((row for row in reversed(older) if row.path.name not in reclaimed and row.key not in active), None)
+    pinned = {row[0] for row in connection.execute("SELECT identity FROM checkpoint_baseline")}
+    return next((row for row in reversed(older)
+                 if row.path.name not in reclaimed | pinned and row.key not in active), None)
 
 
 def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict:
@@ -535,6 +576,7 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
     spool_directory = state / "database-spool"
     spool_directory.mkdir(mode=0o700, exist_ok=True)
     result = {
+        "latest_only": latest_only(state),
         "uploaded": [], "deferred": [], "kept": [], "retired": [],
         "unqualified_migrations": [], "unqualified_backups": [], "unqualified_spools": [],
         "retention_blocked": None, "last_verified_backup_at": None,
@@ -585,7 +627,7 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                 sources = migration_files(root)
                 # Pin once, before any transfer, rotation or reclaim. These
                 # rows survive fallback and later deactivation of the writer.
-                if (state / checkpoint.BUDGET).is_file() and not connection.execute(
+                if not result["latest_only"] and (state / checkpoint.BUDGET).is_file() and not connection.execute(
                     "SELECT 1 FROM checkpoint_baseline"
                 ).fetchone():
                     with connection:
@@ -598,7 +640,7 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                         )
         except BlockingIOError:
             result["deferred"].append("migration backup: deploy lock busy")
-            if (state / checkpoint.BUDGET).is_file() and not connection.execute(
+            if not result["latest_only"] and (state / checkpoint.BUDGET).is_file() and not connection.execute(
                 "SELECT 1 FROM checkpoint_baseline"
             ).fetchone():
                 return result
@@ -669,9 +711,8 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
 
                     if backup_kind == "daily" and verified(connection, object_key(joint_daily.name)):
                         continue
-                    if backup_kind == "daily" and verified(connection, object_key(daily.name)):
-                        if coordinated.is_file():
-                            result.setdefault("checkpoint_error", "database_only_today")
+                    plain_done = backup_kind == "daily" and verified(connection, object_key(daily.name))
+                    if plain_done and (not coordinated.is_file() or "checkpoint_error" in result):
                         continue
                     if backup_kind == "daily" and joint_daily.exists():
                         # Today's remote acknowledgement is uncertain. Never
@@ -691,6 +732,8 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                             # This attempt made no remote writes. Preserve
                             # ordinary protection and expose the failure.
                             result["checkpoint_error"] = type(error).__name__
+                            if plain_done:
+                                continue
                             if not may_start_backup(result):
                                 break
                     if spool != joint_daily and not spool_backup(

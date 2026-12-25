@@ -348,13 +348,15 @@ def status(state, now):
     with closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='offsite_database'").fetchone() is None:
             return {"state": "missing"}
-        if db.execute("SELECT 1 FROM offsite_database WHERE object_key=?",
-                      (f"databases/daily/{today}.dump.cms",)).fetchone():
-            return {"state": "database_only", "day": today.isoformat()}
         row = db.execute("""
             SELECT max(object_key) FROM offsite_database WHERE retired_at IS NULL
               AND retirement_started_at IS NULL AND object_key LIKE 'databases/daily/%.joint.dump.cms'
         """).fetchone()
+        if row[0] != f"databases/daily/{today}.joint.dump.cms" and db.execute("""
+            SELECT 1 FROM offsite_database WHERE object_key=?
+              AND retired_at IS NULL AND retirement_started_at IS NULL
+        """, (f"databases/daily/{today}.dump.cms",)).fetchone():
+            return {"state": "database_only", "day": today.isoformat()}
     if not row[0]:
         return {"state": "missing"}
     captured = date.fromisoformat(Path(row[0]).name.split(".")[0])
