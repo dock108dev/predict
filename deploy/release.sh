@@ -6,6 +6,7 @@ umask 077
 roles=(web collector archive)
 RELEASE_PROTOCOL_VERSION=2
 DATABASE_TRANSITION_VERSION=1
+COLLECTION_CONTINUITY_VERSION=1
 keys=(PREDICT_WEB_IMAGE PREDICT_COLLECTOR_IMAGE PREDICT_ARCHIVE_IMAGE)
 digest_pattern='^ghcr\.io/dock108dev/predict@sha256:[a-f0-9]{64}$'
 inputs_pattern='^[a-f0-9]{64}$'
@@ -33,9 +34,9 @@ prepare_managed() {
     compose config --format json > "$staging/previous-compose.json" || return 1
     compose_file="$staging/compose.yml" compose config --format json > "$staging/candidate-compose.json" || return 1
     python3 -I "$staging/managed-config.py" validate-compose "$staging/candidate-compose.json" \
-        "$staging/previous-compose.json" "$release_root" --database-transition > "$staging/db-images" || return 1
-    read -r previous_db candidate_db < "$staging/db-images" || return 1
-    [[ -n $previous_db && -n $candidate_db ]] || return 1
+        "$staging/previous-compose.json" "$release_root" --database-transition --continuity > "$staging/db-images" || return 1
+    read -r previous_db candidate_db compose_scope < "$staging/db-images" || return 1
+    [[ -n $previous_db && -n $candidate_db && ( $compose_scope == web || $compose_scope == shared ) ]] || return 1
     python3 -I "$staging/managed-config.py" stage-caddy "$CADDY_DIRECTORY/Caddyfile" \
         "$staging/predict.Caddyfile" "$staging/Caddyfile" || return 1
     caddy validate --config "$staging/Caddyfile" --adapter caddyfile || return 1
@@ -233,9 +234,20 @@ verify_socket_roles() {
     done
 }
 
+collector_identity() {
+    local container expected observed
+    container=$(compose ps --all --quiet collector) || return 1
+    [[ -n $container && $container != *$'\n'* ]] || return 1
+    expected=$(docker image inspect --format '{{.Id}}' "${previous[1]}") || return 1
+    [[ $expected =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+    observed=$(docker inspect --format '{{.Image}} {{.State.Status}} {{.State.StartedAt}}' "$container") || return 1
+    [[ $observed == "$expected running "?* ]] || return 1
+    printf '%s %s\n' "$container" "$observed"
+}
+
 needs_rollout() {
     local index=$1
-    if (( host_changed || pending > 0 || (roles_changed || (index != 0 && archive_changed)) )) \
+    if (( host_changed || (index == 0 && web_changed) || pending > 0 || (roles_changed || (index != 0 && archive_changed)) )) \
         || [[ ${images[$index]} != "${previous[$index]}" ]]; then
         return 0
     fi
@@ -315,7 +327,7 @@ failed_release() {
 
 release() {
     local header registry_user registry_token candidate_sha freshness index extra label pending
-    local host_changed=0 archive_was_running='' collector_was_running='' registry_config staging
+    local host_changed=0 web_changed=0 compose_scope='' incumbent='' archive_was_running='' collector_was_running='' registry_config staging
     local archive_settings archive_changed=0 archive_rollout=0 unhealthy_service='unknown' fast_release=0
     local split_roles=0 profile roles_settings roles_changed=0
     local previous_db candidate_db db_changed=0 db_attempted=0 prior_cluster='' role running
@@ -351,7 +363,9 @@ release() {
 
     read_installed
     archive_settings=$(sha256sum < "$compose_env")
-    if [[ -f applied-archive-env && $archive_settings != $(<applied-archive-env) ]]; then
+    if [[ -f applied-archive-env ]]; then
+        [[ $archive_settings == $(<applied-archive-env) ]] || archive_changed=1
+    elif [[ -f archive.env ]]; then
         archive_changed=1
     fi
     roles_settings=$(sha256sum < "$roles_env")
@@ -382,6 +396,17 @@ release() {
     fi
     profile=$(python3 -I "$staging/managed-config.py" database-profile "$staging/candidate-compose.json" "$release_root") || return 1
     [[ $profile != split ]] || split_roles=1
+    # Compare expanded service definitions only against the last applied file.
+    # A web-only edit must not stop a writer or let Compose recreate PostgreSQL.
+    if [[ -n ${previous[0]} ]] && ! cmp -s compose.yml applied-compose.yml; then
+        host_changed=1
+    elif [[ -n ${previous[0]} ]] && ! cmp -s "$staging/compose.yml" applied-compose.yml; then
+        if [[ $compose_scope == web ]]; then
+            web_changed=1
+        else
+            host_changed=1
+        fi
+    fi
     if [[ $candidate_db != "$previous_db" ]]; then
         db_changed=1
         if [[ -z ${previous[0]} ]] || ! cmp -s compose.yml applied-compose.yml; then
@@ -406,6 +431,21 @@ release() {
     if (( freshness == 2 )); then return 0; fi
     (( freshness == 0 )) || return 1
     unset registry_token
+    if (( fast_release )) && [[ -f collection-enabled ]]; then
+        # The installed pre-handoff runtime revokes every source on SIGTERM.
+        # A successful image check does not authorize a break in acquisition.
+        if [[ -z ${previous[0]} ]] || (( db_changed )) || needs_rollout 1; then
+            echo 'Collection continuity unavailable. No services changed. Keep the running owner and review the handoff or maintenance plan.' >&2
+            return 1
+        fi
+        incumbent=$(collector_identity) || return 1
+    elif (( fast_release )); then
+        running=$(compose ps --status running --quiet collector) || return 1
+        if [[ -n $running ]]; then
+            echo 'Collection continuity unavailable. Reconcile running collector with collection-enabled.' >&2
+            return 1
+        fi
+    fi
     if (( db_changed )); then
         host_changed=1
         for role in "${roles[@]}"; do
@@ -424,9 +464,8 @@ release() {
     compose_file="$staging/compose.yml"
     if (( db_changed )); then
         db_flags+=(--wait-timeout 180)
-    elif [[ -n ${previous[0]} ]] && ! cmp -s "$compose_file" applied-compose.yml; then
-        # Host Compose changes can replace PostgreSQL. Quiesce its writers first.
-        host_changed=1
+    elif (( host_changed )); then
+        # Shared Compose changes can replace PostgreSQL. Quiesce its writers first.
         collector_was_running=$(compose ps --status running --quiet collector)
         archive_was_running=$(compose ps --status running --quiet archive)
         [[ -z $collector_was_running ]] || compose stop collector
@@ -442,6 +481,16 @@ release() {
         fi
         [[ -z $collector_was_running ]] || compose start collector
         [[ -z $archive_was_running ]] || compose start archive
+        return 1
+    fi
+
+    if (( fast_release && pending > 0 )); then
+        echo 'Schema changed during fast release. Refusing automatic maintenance.' >&2
+        if (( db_changed )); then
+            database_failure 'Restoring the prior database pin.'
+        elif (( host_changed )); then
+            [[ -z $archive_was_running ]] || compose start archive
+        fi
         return 1
     fi
 
@@ -477,7 +526,7 @@ release() {
     fi
 
     if needs_rollout 0; then services+=(web); fi
-    if [[ -f collection-enabled ]] && needs_rollout 1; then services+=(collector); fi
+    if (( ! fast_release )) && [[ -f collection-enabled ]] && needs_rollout 1; then services+=(collector); fi
     if [[ ${#services[@]} -gt 0 ]] && ! compose up -d --no-deps --wait --wait-timeout 180 "${services[@]}"; then
         [[ -z $archive_was_running ]] || services+=(archive)
         failed_release 'A candidate service failed its health check.' "${services[@]-}"
@@ -493,9 +542,17 @@ release() {
     fi
     [[ ! -f collection-enabled ]] || health_services+=(collector)
     [[ ! -f archive.env ]] || health_services+=(archive)
+    if [[ -n $incumbent ]] && [[ $(collector_identity) != "$incumbent" ]]; then
+        (( archive_rollout == 0 )) || services+=(archive)
+        failed_release 'Collector identity changed during release.' "${services[@]-}"
+        return 1
+    fi
     if ! verify_health "${health_services[@]}"; then
         (( archive_rollout == 0 )) || services+=(archive)
-        failed_release "Configured service is not healthy: $unhealthy_service" "${services[@]-}" "$unhealthy_service"
+        # Never send a reused collector through Compose rollback. It did
+        # not participate in this release and may be processing a paid page.
+        (( host_changed == 0 )) || services+=(db)
+        failed_release "Configured service is not healthy: $unhealthy_service" "${services[@]-}"
         return 1
     fi
     if ! install_managed; then

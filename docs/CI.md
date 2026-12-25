@@ -61,13 +61,16 @@ Manual recovery uses the existing focused checks.
 | Superseded | Follow the newest main run. The runner checks main before validation, build and handoff. The host checks again under its deployment lock before replacement. |
 | Validation failed | Inspect the latest readiness and test reports. Missing, failed, cancelled, expired, unrelated or inconsistent PR evidence cannot start a handoff. Correct the failure first. |
 | Maintenance required | Schedule the [guarded maintenance procedure](hetzner.md#releases) with backup and migration. Never rerun ordinary deployment to force a schema change. |
+| Collection continuity unavailable | Leave the collector running. Check applied Compose, role settings and the collector digest. Hold releases requiring replacement until a safe transfer is proven or a disruptive window is explicitly authorized. |
 | Installed | Read back the exact digests, migration checksums, worker heartbeat and source progress. A passing workflow alone cannot establish installation. |
 | Handoff uncertain | Reconcile the host marker, rollback logs and running digests before any retry. |
 
 Do not cancel an active handoff. A push arriving after the last locked
-freshness check can require a second installation. Replacement can interrupt
-collection even on a successful rollout. Hold merges requiring continuous
-collection until a safe window exists.
+freshness check can require a second installation. With collection enabled,
+the [host guard](hetzner.md#bootstrap-the-v2-release-guard) allows a fast
+release only with the existing collector. Verify continuing source progress
+and fresh eligible comparisons separately. A stable container ID and start
+time alone cannot establish uninterrupted coverage.
 
 ## Offline checks
 
@@ -319,7 +322,7 @@ pending requests even when a superseded preparation finishes late. It verifies
 current `main` through GitHub while it holds that lock and checks the exact
 role digests. It skips a superseded candidate and rejects unavailable or invalid
 freshness evidence before rollout. Manual rescue runs use the same release
-checks. For the known previous v2 database handler the runner can verify a
+checks. For known v2 predecessors the runner can verify a
 guard-only installation, recheck main and hand off the same candidate once.
 Other unsupported handlers require the manual
 [host guard bootstrap](hetzner.md#bootstrap-the-v2-release-guard).

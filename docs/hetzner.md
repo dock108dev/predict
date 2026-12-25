@@ -159,8 +159,14 @@ personal setup deploys current main only; it has no feature-branch release funne
 The run summary records exact SHA, selected validation, cache/build, smoke,
 publication and deployment times. An intentional stale/disabled skip is explicit.
 
-Normal releases use the fast image-manifest protocol and refuse unapplied schema
-migrations before stopping or reconfiguring services. For an authorized schema release, choose
+Normal releases use the fast image-manifest protocol. They check for pending
+migrations before rollout and again after database verification. A late
+change also blocks automatic migration. With collection enabled, a fast
+release refuses any change requiring replacement of the running collector.
+Do not use the maintenance switch to bypass a continuity refusal. Maintenance
+can stop acquisition and requires an authorized disruptive window.
+
+For an authorized schema release, choose
 **Run workflow** on **CI**, select `main`, and enable `schema_maintenance`, or run
 `gh workflow run ci.yml --ref main -f schema_maintenance=true`. Leave
 `publish_only` off. The same focused checks and current-main checks run before
@@ -216,12 +222,13 @@ published revisions. A growing cumulative skip counter warrants investigation.
 ### Bootstrap the v2 release guard
 
 The installed forced command drives the release before the incoming web
-image can replace it. Check for `RELEASE_PROTOCOL_VERSION=2` and
-`DATABASE_TRANSITION_VERSION=1`. The second marker protects changes to
-the PostgreSQL pin.
+image can replace it. Check for `RELEASE_PROTOCOL_VERSION=2`,
+`DATABASE_TRANSITION_VERSION=1` and `COLLECTION_CONTINUITY_VERSION=1`.
+Compare the installed script hash with the checked revision.
 
 During a normal authorized handoff, the checked runner can upgrade the
-known previous v2 handler for the recorded PostgreSQL 16 image pair.
+known pre-continuity v2 handler. The earlier pre-database handler supports
+this upgrade only with the recorded PostgreSQL 16 image pair.
 The optional `predict-guard-v1` request identifies the revision, checked
 handler checksum and three role digests. The staged validator checks the
 Compose protections, installed and incoming script hashes, deployment
@@ -301,17 +308,26 @@ For the personal Monitor/Live deployment, install and run the committed
 `deploy/configure-retention.sh` as root before dispatching the image release.
 It creates a persistent host archive and `archive.env` only if no archive
 configuration exists, preserving an owner's existing destination. The next
-ordinary release applies that configuration to collector and archive. This
+authorized maintenance release applies that configuration to collector and archive. This
 initial destination has no off-host backup; provision additional capacity and
 an external backup for indefinite growth. Never delete verified history as a
 routine disk cleanup. See [Monitor/Live behavior](monitor-live.md).
 
 Web, collector, and archive share Docker layers and have separate image
 references. A release preserves a running service's image when its build inputs
-match. Dashboard assets and dedicated web entry points roll only web. Collector
-worker changes roll only collector. Shared code, dependency locks and migrations
-can roll multiple services. PostgreSQL has its own image and volume. Changes to
-the host Compose file may require quiescing the collector and archive.
+match. Dashboard assets and dedicated web entry points roll only web. If a
+Compose change affects only the expanded web definition, the host verifies
+PostgreSQL with `--no-recreate` and keeps the collector out of both rollout
+and rollback. A fast release with collection enabled checks the same single
+running container, image ID and start time before and after rollout.
+
+Changing collector inputs, shared Compose settings, archive or role
+configuration, or the database pin can require quiescing writers. A fast
+release with collection enabled refuses those changes before service
+replacement. The existing collector revokes dispatch on shutdown and a
+successor needs new source evidence. There is no qualified live transfer
+for those changes. Preserve current images and verify source timestamps,
+Stop, pauses and paper activity before deciding on maintenance.
 
 Before replacing the database image, verify free space for a recovery dump,
 check [disposable image qualification](CI.md#image-qualification), and schedule
@@ -332,9 +348,8 @@ writes before cutover. Never overwrite the active volume with a stale dump.
 
 The release script records the active references in `current-images.env` and the
 prior references in `previous-images.env`. The first release reads the old
-`current-image` file to recover the previous image. A change to `archive.env`
-reapplies collector and archive configuration on the next release. You can also
-apply it immediately to the affected service with Compose.
+`current-image` file to recover the previous image. Schedule changes to
+`archive.env` with collector and archive maintenance.
 
 After a healthy release records its current and previous references, the managed
 cleanup removes only obsolete Predict images. It protects every running or stopped
