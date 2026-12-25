@@ -32,7 +32,7 @@ class _SgoPreparation:
         from app.dashboard.current_contract import canonical_chunks
 
         size, digest = 0, sha256()
-        for chunk in canonical_chunks(row):
+        for chunk in canonical_chunks(row, record_depth=2):
             data = chunk.encode()
             size += len(data)
             digest.update(data)
@@ -142,16 +142,13 @@ def validate_sgo_page(row):
                     or quote['times']['received_at'] != row['received_at']
                     or quote['provenance']['sha256'] != digest):
                 raise ValueError('sgo_page_identity_mismatch')
+        members = {event_id: [] for event_id in scopes}
+        references = {}
         for reference in row['sgo_reference_rows']:
             facts = reference['facts']
             if (facts['provider'] != 'sportsgameodds' or facts['event_id'] != reference['event_id']
                     or scopes.get(facts['event_id']) != facts['league'] or facts['receipt_sha256'] != digest
-                    or facts['received_at'] != row['received_at']):
-                raise ValueError('sgo_page_identity_mismatch')
-        members = {event_id: [] for event_id in scopes}
-        references = {}
-        for reference in row['sgo_reference_rows']:
-            if reference['id'] in references:
+                    or facts['received_at'] != row['received_at'] or reference['id'] in references):
                 raise ValueError('sgo_page_identity_mismatch')
             references[reference['id']] = reference
             members[reference['event_id']].append([reference['id'], reference['revision']])
@@ -428,7 +425,6 @@ class DatabaseIngressSink:
     def _prepare(self,row,states,revoked=None,*,precomputed=None,yield_current_rows=False):
         from app.storage.current_rows import CurrentRowStore, LOCK
         from app.dashboard.current_contract import packed_size
-        from copy import deepcopy
         now=utc()
         from time import monotonic
         started=monotonic();last=started;active='validation_and_reduction';timings={}
@@ -450,9 +446,11 @@ class DatabaseIngressSink:
             if row['type']!='coverage_inventory':
                 observation_bytes = replay.measure(row) if replay else packed_size(row)
                 if observation_bytes>self.config['ingress_bytes']:raise ValueError('Current ingress observation capacity')
-            if row['type'] in ('novig_native_records','sgo_status','oddslink_prophetx_records'):
+            # Aggregate pages write SQL directly. Only a native book, catalog,
+            # invalidation or health transition changes the session projection.
+            if row['type'] in ('current_aggregate_records','novig_native_records','sgo_status','oddslink_prophetx_records'):
                 candidate=self.reducer
-            elif row['type'] in ('prediction_book','prediction_books','source_health','current_aggregate_records','coverage_inventory','native_market_invalid'):
+            else:
                 # Immutable catalog/unchanged images are shared until adoption.
                 # These reducers replace map entries rather than mutating them.
                 from copy import copy
@@ -461,8 +459,6 @@ class DatabaseIngressSink:
                 for name in ('metadata','health','sizes','book_evidence'):
                     setattr(candidate,name,dict(getattr(self.reducer,name)))
                 candidate.invalid=set(self.reducer.invalid)
-            else:
-                candidate=deepcopy(self.reducer)
             records=[];scopes=[];withdraw=set();storage_prepared=False
             sgo_links=None
             deferred_keys=set();catalog_turnover={}

@@ -41,6 +41,22 @@ print(json.dumps(peaks))
         self.assertEqual(packed(value),json.dumps(value,sort_keys=True,separators=(',', ':'),ensure_ascii=False,allow_nan=False).encode())
         with self.assertRaises(ValueError):packed({'invalid':float('nan')})
 
+    def test_page_row_chunks_preserve_exact_bytes_and_oversize_fallback(self):
+        import json
+        from app.dashboard.current_contract import canonical_chunks, packed_size
+
+        # A large frame recurses to smaller chunks. Other rows stay intact.
+        quote = dict(city="Montréal", prices=[None, "+107", "-125"])
+        page = dict(records=[quote], frames=[dict(members=["ab" * 512] * 1100)])
+        expected = json.dumps(page, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        chunks = list(canonical_chunks(page, record_depth=2))
+        self.assertIn('{"city":"Montréal","prices":[null,"+107","-125"]}', chunks)
+        self.assertLess(max(map(len, chunks)), 1024 * 1024)
+        self.assertEqual("".join(chunks).encode(), expected)
+        self.assertEqual(packed_size(page, record_depth=2), len(expected))
+        with self.assertRaises(ValueError):
+            packed_size(dict(records=[dict(price=float("nan"))]), record_depth=2)
+
     def test_mode_no_fallback_and_financial_types(self):
         for mode in ('synthetic','historical'):
             r=self.raw();r['mode']=mode
