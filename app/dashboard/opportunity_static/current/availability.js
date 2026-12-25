@@ -114,12 +114,10 @@ function controls(data,navigate,setStatus,beforeCommand) {
   const heading=node('div');
   const run=data.run, active=run&&!run.stopped_at;
   const state=active?'Running':run?'Stopped':'Off';
-  if (data.paper&&data.runs.length>1&&active) {
-    heading.append(node('h2','Verified paper trading · '+state));
-  } else {
-    heading.append(node('h2',data.paper?'Verified paper trading':'3% After-Fee EV — Availability Study'),
-      node('p',state+(run?' · '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):''):' · Starts with fresh quotes')));
-  }
+  const period=run ? ' · Started '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):'') : ' · Fresh quotes only';
+  heading.append(node('strong',state));
+  if (data.runs.length<2 || run?.stopped_at) heading.append(node('span',period,'experiment-note'));
+  if (!data.paper) heading.append(node('small','Read '+when(data.as_of),'study-read'));
   const bar=node('div',undefined,'workspace-links');
   if (run?.id===data.current?.id) {
     const change=async command=>{
@@ -154,9 +152,9 @@ function controls(data,navigate,setStatus,beforeCommand) {
   bar.append(refresh);
   header.append(heading,bar);
   if (data.runs.length>1) {
-    const period=choose('Study run',data.runs.map(r=>[r.id,(r.settings.paper_policy?'Paper · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
-    period.select.onchange=()=>navigate({view:'availability',run:period.select.value});
-    header.append(period.label);
+    const selector=choose('Study run',data.runs.map(r=>[r.id,(r.settings.paper_policy?'Paper · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
+    selector.select.onchange=()=>navigate({view:'availability',run:selector.select.value});
+    header.append(selector.label);
   }
   return header;
 }
@@ -164,21 +162,26 @@ function controls(data,navigate,setStatus,beforeCommand) {
 function headline(data) {
   const panel=node('div',undefined,'study-headline');
   const result=node('div');
+  if (!data.total) {
+    panel.append(node('strong','No observations'),node('p','Same price or better · $25 net win · Both sources within 5s · No orders or fills','experiment-note'));
+    return panel;
+  }
   const {combined,exchange_only:earlier}=data.rules;
   const primary=combined||earlier||{confirmed:0,total:0};
   result.append(node('strong',rate(primary.confirmed,primary.total)),
     node('p',count(primary.confirmed)+' confirmed / '+count(primary.total)+(combined||!earlier?' combined checks':' earlier checks')));
   const text=node('div');
-  if (combined||!earlier) text.append(node('p','Within 5 seconds, the exchange must offer the same price or better for $25 net and fresh sportsbook odds must support at least 3% EV after fees.'));
+  if (combined||!earlier) text.append(node('p','Same price or better · $25 net win · ≥3% after fees · Both sources within 5s'));
   if (earlier) text.append(node('p',combined?
-    'Earlier checks · '+count(earlier.confirmed)+' / '+count(earlier.total)+' confirmed using stored sportsbook odds.':
-    'Earlier checks used stored sportsbook odds. Only combined checks independently refresh both sources.'));
-  text.append(node('p','Run totals include pending and inconclusive checks. Quotes may share liquidity. No orders or fills.','experiment-note'));
+    'Earlier checks · '+count(earlier.confirmed)+' / '+count(earlier.total)+' confirmed with stored sportsbook odds.':
+    'Earlier checks used stored sportsbook odds.'));
+  text.append(node('p','Includes pending and inconclusive checks. Quotes may share liquidity. No orders or fills.','experiment-note'));
   panel.append(result,text);
   return panel;
 }
 
 function results(data,scope) {
+  if (!data.run) return [];
   const states=data.states;
   const inspect=link('Inspect observations',url({...scope,panel:'observations'}),'research-button');
   const location=node('div');
@@ -189,8 +192,8 @@ function results(data,scope) {
       inspect);
   } else if (!data.selected) {
     location.append(node('p',data.total?'No observations match these filters.':
-      data.run&&!data.run.stopped_at?'Waiting for a fresh qualifying quote. Check Coverage for any gaps.':
-      'Start a run to measure fresh qualifying quotes. The study stays off until you start it.'));
+      !data.run.stopped_at?'Waiting for a fresh qualifying quote.':
+      'Run stopped before any qualifying quotes.'));
   }
   const sections=data.paper&&data.selected?
     paperResults(data.paper,{block,title,grid,quantity,inspect}):[block('Study population',location)];
@@ -200,7 +203,7 @@ function results(data,scope) {
     const checked=[['Exchange price and size',fresh.exchange],['Fresh sportsbook pairs',fresh.sportsbook],['Overall, including EV',fresh.confirmed]];
     sections.push(block('Combined checks',grid(['Confirmed on time','Count','Total','Share'],
       checked.map(([label,n])=>[label,count(n),count(fresh.total),rate(n,fresh.total)])),
-      node('p',data.paper?'Only first attempts count here. Both checks can pass even if EV falls below 3%.':'Only observations under the combined rule count here. Both checks can pass even if EV falls below 3%.','experiment-note'),
+      node('p',(data.paper?'First attempts only. ':'')+'Both checks can pass with EV below 3%.','experiment-note'),
       node('p',quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,data.paper?'known verification credit':'known credit')+
         (fresh.unknown_charges?' · '+quantity(fresh.unknown_charges,'unknown charge'):'')+'. Shared requests count once in this selection.','experiment-note')));
   }
@@ -214,7 +217,7 @@ function results(data,scope) {
       ['response_capacity','Response too large']];
     sections.push(block('Exchange requests',grid(['Selected observations',...traffic.map(([source])=>title(source))],
       metrics.map(([key,label])=>[label,...traffic.map(([,stats])=>count(stats[key]||0))])),
-      node('p','One refusal can pause several checks. Distinct refusals count identifiable requests from these checks. Dashboard triggers appear in Inspect. Sportsbook requests are separate.','experiment-note'),
+      node('p','One refusal can pause several checks. Distinct refusals count identifiable exchange requests only.','experiment-note'),
       node('p',data.paper?'Includes verification and simulated execution. Skipped observations do not count as checks.':
         'First picks are reconstructed from the first full-size quote per exchange and exact selection across the run.','experiment-note')));
   }
@@ -226,7 +229,7 @@ function results(data,scope) {
     return [label,...['yes','no','unknown'].map(k=>count(values[k]))];
   });
   sections.push(block('What survived',grid(['Condition','Yes','No','Unknown'],checks),
-    node('p','Each condition is measured separately, including on late checks. A missing answer stays unknown.','experiment-note')));
+    node('p','Conditions include late checks and can overlap.','experiment-note')));
   const list=values=>Object.entries(values).map(([key,n])=>[title(key),count(n),pct(n/data.selected)]);
   sections.push(block('Outcomes',grid(['One per observation','Count','Share'],list(states))));
   if (Object.keys(data.reasons).length) sections.push(block('Reasons',grid(['Primary reason','Count','Share'],list(data.reasons))));
@@ -246,9 +249,9 @@ function coverage(data) {
   return [block('Source status now',grid(['Source','State'],status),
     link('Open collection settings','/admin?section=operations#collection')),
     block('Run coverage',node('p','Last verifier heartbeat · '+when(data.run?.worker_at)+(data.verifier_overdue?' · Overdue':'')),gaps,
-      node('p','Gaps apply to the full run. A REST or stream interruption affects only that feed. Other feeds can still provide valid quotes. Unseen opportunities cannot be counted in the confirmation rate.','experiment-note')),
+      node('p','Full run · Gaps affect only the listed feed. Confirmation rates exclude unseen opportunities.','experiment-note')),
     block('Verification latency',grid(['Interval','Count','Median','p95'],timing),
-      node('p','The clock starts just before commit, so measured delays include the final commit time. Dispatch target is 1 second at p95. Checks saved after 5 seconds are late. Percentiles use nearest rank with both endpoints recorded.','experiment-note'))];
+      node('p','Includes commit time · Dispatch target ≤1s at p95 · Late after 5s · Nearest rank, complete intervals only.','experiment-note'))];
 }
 
 function breakdowns(data) {
@@ -260,7 +263,7 @@ function breakdowns(data) {
   const panels=Object.entries(dimensions).map(([key,name])=>block(name,grid(['Group','Confirmed','Total','Rate'],
     Object.entries(data.breakdowns[key]).map(([label,value])=>[title(label),count(value.confirmed),
       count(value.total),rate(value.confirmed,value.total)]))));
-  panels.unshift(node('p',data.paper?'Confirmation rates use the first full-size attempt per exchange and selection. A combined pass can still go unfilled.':'Results follow the rule recorded for each observation. Filter by verification rule in Observations to compare like checks. Main and alternate labels belong to each source. Both sides at the original selected sportsbook must agree. Unknown labels still count in the study.','experiment-note'));
+  panels.unshift(node('p',data.paper?'Confirmation rates use the first full-size attempt per exchange and selection. A combined pass can still go unfilled.':'Rates use each observation’s recorded rule. Line types are source-specific and require both sportsbook sides to agree. Unknowns count.','experiment-note'));
   return panels;
 }
 
@@ -640,13 +643,13 @@ function observations(data,params,navigate,signal) {
   if (!data.selection_groups.length) return [...children,node('p','No selections on this page. Reset filters to see the full run.')];
   const list=node('div',undefined,'study-picks');
   list.append(...data.selection_groups.map(group=>selectionRow(group,pinned,signal)));
-  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once under the recorded rules. Expand a selection for changes and checks. '+(data.paper?'Fills use first attempts on each exchange.':'Earlier checks used stored odds.')+' Times are Eastern.','experiment-note'),
+  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once · Eastern time'+(data.paper?' · First attempt per exchange for fills':data.rules.exchange_only?' · Earlier checks used stored odds':''),'experiment-note'),
     list,
-    node('p','CSV includes all matching observations through #'+data.through+'. Pending outcomes can change before export.','experiment-note'));
+    node('p','CSV · All matches through #'+data.through+'. Pending outcomes can change before export.','experiment-note'));
   return children;
 }
 
-export async function showAvailability(root,query,{signal,navigationSignal,navigate,setStatus}) {
+export async function showAvailability(root,query,{heading,signal,navigationSignal,navigate,setStatus}) {
   const params={};
   const requested=query.get('panel');
   for (const key of ['run','venue','search','disposition','verification','paper_status','page','through']) {
@@ -676,6 +679,7 @@ export async function showAvailability(root,query,{signal,navigationSignal,navig
     return pane;
   };
   const pane=paint(data);
+  heading.textContent=data.paper?'Verified paper trading':'Availability · 3% net EV';
   root.replaceChildren(pane);
   if (data.paper&&!params.through&&['active','settled','performance'].includes(panel)) {
     request.set('run',data.run.id);
@@ -711,6 +715,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     subset.append(link('Show full run',url({run:data.run.id,panel:active})));
     body.append(subset);
   }
+  if (!data.paper&&active==='results') body.append(headline(data));
   if (diagnostic) {
     const links=node('nav',undefined,'workspace-sections');
     links.setAttribute('aria-label','Diagnostics');
@@ -747,7 +752,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     note.append(read);
     pane.append(layout,note);
   } else {
-    pane.append(headline(data),node('p','Pregame · −500 to +500 posted · Kalshi and Polymarket US vs SportsGameOdds · Read '+when(data.as_of),'experiment-note'),layout);
+    pane.append(layout,node('p','Pregame · −500 to +500 posted · Kalshi and Polymarket US vs SportsGameOdds','experiment-note'));
   }
   return pane;
 }

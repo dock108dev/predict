@@ -695,7 +695,7 @@ function bookCue(row) {
     const modeled = number(row.liquidity?.modeled_stake_usd);
     const known = size !== null ? cash.format(size) : quantity !== null
       ? `${quantity.toLocaleString('en-US', {maximumFractionDigits: 6})} units`
-      : modeled !== null ? `${cash.format(modeled)} supported` : 'Size not recorded';
+      : modeled !== null ? `${cash.format(modeled)} supported` : 'Not recorded';
     const depth = row.venue === 'novig' && novigDepth(quantity, row.posted?.native_price_probability);
     const cue = node('span', depth && size === null ? depth : known, 'dashboard-book-cue');
     if (depth && size !== null) cue.append(node('small', depth));
@@ -975,7 +975,7 @@ function offerRow(row, expanded, sharedBasis) {
     : depth?.fee_mode?.enabled === false ? 'Fees excluded'
       : issue === 'below_minimum_size' ? 'Below minimum size'
         : issue?.includes('fee') ? calculationReason(issue) : 'Unavailable';
-  cell(tr, 'After fees', node('span', effective || '—', 'dashboard-effective-value'),
+  cell(tr, 'After fees', ...(effective ? [node('span', effective, 'dashboard-effective-value')] : []),
     ...(effectiveNote && effectiveNote !== sharedBasis ? [node('small', effectiveNote)] : []));
   const fairSaved = row.display.fair_odds && (row.fair_is_saved || saved || row.last_seen || interruptedReference(row));
   const book = row.fair_is_saved ? row.saved_reference?.book : row.reference_book || row.reference?.book;
@@ -1538,7 +1538,10 @@ async function verifySelectedQuote(selected = selectedQuote?.verification, lates
     }
     const bookReason = verificationBookReason(packet, now);
     verificationStatus.textContent = packet.reason ? verificationReason(packet.reason) :
-      bookReason ? 'Check finished without a current Production ask.' : 'Current quote checked.';
+      bookReason ? 'Check finished without a current Production ask.' :
+      packet.production.stake_supported === false ? 'Insufficient depth at the current ask for this stake.' :
+      packet.production.displayed_price_stake_supported === false ? 'Insufficient depth at the displayed price or better.' :
+      'Current quote checked.';
     if (!bookReason || (bookReason === 'production_no_ask' && Date.parse(packet.production?.book?.valid_until) > now)) {
       const until = Date.parse(packet.production.book.valid_until);
       const expire = () => {
@@ -1704,7 +1707,7 @@ function dashboardState(packet, hasRows) {
   const state = packet.availability || {};
   if (savedView()) return hasRows ? '' : 'No saved offers match these filters.';
   if (rankedView() && !packet.live_total && state.reference_interrupted) {
-    return 'Rankings paused while sportsbook comparisons are unavailable. Prices will be ranked again when checks resume.';
+    return 'Rankings paused while sportsbook comparisons are unavailable.';
   }
   if (packet.source_authority === 'official_venue_apis' && !rankedView()) {
     if (hasRows) return '';

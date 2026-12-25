@@ -112,6 +112,7 @@ Each exchange and each exact selection has a separate history.
 | Observations | Expand a selection, compare its prices and checks, or export all matching observations to CSV |
 | Breakdowns | Compare sample sizes and outcomes by exchange, league, line, price, EV, time to kickoff and latency |
 | Coverage | Check worker and source status and missing intervals separately from failed checks |
+| Rules | Check quote eligibility, rounding, timing, fee assumptions and saved settings |
 
 **Observations** shows one row per game, market, side and exact line across
 exchanges. For example, Over 140.5 stays separate from Under 140.5 and
@@ -148,7 +149,8 @@ A confirmation measures what the exchange displayed. There was no trade.
 
 ## Experiments
 
-For a selected paper campaign, Experiments opens its paper trades. The ledger
+**Results** compares actual and expected paper performance. **Switch experiment**
+changes campaigns when more than one is available. **Ledger**
 shows recorded tickets, their entry odds and stakes, and results as grades
 arrive. Paper P&L and expected P&L use the same set of priced, graded trades.
 Each game can link to its **T−10 trail** and saved capture. See the
@@ -162,12 +164,19 @@ The first qualifying decision picks the highest after-fee EV available at
 that read. An earlier paper trade or a linked placed bet in the retained
 journal blocks the whole game.
 
-**Open experiment audit** shows first decisions, including games skipped for
-missing evidence or a missed deadline. The same view is where an active
-experiment can be revised or ended. An ended campaign’s trades remain
+**Games** shows first decisions, including games skipped for
+missing evidence or a missed deadline. Use **Configuration** to revise or
+end an active experiment. An ended campaign’s trades remain
 available from the experiment selector. **Create experiment** takes a name
 and date range and displays the campaign rules before starting.
 [Official liquidity rules](paper-experiments.md#win-25-official-liquidity)
+
+For **Verified paper trading**, **Performance** starts with graded trades.
+Actual and expected profit use the same wins and losses, with fees included
+in stake. The sportsbook benchmark below the chart has a different population.
+Only purchases with a qualifying close enter the EV comparison. Expand
+**How the benchmark works** for the matching rules. **Rules** covers weighted
+EV, simulated fills and the difference between skipped and unfilled quotes.
 
 ## Collection controls
 

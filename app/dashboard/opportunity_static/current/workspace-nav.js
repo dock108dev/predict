@@ -223,8 +223,9 @@ function mountCollectionStatus(nav) {
       });
       if (!response.ok) throw new Error();
       const value = await response.json();
-      state.textContent = value.state;
       summary.textContent = value.problem ? 'Collection issue' : value.state;
+      state.hidden = !value.problem;
+      state.textContent = value.state;
       last.textContent = formattedTime(value.last_pull_at);
       next.textContent = formattedTime(value.next_pull_at);
       problem.hidden = !value.problem;
@@ -236,6 +237,7 @@ function mountCollectionStatus(nav) {
       if (reference && !awaitingRecovery) latestReference = reference;
       updateReference(!reference ? 'Status refresh unavailable' : awaitingRecovery ? 'Awaiting refreshed reference status' : '');
     } catch {
+      state.hidden = true;
       state.textContent = 'Collection status unavailable';
       summary.textContent = 'Collection status unavailable';
       last.textContent = next.textContent = 'Unavailable';

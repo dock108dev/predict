@@ -6,6 +6,8 @@ const after='Both fresh checks must pass within 5 seconds. Predict then requests
 const limits='The new book must still offer the original price or better, $25 net win capacity and at least 3.00% after-fee EV using the verified sportsbook probability. No orders are sent.';
 const credits='Verification uses sportsbook credits. Fills in the same game share up to five postgame score requests within the existing limits. Stop ends new requests for this run. Scores from ordinary collection can still settle fills.';
 export const paperRules=[first,after,limits,credits,
+  'Expected profit uses verified probability and simulated fill terms for a $25 net win. Weighted EV divides total expected profit by stake including fees. Difference is actual minus expected on the same wins and losses.',
+  'Abstained means verification or execution lacked a valid decision. Unfilled means a later price, quantity or EV failed the test. Skipped quotes do not consume an attempt.',
   'Partial and repeat quotes stay in Opportunities without new verification requests. A missing attempt record indicates an evidence gap.',
   'A simulated fill uses visible depth and modeled fees. Execution, queue position and settlement payouts are not guaranteed. Results use matching recorded outcomes.'];
 
@@ -40,8 +42,7 @@ export function paperHeadline(paper,quantity) {
   const result=node('div'), text=node('div');
   result.append(node('strong',paper.run_attempts?pct(paper.run_filled/paper.run_attempts):'No attempts'),
     node('p',quantity(paper.run_filled,'simulated fill')+' / '+quantity(paper.run_attempts,'first attempt')));
-  text.append(node('p','Run total · One full-size attempt per selection on each exchange.'),
-    note('A fill requires a new order book after combined confirmation. No real orders. Partial and repeat quotes are excluded from the fill rate.'));
+  text.append(note('Full run · First full-size attempt per selection and exchange. Fills require a fresh order book after both checks.'));
   panel.append(result,text);
   return panel;
 }
@@ -59,7 +60,7 @@ export function paperResults(paper,{block,title,grid,quantity,inspect}) {
       count(paper.confirmations.kalshi||0),count(paper.confirmations.polymarket_us||0)],
     byVenue('Simulated fills',v=>count(v.filled)),
     byVenue('Fill rate',v=>v.attempts?pct(v.filled/v.attempts):'Unavailable'),
-  ]),note(quantity(games,'game')+' with attempts · Most attempts in one game · '+count(peak)+'. Results within a game can be correlated.'),inspect)];
+  ]),note(quantity(games,'game')+' with attempts'+(peak>1?' · Peak of '+count(peak)+' attempts in one game · Shared risk within games':'')),inspect)];
   if (s.missing) sections.push(node('p',count(s.missing)+' observations have a missing attempt record. Check the evidence before interpreting results.','study-warning'));
   if (all.filled) {
     sections.push(block('Paper performance',comparison([
@@ -73,10 +74,9 @@ export function paperResults(paper,{block,title,grid,quantity,inspect}) {
       byVenue('Expected return',v=>pct(v.expected_roi)),
       byVenue('Pending / unresolved',v=>count(v.pending)+' / '+count(v.unresolved)),
       byVenue('Pushes / voids',v=>count(v.pushes)+' / '+count(v.voids)),
-    ]),note('Profit difference is actual minus expected for the same wins and losses. Return is profit divided by the same after-fee stake. Expected profit uses the verified probability and simulated fill terms.')));
+    ]),note('Wins and losses only · Returns use the same after-fee stake · Difference = actual − expected')));
   }
   if (statusRows.length) sections.push(block('Observed quotes',grid(['Paper outcome','Count'],statusRows),
-    note('Abstained means verification or execution lacked a valid decision. Unfilled means a later price, quantity or EV failed the test. Skipped quotes do not consume an attempt.'),
     ...(reasons.length?[grid(['Reason without a fill','Count'],reasons)]:[])));
   return sections;
 }

@@ -545,9 +545,7 @@ class AvailabilityStudy(LatestBoardFixture):
             ):
                 await page.goto(home)
                 await expect(
-                    page.get_by_role(
-                        "heading", name="3% After-Fee EV — Availability Study"
-                    )
+                    page.get_by_role("heading", name="Availability · 3% net EV")
                 ).to_be_visible()
                 start = page.get_by_role("button", name="Start study")
                 stop = page.get_by_role("button", name="Stop study")
@@ -696,6 +694,7 @@ class AvailabilityStudy(LatestBoardFixture):
                     await check_layout(page, "results-" + str(width))
                     nav = page.get_by_role("navigation", name="Availability study")
                     await nav.get_by_role("link", name="Observations").click()
+                    await expect(page.locator(".study-headline")).to_have_count(0)
                     await page.get_by_role(
                         "searchbox", name="Search observations"
                     ).fill("Toronto")
@@ -1178,6 +1177,12 @@ class VerifiedPaperStudy(LatestBoardFixture):
                     figure = page.locator(".experiment-figure")
                     await expect(figure).to_contain_text("-$27.00 actual")
                     await expect(figure).to_contain_text("$1.11 expected")
+                    await expect(page.locator(".closing-report")).to_contain_text(
+                        "1 awaiting kickoff"
+                    )
+                    await expect(
+                        page.locator(".closing-report .portfolio-figures")
+                    ).to_have_count(0)
                     await page.get_by_text("Cumulative values").click()
                     await expect(page.locator(".portfolio-values")).to_contain_text(
                         "Toronto"

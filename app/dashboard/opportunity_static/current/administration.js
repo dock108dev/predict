@@ -20,19 +20,19 @@ function renderCollection(value) {
   const paused = runtime?.paused_sources?.length || 0;
   const pausedNote = paused === 1 ? '1 source paused.' : `${paused} sources paused.`;
   if (runtime?.healthy === false || value.service_state === 'unavailable') {
-    setStatus('collection', 'Unavailable', 'The collector heartbeat is unavailable.', 'warning');
+    setStatus('collection', 'Unavailable', 'Collector heartbeat unavailable.', 'warning');
   } else if (stopped && value.cleanup_errors?.length) {
     setStatus('collection', 'Stop unconfirmed', 'Open Collection controls to retry cleanup.', 'warning');
   } else if (runtime?.global_stopped) {
-    setStatus('collection', 'Stopped', 'New price updates are stopped.');
+    setStatus('collection', 'Stopped', '');
   } else if (value.dispatch_enabled === true) {
-    setStatus('collection', 'Running', paused ? pausedNote : 'Dispatch enabled. Check feeds for price freshness.', paused ? 'warning' : 'positive');
+    setStatus('collection', 'Running', paused ? pausedNote : '', paused ? 'warning' : 'positive');
   } else if (value.config?.enabled === false) {
-    setStatus('collection', 'Disabled', 'Collection is disabled in configuration.');
+    setStatus('collection', 'Disabled', 'Disabled in configuration.');
   } else if (runtime?.reason_code === 'data_runtime_not_dispatching') {
     setStatus('collection', 'Dispatch blocked', 'Heartbeat is current. Check source ownership and acquisition limits.', 'warning');
   } else if (value.dispatch_enabled === false) {
-    setStatus('collection', 'Idle', 'No new price updates are running.');
+    setStatus('collection', 'Idle', '');
   } else {
     setStatus('collection', 'Unavailable', 'Collection state was not reported.', 'warning');
   }
@@ -73,13 +73,13 @@ function renderPaper(value) {
   const states = {active: 'Active', inactive: 'Inactive', stopped: 'Stopped', expired: 'Ended'};
   if (!Object.hasOwn(states, paper?.state)) {
     const unconfigured = Object.hasOwn(value, 'paper_automation') && paper === null;
-    setStatus('paper', unconfigured ? 'Not configured' : 'Unavailable', 'Win $25 order automation.');
+    setStatus('paper', unconfigured ? 'Not configured' : 'Unavailable', '');
     return;
   }
   const credentialsMissing = value.paper_connection?.state === 'credentials_missing';
   const cutoff = paper.cutoff_at && Number.isFinite(Date.parse(paper.cutoff_at)) ? clock(paper.cutoff_at) : null;
   const note = credentialsMissing ? 'Paper credentials are missing.'
-    : paper.state === 'active' && cutoff ? `Campaign cutoff ${cutoff}.` : 'Win $25 order automation.';
+    : paper.state === 'active' && cutoff ? `Campaign cutoff ${cutoff}.` : '';
   const tone = credentialsMissing ? 'warning' : paper.state === 'active' ? 'positive' : 'neutral';
   setStatus('paper', states[paper.state], note, tone);
 }

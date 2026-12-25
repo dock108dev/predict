@@ -1163,6 +1163,8 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                         )
                         await expect(verified_cards.get_by_role("status")).to_have_text(
                             "Current quote checked."
+                            if within_display
+                            else "Insufficient depth at the displayed price or better."
                         )
                         async with tab.expect_response(
                             lambda response: (

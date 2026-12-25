@@ -39,7 +39,7 @@ function comparisonRows(root,drift) {
   if (rows.length) {
     const preview=24;
     root.append(table(['Game and selection','Variant','Saved EV','Direct EV','Source','Coverage'],rows.slice(0,preview)));
-    if (rows.length>preview) root.append(node('p',`Showing ${preview} of ${count(rows.length)} comparisons. The export includes every saved comparison.`));
+    if (rows.length>preview) root.append(node('p',`Showing ${preview} of ${count(rows.length)} comparisons. Export includes all comparisons.`));
   } else root.append(node('p','No direct reference comparisons are retained yet.'));
 }
 
@@ -69,7 +69,7 @@ function paint(body,report) {
         count(c.stale || 0),count(unavailableCount),count(row.missed_games.length),
         count(row.assessment.confirmed_target_size_shortages || 0)];
     })));
-  activity.append(node('p','Coverage counts each game once per variant when its window becomes due. Missing and stale inputs cannot establish a zero-opportunity game.'));
+  activity.append(node('p','One count per due game and variant. Missing or stale inputs leave opportunity counts unknown.'));
   for (const [key,row] of variantRows) {
     const detail=node('details');
     detail.append(node('summary',names[key]+' activity detail'),pairs({
@@ -100,7 +100,7 @@ function paint(body,report) {
       .map(([key,{financial:f}])=>[names[key],unavailable(f.committed_usd),count(f.comparable_trades),
         count(f.pending_trades),count(f.recorded_trades-f.comparable_trades-f.pending_trades),
         unavailable(f.comparable_stake_usd),unavailable(f.expected_pnl_usd),unavailable(f.actual_pnl_usd)])));
-  performance.append(node('p','Expected and modeled P&L use the same priced tickets with matching retained grades.'));
+  performance.append(node('p','Both P&L figures use priced tickets with matching grades.'));
   performance.append(pairs({
     'Occurrences screened by all three variants':count(report.comparable_occurrences),
     'Win $25 trades in those occurrences':count(variants.win_25.common_screened.trades),

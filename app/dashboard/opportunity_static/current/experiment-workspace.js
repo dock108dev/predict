@@ -53,17 +53,26 @@ function campaignNav(campaign, campaigns, active) {
   const header = node('header', undefined, 'experiment-header');
   const identity = node('div');
   identity.append(node('h2', campaign.name));
-  if (campaign.configuration?.variant) identity.append(link('Paper week status',url({view:'novig-week',
-    campaign:campaign.configuration.parent_experiment_id || campaign.id})));
-  else if (campaign.start_date && campaign.end_date) identity.append(node('p',
-    [campaign.start_date + ' to ' + campaign.end_date + ' ET', campaign.active === false ? 'Ended' : 'Paper experiment'].join(' · ')));
+  if (campaign.configuration?.variant) {
+    identity.append(link('Paper week status',url({view:'novig-week',
+      campaign:campaign.configuration.parent_experiment_id || campaign.id})));
+    if (campaign.active === false) identity.append(' · Ended');
+  } else {
+    const dates = campaign.start_date && campaign.end_date ? campaign.start_date + ' to ' + campaign.end_date + ' ET' : '';
+    const state = campaign.active === false ? 'Ended' : 'Paper experiment';
+    if (dates || campaign.active === false) identity.append(node('p',[dates,state].filter(Boolean).join(' · ')));
+  }
   header.append(identity);
   if (campaigns.length > 1) {
-    const label = node('label', 'Experiment');
     const select = campaignSelect(campaigns, campaign.id);
+    select.setAttribute('aria-label', 'Switch experiment');
+    select.className = 'campaign-switch';
+    const prompt = new Option('Switch experiment', '', true, true);
+    prompt.disabled = true;
+    select.prepend(prompt);
+    select.value = '';
     select.onchange = () => navigate({campaign:select.value, ...(active === 'results' ? {} : {view:active})});
-    label.append(select);
-    header.append(label);
+    header.append(select);
   }
   const nav = node('nav', undefined, 'experiment-nav');
   nav.setAttribute('aria-label', 'Experiment');
@@ -96,8 +105,7 @@ function openStudy(campaign, campaigns, view) {
 }
 
 function emptyCampaign() {
-  root.replaceChildren(node('h2','No experiments yet'),
-    node('p','Create an experiment to record paper trades before games start.'));
+  root.replaceChildren(node('h2','No experiments yet'));
 }
 
 function unavailableCampaign(archived=false) {
@@ -433,8 +441,9 @@ function showConfiguration(content,campaign) {
   const path=endpoint+'/campaigns/'+id;
   const panel = node('section', undefined, 'experiment-section');
   panel.append(node('h2','Recorded rules'), pairs({
-    'Start date': campaign.start_date, 'End date': campaign.end_date,
-    'Started taking decisions': time(config.prospective_start_at),
+    ...(config.variant || !campaign.start_date || !campaign.end_date ?
+      {'Start date': campaign.start_date, 'End date': campaign.end_date} : {}),
+    'Decisions from': time(config.prospective_start_at),
     'Fees': campaign.fees_included ? 'Included' : 'Excluded',
     'Target win': config.target_profit_usd == null ? 'Unavailable' : usd(config.target_profit_usd),
     'Minimum recorded EV': pct(config.minimum_ev),
@@ -466,7 +475,6 @@ function showConfiguration(content,campaign) {
         submit.disabled=false;
       }
     };
-    management.append(node('h2','Manage experiment'));
     if (!config.variant) management.append(edit);
     management.append(stop);
     content.append(management);
@@ -482,7 +490,7 @@ async function researchView(view, query, version, navigationSignal) {
   const signal=AbortSignal.any([navigationSignal,AbortSignal.timeout(15000)]);
   const showStudy=async () => {
     studyLink.hidden=true;
-    await showAvailability(root,query,{signal,navigationSignal,navigate,setStatus});
+    await showAvailability(root,query,{heading,signal,navigationSignal,navigate,setStatus});
   };
   if (view==='availability') {
     create.hidden=true;

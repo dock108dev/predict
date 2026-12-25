@@ -294,6 +294,9 @@ def test_verify_uses_displayed_price_revision_and_cancels_on_selection_change(wi
         expect(result).to_contain_text("-6,000")
         expect(result).to_contain_text("+6¢")
         expect(result).to_contain_text("Insufficient depth")
+        expect(result.get_by_role("status")).to_have_text(
+            "Insufficient depth at the current ask for this stake."
+        )
         expect(result.get_by_role("heading", name="Signed Novig Paper")).to_have_count(
             0
         )

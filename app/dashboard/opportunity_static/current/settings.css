@@ -79,6 +79,8 @@
 #diagnostics summary h2 { display: inline; font: inherit; }
 #diagnostics pre { max-height: 28rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 #settings-preferences { display: grid; gap: 12px; margin-block-start: 12px; }
+#settings-operations[hidden] + #settings-preferences details { padding-block-start:12px; }
+#settings-operations[hidden] + #settings-preferences details > summary { display:none; }
 #preferences form { margin-block-end: 0; }
 
 #sources .catalog-scroll { margin-block: 8px 12px; }

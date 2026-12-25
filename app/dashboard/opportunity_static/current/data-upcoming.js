@@ -57,9 +57,6 @@ function gameLink(game, query, navigate) {
   next.set('upcoming_game', game.id);
   next.set('upcoming_start', game.starts_at);
   const link = node('a', game.title, 'data-game-link');
-  const action = node('span', 'View game ›', 'data-game-action');
-  action.setAttribute('aria-hidden', 'true');
-  link.append(action);
   link.dataset.upcomingControl = 'game:' + game.id + '@' + game.starts_at;
   link.href = gamesPath + '?' + next;
   link.addEventListener('click', event => {

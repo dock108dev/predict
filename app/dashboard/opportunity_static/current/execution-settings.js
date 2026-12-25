@@ -34,7 +34,7 @@ function render() {
   const paper=saved.paper_connection;
   const verifiedAt=paper?.last_verified_at || paper?.verified_at;
   root.replaceChildren(pairs({
-    'Novig Paper':paperConnectionStatus(paper),
+    'Connection':paperConnectionStatus(paper),
     ...(paper?.checked_at ? {'Last recheck':dateTime(paper.checked_at)} : {}),
     ...(verifiedAt ? {'Last verification':dateTime(verifiedAt)} : {}),
     ...(paper?.order_id ? {

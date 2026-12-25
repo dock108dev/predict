@@ -81,28 +81,29 @@ function disclosure(label,content) {
   return detail;
 }
 
-export function closingReport(c,performance) {
+export function closingReport(c) {
   const box=node('section',undefined,'closing-report');
   const stats=node('dl',undefined,'portfolio-figures');
   for (const [label,value,n] of [
-    ['Average entry EV',rate(c.entry_pct),c.matched+' matched'],
-    ['Average closing EV',rate(c.close_pct),c.matched+' matched'],
+    ['Average entry EV',rate(c.entry_pct)],
+    ['Average closing EV',rate(c.close_pct)],
     ['Beat the close',share(c.positive,c.matched),c.positive+' of '+c.matched+' positive'],
-    ['Realized ROI',pct(performance.actual_roi),performance.count+' wins and losses'],
   ]) {
     const item=node('div');
-    item.append(node('dt',label),node('dd',value),node('small',n));
+    item.append(node('dt',label),node('dd',value));
+    if (n) item.append(node('small',n));
     stats.append(item);
   }
   const points=Object.entries(c.trades).filter(([,t])=>t.status==='available');
-  box.append(node('h3','Sportsbook benchmark'),stats);
+  box.append(node('h3','Sportsbook benchmark'));
+  if (c.matched) box.append(stats);
   const grid=node('div',undefined,'closing-grid');
   const text=node('div');
-  text.append(node('strong',c.matched+' of '+c.elapsed+' past kickoff matched'+(c.elapsed?' · '+fair(c.coverage_pct):'')),
-    note(c.total+' purchases · '+c.awaiting+' awaiting kickoff'));
+  text.append(node('strong',c.elapsed?c.matched+' of '+c.elapsed+' past kickoff matched · '+fair(c.coverage_pct):'Closing EV unavailable'),
+    note(c.total+(c.total===1?' purchase':' purchases')+' · '+c.awaiting+' awaiting kickoff'));
   for (const [key,n] of Object.entries(c.missing)) text.append(note(n+' · '+reason(key)));
   if (c.matched) {
-    text.append(note('Mean change '+change(c.change_pp)+' · '+c.matched+' matched in '+c.games+' games'),
+    text.append(note('Mean change '+change(c.change_pp)+' · '+c.games+(c.games===1?' game':' games')),
       note('Stake-weighted EV '+rate(c.weighted_entry_pct)+' at entry and '+rate(c.weighted_close_pct)+' at close on '+usd(c.stake_usd)+'.'),
       table(['At the close','Trades','Share'],[['Improved',c.improved],['Positive',c.positive],['Met 3% rule',c.threshold],['Negative',c.negative]]
         .map(([name,n])=>[name,n+' / '+c.matched,share(n,c.matched)])));
@@ -112,7 +113,8 @@ export function closingReport(c,performance) {
     grid.append(scatter(points));
   }
   grid.prepend(text);
-  box.append(grid,note('Only the estimated win probability changes. The original fill, fees and stake stay fixed. Source age and book count groups include matched purchases only. Missing closes can bias the sample. Trades in one game share risk.'));
+  box.append(grid);
+  if (c.matched) box.append(note('Fixed fill, fees and stake · Missing closes can bias the sample. Trades in one game share risk.'));
   if (points.length) {
     box.append(disclosure('Matched purchases and source ages',table(['Trade','Exchange','Entry EV','Closing EV','Change','Book','Age'],
       points.map(([id,t])=>['#'+id+' · '+t.game+' · '+selection({...t,selection_label:t.selection}),exchange(t.venue),rate(t.entry_pct),rate(t.close_pct),change(t.change_pp),venue(t.book),age(t.age_seconds)]))));
@@ -121,6 +123,6 @@ export function closingReport(c,performance) {
       Object.entries(c.breakdowns).flatMap(([key,groups])=>Object.entries(groups).map(([label,v])=>[
         names[key]+' · '+(key==='venue'?exchange(label):label),v.elapsed?v.matched+' / '+v.elapsed:'Awaiting',rate(v.entry_pct),rate(v.close_pct),change(v.change_pp)])))));
   }
-  box.append(disclosure('How the benchmark works',note('The last qualifying pregame update after purchase must include both sides of the exact line at two or more trusted books. We remove each margin and use the lowest fair chance. Prices must be within 15 minutes of scheduled kickoff. A positive closing EV beats that estimate. The 3% rule uses the experiment’s rounding. Small samples cannot establish profitability.')));
+  box.append(disclosure('How the benchmark works',note('Only the estimated win probability changes. Source age and book count groups include matched purchases only. The last qualifying pregame update after purchase must include both sides of the exact line at two or more trusted books. We remove each margin and use the lowest fair chance. Prices must be within 15 minutes of scheduled kickoff. A positive closing EV beats that estimate. The 3% rule uses the experiment’s rounding. Small samples cannot establish profitability.')));
   return box;
 }

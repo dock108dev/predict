@@ -49,7 +49,7 @@ function facts(root,values){const grid=node('dl');grid.className='research-detai
 function renderFeeMode(value){
  if(value&&typeof value.enabled==='boolean')feeMode=value;
  const checkbox=$('include-fees');checkbox.checked=feePending?feeRequested:feeMode?.enabled===true;checkbox.disabled=!feeMode||busy||refreshing||feePending;
- $('fee-mode-status').textContent=feeNotice||(feeMode?(feeMode.enabled?'On · calculations use the existing fee models.':'Off · calculations assume zero fees.'):'Fee setting unavailable. Refresh status to retry.');
+ $('fee-mode-status').textContent=feeNotice||(feeMode?(feeMode.enabled?'':'Calculations assume zero fees.'):'Fee setting unavailable. Refresh status to retry.');
 }
 function renderPaper(paper) {
  const decisions=paper?.decisions,grading=paper?.grading;
@@ -578,6 +578,7 @@ function revealDiagnostic(){
  operational.hidden=!operations;
  $('preferences').hidden=requested==='calculations';
  $('calculations').hidden=requested==='preferences';
+ if(!operations)$(requested==='calculations'?'calculations':'preferences').open=true;
  $('settings-refresh').textContent=operations?'Refresh status':'Reload settings';
  $('settings-heading').textContent=operations?'Operations':requested==='calculations'?'Calculation controls':'Preferences';
  document.title=$('settings-heading').textContent;

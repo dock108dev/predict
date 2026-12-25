@@ -155,8 +155,7 @@
 .data-game-row > div > small, .data-game-row > section > span { color: var(--muted); }
 .data-game-headings { border-top: 1px solid var(--line); color: var(--muted); font-size: .8125rem; font-weight: 600; }
 .data-game-family { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.data-game-link { display: block; color: var(--ink); text-decoration: none; }
-.data-game-action { display: block; margin-block-start: .25rem; color: var(--p-accent); font-size: .8125rem; }
+.data-game-link { display: block; color: var(--p-accent); text-decoration: underline; text-underline-offset: .18em; }
 .data-game-grid[data-family] .data-game-row { grid-template-columns: minmax(0, 1.6fr) minmax(0, 2fr); }
 .data-game-grid[data-family=moneyline] .data-game-row > :is(:nth-child(3), :nth-child(4)),
 .data-game-grid[data-family=spread] .data-game-row > :is(:nth-child(2), :nth-child(4)),
@@ -205,7 +204,7 @@
 #data-price-close { min-height: 44px; }
 
 @media (max-width: 640px) {
-  #data-upcoming-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #data-upcoming-filters { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
   #data-upcoming-filters > label:first-child { grid-column: 1 / -1; }
   #data-upcoming-filters > details,
   #data-upcoming-filters > details:not([open]) { grid-row: auto; grid-column: 1 / -1; }

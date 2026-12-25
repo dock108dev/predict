@@ -309,7 +309,7 @@ function capturedOffers(root,offers,onSelect){
   if(!groups.has(proof.key))groups.set(proof.key,[]);
   groups.get(proof.key).push(offer);
  }
- if(groups.size)root.append(node('p','Prices grouped by exact side and line within this capture. Venue settlement and executable size remain unverified.','research-muted'));
+ if(groups.size)root.append(node('p','Settlement and executable size unverified.','research-muted'));
  for(const sameOutcome of groups.values()){
   const group=node('section');group.append(node('h3',selection(sameOutcome[0])));
   offerTable(group,sameOutcome,onSelect,true);root.append(group);

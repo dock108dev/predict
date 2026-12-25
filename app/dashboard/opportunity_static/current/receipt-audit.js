@@ -468,7 +468,7 @@ function render(report) {
   incoming.href = url(back);
   incoming.hidden = !(reverse || detail);
   filters.hidden = reverse || detail;
-  byId('audit-zone').textContent = reverse || detail ? '' : `Filter times use this device’s time zone (${timeZone}).`;
+  byId('audit-zone').textContent = reverse || detail ? '' : `Filter times · ${timeZone}`;
   const children = detail ? receiptDetails(report, ...reportSections) :
     reverse ? reverseTrace(report, ...reportSections) : incomingList(report, ...reportSections);
   if (report.evidence_gaps?.length) {
@@ -614,6 +614,6 @@ if (selection.has('receipt') || selection.has('revision')) {
   filters.hidden = true;
   results.replaceChildren(node('h2', selection.has('receipt') ? 'Receipt detail' : 'Offer revision'));
 } else {
-  byId('audit-zone').textContent = `Filter times use this device’s time zone (${timeZone}).`;
+  byId('audit-zone').textContent = `Filter times · ${timeZone}`;
 }
 void load(selection);

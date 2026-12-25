@@ -45,10 +45,10 @@ function resultsTable(summary) {
   const difference = number(summary.pnl_delta_usd);
   const actualRate = number(summary.actual_win_rate);
   const expectedRate = number(summary.expected_win_rate);
-  return alignedTable(['Paper measure', 'Actual', 'Expected', 'Difference'], [
+  return alignedTable(['Measure', 'Actual', 'Expected', 'Difference'], [
     ['P&L', asMoney(summary.actual_pnl_usd), asMoney(summary.expected_pnl_usd), asMoney(summary.pnl_delta_usd)],
     ['ROI', pct(summary.actual_roi), pct(summary.expected_roi), pp(summary.roi_delta)],
-    ['Average profit per trade', asMoney(summary.average_actual_profit_usd),
+    ['P&L / trade', asMoney(summary.average_actual_profit_usd),
       asMoney(summary.average_expected_profit_usd), difference == null || !summary.comparable_trades ? missing :
         asMoney(difference / summary.comparable_trades)],
     ['Win rate', pct(summary.actual_win_rate), pct(summary.expected_win_rate),
@@ -239,7 +239,9 @@ export function performanceFigure(series) {
 
 export function showResults(target, result, url) {
   const {summary, participation, series, assessment, campaign, analysis} = result;
-  const performance = section('Actual and expected', resultsTable(summary),
+  const performance = node('section', undefined, 'experiment-section experiment-results');
+  performance.setAttribute('aria-label', 'Actual and expected');
+  performance.append(resultsTable(summary),
     node('p', `${asCount(summary.comparable_trades)} comparable trades · ${asMoney(summary.comparable_stake_usd)} committed`,
       'experiment-note'));
   if (summary.win_rate_trades != null && summary.win_rate_trades !== summary.comparable_trades) performance.append(node('p',
@@ -255,7 +257,7 @@ export function showResults(target, result, url) {
   }
   const chart = (series?.game?.length || series?.trade?.length || series?.date?.length) ? performanceFigure(series) : null;
   if (chart) performance.append(chart.figure);
-  else performance.append(node('p', 'A cumulative series becomes available after the first comparable settlement.', 'experiment-note'));
+  else performance.append(node('p', 'No cumulative P&L yet.', 'experiment-note'));
   const trades = conditions('Trades and outcomes', [
     ['Recorded trades', summary.recorded_trades], ['Settled trades', summary.settled_trades],
     ['Pending', summary.pending_trades], ['Unresolved', summary.unresolved_trades],
@@ -281,7 +283,7 @@ export function showResults(target, result, url) {
       ['Settled with a trade', participation.settled_games],
     ]);
     if (participation.coverage === 'retained_campaign_decisions') games.append(node('p',
-      'Verified passes describe retained screening. Scheduled games, eligibility and decisions still due require complete campaign coverage.', 'experiment-note'));
+      'Passes use retained screening only. Schedule, eligibility and pending decisions require full coverage.', 'experiment-note'));
     games.append(link('Review games', url({campaign:campaign.id, view:'games'}), 'research-button'));
     target.append(games);
   }
@@ -294,7 +296,7 @@ function analyticalSection(title, model, render) {
   const method = [model?.population, model?.assumption].filter(Boolean);
   if (method.length) content.append(node('p', method.join(' '), 'experiment-note'));
   if (model?.reason) content.append(node('p', model.reason, 'experiment-note'));
-  else if (model?.state !== 'available') content.append(node('p', 'This analysis is unavailable for the recorded population.'));
+  else if (model?.state !== 'available') content.append(node('p', missing, 'experiment-note'));
   return content;
 }
 
@@ -359,13 +361,20 @@ export function showAnalysis(target, result, url) {
       returns && `${count(returns.n + returns.missing)} comparable settlements`].filter(Boolean).join(' · ');
     const measures = alignedTable(['Measure', 'Median', 'Mean', 'Range'], distribution);
     measures.classList.add('experiment-distributions');
-    target.append(section('Recorded trade distributions', ...(sampleText ? [node('p', sampleText, 'experiment-note')] : []),
-      measures, node('p', 'Settled returns use exact saved cash flows and stakes.', 'experiment-note'), ...optional));
+    target.append(section('Trade distributions', ...(sampleText ? [node('p', sampleText, 'experiment-note')] : []),
+      measures, ...optional));
   }
-  target.append(
-    analyticalSection('Segments', {state:'available', ...analysis}, element =>
+  const unavailable = [];
+  function analysisPanel(title, model, render) {
+    if (model?.state === 'available' || model?.reason || model?.population || model?.assumption)
+      return analyticalSection(title, model, render);
+    unavailable.push(title);
+    return null;
+  }
+  const panels = [
+    analysisPanel('Segments', {state:'available', ...analysis}, element =>
       segmentation(element, analysis.segments ?? {}, campaign.id, url)),
-    analyticalSection('Predictive outcomes', analysis.predictive, (element, model) => {
+    analysisPanel('Predictive outcomes', analysis.predictive, (element, model) => {
       element.append(node('p', `${asCount(model.n)} trades`),
         table(['Model output', 'Value'], [
           ['95% model prediction interval', interval(model.lower_usd, model.upper_usd, asMoney)],
@@ -386,7 +395,7 @@ export function showAnalysis(target, result, url) {
         element.append(distribution);
       }
     }),
-    analyticalSection('Probability calibration', analysis.calibration, (element, model) => {
+    analysisPanel('Probability calibration', analysis.calibration, (element, model) => {
       element.append(node('p', `${asCount(model.n)} distinct settled selections · Brier score ${decimal(model.brier_score)} · Log loss ${decimal(model.log_loss)}`),
         table(['Predicted range', 'Trades', 'Expected win rate', 'Observed win rate', '95% snapshot interval'],
           model.bins.filter(bin => bin.n).map(bin => [
@@ -400,7 +409,7 @@ export function showAnalysis(target, result, url) {
         element.append(books);
       }
     }),
-    analyticalSection('Sequential evidence', analysis.frequentist, (element, model) => {
+    analysisPanel('Sequential evidence', analysis.frequentist, (element, model) => {
       const evidence = {
         supports:'The conditional ROI interval lies above zero.',
         contradicts:'The conditional ROI interval lies below zero.',
@@ -413,18 +422,18 @@ export function showAnalysis(target, result, url) {
           ['Deviation from modeled ROI', interval(model.roi_delta_lower, model.roi_delta_upper)],
         ]));
     }),
-    analyticalSection('Bayesian estimates', analysis.bayesian, (element, model) => {
+    analysisPanel('Bayesian estimates', analysis.bayesian, (element, model) => {
       element.append(node('p', `${asCount(model.n)} trades · Posterior estimates by prior`),
         table(['Prior', 'Mean ROI', '95% credible interval', 'Probability ROI exceeds zero'], model.priors.map(prior => [
           ({break_even_centered:'Break-even centered', weakly_informative:'Weakly informative', model_centered:'Model centered'})[prior.name] || prior.name,
           pct(prior.mean_roi), interval(prior.roi_lower, prior.roi_upper), pct(prior.probability_positive_roi),
         ])));
     }),
-    analyticalSection('Sample planning', analysis.maturity, (element, model) => {
+    analysisPanel('Sample planning', analysis.maturity, (element, model) => {
       element.append(node('p', `${decimal(model.effective_game_count)} effective games by stake concentration`),
         table(['Target ROI', 'Estimated games'], model.planning.map(row => [pct(row.effect_roi), asCount(row.required_games)])));
     }),
-    analyticalSection('Market behavior', analysis.market_behavior, (element, model) => {
+    analysisPanel('Market behavior', analysis.market_behavior, (element, model) => {
       const movement = model.closing_line_value;
       const agreement = model.reference_agreement;
       const metrics = [
@@ -449,7 +458,10 @@ export function showAnalysis(target, result, url) {
         element.append(coverage);
       }
     }),
-  );
+  ];
+  target.append(...panels.filter(Boolean));
+  if (unavailable.length) target.append(section('Unavailable for this sample',
+    node('p', unavailable.join(' · '), 'experiment-note')));
 }
 
 export function showComparison(target, comparison) {
@@ -465,7 +477,7 @@ export function showComparison(target, comparison) {
     ['Actual paper ROI', 'actual_roi', pct], ['Expected paper ROI', 'expected_roi', pct],
     ['Maximum drawdown', 'max_drawdown_usd', asMoney],
   ];
-  target.append(section('Experiment comparison', alignedTable(['Measure', left.campaign.name, right.campaign.name], [
+  target.append(section('Full experiments', alignedTable(['Measure', left.campaign.name, right.campaign.name], [
     ['Start date', left.campaign.start_date, right.campaign.start_date],
     ['End date', left.campaign.end_date, right.campaign.end_date],
     ['Target paper win', asMoney(left.campaign.target_profit_usd), asMoney(right.campaign.target_profit_usd)],
@@ -494,7 +506,7 @@ export function showComparison(target, comparison) {
   if (overlap?.comparable_games) target.append(section('Matched games',
     alignedTable(['Paper measure', left.campaign.name, right.campaign.name], measures.map(([label, key, format]) =>
       [label, format(left.matched[key]), format(right.matched[key])])),
-    node('p', 'The same scheduled occurrences appear in both groups. Each experiment keeps its own selections and stakes.', 'experiment-note')));
+    node('p', 'Same games, each experiment’s own selections and stakes.', 'experiment-note')));
   if (comparison.inference?.reason || overlap?.reason) target.append(node('p',
     comparison.inference?.reason || overlap.reason, 'experiment-note'));
 }

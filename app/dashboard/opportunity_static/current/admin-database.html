@@ -1,6 +1,7 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Predict · Database</title><link rel="icon" href="/view/current/predict-icon.png"><link rel="stylesheet" href="/view/current/pregame.css"><link rel="stylesheet" href="/view/current/research.css"><link rel="stylesheet" href="/view/current/workbench-shell.css"><link rel="stylesheet" href="/view/current/decision-workspace.css"><link rel="stylesheet" href="/view/current/admin-database.css"><link rel="stylesheet" href="/view/current/settings.css"><script type="module" src="/view/current/workspace-nav.js"></script><script type="module" src="/view/current/admin-database-page.js"></script></head><body class="research-page workbench-page decision-workspace settings-page"><a class="skip" href="#database">Skip to database</a><header class="masthead"><a class="decision-brand" href="/">Predict</a><nav aria-label="Main" data-workspace-nav></nav></header><main class="board-wrap"><header class="board-heading"><h1>Database</h1><a href="/admin">Admin</a></header><p>Owner access · bounded read-only inspection. Select a table to inspect retained records.</p>    <div class="desk-admin-section db-browser" id="database">
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Predict · Database</title><link rel="icon" href="/view/current/predict-icon.png"><link rel="stylesheet" href="/view/current/pregame.css"><link rel="stylesheet" href="/view/current/research.css"><link rel="stylesheet" href="/view/current/workbench-shell.css"><link rel="stylesheet" href="/view/current/decision-workspace.css"><link rel="stylesheet" href="/view/current/admin-database.css"><link rel="stylesheet" href="/view/current/settings.css"><script type="module" src="/view/current/workspace-nav.js"></script><script type="module" src="/view/current/admin-database-page.js"></script></head><body class="research-page workbench-page decision-workspace settings-page"><a class="skip" href="#database">Skip to database</a><header class="masthead"><a class="decision-brand" href="/">Predict</a><nav aria-label="Main" data-workspace-nav></nav></header><main class="board-wrap"><header class="board-heading"><h1>Database</h1><a href="/admin">Admin</a></header>
+    <div class="desk-admin-section db-browser" id="database">
       <div class="db-heading">
-        <div><h2>Database browser</h2><p id="db-catalog-summary" class="desk-note">Local PostgreSQL</p></div>
+        <p id="db-catalog-summary" class="desk-note">Read only</p>
         <button id="db-refresh" type="button">Refresh catalog</button>
       </div>
       <div class="db-controls">
@@ -16,7 +17,7 @@
       <p id="db-status" class="desk-note" role="status"></p>
       <section id="db-selection" aria-labelledby="db-object-title" hidden>
         <div class="db-heading">
-          <div><h3 id="db-object-title"></h3><p id="db-object-kind" class="desk-note"></p></div>
+          <div><h2 id="db-object-title"></h2><p id="db-object-kind" class="desk-note"></p></div>
           <div class="db-actions" role="group" aria-label="Object view">
             <button id="db-rows" type="button" aria-pressed="true">Rows</button>
             <button id="db-structure" type="button" aria-pressed="false">Structure</button>

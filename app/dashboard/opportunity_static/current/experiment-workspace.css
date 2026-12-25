@@ -84,6 +84,22 @@
 .experiment-header p { margin:.25rem 0 0; color:var(--muted); }
 .experiment-header label { display:grid; gap:.2rem; min-width:0; max-width:min(100%, 25rem); }
 .experiment-header select { width:100%; min-height:44px; }
+.experiment-header .campaign-switch { width:12rem; max-width:100%; }
+#experiments-main .board-heading { gap:8px 16px; padding-block-end:8px; }
+#experiments-main .board-heading .workspace-links { margin:0; gap:4px 12px; }
+#experiments-main .board-heading .workspace-links:not(:has(a:not([hidden]))) { display:none; }
+#experiments-main .board-heading a:not(.control-primary) { border:none; padding-inline:0; background:transparent; }
+@media (max-width:560px) {
+  #experiments-main .board-heading .workspace-links { gap:4px 10px; }
+  #experiments-main .board-heading .workspace-links a { font-size:.875rem; }
+  #experiments-main .board-heading .control-primary { padding-inline:8px; }
+  #experiments-main .create-object { display:none; }
+  .availability-study > .experiment-header .workspace-links { gap:8px; }
+  .availability-study > .experiment-header button { font-size:.9rem; padding-inline:10px; }
+}
+.experiment-results .workspace-table th { overflow-wrap:normal; }
+.experiment-results .experiment-note { margin:8px 0; }
+.experiment-results .experiment-assessment { color:var(--muted); font-size:.9rem; margin:4px 0 12px; }
 
 .experiment-study { min-width:0; }
 .experiment-nav {
@@ -272,13 +288,14 @@
 
 .availability-study,.study-detail { overflow-wrap:anywhere; }
 .availability-study :is(h3,p),.study-detail :is(h3,p) { margin:0 0 8px; }
-.availability-study .experiment-header h2 { font-size:clamp(1.15rem,2vw,1.5rem); }
+.availability-study > .experiment-header { align-items:center; gap:8px 12px; padding-block:0 8px; }
+.availability-study > .experiment-header .workspace-links { margin:0; }
+.study-read { display:block; color:var(--muted); margin-top:4px; }
 .study-headline {
   display:grid;
   grid-template-columns:minmax(12rem,1fr) minmax(0,2fr);
   align-items:center;
-  padding-block:24px 12px;
-  gap:12px 24px;
+  gap:4px 24px;
 }
 .study-headline strong { font-size:clamp(1.45rem,3vw,2.15rem); line-height:1.25; }
 .study-headline p { margin-block:4px; }
@@ -385,8 +402,6 @@ dialog.study-detail {
 }
 
 /* The portfolio lists individual fills. Keep prices aligned even on a phone. */
-.paper-portfolio .experiment-header { align-items:center; gap:8px 12px; }
-.paper-portfolio .experiment-header .workspace-links { margin:0; }
 .paper-portfolio .experiment-header label { flex:0 1 20rem; font-size:.875rem; }
 .paper-portfolio .experiment-nav { grid-template-columns:repeat(6,minmax(0,1fr)); }
 .paper-portfolio .experiment-analytics { gap:12px; }
@@ -441,7 +456,6 @@ dialog.study-detail {
 @media (max-width:760px) {
   .paper-portfolio .experiment-nav { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .paper-portfolio .experiment-nav a { padding:4px; font-size:.86rem; }
-  .paper-portfolio .experiment-header { padding-block:0 8px; }
   .paper-portfolio .experiment-analytics { gap:4px; padding-block:12px; }
   .paper-portfolio .experiment-header label { display:flex; align-items:center; gap:8px; flex:1 1 100%; }
   .paper-portfolio .experiment-header select { flex:1; min-width:0; font-size:.875rem; }
@@ -491,8 +505,8 @@ dialog.study-detail {
   .portfolio-tools details { margin-right:auto; }
 }
 
-.closing-report { margin-bottom:24px; padding-bottom:12px; border-bottom:1px solid var(--line); }
-.closing-report .portfolio-figures { grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0 24px; }
+.closing-report { padding-block-start:12px; border-block-start:1px solid var(--line); }
+.closing-report .portfolio-figures { grid-template-columns:repeat(3,minmax(0,1fr)); margin:12px 0; }
 .closing-report small { color:var(--muted); }
 .closing-grid { display:grid; grid-template-columns:1fr 1fr; gap:24px; }
 .closing-grid > *, .closing-details { min-width:0; }

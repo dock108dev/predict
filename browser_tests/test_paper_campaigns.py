@@ -528,6 +528,8 @@ def test_experiment_results_show_paired_values_and_keep_the_ledger_reachable(wid
         expect(
             page.get_by_text("2 comparable trades · $20.00 committed")
         ).to_be_visible()
+        expect(page.get_by_role("combobox", name="Switch experiment")).to_be_visible()
+        expect(page.locator(".experiment-results h2")).to_have_count(0)
         point = page.get_by_role("slider", name="Inspect a point")
         point.press("Home")
         expect(point).to_have_attribute(
@@ -538,6 +540,10 @@ def test_experiment_results_show_paired_values_and_keep_the_ledger_reachable(wid
         expect(
             page.get_by_text("Same-game tickets can share an outcome.")
         ).to_be_visible()
+        expect(
+            page.get_by_role("heading", name="Unavailable for this sample")
+        ).to_have_count(1)
+        expect(page.get_by_text("Probability calibration", exact=False)).to_be_visible()
         expect(
             page.get_by_text("3 recorded trades · 2 comparable settlements")
         ).to_be_visible()

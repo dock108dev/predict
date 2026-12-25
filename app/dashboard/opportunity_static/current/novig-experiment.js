@@ -30,9 +30,8 @@ export async function showNovigWeek(panel, campaign, onUnavailable) {
     status.textContent={unconfigured:'Ready to start',active:'Taking paper decisions',
       expired:'Ended · saved tickets remain available for grading',stopped:'Stopped'}[state] || 'Status unavailable';
     content.replaceChildren(pairs({
-      'Venue':'Novig',
       'Markets':'Full-game main moneyline, spread and total',
-      'Decision window':'Last 10 minutes before confirmed kickoff',
+      'Decision window':'10 minutes before confirmed kickoff',
       'Posted odds':'−300 through +300',
       'Minimum net EV':'Strictly above 3%',
       'Execution':'Paper only',

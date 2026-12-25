@@ -84,7 +84,7 @@ function trade(row,settled,tools,close) {
   const entry=node('span',undefined,'portfolio-entry');
   entry.append(node('strong',tools.title(row.venue)),node('small','Filled '+at(row.paper_finished_at)),
     node('small',status(row)+(settled?' · '+score(row):''),row.grade_state==='unresolved'?'study-warning':''));
-  summary.append(heading,entry,measure('Entry',cents(row.execution_modeled_average_price)),
+  summary.append(heading,entry,measure('Avg. entry',cents(row.execution_modeled_average_price)),
     measure('Stake',row.missing_terms?missing:money(row.execution_modeled_stake_usd)),measure('EV at fill',ev(row,'execution')),
     measure('Expected',row.missing_terms?missing:profit(row.execution_modeled_expected_profit_usd)));
   if (settled) {
@@ -155,25 +155,24 @@ export function tradeList(data,panel,scope,sort,tools) {
   const head=node('div');
   if (settled) {
     head.append(node('h3','Settled trades · '+count(list.count)),coverage(portfolio),
-      note('Scores show away–home. Difference is actual minus expected. Pushes and voids are excluded from performance.'));
+      note('Scores away–home · Difference = actual − expected · Pushes and voids excluded from performance.'));
   } else {
     head.append(figures([['Active trades',count(list.count)],['Games',count(list.games)],
       ['Stake incl. fees',money(list.staked_usd)],['Weighted EV',rate(list.expected_roi)],['Expected profit',profit(list.expected_usd)]]),
       coverage(portfolio));
   }
-  if (list.missing_terms) head.append(node('p',count(list.missing_terms)+' with missing execution evidence. Review the saved terms.','study-warning'));
+  if (list.missing_terms) head.append(node('p',count(list.missing_terms)+' with missing execution evidence.','study-warning'));
   const rows=node('div',undefined,settled?'portfolio-rows settled':'portfolio-rows');
   if (!list.rows.length) {
     const empty=list.count?'No trades on this page.':settled?'No settled trades yet.':
       data.paper.run_filled?'No active trades.':'No simulated purchases yet.';
-    rows.append(node('h3',empty),note(settled?'A matching result is required, even after kickoff.':
-      'Only simulated fills appear here. Review checks and missed trades in Opportunities.'));
+    rows.append(node('h3',empty));
   } else {
     rows.append(...list.rows.map(row=>trade(row,settled,tools,data.closing?.trades[row.id])));
   }
-  const basis=note('Entry is the average price. Expected profit uses the verified probability and $25 net-win sizing. Weighted EV divides total expected profit by stake including fees.');
-  if (list.count) basis.append(' CSV includes all matching '+panel+' trades through #'+data.through+'. Grades can change before export.');
-  return [head,toolsBar(data,scope,panel,sort,tools),rows,basis];
+  const parts=[head,toolsBar(data,scope,panel,sort,tools),rows];
+  if (list.count) parts.push(note('CSV · All matching '+panel+' trades through #'+data.through+'. Grades can change before export.'));
+  return parts;
 }
 
 function comparison(name,groups,title) {
@@ -182,22 +181,22 @@ function comparison(name,groups,title) {
     title(label),count(g.count),count(g.games),money(g.staked_usd),profit(g.expected_usd),
     profit(g.pnl_usd),profit(g.difference_usd),rate(g.expected_roi),rate(g.actual_roi),
   ]);
-  segment.append(node('h3',name),table([name,'Trades','Games','Stake','Expected','Actual','Difference','Expected return','Actual return'],rows));
+  segment.setAttribute('aria-label',name);
+  segment.append(table([name,'Trades','Games','Stake','Expected','Actual','Difference','Expected return','Actual return'],rows));
   return segment;
 }
 
 export function performanceReport(portfolio,signal,title,closing) {
   const {performance:p,active,settled}=portfolio;
   const head=node('div');
-  if (closing) head.append(closingReport(closing,p));
+  const benchmark=closing?[closingReport(closing)]:[];
   head.append(node('h3',count(p.count)+' of '+count(active.count+settled.count)+(active.count+settled.count===1?' trade':' trades')+' compared'),coverage(portfolio));
-  if (!p.count) return [head,node('strong','No matching wins or losses yet.'),
-    note('Expected and actual profit will appear together when a matching score settles a trade. Open expectations are in Active trades.')];
+  if (!p.count) return [head,node('strong','No matching wins or losses yet.'),...benchmark];
   head.append(figures([['Graded stake',money(p.staked_usd)],['Expected profit',profit(p.expected_usd)],
     ['Actual profit',profit(p.pnl_usd)],['Difference',profit(p.difference_usd)],['Win rate',pct(p.win_rate)]]),
-    node('p',count(p.games)+(p.games===1?' game':' games')+' · Most trades in a game · '+count(p.max_per_game)),
+    note(count(p.games)+(p.games===1?' game':' games')+(p.max_per_game>1?' · Peak of '+count(p.max_per_game)+' trades in one game · Shared risk within games':'')),
     node('p',rate(p.expected_roi)+' expected return · '+rate(p.actual_roi)+' actual return'),
-    note('Both returns use the same stake including fees for wins and losses. Difference is actual minus expected. Trades in one game can share risk.'));
+    note('Wins and losses only · Stake includes fees · Difference = actual − expected'));
   const chart=performanceFigure({trade:p.series.map((item,i)=>({at:item.paper_finished_at,trades:i+1,
     actual_pnl_usd:item.pnl_usd,expected_pnl_usd:item.expected_usd}))});
   signal.addEventListener('abort',chart.close,{once:true});
@@ -205,6 +204,6 @@ export function performanceReport(portfolio,signal,title,closing) {
   values.append(node('summary','Cumulative values'),table(['Trade in fill order','Selection','Expected','Actual'],
     p.series.map((item,i)=>[stack((i+1)+' · #'+item.id,at(item.paper_finished_at)+' ET'),
       stack(pick(item),item.game+' · '+title(item.venue)),profit(item.expected_usd),profit(item.pnl_usd)])));
-  return [head,chart.figure,values,...[['venue','Exchange'],['league','League'],['family','Market']].map(
+  return [head,chart.figure,values,...benchmark,...[['venue','Exchange'],['league','League'],['family','Market']].map(
     ([key,label])=>comparison(label,p.breakdowns[key],title))];
 }

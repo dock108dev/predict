@@ -120,10 +120,10 @@ function operation(value){
 function renderListing(value){
  listing=value;const cases=(value.cases||[]).filter(item=>item.retain_case===true&&isTradingVenue(item.book||item.identity?.book)),games=value.games||[];
  const root=$('experiment-cases');root.replaceChildren();
- $('experiment-status').textContent=`${cases.length.toLocaleString()} retained cases on this game page · ${known(value.total_games??games.length)} games${$('experiment-context').checked?' tracked':' with retained cases'}. Captured read; refresh for new checkpoint evidence.`;
- $('experiment-policy').textContent=`Primary sign metric: conservative screening EV. Coherent measurements are labeled separately. Captured prices and clocks remain unchanged.`;
+ $('experiment-status').textContent=`${cases.length.toLocaleString()} retained cases on this page · ${known(value.total_games??games.length)} games${$('experiment-context').checked?' tracked':' with retained cases'} · Snapshot`;
+ $('experiment-policy').textContent=cases.length?'Signs use conservative screening EV. Coherent measurements are labeled separately.':'';
  if(cases.length)caseRows(root,cases.map(row=>({...row,capture_timing:games.find(item=>item.id===row.game_id)})),(row,button)=>inspectExperiment(row.game_id,row.game_revision||games.find(item=>item.id===row.game_id)?.revision,row.id,button));
- else root.append(node('p','No retained cases in this captured view. Show all tracked games to inspect checkpoint progress, missing inputs and the shared market context.'));
+ else if (!$('experiment-context').checked) root.append(node('p','Include all tracked games to see incomplete captures.'));
  const gameRoot=$('experiment-games');gameRoot.replaceChildren();
  if($('experiment-context').checked){
   for(const game of games){const row=node('div',undefined,'research-panel-row'),button=node('button','Inspect market context');button.type='button';button.dataset.game=game.id;button.onclick=()=>inspectExperiment(game.id,game.revision,null,button);row.append(node('strong',game.title||gameTitle(game)),node('small',`${known(game.league)} · starts ${dateTime(game.starts_at)}`),node('small',`Early: ${checkpointStatus(game.checkpoints?.early,game.early_at?{captured_at:game.early_at}:null).label} · T−10: ${checkpointStatus(game.checkpoints?.late,game.late_at?{captured_at:game.late_at}:null).label} · due ${dateTime(game.late_target)}`),node('small',`Retained cases: ${known(game.case_counts?.retained_cases??game.case_counts?.retained??game.retained_cases)} · ${coverageLabel(game.coverage,game.checkpoints)}`),button);gameRoot.append(row);}

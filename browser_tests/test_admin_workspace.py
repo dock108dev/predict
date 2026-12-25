@@ -408,6 +408,7 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             await page.goto("https://predict.fixture/admin")
             await page.get_by_role("link", name="Preferences", exact=True).click()
             await expect(page.get_by_label("Appearance")).to_be_visible()
+            await expect(page.locator("#preferences > summary")).to_be_hidden()
             await expect(page.locator("#settings-operations")).to_be_hidden()
             await page.get_by_label("Appearance").select_option("dark")
             assert (

@@ -252,6 +252,7 @@ html:has(#dashboard-main) { overflow-anchor: none; }
 }
 @container dashboard (width < 740px) {
   .dashboard-table .dashboard-verify-row { display: none; }
+  .dashboard-table .market-bet button.dashboard-bet { color:var(--p-accent); text-decoration:underline; text-underline-offset:.18em; }
 }
 .dashboard-inline-venue { display: none; }
 .dashboard-posted-price, .dashboard-effective-value, .dashboard-fair-value { font-weight: 650; }
@@ -344,6 +345,9 @@ html:has(#dashboard-main) { overflow-anchor: none; }
   }
   .dashboard-find-game { grid-column: 1 / -1; }
   .dashboard-skeleton .landing-skeleton-row { min-height: 6rem; }
+}
+@container dashboard-board (18.5rem <= width < 22rem) {
+  .dashboard-primary-filters { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
 }
 @container dashboard-board (width < 19rem) {
   .dashboard-table tr {

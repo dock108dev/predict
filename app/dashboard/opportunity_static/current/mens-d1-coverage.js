@@ -185,11 +185,11 @@ export function reconciliationSummary(summary, query) {
   if (original) panel.append(node('p', `Original T−10 task history · ${count(original.captured || 0)} successful · ${count(original.refused || 0)} refused · ${count(original.missed || 0)} missed`));
   if (summary.corroborated_schedule_disagreements) panel.append(link(`${count(summary.corroborated_schedule_disagreements)} corroborated schedule disagreements`,
     coverageURL(query, {coverage_filter:'schedule_corroborated'})));
-  if (!summary.exhaustive_slate) panel.append(node('p', 'The reviewed cohort is the pilot denominator. An independently exhaustive slate has not been established.', 'workspace-caption'));
+  if (!summary.exhaustive_slate) panel.append(node('p', 'Pilot counts use reviewed games only. Full slate unverified.', 'workspace-caption'));
   return [panel];
 }
 
-function coverageSummary(value, query, analysisRun) {
+function coverageSummary(value, query, analysisRun, reportTime) {
   const {population, capture, markets, reference, trade, results} = value;
   const variant = query.get('variant') === 'all_venues' ? 'all_venues' : 'best_venue';
   const tickets = trade.variants[variant];
@@ -252,7 +252,7 @@ function coverageSummary(value, query, analysisRun) {
       `${denom(reference.evaluated_offers, reference.observed_offers)} observed offers evaluated. ${count(reference.reference_gaps)} lacked required reference evidence.`,
       reference.as_of, 'Reference exclusions', 'reference_gaps', exact || referenceCauses],
     ['Trade-evidence quality', tickets ? `${denom(tickets.quote_ages_known, tickets.tickets)} ${variant === 'all_venues' ? 'All venues' : 'Best venue'} tickets have a known quote age. ` +
-      `${count(tickets.verified_actual_fees)} have verified actual fees and ${count(tickets.verified_executable_size)} have verified executable size. Venue-native identity is shown per ticket when available. Paper turnover uses modeled size.` : 'No saved ticket denominator.',
+      `${count(tickets.verified_actual_fees)} have verified actual fees and ${count(tickets.verified_executable_size)} have verified executable size. Paper turnover uses modeled size.` : 'No saved ticket denominator.',
       trade.as_of, 'Saved paper tickets', variant === 'all_venues' ? 'qualifying_all_venues' : 'qualifying_best_venue', analysis],
   ];
   if (results) entries.push(['Sporting results', `${count(results.denominator)} eligible occurrences. ` +
@@ -263,8 +263,10 @@ function coverageSummary(value, query, analysisRun) {
   context.delete('coverage_game');
   for (const [title, amount, asOf, action, filter, subtitle] of entries) {
     const card = node('section', undefined, 'workspace-card');
-    card.append(node('h3', title), node('p', amount), node('p', `Evidence as of ${time(asOf)}`, 'workspace-clocks'),
-      link(action, coverageURL(context, {coverage_filter:filter})));
+    card.append(node('h3', title), node('p', amount));
+    if (!asOf || asOf !== reportTime) card.append(node('p',
+      asOf ? 'Evidence as of '+time(asOf) : 'Evidence time unavailable', 'workspace-clocks'));
+    card.append(link(action, coverageURL(context, {coverage_filter:filter})));
     if (subtitle) card.append(node('p', subtitle, 'workspace-clocks'));
     grid.append(card);
   }
@@ -329,7 +331,7 @@ function missingLedger(items, query, summary) {
     section.id = 'mens-d1-missing';
     section.open = location.hash === '#mens-d1-missing';
   }
-  section.append(node('summary', `${summary ? 'Missing-item ledger' : 'Market and offer evidence gaps'} · ${count(items.length)} items`));
+  section.append(node('summary', `${summary ? 'Missing-item ledger' : 'Market and offer evidence gaps'} · ${count(items.length)} ${items.length===1?"item":"items"}`));
   if (!items.length) {
     section.append(node('p', 'No gaps were recorded for this evidence selection. Unobserved inventory remains unknown.'));
     return section;
@@ -651,9 +653,9 @@ export async function renderCoverage(root, incoming, isCurrent) {
     if (message) root.append(node('p', state(message), 'workspace-notice'));
     root.append(versionsPicker(value, query, coverageURL));
     if (value.coverage_summary) root.append(...reconciliationSummary(value.coverage_summary.reconciliation, query),
-      coverageSummary(value.coverage_summary, query, value.analysis_run));
-    if (!value.population_revision) root.append(node('p', 'The source-declared D1 slate is unverified. Retained odds-provider games and earlier saved runs provide partial coverage.'));
-    else root.append(node('p', `${value.source_mode === 'retrospective_public_export' ? 'Retrospective source schedule' : 'Retained source schedule'} for ${value.date}, observed ${observed(value.source_observed_at, value.as_of)}. Membership, timing and provider disagreements are listed by game.`));
+      coverageSummary(value.coverage_summary, query, value.analysis_run, value.as_of));
+    if (!value.population_revision) root.append(node('p', 'D1 slate unverified. Provider games and saved runs give partial coverage.'));
+    else root.append(node('p', `${value.source_mode === 'retrospective_public_export' ? 'Retrospective source schedule' : 'Retained source schedule'} for ${value.date}, observed ${observed(value.source_observed_at, value.as_of)}.`));
     if (value.run_population?.kind === 'retained_original_run') root.append(node('p', 'This retrospective scope correction uses membership evidence for games in the original saved run. Source-declared counts depend on the daily schedule receipt.', 'workspace-notice'));
     if (value.run_population?.kind === 'retained_provider_snapshot') root.append(node('p', 'This saved provider snapshot uses the odds-provider games and season membership known when it was saved. Its saved expected-slate denominator is unknown.', 'workspace-notice'));
     if (!value.population_revision && !value.run_population) root.append(node('p', 'Capture counts use retained provider games with evidence of D1 membership for both teams.'));

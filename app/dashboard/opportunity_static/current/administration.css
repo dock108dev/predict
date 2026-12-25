@@ -28,6 +28,8 @@
 .admin-system { padding: clamp(1rem, 3vw, 1.5rem); }
 .admin-system + .admin-system { border-inline-start: 1px solid var(--p-line); }
 .admin-system-heading { margin-block-end: .55rem; }
+.admin-system .admin-text-action { display:flex; width:fit-content; }
+.admin-system p:empty { display:none; }
 .admin-system p { margin-block-end: .35rem; }
 
 .admin-state {
@@ -114,21 +116,20 @@
 .admin-investigation summary:hover { color: var(--p-accent); }
 .admin-investigation-links { padding-block-end: .4rem; }
 .admin-investigation-links a {
-  display: grid;
-  grid-template-columns: minmax(10rem, .55fr) minmax(0, 1fr);
+  display: flex;
+  color: var(--p-accent);
+  font-weight: 600;
   align-items: center;
-  gap: .2rem 1rem;
   min-block-size: var(--control-height);
   padding: .5rem 0;
   border-block-start: 1px solid var(--p-line);
   text-decoration: none;
 }
 
-.admin-investigation-links a:hover strong { text-decoration: underline; }
-.admin-investigation-links a span { color: var(--p-muted); font-size: .9rem; }
+.admin-investigation-links a:hover { text-decoration: underline; }
 .administration a:focus-visible { outline: 2px solid var(--p-focus); outline-offset: 2px; }
 
 @media (max-width: 600px) {
-  .admin-monitor,.admin-investigation-links a { grid-template-columns: minmax(0, 1fr); }
+  .admin-monitor { grid-template-columns: minmax(0, 1fr); }
   .admin-system + .admin-system { border-inline-start: 0; border-block-start: 1px solid var(--p-line); }
 }
