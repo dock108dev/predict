@@ -776,9 +776,11 @@ class SGODashboardDelivery(PregameFixture):
                     await expect(evidence).to_have_attribute(
                         "data-exact-quote", exact(initial)
                     )
-                await expect(tab.locator("#dashboard-status")).to_contain_text(
-                    re.compile(r"Live updates delayed for .*\bNBA\b")
-                )
+                delayed = re.compile(r"Live updates delayed for .*\bNBA\b")
+                for surface in (tab, details):
+                    await expect(surface.locator("#dashboard-status")).to_contain_text(
+                        delayed
+                    )
                 self.assertEqual(len(full_reads), before_busy)
                 recovery = asyncio.Barrier(2)
 
@@ -900,6 +902,13 @@ class SGODashboardDelivery(PregameFixture):
             await game.get_by_role("link").click()
             await same_current_values(unchanged)
 
+            # A pinned row updates on the first successful split. Both tabs must
+            # finish all splits to clear the two forced refusals and their backoff
+            # before testing an independent price change and source interruption.
+            for surface in (tab, details):
+                await expect(surface.locator("#dashboard-status")).not_to_contain_text(
+                    delayed, timeout=15000
+                )
             changed_page = deepcopy(schedule)
             books = changed_page["data"][0]["odds"]["points-home-game-sp-home"][
                 "byBookmaker"
@@ -954,8 +963,8 @@ class SGODashboardDelivery(PregameFixture):
             for name in ("fanduel", "draftkings"):
                 books[name]["available"] = False
             scroll_before_withdrawal = await tab.evaluate("scrollY")
-            withdrawal_reads = asyncio.Queue()
-            tab.on("response", withdrawal_reads.put_nowait)
+            scope_reads = asyncio.Queue()
+            tab.on("response", scope_reads.put_nowait)
             withdrawn, withdrawn_commit = await commit_reference(withdrawn_page)
             self.assertIsNone(withdrawn["display"]["net_ev"])
             await expect(evidence).to_have_attribute(
@@ -989,34 +998,33 @@ class SGODashboardDelivery(PregameFixture):
                 arg=withdrawn["revision"],
             )
 
-            # Any split can refresh a pinned row. Only the split covering this
-            # offer removes it from the positive list before we restore it.
-            async with asyncio.timeout(10):
-                while True:
-                    response = await withdrawal_reads.get()
-                    if (
-                        not response.ok
-                        or urlparse(response.url).path != "/api/research/dashboard-live"
-                    ):
-                        continue
-                    packet = await response.json()
-                    scope = packet.get("update_scope", {})
-                    if (
-                        scope.get("sport") == "NBA"
-                        and scope.get("family", "spread") == "spread"
-                        and scope.get("venue", "novig") == "novig"
-                        and withdrawn["id"].startswith(scope.get("prefix", ""))
-                        and any(
-                            exact(offer) == exact(withdrawn)
-                            for offer in packet["tracked_offers"]
-                        )
-                    ):
-                        self.assertNotIn(
-                            withdrawn["id"],
-                            {offer["id"] for offer in packet["positive_offers"]},
-                        )
-                        break
-            tab.remove_listener("response", withdrawal_reads.put_nowait)
+            # Every split can refresh a pin. Only the covering split owns
+            # removal from and re-entry into the positive list.
+            async def positive_ids(current):
+                async with asyncio.timeout(10):
+                    while True:
+                        response = await scope_reads.get()
+                        if (
+                            not response.ok
+                            or urlparse(response.url).path
+                            != "/api/research/dashboard-live"
+                        ):
+                            continue
+                        packet = await response.json()
+                        scope = packet.get("update_scope", {})
+                        if (
+                            scope.get("sport") == "NBA"
+                            and scope.get("family", "spread") == "spread"
+                            and scope.get("venue", "novig") == "novig"
+                            and current["id"].startswith(scope.get("prefix", ""))
+                            and any(
+                                exact(offer) == exact(current)
+                                for offer in packet["tracked_offers"]
+                            )
+                        ):
+                            return {offer["id"] for offer in packet["positive_offers"]}
+
+            self.assertNotIn(withdrawn["id"], await positive_ids(withdrawn))
             packets = [await response.json() for response in responses]
             self.assertFalse(external)
             self.assertTrue(packets)
@@ -1168,6 +1176,8 @@ class SGODashboardDelivery(PregameFixture):
             await expect(inspector).to_have_attribute(
                 "data-current-exact", exact(restored)
             )
+            self.assertIn(restored["id"], await positive_ids(restored))
+            tab.remove_listener("response", scope_reads.put_nowait)
             await expect(
                 tab.locator("#dashboard-new-list button").first
             ).to_contain_text("Novig")

@@ -904,6 +904,75 @@ def test_focused_read_shares_matching_commits_without_serving_a_later_commit_sta
     asyncio.run(run())
 
 
+def test_split_read_waits_once_without_reusing_a_different_scope_or_revision():
+    from aiohttp import web
+    from app.dashboard.research_api import _FocusedReads
+
+    async def run():
+        reads = _FocusedReads()
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def first():
+            calls.append("first")
+            entered.set()
+            await release.wait()
+            return "earlier"
+
+        async def next_split():
+            calls.append("next")
+            return "current"
+
+        previous = asyncio.create_task(reads.read((1, "a"), first))
+        await entered.wait()
+        waiting = asyncio.create_task(reads.read((2, "b"), next_split, split=True))
+        await asyncio.sleep(0)
+        with pytest.raises(web.HTTPServiceUnavailable, match="busy"):
+            await reads.read((2, "c"), next_split, split=True)
+        assert calls == ["first"]
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        waiting = asyncio.create_task(reads.read((2, "b"), next_split, split=True))
+        await asyncio.sleep(0)
+        assert not waiting.done() and not previous.done()
+        release.set()
+        assert await previous == "earlier"
+        assert await waiting == "current"
+        assert calls == ["first", "next"]
+        await reads.close()
+
+    asyncio.run(run())
+
+
+def test_split_timeout_and_shutdown_do_not_cancel_the_owner_or_start_more_work():
+    from aiohttp import web
+    from app.dashboard.research_api import _FocusedReads
+
+    async def run():
+        reads = _FocusedReads()
+        release = asyncio.Event()
+        owner = asyncio.create_task(reads.read((1, "a"), release.wait))
+        await asyncio.sleep(0)
+        with pytest.raises(web.HTTPServiceUnavailable, match="busy") as busy:
+            await reads.read((2, "b"), lambda: pytest.fail("second query"), split=True)
+        assert busy.value.headers["Retry-After"] == "1"
+        waiting = asyncio.create_task(
+            reads.read((2, "b"), lambda: pytest.fail("late query"), split=True)
+        )
+        await asyncio.sleep(0)
+        closing = asyncio.create_task(reads.close())
+        await asyncio.sleep(0)
+        assert not closing.done() and not owner.done()
+        release.set()
+        assert await owner
+        await closing
+        with pytest.raises(web.HTTPServiceUnavailable, match="closed"):
+            await waiting
+
+    asyncio.run(run())
+
+
 def test_native_alternate_without_any_sgo_trading_quote_has_its_own_price_and_size():
     calls = []
 
