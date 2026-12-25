@@ -677,6 +677,8 @@ def test_research_amounts_never_save_and_navigation_restores_scope(width, tmp_pa
         assert queries[-1]["family"] == "total"
         assert queries[-1]["max_age_minutes"] == "15"
         page.get_by_role("link", name="Browse odds", exact=True).click()
+        # The search input precedes the module that restores and saves this page's filters.
+        expect(page.locator(".row-open")).to_be_visible()
         page.get_by_role("searchbox", name="Search teams").fill("Bucks")
         page.get_by_role("link", name="Opportunities", exact=True).click()
         expect(page.get_by_role("searchbox", name="Search teams")).to_have_value(
