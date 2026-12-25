@@ -16,6 +16,7 @@ from app.storage.store import ROOT, connect, encoded, hashed, stamp
 from .bulk_checkpoint import owned_thread
 from .experiment_depth_stage import DepthStage, InvalidStagedReceipt, KEY, MAX_PENDING_BUNDLES
 from .odds_http import BudgetStop
+from .shutdown import cancel_and_join
 
 # Prepare catalog identity early, then leave a bounded budget for the cached
 # markets request and selective second-tier reads before the decision itself.
@@ -874,9 +875,7 @@ class ExperimentDepth:
                         self.prepared_shadows.pop(entry['receipt_id'], None)
                         self.progress.update(shadow_disposition=reason, shadow_saved_id=saved_id, shadow_reason=None)
         finally:
-            for job in jobs:
-                job.cancel()
-            await asyncio.gather(*jobs, return_exceptions=True)
+            await cancel_and_join(*jobs)
 
     async def _drain_staged(self, staged, at, paired=()):
         from app.research.records import _retention_failure
@@ -1031,9 +1030,7 @@ class ExperimentDepth:
                 jobs.append(observer)
             if self.shadow_publisher is not None:
                 jobs.append(self.shadow_publisher)
-            for job in jobs:
-                job.cancel()
-            await asyncio.gather(*jobs, return_exceptions=True)
+            await cancel_and_join(*jobs)
 
     async def start(self, *, dashboard=None, clients=None):
         self.dashboard = dashboard
@@ -1041,5 +1038,4 @@ class ExperimentDepth:
 
     async def close(self):
         if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+            await cancel_and_join(self.task)

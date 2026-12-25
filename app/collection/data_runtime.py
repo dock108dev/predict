@@ -16,7 +16,7 @@ from app.dashboard.current_state import CurrentStore, SelectionError
 from .current_policy import DEFAULT, PAUSABLE_SOURCES, RETIRED_ODDS_REASON, RETIRED_ODDS_SOURCE, ROOT, load, candidate
 from .current_service import CurrentService
 from .local_ownership import LocalOwnership
-from .shutdown import Cleanup
+from .shutdown import Cleanup, cancel_and_join
 from .runtime_status import RuntimeState, RUNTIME_LOCK
 
 
@@ -314,8 +314,7 @@ class DataRuntime:
             self.begin_shutdown()
         finally:
             if status_task is not None:
-                status_task.cancel()
-                await asyncio.gather(status_task, return_exceptions=True)
+                await cancel_and_join(status_task)
 
     def storage_interval_due(self, maintenance):
         from app.storage.storage_maintenance import MIGRATOR_REQUIRED, physical_maintenance_allowed

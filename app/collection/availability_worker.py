@@ -20,6 +20,7 @@ from . import availability_kalshi, availability_poly, availability_sgo
 from .bulk_checkpoint import owned_thread
 from .dashboard_pmus import DOCUMENT_BYTES
 from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter, budget_fits, request_endpoint
+from .shutdown import cancel_and_join
 
 READERS = {'kalshi': availability_kalshi.read_book, 'polymarket_us': availability_poly.read_book}
 
@@ -363,7 +364,5 @@ class AvailabilityWorker:
                 await asyncio.sleep(1)
 
     async def close(self):
-        for task in self.tasks:
-            task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await cancel_and_join(*self.tasks)
         await self.reader_watch.close()

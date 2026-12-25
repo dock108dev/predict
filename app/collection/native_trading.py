@@ -30,6 +30,7 @@ from .native_trading_novig import discover as novig_discover, bindings as novig_
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
 from .novig_experiment_depth import REQUEST_SPACING_SECONDS, book_depth
 from .runtime_status import clock
+from .shutdown import cancel_and_join
 
 DISCOVERY_SECONDS = 45
 READ_SECONDS = 6
@@ -302,8 +303,7 @@ class NativeTrading:
 
     async def close(self):
         if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+            await cancel_and_join(self.task)
 
     def products(self):
         from app.fees.product_schedules import read_all

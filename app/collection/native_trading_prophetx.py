@@ -18,6 +18,7 @@ from app.storage.store import hashed, stamp
 from .admission_enrichment import resolve_team
 from .native_trading_identity import native_event, record, expected
 from .service_secrets import keychain_or_file
+from .shutdown import cancel_and_join
 
 HOST = "https://cash.api.prophetx.co/partner"
 TOURNAMENTS = "/affiliate/get_tournaments"
@@ -129,10 +130,7 @@ class MarketData:
         self.tournament_catalog = None
 
     async def close(self):
-        pending = tuple(self.inflight.values())
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        await cancel_and_join(*self.inflight.values())
         await self.http.aclose()
 
     async def get(self, path, params, cutoff):
