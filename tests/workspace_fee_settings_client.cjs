@@ -33,7 +33,8 @@ const mode=(enabled,revision)=>({enabled,revision,version:'fixture-fee-mode-1',a
  $('settings-refresh').onclick();
  await reply('/api/workspace/status',{storage:{},reference_scope:{books:[]},fee_mode:mode(true,'on')});
  assert.equal($('include-fees').checked,true);
- assert.match($('fee-mode-status').textContent,/existing fee models/i);
+ assert.equal($('include-fees').disabled,false,'confirmed setting is editable after reload');
+ assert.equal($('fee-mode-status').textContent,'','confirmed fees clear the failed-save warning without repeating the checked label');
  assert.deepEqual(calls.filter(call=>call.options.method).map(call=>call.url),['/api/workspace/fees','/api/workspace/fees']);
  console.log('Settings fee switch passed: confirmed default off, protected boolean write, saved on, failed save retains confirmation.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
