@@ -17,13 +17,15 @@ import tempfile
 from typing import NamedTuple
 
 if __package__:
-    from .r2_storage import R2StorageError
+    from . import checkpoint
+    from .r2_storage import R2StorageError, MAX_OBJECT_BYTES
 else:
-    from r2_storage import R2StorageError
+    import checkpoint
+    from r2_storage import R2StorageError, MAX_OBJECT_BYTES
 
 
 MIGRATION_NAME = re.compile(r"before-migration\.[A-Za-z0-9]+\.dump")
-SPOOL_NAME = re.compile(r"(daily|migrations)-(\d{4}-\d{2}-\d{2}|[0-9a-f]{64})\.dump\.cms")
+SPOOL_NAME = re.compile(r"(daily|migrations)-(\d{4}-\d{2}-\d{2}(?:\.joint)?|[0-9a-f]{64})\.dump\.cms")
 MIN_FREE_BYTES = 6_000_000_000
 ENCODING_ALLOWANCE = 64 * 1024 * 1024
 BACKUP_TIMEOUT_SECONDS = 600
@@ -51,7 +53,7 @@ def object_key(name: str) -> str:
         raise ValueError("Unrecognized encrypted database backup spool")
     category, identifier = match.groups()
     if category == "daily":
-        date.fromisoformat(identifier)
+        date.fromisoformat(identifier.removesuffix(".joint"))
     elif len(identifier) != 64:
         raise ValueError("Invalid migration backup identifier")
     return f"databases/{category}/{identifier}.dump.cms"
@@ -69,9 +71,9 @@ def migration_files(root: Path) -> list[Path]:
     return [path for _, path in sorted(backups, reverse=True)]
 
 
-def database_command(program: str, *args: str) -> list[str]:
+def database_command(program: str, *args: str, interactive=False) -> list[str]:
     return [
-        "docker", "exec", "predict-db-1", program,
+        "docker", "exec", *(["-i"] if interactive else []), "predict-db-1", program,
         "-h", "/run/predict-postgres", "-p", "55432", "-U", "prediction_arb",
         "-d", "prediction_arb", *args,
     ]
@@ -102,14 +104,16 @@ def database_bytes() -> int:
     return int(output.strip())
 
 
+def encrypt_command(recipient: Path):
+    return [
+        "openssl", "cms", "-encrypt", "-binary", "-stream", "-aes-256-gcm", "-outform", "DER",
+        "-recip", str(recipient), "-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256",
+    ]
+
+
 def encrypt(input_file, output_file, recipient: Path) -> None:
-    subprocess.run(
-        [
-            "openssl", "cms", "-encrypt", "-binary", "-stream", "-aes-256-gcm", "-outform", "DER",
-            "-recip", str(recipient), "-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256",
-        ],
-        stdin=input_file, stdout=output_file, check=True, timeout=BACKUP_TIMEOUT_SECONDS,
-    )
+    subprocess.run(encrypt_command(recipient), stdin=input_file, stdout=output_file,
+                   check=True, timeout=BACKUP_TIMEOUT_SECONDS)
 
 
 def encrypt_daily(output_file, recipient: Path) -> None:
@@ -150,7 +154,7 @@ def sync_directory(path: Path):
 
 
 def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
-                 source_identity: str | None) -> bool:
+                 source_identity: str | None, joint=None) -> bool:
     if spool.exists():
         return True
     size = source.stat().st_size if source is not None else database_bytes()
@@ -166,7 +170,10 @@ def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
     descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(descriptor, "wb") as output:
-            if source is None:
+            if joint is not None:
+                root, day, connection, objects, storage = joint
+                dependencies = checkpoint.encrypt_checkpoint(root, day, connection, output, recipient, objects)
+            elif source is None:
                 encrypt_daily(output, recipient)
             else:
                 with source.open("rb") as original:
@@ -177,6 +184,21 @@ def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
                         raise RuntimeError("Migration backup changed during encryption")
             output.flush()
             os.fsync(output.fileno())
+        if joint is not None:
+            # One sealed point replaces this day's ordinary spool. Cap it
+            # at the same disk allocation used to admit the database dump.
+            length = staging.stat().st_size
+            if length > min(MAX_OBJECT_BYTES, size + ENCODING_ALLOWANCE):
+                raise checkpoint.CapacityError("Checkpoint exceeds available spool capacity")
+            checkpoint.check_budget(root, storage, object_key(spool.name), length, objects=objects)
+            checkpoint.verify_references(connection, storage, dependencies, objects)
+            with staging.open("rb") as sealed:
+                digest = hashlib.file_digest(sealed, "sha256").hexdigest()
+            with connection:
+                connection.execute(
+                    "INSERT OR REPLACE INTO checkpoint_seal (object_key, sha256, bytes, dependencies) VALUES (?,?,?,?)",
+                    (object_key(spool.name), digest, length, json.dumps(dependencies)),
+                )
         os.link(staging, spool)
         sync_directory(spool.parent)
     finally:
@@ -269,7 +291,28 @@ def upload_spool(connection: sqlite3.Connection, storage, spool: Path) -> dict |
         "SELECT retired_at FROM offsite_database WHERE object_key = ?", (key,),
     ).fetchone()
     if current is None or (current["retired_at"] is not None and key.startswith("databases/migrations/")):
+        expected = None
+        if spool.name.endswith(".joint.dump.cms"):
+            row = connection.execute("SELECT sha256, bytes FROM checkpoint_seal WHERE object_key=?", (key,)).fetchone()
+            if row is None or spool.is_symlink():
+                raise ValueError("Missing coordinated backup seal")
+            with spool.open("rb") as sealed:
+                size = os.fstat(sealed.fileno()).st_size
+                digest = hashlib.file_digest(sealed, "sha256").hexdigest()
+            if (digest, size) != tuple(row):
+                raise ValueError("Coordinated backup spool changed")
+            expected = dict(key=key, sha256=digest, bytes=size)
+        policy = connection.execute("SELECT peak_bytes FROM checkpoint_limit").fetchone()
+        if policy:
+            objects = checkpoint.check_budget(spool.parents[2], storage, key, spool.stat().st_size, limit=policy[0])
+            if expected is not None:
+                dependencies = connection.execute(
+                    "SELECT dependencies FROM checkpoint_seal WHERE object_key=?", (key,)
+                ).fetchone()
+                checkpoint.verify_references(connection, storage, json.loads(dependencies[0]), objects)
         receipt = storage.put_verified(spool, key)
+        if expected is not None and receipt != expected:
+            raise ValueError("Coordinated backup acknowledgement changed")
         with tempfile.NamedTemporaryFile(
             prefix=".database-checksum-", dir=spool.parent,
         ) as sidecar:
@@ -284,6 +327,7 @@ def upload_spool(connection: sqlite3.Connection, storage, spool: Path) -> dict |
                    WHERE offsite_database.retired_at IS NOT NULL""",
                 (key, receipt["sha256"], receipt["bytes"], datetime.now(timezone.utc).isoformat()),
             )
+            connection.execute("DELETE FROM checkpoint_seal WHERE object_key=?", (key,))
     # R2 must have verified both objects before removing the transfer spool.
     spool.unlink()
     return receipt
@@ -352,14 +396,20 @@ def rotate_database_backups(connection: sqlite3.Connection, storage, result: dic
     eligible = [row for row in receipts if qualified_backup(connection, row["object_key"])]
     result["unqualified_backups"] = [row["object_key"] for row in receipts if row not in eligible]
     result["last_verified_backup_at"] = eligible[0]["verified_at"] if eligible else None
-    complete = [row for row in eligible if row["retirement_started_at"] is None]
+    pinned = {row[0] for row in connection.execute("SELECT identity FROM checkpoint_baseline")}
+    complete = [row for row in eligible if row["retirement_started_at"] is None and row["object_key"] not in pinned]
     # Verifying an older migration today must not push the newest daily
     # snapshot out of rotation.
     newest_daily = max((row for row in complete if row["object_key"].startswith("databases/daily/")),
                        key=lambda row: row["object_key"], default=None)
     kept = [newest_daily] if newest_daily is not None else []
-    kept += [row for row in complete if row != newest_daily][:DATABASE_BACKUPS_TO_KEEP - len(kept)]
-    retire = [row for row in reversed(eligible) if row not in kept]
+    # A legacy daily or a migration must never displace the last joint point.
+    newest_joint = max((row for row in complete if row["object_key"].endswith(".joint.dump.cms")),
+                       key=lambda row: row["object_key"], default=None)
+    if newest_joint is not None and newest_joint != newest_daily:
+        kept.append(newest_joint)
+    kept += [row for row in complete if row not in kept][:DATABASE_BACKUPS_TO_KEEP - len(kept)]
+    retire = [row for row in reversed(eligible) if row not in kept and row["object_key"] not in pinned]
     result["retirement_pending_reason"] = None
     if retire and len(kept) < DATABASE_BACKUPS_TO_KEEP:
         # An upgraded job can inherit a partial retirement whose old replacements
@@ -424,6 +474,8 @@ def reclaim_verified_migrations(root, connection, storage, migrations, result):
     for candidate in older:
         source = candidate.path
         key = candidate.key
+        if connection.execute("SELECT 1 FROM checkpoint_baseline WHERE identity=?", (source.name,)).fetchone():
+            continue
         if source.name in reclaimed or key not in receipts:
             continue
         try:
@@ -499,6 +551,19 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                     verified_at TEXT NOT NULL, retirement_started_at TEXT, retired_at TEXT
                 )""",
             )
+            connection.execute("CREATE TABLE IF NOT EXISTS checkpoint_baseline (identity TEXT PRIMARY KEY)")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS checkpoint_limit (id INTEGER PRIMARY KEY CHECK(id=1), peak_bytes INTEGER)"
+            )
+            if (state / checkpoint.BUDGET).is_file():
+                limit = int((state / checkpoint.BUDGET).read_text())
+                if limit <= 0:
+                    raise ValueError("Invalid coordinated backup allocation")
+                connection.execute("INSERT OR REPLACE INTO checkpoint_limit VALUES(1, ?)", (limit,))
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS checkpoint_seal "
+                "(object_key TEXT PRIMARY KEY, sha256 TEXT, bytes INTEGER, dependencies TEXT NOT NULL)"
+            )
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(offsite_database)")}
             for column in ("retirement_started_at", "retired_at"):
                 if column not in columns:
@@ -518,13 +583,31 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
         try:
             with shared_deploy_lock(root):
                 sources = migration_files(root)
+                # Pin once, before any transfer, rotation or reclaim. These
+                # rows survive fallback and later deactivation of the writer.
+                if (state / checkpoint.BUDGET).is_file() and not connection.execute(
+                    "SELECT 1 FROM checkpoint_baseline"
+                ).fetchone():
+                    with connection:
+                        connection.execute("INSERT INTO checkpoint_baseline VALUES ('initialized')")
+                        connection.execute(
+                            "INSERT INTO checkpoint_baseline SELECT object_key FROM offsite_database WHERE retired_at IS NULL"
+                        )
+                        connection.executemany(
+                            "INSERT INTO checkpoint_baseline VALUES (?)", [(path.name,) for path in sources],
+                        )
         except BlockingIOError:
             result["deferred"].append("migration backup: deploy lock busy")
+            if (state / checkpoint.BUDGET).is_file() and not connection.execute(
+                "SELECT 1 FROM checkpoint_baseline"
+            ).fetchone():
+                return result
         # The immutable input and file identity check make a minutes-long shared
         # deploy lock unnecessary while PostgreSQL decodes legacy archive payloads.
         migrations = qualified_migrations(connection, sources, result)
+        pinned = {row[0] for row in connection.execute("SELECT identity FROM checkpoint_baseline")}
         result["local_migrations_pending"] = [
-            entry.path.name for entry in migrations[LOCAL_MIGRATION_BACKUPS_TO_KEEP:]
+            entry.path.name for entry in migrations[LOCAL_MIGRATION_BACKUPS_TO_KEEP:] if entry.path.name not in pinned
         ]
 
         if not rotate_database_backups(connection, storage, result):
@@ -532,11 +615,29 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
         for staging in spool_directory.glob("*.dump.partial"):
             if SPOOL_NAME.fullmatch(staging.with_suffix(".cms").name):
                 staging.unlink()
+        coordinated = state / checkpoint.BUDGET
+        joint_daily = spool_directory / f"daily-{now.date()}.joint.dump.cms"
         for spool in sorted(spool_directory.glob("*.dump.cms")):
             if not qualified_backup(connection, object_key(spool.name)):
                 result["unqualified_spools"].append(spool.name)
                 continue
-            receipt = upload_spool(connection, storage, spool)
+            if spool.name.endswith(".joint.dump.cms"):
+                if not coordinated.is_file():
+                    result["checkpoint_error"] = "disabled_pending_transfer"
+                    continue
+                try:
+                    receipt = upload_spool(connection, storage, spool)
+                except Exception as error:
+                    # Preserve the uncertain object and retry its exact bytes.
+                    # A blocked older point must not starve today's backup.
+                    result["checkpoint_error"] = type(error).__name__
+                    continue
+            else:
+                try:
+                    receipt = upload_spool(connection, storage, spool)
+                except checkpoint.CapacityError:
+                    result["checkpoint_error"] = "peak_budget_exceeded"
+                    return result
             if receipt is not None:
                 result["uploaded"].append(receipt)
                 if not rotate_database_backups(connection, storage, result):
@@ -566,18 +667,46 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                     else:
                         spool = daily
 
-                    if backup_kind == "daily" and verified(connection, object_key(spool.name)):
+                    if backup_kind == "daily" and verified(connection, object_key(joint_daily.name)):
+                        continue
+                    if backup_kind == "daily" and verified(connection, object_key(daily.name)):
+                        if coordinated.is_file():
+                            result.setdefault("checkpoint_error", "database_only_today")
+                        continue
+                    if backup_kind == "daily" and joint_daily.exists():
+                        # Today's remote acknowledgement is uncertain. Never
+                        # create a second daily for the same UTC date.
+                        result["deferred"].append("coordinated upload awaiting verification")
                         continue
                     if not may_start_backup(result):
                         break
-                    if not spool_backup(spool, recipient, source=source, source_identity=identity):
+                    if backup_kind == "daily" and coordinated.is_file() and "checkpoint_error" not in result:
+                        try:
+                            objects = checkpoint.check_budget(root, storage, object_key(joint_daily.name), 0)
+                            joint = (root, now.date(), connection, objects, storage)
+                            if not spool_backup(joint_daily, recipient, source=None, source_identity=None, joint=joint):
+                                raise checkpoint.CapacityError("Insufficient checkpoint runway")
+                            spool = joint_daily
+                        except Exception as error:
+                            # This attempt made no remote writes. Preserve
+                            # ordinary protection and expose the failure.
+                            result["checkpoint_error"] = type(error).__name__
+                            if not may_start_backup(result):
+                                break
+                    if spool != joint_daily and not spool_backup(
+                        spool, recipient, source=source, source_identity=identity,
+                    ):
                         result["deferred"].append(f"{backup_kind}: insufficient disk headroom")
                         continue
             except BlockingIOError:
                 result["deferred"].append("migration backup: deploy lock busy")
                 continue
 
-            receipt = upload_spool(connection, storage, spool)
+            try:
+                receipt = upload_spool(connection, storage, spool)
+            except checkpoint.CapacityError:
+                result["checkpoint_error"] = "peak_budget_exceeded"
+                return result
             if receipt is not None:
                 result["uploaded"].append(receipt)
                 if not rotate_database_backups(connection, storage, result):

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from checkpoint import status as checkpoint_status
 from database import protected_capture_pending, upload_database
 from market_evidence import upload_market_evidence, upload_original_evidence
 from odds import upload_odds
@@ -36,6 +37,8 @@ def lane_outcome(name, result):
     if name == "database":
         if result.get("retention_blocked"):
             return "blocked", "database_retention_blocked"
+        if result.get("checkpoint_error"):
+            return "failed", "coordinated_backup_failed"
         if result.get("retirement_pending_reason"):
             return "pending_maintenance", "database_replacements_pending"
         if result.get("deferred"):
@@ -152,8 +155,10 @@ def main():
         parser.error('Select between 1 and 1024 odds files per run.')
     if args.status:
         path = args.root / 'r2' / 'last-run.json'
-        print(path.read_text() if path.exists() else json.dumps(dict(state='awaiting_first_run')))
-        return 0
+        report = json.loads(path.read_bytes()) if path.exists() else dict(state='awaiting_first_run')
+        report['checkpoint'] = checkpoint_status(path.parent, datetime.now(timezone.utc))
+        print(json.dumps(report))
+        return int(report['checkpoint']['state'] in ('missing', 'overdue', 'database_only') or report['state'] in ('blocked', 'failed'))
     os.umask(0o077)
     report = upload(args.root, args.only, args.max_odds_files,
                     reclaim_market_evidence=args.reclaim_market_evidence,

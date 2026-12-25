@@ -17,7 +17,7 @@ test -f "$root/recovery.crt"
 staging=$(mktemp -d "$root/.install.XXXXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 mkdir "$staging/code"
-for name in main.py odds.py database.py r2_storage.py market_evidence.py; do
+for name in main.py odds.py database.py checkpoint.py r2_storage.py market_evidence.py; do
     install -m 0600 "$source_dir/$name" "$staging/code/$name"
 done
 cat > "$staging/code/__main__.py" <<'PYTHON'
