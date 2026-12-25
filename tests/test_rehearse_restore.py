@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from app.storage.odds_archive import digest
 from app.storage.odds_archive_shards import compress_zstd
+from scripts import rehearse_db_image as images
 from scripts import rehearse_restore as restore
 
 
@@ -80,5 +81,25 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(start[start.index("--network") + 1], "none")
         self.assertIn("listen_addresses=", start)
         self.assertIn(socket + ":/var/run/postgresql", start)
+        self.assertIn("/var/lib/postgresql/data", start)
+        self.assertIn("predict.restore_sandbox=" + socket, start)
         self.assertEqual(remove_db, ("rm", "-fv", db))
         self.assertEqual(remove_socket, ("volume", "rm", socket))
+
+    def test_image_reopen_cannot_impersonate_a_fresh_restore(self):
+        socket, data, db = "a" * 64, "b" * 64, "c" * 64
+        pin = restore.postgres_pin()
+        with patch.object(restore, "local_docker") as docker:
+            for previous in (pin, "postgres:latest"):
+                with self.assertRaises(ValueError):
+                    images.rehearse(previous)
+            docker.assert_not_called()
+        run = Mock(side_effect=[db, "", "170001", ""])
+        with self.assertRaisesRegex(ValueError, "Unexpected server"):
+            with images.server(run, pin, socket, data):
+                self.fail("Wrong server reached application verification")
+        start = run.call_args_list[0].args
+        self.assertIn(data + ":/var/lib/postgresql/data", start)
+        self.assertNotIn("predict.restore_sandbox=" + socket, start)
+        self.assertEqual(run.call_args_list[-1].args, ("rm", "-fv", db))
+        self.assertFalse(any(c.args[:2] == ("volume", "rm") for c in run.call_args_list))

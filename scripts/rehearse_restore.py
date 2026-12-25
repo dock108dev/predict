@@ -21,6 +21,9 @@ import time
 from app.storage.database_roles import BOOTSTRAP, ROLES, WEB
 
 ISOLATED = ("--platform", "linux/amd64", "--pull", "never", "--network", "none")
+WEB_SANDBOX = (
+    *ISOLATED, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+)
 ACCESS = (
     "-h",
     "/var/run/postgresql",
@@ -33,6 +36,7 @@ ACCESS = (
 )
 ROOT = Path(__file__).resolve().parents[1]
 DIGEST = re.compile(r"[0-9a-f]{64}")
+POSTGRES_PIN = r"postgres:16-bookworm@sha256:[0-9a-f]{64}"
 
 
 def require(condition, reason):
@@ -107,7 +111,7 @@ def local_docker():
     require(endpoint.startswith("unix:///"), "Use a trusted local Docker socket")
     env.pop("DOCKER_CONTEXT", None)
 
-    def run(*args, password=None, postgres_password=None, **kwargs):
+    def run(*args, password=None, postgres_password=None, stdout=subprocess.PIPE, **kwargs):
         runtime = dict(env)
         if password is not None:
             runtime["PREDICT_DB_PASSWORD"] = password
@@ -115,19 +119,20 @@ def local_docker():
             runtime["POSTGRES_PASSWORD"] = postgres_password
         result = subprocess.run(
             ["docker", "--host", endpoint, *args],
-            stdout=subprocess.PIPE,
+            stdout=stdout,
             env=runtime,
             check=True,
             **kwargs,
         )
-        return result.stdout.decode().strip()
+        if result.stdout is not None:
+            return result.stdout.decode().strip()
 
     return run
 
 
 def postgres_pin():
     pins = re.findall(
-        r"^\s*image: (postgres:16-bookworm@sha256:[0-9a-f]{64})$",
+        rf"^\s*image: ({POSTGRES_PIN})$",
         (ROOT / "deploy/compose.yml").read_text(),
         re.M,
     )
@@ -135,44 +140,67 @@ def postgres_pin():
     return pins[0]
 
 
+def image_id(run, image):
+    identity = run("image", "inspect", "--format", "{{.Id}}", "--", image)
+    require(identity.startswith("sha256:") and DIGEST.fullmatch(identity[7:]), "Invalid image ID")
+    return identity
+
+
+@contextmanager
+def volume(run):
+    identifier = run("volume", "create")
+    require(DIGEST.fullmatch(identifier), "Unexpected Docker volume ID")
+    try:
+        yield identifier
+    finally:
+        run("volume", "rm", identifier)
+
+
+@contextmanager
+def database(run, pin, socket, *, data=None):
+    # Only the image compatibility scenario reopens its own volume. The
+    # recovery probe requires a fresh anonymous volume and a matching nonce.
+    require(DIGEST.fullmatch(socket), "Unexpected socket volume ID")
+    if data is not None:
+        require(DIGEST.fullmatch(data) and data != socket, "Unexpected data volume ID")
+    db = run(
+        "run", "-d", *ISOLATED, "--shm-size", "256m",
+        "-e", "POSTGRES_PASSWORD", "-e", f"POSTGRES_USER={BOOTSTRAP}",
+        "-e", "POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8",
+        "-v", socket + ":/var/run/postgresql",
+        "-v", (data + ":" if data else "") + "/var/lib/postgresql/data",
+        pin, "postgres", "-c", "listen_addresses=", "-c", "port=55432",
+        *(("-c", "predict.restore_sandbox=" + socket) if data is None else ()),
+        postgres_password=secrets.token_hex(32),
+    )
+    require(DIGEST.fullmatch(db), "Unexpected Docker container ID")
+    try:
+        yield db
+    finally:
+        run("rm", "-fv", db)
+
+
 @contextmanager
 def sandbox(run, pin):
-    socket = run("volume", "create")
-    require(DIGEST.fullmatch(socket), "Unexpected Docker volume ID")
-    try:
-        db = run(
-            "run",
-            "-d",
-            *ISOLATED,
-            "--shm-size",
-            "256m",
-            "-e",
-            "POSTGRES_PASSWORD",
-            "-e",
-            f"POSTGRES_USER={BOOTSTRAP}",
-            "-e",
-            "POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8",
-            "-v",
-            socket + ":/var/run/postgresql",
-            "-v",
-            "/var/lib/postgresql/data",
-            pin,
-            "postgres",
-            "-c",
-            "listen_addresses=",
-            "-c",
-            "port=55432",
-            "-c",
-            "predict.restore_sandbox=" + socket,
-            postgres_password=secrets.token_hex(32),
-        )
-        require(DIGEST.fullmatch(db), "Unexpected Docker container ID")
-        try:
-            yield db, socket
-        finally:
-            run("rm", "-fv", db)
-    finally:
-        run("volume", "rm", socket)
+    with volume(run) as socket, database(run, pin, socket) as db:
+        yield db, socket
+
+
+def stop(run, db):
+    run("stop", "--timeout", "60", db)
+    require(
+        run("inspect", "--format", "{{.State.ExitCode}}", db) == "0",
+        "Unclean shutdown",
+    )
+
+
+def restore_dump(run, db, source):
+    # Replica mode is scoped to this one transaction, never application reads.
+    run(
+        "exec", "-i", "-e", "PGOPTIONS=-c session_replication_role=replica",
+        db, "pg_restore", *ACCESS, "--single-transaction", "--exit-on-error",
+        "--no-owner", "--no-privileges", stdin=source,
+    )
 
 
 def query(run, db, sql, **options):
@@ -211,24 +239,22 @@ def ready(run, db):
         except subprocess.CalledProcessError:
             time.sleep(1)
             continue
-        require(version.startswith("16"), "Unexpected server or network listener")
+        require(
+            version.isdigit() and int(version) // 10000 == 16,
+            "Unexpected server or network listener",
+        )
         return version
     raise RuntimeError("Disposable PostgreSQL failed to start")
 
 
-def app(run, socket, image, role, script, password=None):
+def app(run, socket, image, role, script=None, password=None, *, command=("-",)):
     access = ["--user", "0:0"] if role == BOOTSTRAP else ["-e", "PREDICT_DB_PASSWORD"]
     return run(
         "run",
         "--rm",
         "-i",
-        *ISOLATED,
+        *WEB_SANDBOX,
         *access,
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
         "--entrypoint",
         "python",
         "-v",
@@ -241,7 +267,7 @@ def app(run, socket, image, role, script, password=None):
         "RESTORE_SANDBOX=" + socket,
         image,
         "-B",
-        "-",
+        *command,
         input=script,
         password=password,
     )
@@ -284,31 +310,13 @@ def rehearse(args):
     report["shards"] = [check_shard(Path(path), digest) for path, digest in args.shard]
     with verified_file(args.dump, args.sha256) as source:
         run = local_docker()
-        web = run("image", "inspect", "--format", "{{.Id}}", "--", args.web)
-        require(
-            web.startswith("sha256:") and DIGEST.fullmatch(web[7:]), "Invalid web image"
-        )
+        web = image_id(run, args.web)
         report["web"] = web
         with sandbox(run, report["postgres"]) as (db, socket):
             report["version"] = ready(run, db)
 
-            # With no live writers, an interrupted restore cannot create a
-            # partially valid checkpoint. Never carry replica mode into reads.
             checkpoint = time.monotonic()
-            run(
-                "exec",
-                "-i",
-                "-e",
-                "PGOPTIONS=-c session_replication_role=replica",
-                db,
-                "pg_restore",
-                *ACCESS,
-                "--single-transaction",
-                "--exit-on-error",
-                "--no-owner",
-                "--no-privileges",
-                stdin=source,
-            )
+            restore_dump(run, db, source)
             report["restore_seconds"] = round(time.monotonic() - checkpoint, 3)
             probe = (ROOT / "scripts/restore_checkpoint.py").read_bytes()
             client = partial(app, run, socket, web)
@@ -362,11 +370,7 @@ except psycopg.OperationalError as exc:
             )
             require(refused == "denied", "Misconfigured web client did not fail closed")
             report["replacement_refused"] = True
-            run("stop", "--timeout", "60", db)
-            require(
-                run("inspect", "--format", "{{.State.ExitCode}}", db) == "0",
-                "Unclean shutdown",
-            )
+            stop(run, db)
             run("start", db)
             ready(run, db)
             require(first == readback(), "Readback changed on restart")
