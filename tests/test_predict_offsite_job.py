@@ -308,3 +308,8 @@ def test_originals_keeps_verified_batch_when_capture_becomes_due(
         ("protected-tminus10",),
         ("protected-tminus10", "--reclaim", digest),
     ]
+
+
+def test_fallback_daily_does_not_claim_checkpoint_success(job):
+    result = {"checkpoint_error": "CapacityError", "uploaded": [{"key": "ordinary"}]}
+    assert job.lane_outcome("database", result) == ("failed", "coordinated_backup_failed")

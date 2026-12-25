@@ -27,6 +27,49 @@ a production Docker context, mount a project database or start services.
    its existing digest. Capture exact image IDs. The rehearsal never pulls
    images. Keep the incident, copies, digests and reports private.
 
+## Restore a coordinated daily
+
+For a trusted `databases/daily/YYYY-MM-DD.joint.dump.cms` and checksum
+sidecar use Python 3.14 with the existing `stream` extra. Work on the
+recovery machine. Use a private, operator-held R2 settings file with the
+[documented fields](odds-archive-operations.md#run-verified-r2-uploads-after-deployment)
+and read access to the private bucket. Obtain the matching recovery
+certificate and private key from the independent recovery store. Confirm
+the certificate matches the installed recipient before a rehearsal.
+Exercise access without relying on the original host. A certificate alone
+cannot read the bucket and object credentials cannot decrypt the envelope.
+
+Record the simulated incident in UTC before retrieval. Confirm adequate
+space for the encrypted object, decrypted bundle, all referenced data
+and the disposable database. Set `DAY` to the trusted UTC date and use a
+new private `OUTPUT` directory. Credential arguments are file paths.
+
+```sh
+umask 077
+.venv/bin/python -B -m scripts.restore_checkpoint_bundle \
+  --day "$DAY" --settings "$R2_SETTINGS" --certificate "$CERTIFICATE" \
+  --key "$PRIVATE_KEY" --output "$OUTPUT"
+```
+
+The retrieval process reads remote objects only. It checks the daily key,
+size, ciphertext checksum, recipient and authentication tag before
+unpacking. It rejects a different UTC date, invalid paths or incomplete
+membership. It reads each referenced pack and shard by authenticated
+digest. Only the complete set appears under `OUTPUT`. Preserve the
+encrypted source and receipts. Never mount extracted controls on an
+active service.
+
+Disconnect retrieval access before the [isolated database rehearsal](#run-each-copy-independently).
+Use `database.dump` under the new directory and its reported SHA-256.
+Use the shard paths and compressed digests from `checkpoint.json`.
+Compare every `fingerprints` entry with its pre-migration counterpart
+in the rehearsal report. Check the post-migration output as well,
+accounting for any documented schema upgrade. Use the cutoff and the
+[cross-store checks](#establish-one-recovery-point) below to reconcile
+accounting, original receipts and current-day evidence. Measure retrieval
+and verification separately. Successful transfer or decryption alone
+is insufficient to resume collection.
+
 ## Establish one recovery point
 
 For a planned read-only exercise, bracket the cutoff with two inventories

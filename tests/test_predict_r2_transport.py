@@ -251,3 +251,47 @@ def test_rejects_credentials_for_a_different_endpoint(tmp_path):
     with pytest.raises(R2StorageError, match='could not be read or validated') as error:
         R2Storage(settings)
     assert 'fake-secret' not in str(error.value)
+
+
+def test_bucket_inventory_preserves_all_pages_and_rejects_truncation(fake_store, monkeypatch):
+    from types import SimpleNamespace
+    from deploy.offsite import r2_storage
+
+    storage, _ = fake_store
+    pages = iter([
+        b"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>x+y=</NextContinuationToken>"
+        b"<KeyCount>1</KeyCount><Contents><Key>one</Key><ETag>&quot;opaque&quot;</ETag><Size>30</Size></Contents></ListBucketResult>",
+        b"<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>1</KeyCount>"
+        b"<Contents><Key>two</Key><Size>24</Size></Contents></ListBucketResult>",
+        b"<ListBucketResult><IsTruncated>true</IsTruncated><KeyCount>0</KeyCount></ListBucketResult>",
+    ])
+    calls = []
+
+    def listing(command, **kwargs):
+        assert kwargs["input"] == storage._config and "--fail" in command
+        calls.append(command[-1])
+        return SimpleNamespace(stdout=next(pages), returncode=0)
+
+    monkeypatch.setattr(r2_storage.subprocess, "run", listing)
+    assert storage.inventory() == {"one": 30, "two": 24}
+    assert storage.inventory_etags == {"one": '"opaque"'}
+    assert calls[1].endswith("list-type=2&continuation-token=x%2By%3D")
+    with pytest.raises(R2StorageError, match="incomplete"):
+        storage.inventory()
+
+
+def test_reference_get_binds_etag_to_requested_bytes(fake_store, monkeypatch):
+    storage, bucket = fake_store
+    (bucket / "snapshot").write_bytes(b"proof")
+    expected = hashlib.sha256(b"proof").hexdigest()
+    original = storage._curl
+    commands = []
+    def capture(*args, **kwargs):
+        command = original(*args, **kwargs)
+        commands.append(command)
+        return command
+    monkeypatch.setattr(storage, "_curl", capture)
+    storage.verify_object("snapshot", expected, 5, etag='"opaque"')
+    assert commands[0][-2:] == ["--header", 'If-Match: "opaque"']
+    with pytest.raises(R2StorageError, match="Invalid reference"):
+        storage.verify_object("snapshot", expected, 5, etag='"opaque"\r\nx: y')

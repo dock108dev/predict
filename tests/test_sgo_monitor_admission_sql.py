@@ -256,17 +256,33 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
 
     async def test_scheduled_oversized_alternates_leave_other_games_current(self):
         from app.collection.native_reference_refresh import NativeReferenceRefresh
+        from app.collection.sportsgameodds_worker import retained_schedule
+        from app.storage.availability import rejected
         from app.storage.native_trading_dashboard import _reference_health
 
         worker, transport, monitor = await self.monitor_fixture()
         status = await monitor.status()
         healthy, target = authored_events(clock())
         target_id = target['eventID']
-        worker.events[target_id] = dict(event_id=target_id, league=LEAGUE, phase='pregame',
-            teams={role: dict(id=t['teamID'], name=t['names']['long']) for role, t in target['teams'].items()},
-            starts_at=target['status']['startsAt'], received_at=(clock()-timedelta(minutes=16)).isoformat())
-        worker.events[healthy['eventID']] = dict(event_id=healthy['eventID'], league=LEAGUE, phase='pregame',
-            starts_at=healthy['status']['startsAt'], received_at=clock().isoformat())
+        job = await monitor.new_job('monitor', status)
+        params = worker.params(league=LEAGUE, starts_after=job['run']['scope_start_at'])
+        transport.bodies.append(json.dumps(dict(success=True, data=[healthy, target])).encode())
+        await monitor.dispatch(job, dict(params, startsBefore=job['run']['scope_end_at']), status)
+
+        # A replacement worker polls from committed frames, without a new discovery page.
+        worker.events, _ = retained_schedule([LEAGUE], clock(), worker.max_events)
+        prior = worker.events[target_id]['received_at']
+
+        def check_scope(blocked):
+            with self.connect() as db:
+                health = _reference_health(db, clock())
+            self.assertFalse(health['interrupted'])
+            for event in (healthy, target):
+                key = event['eventID']
+                original = dict(game_link=dict(sgo_event_id=key),
+                                row=dict(reference_checked_at=worker.events[key]['received_at']))
+                self.assertEqual(bool(rejected(health, original)), blocked and key == target_id)
+
         bad = deepcopy(target)
         for odd in bad['odds'].values():
             if odd['betTypeID'] == 'ou':
@@ -274,25 +290,28 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 odd['byBookmaker']['hardrockbet'] = dict(book, altLines=[
                     dict(book, overUnder=str(i + .5)) for i in range(101)])
         transport.bodies.extend(json.dumps(dict(success=True, data=[row])).encode()
-                                for row in (healthy, bad, target))
-        await worker._fetch(worker.params(event_ids=[healthy['eventID']], include_alternates=True))
+                                for row in (bad, healthy, target))
         before = self.monitor_facts()
         self.assertTrue(before[1])
         lane = NativeReferenceRefresh(worker)
         lane.due_at = clock()
         self.assertTrue(await lane._refresh_turn([target_id], True, None, clock()))
         self.assertEqual(before, self.monitor_facts())
-        with self.connect() as db:
-            self.assertFalse(_reference_health(db, clock())['interrupted'])
+        check_scope(True)
         self.assertEqual(worker.quote_lane['rejected_events'][target_id]['reason'], 'alternate_bounds')
         self.assertEqual(len(transport.receipts), 2)
         self.assertEqual(worker.ledger.status(worker.window_id)['interrupted'], 1)
-        # Simulate the next due turn. No immediate fallback request.
+        # A later success for another game cannot clear the rejection.
+        self.assertTrue(await lane._refresh_turn([healthy['eventID']], True, None, clock()))
+        self.assertEqual(worker.events[target_id]['received_at'], prior)
+        check_scope(True)
         self.assertTrue(await lane._refresh_turn([target_id], True, None, clock()))
+        self.assertGreater(stamp(worker.events[target_id]['received_at']), stamp(prior))
+        check_scope(False)
         self.assertNotIn(target_id, worker.quote_lane.get('rejected_events', {}))
         self.assertEqual({row['event_id'] for row in self.monitor_facts()[0]}, {target_id, healthy['eventID']})
         accounting = worker.ledger.status(worker.window_id)
-        self.assertEqual((len(transport.receipts), accounting['charged'], accounting['interrupted']), (3,2,1))
+        self.assertEqual((len(transport.receipts), accounting['charged'], accounting['interrupted']), (4,4,1))
 
     async def test_manual_exact_refresh_retains_one_paid_receipt_and_reference_commit(self):
         from app.collection.native_reference_refresh import NativeReferenceRefresh

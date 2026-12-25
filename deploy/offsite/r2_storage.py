@@ -10,6 +10,8 @@ import stat
 import subprocess
 import tempfile
 from time import monotonic
+from urllib.parse import urlencode
+from xml.etree import ElementTree
 
 
 TRANSFER_TIMEOUT = 1800
@@ -132,6 +134,41 @@ class R2Storage:
         except OSError:
             raise R2StorageError(f'R2 {action} could not start curl') from None
 
+    def inventory(self) -> dict[str, int]:
+        """List the private bucket. Never admit new spending from a partial page."""
+        objects = {}
+        params = {"list-type": 2}
+        tokens = set()
+        tags = {}
+        while True:
+            command = self._curl("", "--fail", "--max-filesize", str(2 * CHUNK_BYTES), timeout=CONTROL_TIMEOUT)
+            command[-1] = self._base + "?" + urlencode(params)
+            result = subprocess.run(command, input=self._config, capture_output=True, timeout=CONTROL_TIMEOUT + 5)
+            if result.returncode:
+                raise R2StorageError("R2 inventory failed")
+            page = ElementTree.fromstring(result.stdout)
+            entries = page.findall("{*}Contents")
+            if page.findtext("{*}KeyCount") != str(len(entries)):
+                raise R2StorageError("R2 inventory count mismatch")
+            for item in entries:
+                name = _key(item.findtext("{*}Key"))
+                size = int(item.findtext("{*}Size"))
+                if size < 0 or name in objects:
+                    raise R2StorageError("R2 inventory changed")
+                objects[name] = size
+                tag = item.findtext("{*}ETag")
+                if tag and re.fullmatch(r'"[A-Za-z0-9._-]{1,128}"', tag):
+                    tags[name] = tag
+            truncated = page.findtext("{*}IsTruncated")
+            token = page.findtext("{*}NextContinuationToken")
+            if truncated == "false" and not token:
+                self.inventory_etags = tags
+                return objects
+            if truncated != "true" or not token or token in tokens:
+                raise R2StorageError("R2 inventory incomplete")
+            tokens.add(token)
+            params["continuation-token"] = token
+
     def object_size(self, key: str) -> int | None:
         """Return the exact remote object length, or None after a verified 404."""
         result = self._control(_key(key), 'HEAD', '--head', '--dump-header', '-')
@@ -167,9 +204,13 @@ class R2Storage:
             raise R2StorageError('R2 PUT could not start curl') from None
         _status(result.stdout.strip(), result.returncode, 'PUT', accepted={b'200', b'201', b'204', b'412'})
 
-    def _download(self, key, *, output=None, limit=MAX_OBJECT_BYTES):
+    def _download(self, key, *, output=None, limit=MAX_OBJECT_BYTES, etag=None):
         command = self._curl(key, '--fail', '--max-filesize', str(limit), '--output', '-',
                              '--write-out', '%{stderr}%{http_code}')
+        if etag is not None:
+            if not re.fullmatch(r'"[A-Za-z0-9._-]{1,128}"', etag):
+                raise R2StorageError("Invalid reference ETag")
+            command.extend(("--header", f"If-Match: {etag}"))
         digest = hashlib.sha256()
         size = 0
         deadline = monotonic() + TRANSFER_TIMEOUT + 5
@@ -220,9 +261,9 @@ class R2Storage:
             raise R2StorageError('R2 object differs from the local source')
         return _receipt(key, sha256, actual[1])
 
-    def verify_object(self, key: str, expected_sha256: str, expected_size: int) -> None:
+    def verify_object(self, key: str, expected_sha256: str, expected_size: int, *, etag=None) -> None:
         """Hash the current object without making a local copy."""
-        actual = self._download(_key(key), limit=expected_size)
+        actual = self._download(_key(key), limit=expected_size, etag=etag)
         if actual != (expected_sha256, expected_size):
             raise R2StorageError('R2 object does not match its verified SHA-256 and size')
 

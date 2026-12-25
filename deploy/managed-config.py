@@ -6,18 +6,22 @@ from pathlib import Path
 import os
 import re
 import select
+import sqlite3
+from contextlib import closing
 import stat
 import subprocess
 import sys
+import time
 from uuid import UUID
 
 
 FILES = ("compose.yml", "predict.Caddyfile", "release.sh", "managed-config.py", "image-cleanup.py")
-# One supported transition, from the checked pre-database v2 handler to F08.
+# Only known v2 predecessors can install a new guard through the locked runner.
 # Any other host can still use the owner-administered bootstrap.
 HOST_ROOT = Path("/srv/predict")
 OLD_HANDLER = "1f72059a6c406f52b7550df4817ad208969d9a76795cb8c48a3fae0e2275b6e5"
-DATABASE_HANDLER = "831885b6e7481a3965c11dd8db3c3e48bc270bc8b5d4d25d2af0a5ea164df232"
+PRE_CONTINUITY_HANDLER = "831885b6e7481a3965c11dd8db3c3e48bc270bc8b5d4d25d2af0a5ea164df232"
+DATABASE_HANDLER = "215637b7c02bbf0c0bfe7943395f06148e1144ea63687187fe857c4338336deb"
 DATABASE_CHANGE = (
     "postgres:16-bookworm@sha256:a49f7438ba03589f9b1ca062f2da82e899b48ea1dc50d2449fa09a70be83ebca",
     "postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa",
@@ -242,6 +246,14 @@ def stage_caddy(main, site, destination):
     Path(destination).write_text(source)
 
 
+def sync_directory(directory):
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def atomic_write(path, body, mode, owner=None):
     path = Path(path)
     temporary = path.with_name(path.name + ".release-" + str(os.getpid()))
@@ -254,20 +266,16 @@ def atomic_write(path, body, mode, owner=None):
         if owner is not None:
             os.chown(temporary, *owner)
         os.replace(temporary, path)
-        descriptor = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 
 
-def install_database_guard(root, images, services, request):
+def install_database_guard(root, images, services, request, *, prior=OLD_HANDLER):
     """The old v2 handler must exit before changing any service or Compose file."""
     directory = Path(__file__).parent
     root = Path(root)
-    if (images != DATABASE_CHANGE or root != HOST_ROOT or Path.cwd() != root or
+    if ((prior == OLD_HANDLER and images != DATABASE_CHANGE) or root != HOST_ROOT or Path.cwd() != root or
             directory.parent != root or not directory.name.startswith(".release.")):
         raise ValueError("Unexpected guard transition or staging directory")
     roles = [services[role]["image"] for role in ("web", "collector", "archive")]
@@ -297,12 +305,12 @@ def install_database_guard(root, images, services, request):
             raise ValueError("Deployment lock is not held")
     bundle(directory)
     checked = (directory / "release.sh").read_bytes()
-    if sha256(installed.read_bytes()).hexdigest() != OLD_HANDLER or sha256(checked).hexdigest() != DATABASE_HANDLER:
+    if sha256(installed.read_bytes()).hexdigest() != prior or sha256(checked).hexdigest() != DATABASE_HANDLER:
         raise ValueError("Unexpected release handler, use bootstrap-release.sh")
     atomic_write(installed, checked, 0o755)
     if installed.read_bytes() != checked:
         raise ValueError("Could not confirm installed release guard")
-    print("PREDICT_DATABASE_GUARD_INSTALLED", match[1], DATABASE_HANDLER, *roles, flush=True)
+    print("PREDICT_DATABASE_GUARD_INSTALLED", match[1], DATABASE_HANDLER, *roles, file=sys.stderr, flush=True)
 
 
 def install(directory, root, caddy_directory):
@@ -334,28 +342,60 @@ def install(directory, root, caddy_directory):
         raise
 
 
+def collector_window(action, sha, incumbent):
+    """Host-only maintenance decision, checked under the deployment lock."""
+    path = Path("collector-replacement.once")
+    info = path.lstat()
+    expected = f"{sha}\n{incumbent}\n".encode()
+    if not (stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_uid == os.geteuid() and info.st_nlink == 1
+            and 0 <= time.time() - info.st_mtime <= 900
+            and info.st_size == len(expected) and path.read_bytes() == expected):
+        raise ValueError("Collector replacement requires a current owner maintenance decision")
+    if action == "consume-collector-window":
+        owner_proxy_probe()
+        ledger = Path("state/predict-odds/sportsgameodds-ledger.sqlite3")
+        with closing(sqlite3.connect(ledger.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            if db.execute("SELECT 1 FROM sgo_object_reservation WHERE status IN ('held','overrun') LIMIT 1").fetchone():
+                raise ValueError("Wait for provider work to settle before replacement")
+        path.unlink()
+        sync_directory(path.parent)
+
+
 def main():
     import json
 
     action, *args = sys.argv[1:]
     if action == "validate-compose":
         candidate, previous, root, *options = args
-        if options not in ([], ["--database-transition"]):
+        if options not in ([], ["--database-transition"], ["--database-transition", "--continuity"]):
             raise ValueError("Unexpected database transition options")
         config = json.loads(Path(candidate).read_text())
+        installed = json.loads(Path(previous).read_text())
         # v2 consumes exactly three role lines. Only the checked runner adds
         # the optional trailing guard request. Never wait on an idle caller.
         request = os.read(0, 1024).decode() if select.select([0], [], [], 0)[0] else ""
         try:
-            images = validate_compose(config, json.loads(Path(previous).read_text()),
+            images = validate_compose(config, installed,
                                       root, database_transition=bool(options))
         except DatabaseGuardRequired as error:
             if not request:
                 raise
             install_database_guard(root, error.images, config["services"], request)
             raise SystemExit(1)  # The old process cannot drive this transition.
-        if options:
-            print(*images)
+        if options == ["--database-transition"]:
+            # The previous handler redirects stdout to its private pin file.
+            # Only its verified guard receipt on stderr can authorize a retry.
+            install_database_guard(root, images, config["services"], request, prior=PRE_CONTINUITY_HANDLER)
+            raise SystemExit(1)
+        if not options:
+            raise ValueError("Install the checked release guard with bootstrap-release.sh first")
+        for manifest in (config, installed):
+            manifest["services"].pop("web")
+        print(*images, "web" if config == installed else "shared")
+    elif action in ("check-collector-window", "consume-collector-window"):
+        collector_window(action, *args)
     elif action == "database-profile":
         print(database_profile(json.loads(Path(args[0]).read_text()), args[1]))
     elif action == "stage-caddy":

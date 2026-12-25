@@ -5,6 +5,7 @@ import sys
 import json
 import os
 import shutil
+import sqlite3
 from hashlib import sha256
 
 import pytest
@@ -237,6 +238,7 @@ def release_host(tmp_path):
     (tmp_path / "release.sh").write_text("original-release\n")
     (tmp_path / "collection-enabled").touch()
     (tmp_path / "archive.env").touch()
+    (tmp_path / "applied-archive-env").write_text(sha256(b"").hexdigest() + "  -\n")
     (tmp_path / "backups").mkdir()
     caddy = tmp_path / "caddy"
     caddy.mkdir()
@@ -282,7 +284,10 @@ def release_host(tmp_path):
         socket = bind("socket", "/run/predict-postgres", True)
         return dict(
             name="predict",
-            volumes=dict(postgres=dict(name="predict_postgres")),
+            volumes=dict(
+                postgres=dict(name="predict_postgres"),
+                prepared=dict(name="predict_prepared"),
+            ),
             services=dict(
                 db=dict(
                     image=POSTGRES_PREFIX + "1" * 64,
@@ -330,6 +335,7 @@ def release_host(tmp_path):
         bad_archive=False,
         bad_proxy=False,
         managed_changed=False,
+        db_config_change=False,
         database_change=False,
         database_fault="",
         unhealthy_reused="",
@@ -347,6 +353,8 @@ def release_host(tmp_path):
         guard_request="",
     ):
         config = configuration(read_only_web=web_state_fault != "writable")
+        if db_config_change:
+            config["services"]["db"]["shm_size"] = 512 * 1024 * 1024
         if database_change:
             config["services"]["db"]["image"] = POSTGRES_PREFIX + "2" * 64
             managed_changed = True
@@ -510,6 +518,10 @@ docker() {
     printf '%s\n' "$*" >> invocations
     case "$1 $2" in
         'image inspect')
+            if [[ $4 == '{{.Id}}' && $5 == ghcr.io/* ]]; then
+                if [[ $5 == *'eeeeeeee' && $database_fault == wrong-image ]]; then db_id 43; else db_id 42; fi
+                return
+            fi
             case "$5" in
                 postgres:*11111111) db_id 1 ;;
                 postgres:*22222222) db_id 2 ;;
@@ -520,6 +532,13 @@ docker() {
         'cp '*) cp "bundle/${2##*/}" "$3" ;;
         'rm managed-fixture') ;;
         'inspect --format')
+            if [[ $3 == *'{{.State.StartedAt}}'* ]]; then
+                stamp=first
+                if [[ $database_fault == restart && -f checked ]]; then stamp=second; fi
+                touch checked
+                echo "$(db_id 42) running $stamp"
+                return
+            fi
             if [[ $3 == '{{.Image}}' ]]; then
                 if [[ $database_fault == drift ]]; then db_id 3; else cat running-db; fi
                 return
@@ -538,11 +557,15 @@ docker() {
                     if [[ $compose_path == *'.release.'* ]]; then cat candidate-compose.json; else cat previous-compose.json; fi ;;
                 ps)
                     if [[ $* == *'--status running'* ]]; then
-                        [[ ${*: -1} != collector || -f collection-enabled ]] || return 0
+                        [[ ${*: -1} != collector || -f collection-enabled || $database_fault == unmarked ]] || return 0
                         [[ ${*: -1} != archive || -f archive.env ]] || return 0
                     fi
                     echo "fixture-${*: -1}" ;;
                 exec)
+                    if [[ $* == *'public.verified_paper_attempt'* ]]; then
+                        if [[ $database_fault == paper ]]; then echo f; else echo t; fi
+                        return
+                    fi
                     if [[ $* == *' pg_restore '* ]]; then
                         [[ $(cat) == dump && $database_fault != dump ]]
                         return
@@ -557,6 +580,7 @@ docker() {
                     ;;
                 run)
                     if [[ $* == *' python -c '* ]]; then
+                        if [[ $database_fault == late && $compose_path == *'.release.'* ]]; then echo 1; return; fi
                         if [[ $database_fault == schema && $(cat running-db) == "$(db_id 2)" ]]; then return 1; fi
                         if [[ $PREDICT_WEB_IMAGE == "$old_web" && -f migration-committed ]]; then return 1; fi
                         if [[ $PREDICT_WEB_IMAGE == "$old_web" ]]; then echo 0; else echo "$pending_fixture"; fi
@@ -577,6 +601,7 @@ docker() {
                         elif [[ $database_fault != rollback ]]; then db_id 1 > running-db
                         fi
                     fi
+                    if [[ $database_fault == startup && ${*: -1} == collector && $PREDICT_COLLECTOR_IMAGE == *'eeeeeeee' ]]; then return 1; fi
                     if [[ $bad_web == 1 && $PREDICT_WEB_IMAGE == "$candidate_web" && "${*: -1}" == web ]]; then return 1; fi
                     if [[ $bad_archive == 1 && $PREDICT_ARCHIVE_IMAGE == *'ffffffff' && "${*: -1}" == archive ]]; then return 1; fi
                     ;;
@@ -915,6 +940,22 @@ def test_fast_release_refuses_pending_schema_before_touching_services(release_ho
     assert not any(line.startswith("systemctl") for line in commands)
 
 
+def test_fast_release_refuses_new_pending_schema_after_recheck(release_host):
+    previous, _, installed, image_env, run = release_host
+    result, commands = run(changed={"web"}, database_fault="late", fast=True)
+    assert result.returncode != 0
+    assert "Schema changed during fast release" in result.stderr
+    assert any(" up -d --wait --no-recreate db" in c for c in commands)
+    assert not any(
+        " stop " in c
+        or " pg_dump " in c
+        or "app.storage migrate" in c
+        or " up -d --no-deps" in c
+        for c in commands
+    )
+    assert installed.read_text() == image_env(previous)
+
+
 def test_fast_release_of_unchanged_schema_uses_no_backup(release_host):
     _, _, _, _, run = release_host
     result, commands = run(changed={"web"}, fast=True)
@@ -1049,9 +1090,191 @@ def test_reused_unhealthy_service_cannot_produce_success(release_host):
     assert "cleanup-images" not in commands
 
 
+@pytest.mark.parametrize("failure", ["", "restart", "unhealthy", "proxy"])
+def test_web_compose_change_never_restarts_collector_on_failure_or_rollback(
+    release_host, failure
+):
+    previous, _, installed, image_env, run = release_host
+    result, commands = run(
+        changed={"web"},
+        fast=True,
+        managed_changed=True,
+        database_fault=failure,
+        bad_proxy=failure == "proxy",
+        unhealthy_reused="collector" if failure == "unhealthy" else "",
+    )
+    assert (result.returncode == 0) == (not failure), result.stderr
+    assert any(" up -d --wait --no-recreate db" in c for c in commands)
+    assert sum(" up " in c and c.endswith(" web") for c in commands) == (
+        2 if failure else 1
+    )
+    assert not any(
+        " stop " in c or (" up " in c and c.endswith((" collector", " archive")))
+        for c in commands
+    )
+    if failure:
+        assert installed.read_text() == image_env(previous)
+        assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "collector",
+        "db",
+        "shared",
+        "drift",
+        "archive",
+        "missing",
+        "unapplied",
+        "unmarked",
+        "unverified",
+    ],
+)
+def test_automatic_release_refuses_unsafe_collection_replacement(release_host, change):
+    previous, _, installed, image_env, run = release_host
+    if change == "unmarked":
+        installed.with_name("collection-enabled").unlink()
+    if change == "unverified":
+        installed.with_name("applied-archive-env").unlink()
+    if change == "unapplied":
+        installed.with_name("compose.yml").write_text("edited\n")
+    if change == "missing":
+        installed.unlink()
+    if change == "drift":
+        installed.with_name("applied-compose.yml").write_text("other\n")
+    if change == "archive":
+        installed.with_name("applied-archive-env").write_text("prior\n")
+    result, commands = run(
+        changed={"web", "collector"} if change == "collector" else {"web"},
+        fast=True,
+        database_change=change == "db",
+        database_fault=change,
+        managed_changed=change == "shared",
+        db_config_change=change == "shared",
+    )
+    assert result.returncode != 0
+    assert "Collection continuity unavailable" in result.stderr
+    assert not any(" stop " in c or " up " in c or " pg_dump " in c for c in commands)
+    if change == "missing":
+        assert not installed.exists()
+    else:
+        assert installed.read_text() == image_env(previous)
+    assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
+
+
+def collector_permit(installed, reservation="interrupted"):
+    root = installed.parent
+    ledger = root / "state/predict-odds/sportsgameodds-ledger.sqlite3"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    if reservation != "missing":
+        db = sqlite3.connect(ledger, isolation_level=None)
+        try:
+            db.execute("CREATE TABLE sgo_object_reservation(status text)")
+            db.execute("INSERT INTO sgo_object_reservation VALUES (?)", (reservation,))
+        finally:
+            db.close()
+    shutil.copyfile(RELEASE, root / "release.sh")
+    shutil.copyfile(root / "bundle/predict.Caddyfile", root / "caddy/predict.Caddyfile")
+    path = installed.with_name("collector-replacement.once")
+    path.write_text(f"{SHA}\nfixture-collector sha256:{42:064d} running first\n")
+    path.chmod(0o600)
+    return path
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "startup", "proxy", "restart", "stale", "archive", "wrong-image"]
+)
+def test_collector_window_is_consumed_once_after_other_roles(release_host, fault):
+    previous, candidate, installed, image_env, run = release_host
+    permit = collector_permit(installed)
+    if fault == "proxy":
+        installed.with_name("caddy").joinpath("predict.Caddyfile").write_text("other")
+    result, commands = run(
+        changed=set(ROLES),
+        fast=True,
+        database_fault=fault,
+        bad_proxy=fault == "proxy",
+        bad_archive=fault == "archive",
+        tip_sequence=[SHA, SHA, "b" * 40 if fault == "stale" else SHA],
+    )
+    assert (result.returncode == 0) == (not fault), result.stderr
+    assert installed.read_text() == image_env(previous if fault else candidate)
+    started = fault in ("", "startup", "wrong-image")
+    assert permit.exists() != started
+    assert ("PREDICT_COLLECTOR_MAINTENANCE_STARTED" in result.stderr) == started
+    updates = [
+        line.split("180 ")[-1] for line in commands if " up " in line and "180 " in line
+    ]
+    if started:
+        assert updates[:3] == ["web", "archive", "collector"]
+        assert updates[3:] == (["web collector archive"] if fault else [])
+        if fault:
+            retry, retried = run(changed=set(ROLES), fast=True)
+            assert retry.returncode != 0 and not any(" up " in c for c in retried)
+    else:
+        assert all("collector" not in update for update in updates)
+    assert not any(" migrate" in c or " stop " in c for c in commands)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "held",
+        "overrun",
+        "paper",
+        "missing",
+        "revision",
+        "worker",
+        "expired",
+        "future",
+        "unsafe",
+        "link",
+        "config",
+        "database",
+        "late",
+        "unhealthy",
+    ],
+)
+def test_collector_window_rejects_drift(release_host, fault):
+    previous, _, installed, image_env, run = release_host
+    permit = collector_permit(installed, fault)
+    if fault == "revision":
+        permit.write_text(permit.read_text().replace(SHA, "b" * 40))
+    if fault == "worker":
+        permit.write_text(permit.read_text().replace("first", "other"))
+    if fault == "expired":
+        os.utime(permit, (1, 1))
+    if fault == "future":
+        os.utime(permit, (4102444800, 4102444800))
+    if fault == "unsafe":
+        permit.chmod(0o644)
+    if fault == "link":
+        original = permit.rename(permit.with_name("other"))
+        permit.symlink_to(original)
+    if fault == "config":
+        installed.with_name("applied-archive-env").write_text("changed")
+    result, commands = run(
+        fast=True,
+        changed=set(ROLES),
+        database_change=fault == "database",
+        database_fault=fault,
+        unhealthy_reused="collector" if fault == "unhealthy" else "",
+    )
+    assert result.returncode != 0
+    if fault in ("paper", "held", "overrun", "missing"):
+        assert not any(" up " in c and c.endswith(" collector") for c in commands)
+        assert "Collector maintenance preconditions changed" in result.stderr
+    else:
+        assert not any(
+            " stop " in c or (" up " in c and not c.endswith(" db")) for c in commands
+        )
+    assert permit.exists() and installed.read_text() == image_env(previous)
+
+
 def test_compose_change_quiesces_writers_before_database_reconfiguration(release_host):
     _, _, installed, _, run = release_host
-    result, commands = run(changed=set(), managed_changed=True)
+    result, commands = run(changed=set(), managed_changed=True, db_config_change=True)
     assert result.returncode == 0, result.stderr
     stops = [i for i, line in enumerate(commands) if " stop " in line]
     db = next(
@@ -1077,7 +1300,7 @@ def test_checked_v2_upgrade_installs_only_the_guard_and_stops(release_host, faul
         # Portable old invocation. The legacy handler did not capture stdout.
         predecessor = (
             RELEASE.read_text()
-            .replace(' --database-transition > "$staging/db-images"', "")
+            .replace(' --database-transition --continuity > "$staging/db-images"', "")
             .encode()
         )
     old.write_bytes(predecessor)
@@ -1147,6 +1370,48 @@ def test_checked_v2_upgrade_installs_only_the_guard_and_stops(release_host, faul
     assert any(" pg_dump " in c for c in commands)
 
 
+def test_installed_handler_upgrades_guard_then_refuses_active_replacement(release_host):
+    previous, candidate, installed, image_env, run = release_host
+    root = installed.parent
+    old = root / "release.sh"
+    guard = run_path(str(ROOT / "deploy/managed-config.py"))
+    if source := os.environ.get("PREDICT_PRE_CONTINUITY_RELEASE"):
+        old.write_bytes(Path(source).read_bytes())
+        assert sha256(old.read_bytes()).hexdigest() == guard["PRE_CONTINUITY_HANDLER"]
+    else:
+        old.write_text(RELEASE.read_text().replace(" --continuity", ""))
+    managed = root / "bundle/managed-config.py"
+    managed.write_text(
+        managed.read_text()
+        .replace(guard["PRE_CONTINUITY_HANDLER"], sha256(old.read_bytes()).hexdigest())
+        .replace('HOST_ROOT = Path("/srv/predict")', "HOST_ROOT = Path.cwd()")
+        .replace("info.st_uid != 0", "info.st_uid != os.getuid()")
+    )
+    if not shutil.which("flock"):
+        (root / "bin/flock").write_text(
+            "#!/bin/sh\nexec python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'\n"
+        )
+    binding = " ".join([SHA, guard["DATABASE_HANDLER"], *candidate])
+    result, commands = run(
+        changed=set(ROLES),
+        fast=True,
+        release_script=old,
+        guard_request=f"predict-guard-v1 {binding}\n",
+    )
+    assert result.returncode == 1
+    assert result.stderr.splitlines()[-2:] == [
+        f"PREDICT_DATABASE_GUARD_INSTALLED {binding}",
+        "Managed host configuration validation failed; no services or installed configuration changed.",
+    ], result.stderr
+    assert old.read_bytes() == RELEASE.read_bytes()
+    assert not any(" up " in c or " stop " in c or " run " in c for c in commands)
+    result, commands = run(changed=set(ROLES), fast=True, release_script=old)
+    assert result.returncode == 1
+    assert "Collection continuity unavailable" in result.stderr
+    assert not any(" up " in c or " stop " in c for c in commands)
+    assert installed.read_text() == image_env(previous)
+
+
 def test_database_pin_requires_updated_host_handler_before_service_changes(
     release_host,
 ):
@@ -1156,7 +1421,9 @@ def test_database_pin_requires_updated_host_handler_before_service_changes(
     if previous_handler := os.environ.get("PREDICT_PRE_DATABASE_RELEASE"):
         old.write_bytes(Path(previous_handler).read_bytes())
     else:
-        old.write_text(RELEASE.read_text().replace(" --database-transition", ""))
+        old.write_text(
+            RELEASE.read_text().replace(" --database-transition --continuity", "")
+        )
     result, commands = run(changed={"web"}, database_change=True, release_script=old)
     assert result.returncode != 0
     assert "bootstrap-release.sh" in result.stderr
@@ -1185,7 +1452,7 @@ def test_current_host_consumes_guard_request_without_extra_handoff(release_host)
         changed=set(ROLES),
         database_change=True,
         guard_request=f"predict-guard-v1 {binding}\n",
-        fast=True,
+        fast=False,
     )
     assert result.returncode == 0, result.stderr
     assert "PREDICT_DATABASE_GUARD_INSTALLED" not in result.stderr

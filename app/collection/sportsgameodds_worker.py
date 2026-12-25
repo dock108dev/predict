@@ -98,8 +98,8 @@ def _can_resume_source():
 def retained_schedule(scope, now, limit, *, include_live=False):
     """Seed polling from retained receipts; never restore quote authority.
 
-    The event frame's receipt is used only to order future polling. No
-    missing event is treated as absent.
+    Keep the frame identity needed to isolate a rejected exact refresh
+    after restart. Its receipt orders polling and never advances freshness.
     """
     from app.storage.store import connect
     with connect() as db:
@@ -108,6 +108,8 @@ def retained_schedule(scope, now, limit, *, include_live=False):
                     COALESCE(f.facts#>>'{event_context,league}',e.competition) AS league,
                     COALESCE(f.facts->>'starts_at',e.scheduled_start) AS starts_at,
                     f.facts->>'received_at' AS received_at,
+                    f.facts#>'{event_context,teams}' AS teams,
+                    f.facts#>'{event_context,game_number}' AS game_number,
                     f.facts#>>'{event_context,phase}' AS phase,
                     f.facts#>'{event_context,status}' AS status
                 FROM current_sgo_event_frame f
