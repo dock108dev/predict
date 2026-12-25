@@ -46,6 +46,7 @@ from lane_targets import (
     SGO_MONITOR_SQL,
     SYSTEM_REPLAY_BROWSER,
     SYSTEM_REPLAY_CASE,
+    DATABASE_REHEARSALS,
     backend_targets,
     native_dashboard_path,
     required_browser_targets,
@@ -202,27 +203,32 @@ def plan(root, paths, *, broad=False):
         elif path.startswith(TEST_ROOTS):
             if not (path.endswith(".py") or system_replay_support_path(path)):
                 uncertainties.append("Unmodeled fixture or client: " + path)
-        elif not path.startswith(
-            (
-                "app/collection/",
-                "app/dashboard/",
-                "app/storage/",
-                "app/comparison/",
-                "app/research/",
-                "app/fees/",
-                ".github/",
-                "deploy/",
-                "scripts/ci/",
-                "offline/paper/",
+        elif (
+            not path.startswith(
+                (
+                    "app/collection/",
+                    "app/dashboard/",
+                    "app/storage/",
+                    "app/comparison/",
+                    "app/research/",
+                    "app/fees/",
+                    ".github/",
+                    "deploy/",
+                    "scripts/ci/",
+                    "offline/paper/",
+                )
             )
-        ) and path not in {
-            "Dockerfile",
-            ".dockerignore",
-            ".env.example",
-            ".nvmrc",
-            "requirements-browser.txt",
-            "requirements-browser.in",
-        }:
+            and path not in DATABASE_REHEARSALS
+            and path
+            not in {
+                "Dockerfile",
+                ".dockerignore",
+                ".env.example",
+                ".nvmrc",
+                "requirements-browser.txt",
+                "requirements-browser.in",
+            }
+        ):
             uncertainties.append("Unmodeled source or configuration: " + path)
     if uncertainties:
         broad = True
@@ -273,16 +279,21 @@ def plan(root, paths, *, broad=False):
                 notes.append(
                     "Changed test remains optional under the suite manifest: " + path
                 )
-        if path.startswith(("deploy/", ".github/", "scripts/ci/")) or path in (
-            "Dockerfile",
-            ".dockerignore",
-            ".env.example",
-            "pyproject.toml",
-            "requirements-ci.txt",
-            "requirements-ci.in",
-            "requirements-browser.txt",
-            "requirements-browser.in",
-            "uv.lock",
+        if (
+            path in DATABASE_REHEARSALS
+            or path.startswith(("deploy/", ".github/", "scripts/ci/"))
+            or path
+            in (
+                "Dockerfile",
+                ".dockerignore",
+                ".env.example",
+                "pyproject.toml",
+                "requirements-ci.txt",
+                "requirements-ci.in",
+                "requirements-browser.txt",
+                "requirements-browser.in",
+                "uv.lock",
+            )
         ):
             scopes.add("deploy")
         if path.startswith("deploy/offsite/") or path == "deploy/release.sh":
@@ -292,7 +303,6 @@ def plan(root, paths, *, broad=False):
             "deploy/compose.yml",
             "deploy/bootstrap-release.sh",
             "deploy/managed-config.py",
-            "deploy/rehearse-db-image.sh",
             "deploy/offsite/database.py",
         ):
             pure.add("tests/test_ci_deploy.py")

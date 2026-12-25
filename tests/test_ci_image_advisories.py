@@ -249,11 +249,16 @@ def test_exported_identity_hashes_config_and_rejects_multiple_images(tmp_path):
         "deploy/bootstrap-release.sh",
         "deploy/managed-config.py",
         "deploy/rehearse-db-image.sh",
+        "scripts/rehearse_db_image.py",
+        "scripts/rehearse_restore.py",
+        "scripts/restore_checkpoint.py",
     ],
 )
 def test_database_pin_changes_select_complete_release_recovery(path):
     plan = load("fast_checks").plan(ROOT, [path])
     portable = dict(plan["commands"])["portable"]
+    if path.startswith("scripts/") or path.endswith("rehearse-db-image.sh"):
+        assert "tests/test_rehearse_restore.py" in portable
     assert "tests/test_ci_deploy.py" in portable
     assert "tests/test_ci_image_advisories.py" in portable
 

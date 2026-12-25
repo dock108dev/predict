@@ -74,12 +74,14 @@ Node clients passed. The offline-only result was 77,760 of 118,263 Python
 statements and 27,487 of 50,718 branch exits. This baseline predates
 combined measurement.
 
-The [policy](../scripts/ci/python-policy.json) retains 707 deferred cases
+The [policy](../scripts/ci/python-policy.json) retains 673 discovered deferred cases
 for optional legacy acquisition, review, replay and compatibility contracts,
-plus 26 archived cases requiring historical inputs. Another 96 cases belong
+plus 29 archived cases requiring historical inputs. Another 96 cases belong
 to the separate data/app lane. Six retained-input modules are outside
 [ordinary discovery](../tests/conftest.py). Keep those distinct from
-runner skips. The [Node catalog](../scripts/ci/browser-suites.json) explains
+runner skips. The portable lane now includes 31 authored checks of acquisition,
+supervision, journal decoding, market binding and scope discovery. Exact replay
+and catalog hash assertions still require the original captures. The [Node catalog](../scripts/ci/browser-suites.json) explains
 four separate deferred client scripts. No removal is justified by absence
 from the standard lane. Check the input dependency, historical reader and
 surviving regression protection before changing any classification.

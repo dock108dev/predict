@@ -487,6 +487,11 @@ class SuiteContractTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "Duplicate required suite"):
                 module.validate(root)
+            suites.write_text(
+                json.dumps([dict(name="../unit", tests=["tests/test_unit.py"])])
+            )
+            with self.assertRaisesRegex(ValueError, "Invalid Python report name"):
+                module.validate(root)
             suites.write_text(original)
             client_policy = root / "scripts/ci/browser-suites.json"
             valid = client_policy.read_text()

@@ -2,6 +2,7 @@
 
 import ast
 import json
+import re
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -34,6 +35,8 @@ def offline_modules(root=ROOT):
     for suite, tests in portable_suites(root).items():
         for source in tests:
             name = suite + "__" + Path(source).stem
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+                raise ValueError("Invalid Python report name: " + name)
             if name in modules:
                 raise ValueError("Duplicate required suite or Python input: " + name)
             modules[name] = source

@@ -108,6 +108,12 @@ cannot describe. Inspect the fixture itself first, then the commands that exerci
 .venv/bin/python scripts/ci/fast_checks.py --plan --paths tests/novig_paper_fixture.py
 ```
 
+Use the same module for portable Python, client and syntax report identities.
+Update suite membership in `scripts/ci/suites.json`, omissions in
+`python-policy.json` and owner mappings in `lane_targets.py`.
+The runner and evidence reader share names. The reader still checks actual
+JUnit identities, omissions, part membership and completion independently.
+
 Direct importers include helpers. Reachable test modules include indirect
 consumers and omit helper-only files. The trace exits unsuccessfully on
 uncertain ownership. It cannot prove which tests executed. Check the selected
@@ -416,7 +422,9 @@ Confirm the database timestamp, extracted checksum and scanner pin match before
 comparing results. If the database is no longer available, rescan both sets.
 
 For a PostgreSQL pin change, load both pinned AMD64 database images, set
-`PREDICT_PREVIOUS_WEB_IMAGE` to the previous web tag and run
+`PREDICT_PREVIOUS_WEB_IMAGE` and `PREDICT_WEB_IMAGE` to the old and candidate
+web tags, then run the wrapper from the checkout with project dependencies
+installed (it prefers `.venv/bin/python`). Invoke
 `bash deploy/rehearse-db-image.sh "$previous_postgres_pin"` with its full
 `postgres:16-bookworm@sha256:…` reference. This disposable same-major check
 requires compatible application schemas. It rehearses reopening the original
@@ -484,8 +492,9 @@ selector runs SQL-backed browser targets inside the disposable PostgreSQL harnes
 Receipt-audit backend changes select the API and evidence-reader tests in the
 portable lane, the receipt and revision joins in PostgreSQL, and the owner
 audit journey in Chromium.
-Full and focused validation require both Dashboard win-target cases to execute
-in the PostgreSQL-backed Chromium lane. The two reports for Full validation
+When selected, Dashboard win-target journeys run in Chromium against disposable
+PostgreSQL. See `lane_targets.py` for the required phone, split-view and
+cross-screen revision checks. The two reports for Full validation
 retain the offline browser cases and the separate disposable SQL browser cases.
 
 For a specific changed owner, running its narrow regression directly remains
