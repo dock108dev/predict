@@ -1641,3 +1641,47 @@ def test_dashboard_extractions_retain_read_and_delivery_checks(source, additions
             for arg in args
             if arg.startswith(("tests/", "browser_tests/"))
         }
+
+
+def test_skipped_combined_main_before_handoff(monkeypatch):
+    # Observed in 51864909848. The next candidate needs the preceding receipt.
+    module = load("fast_checks")
+    run = dict(id=51864909848, run_attempt=1, head_sha="a" * 40, conclusion="failure")
+    jobs = [
+        dict(
+            id=i,
+            run_id=run["id"],
+            run_attempt=1,
+            head_sha=run["head_sha"],
+            name=name,
+            status="completed",
+            conclusion="failure" if i == 1 else "skipped",
+            steps=[{"name": "Preflight"}] if i == 1 else [],
+        )
+        for i, name in enumerate(
+            [
+                "Verify PR validation or run focused release checks",
+                "Validate combined main",
+                "Prepare checked personal release",
+                "Exact release image advisories",
+                "Personal beta checks and deploy",
+            ],
+            1,
+        )
+    ]
+    monkeypatch.setattr(
+        module, "github", lambda _: json.dumps(dict(total_count=len(jobs), jobs=jobs))
+    )
+    assert module.stopped_before_release("repos/test/actions", run)
+    jobs[-1]["steps"] = [{"name": "Hand off exact checked digests"}]
+    assert not module.stopped_before_release("repos/test/actions", run)
+
+
+def test_unknown_history_preserves_client_consumers_and_supplemental_sql():
+    module = load("fast_checks")
+    plan = module.plan(ROOT, [], broad=True)
+    assert "tests/test_admin_workspace_client.py" in command(plan, "portable")
+    lanes = load("lane_targets")
+    assert set(lanes.DA_SEPARATION_SQL) - set(lanes.REGISTERED_SQL) <= set(
+        command(plan, "postgres")
+    )
