@@ -72,9 +72,11 @@ def migration_files(root: Path) -> list[Path]:
     return [path for _, path in sorted(backups, reverse=True)]
 
 
-def database_command(program: str, *args: str, interactive=False) -> list[str]:
+def database_command(program: str, *args: str, interactive=False, timeout_seconds=None) -> list[str]:
+    # Killing the docker client does not stop a running pg_dump in the container.
+    limit = [] if timeout_seconds is None else ["timeout", "--kill-after=5s", f"{timeout_seconds}s"]
     return [
-        "docker", "exec", *(["-i"] if interactive else []), "predict-db-1", program,
+        "docker", "exec", *(["-i"] if interactive else []), "predict-db-1", *limit, program,
         "-h", "/run/predict-postgres", "-p", "55432", "-U", "prediction_arb",
         "-d", "prediction_arb", *args,
     ]
@@ -172,8 +174,10 @@ def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
     try:
         with os.fdopen(descriptor, "wb") as output:
             if joint is not None:
-                root, day, connection, objects, storage = joint
-                dependencies = checkpoint.encrypt_checkpoint(root, day, connection, output, recipient, objects)
+                root, day, connection, objects, storage, timings = joint
+                dependencies = checkpoint.encrypt_checkpoint(
+                    root, day, connection, output, recipient, objects, timings,
+                )
             elif source is None:
                 encrypt_daily(output, recipient)
             else:
@@ -192,7 +196,8 @@ def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
             if length > min(MAX_OBJECT_BYTES, size + ENCODING_ALLOWANCE):
                 raise checkpoint.CapacityError("Checkpoint exceeds available spool capacity")
             checkpoint.check_budget(root, storage, object_key(spool.name), length, objects=objects)
-            checkpoint.verify_references(connection, storage, dependencies, objects)
+            with checkpoint.timed(timings, "references"):
+                checkpoint.verify_references(connection, storage, dependencies, objects)
             with staging.open("rb") as sealed:
                 digest = hashlib.file_digest(sealed, "sha256").hexdigest()
             with connection:
@@ -724,7 +729,8 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                     if backup_kind == "daily" and coordinated.is_file() and "checkpoint_error" not in result:
                         try:
                             objects = checkpoint.check_budget(root, storage, object_key(joint_daily.name), 0)
-                            joint = (root, now.date(), connection, objects, storage)
+                            result["checkpoint_seconds"] = {}
+                            joint = (root, now.date(), connection, objects, storage, result["checkpoint_seconds"])
                             if not spool_backup(joint_daily, recipient, source=None, source_identity=None, joint=joint):
                                 raise checkpoint.CapacityError("Insufficient checkpoint runway")
                             spool = joint_daily

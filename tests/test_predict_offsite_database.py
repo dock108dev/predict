@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import signal
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -660,26 +661,33 @@ def coordinated(backup_root, monkeypatch):
         db.execute("INSERT INTO verified VALUES (?,?,?)", (key, len(storage.values[key]),
                                                            hashlib.sha256(storage.values[key]).hexdigest()))
 
-    def command(program, *args, interactive=False):
+    def command(program, *args, interactive=False, timeout_seconds=None):
         if program == "psql":
             assert interactive
             script = """
 import sys
+hash_budget = False
 for line in sys.stdin:
+    if "SET LOCAL statement_timeout='45s'" in line: hash_budget = True
     if 'SELECT 1;' in line: print(1, flush=True)
     elif 'pg_export_snapshot' in line: print('A-B-C|2026-12-03T23:50:00+00:00', flush=True)
     elif 'json_agg(last_verified_file)' in line: print('[]', flush=True)
-    elif 'FROM public.' in line: print('1|' + 'e' * 64, flush=True)
+    elif 'FROM public.' in line:
+        assert hash_budget
+        print('1|' + 'e' * 64, flush=True)
 """
         else:
             assert program == "pg_dump"
             if any(arg.startswith("--snapshot") for arg in args):
                 assert "--snapshot=A-B-C" in args
-                assert "--compress=zstd:8" in args
+                assert "--compress=zstd:1" in args
+                assert "--lock-wait-timeout=1s" in args
+                assert 0 < timeout_seconds <= database.BACKUP_TIMEOUT_SECONDS
             script = f"import sys; sys.stdout.buffer.write({DAILY_BYTES!r})"
         return [sys.executable, "-c", script]
 
     monkeypatch.setattr(database, "database_command", command)
+    monkeypatch.setattr(checkpoint, "sleep", lambda _: None)
     return root, storage, ledger
 
 
@@ -698,6 +706,80 @@ def test_checkpoint_compresses_original_packs_without_rewriting_them():
         assert archive.getinfo(name).compress_type == zipfile.ZIP_ZSTANDARD
         assert archive.read(name) == data
     assert metadata["members"][name] == [len(data), digest]
+
+
+def test_dump_deadline_runs_inside_database_container():
+    args = database.database_command("pg_dump", "-Fc", timeout_seconds=123)
+    assert args[:7] == ["docker", "exec", "predict-db-1", "timeout", "--kill-after=5s", "123s", "pg_dump"]
+    assert "timeout" not in database.database_command("psql", interactive=True)
+
+
+def test_checkpoint_retries_moving_control_before_opening_transaction(coordinated, monkeypatch):
+    root, storage, ledger = coordinated
+    original = checkpoint.inventory
+    calls = []
+
+    def moving(directory):
+        found = original(directory)
+        calls.append(found)
+        if len(calls) == 1:
+            (root / "state/predict-current-config.json").write_bytes(b"new stable control")
+        return found
+
+    monkeypatch.setattr(checkpoint, "inventory", moving)
+    monkeypatch.setattr(checkpoint.odds, "_canonical_shard", lambda *_: pytest.fail("unneeded compression"))
+    report = database.upload_database(root, storage, ledger, now=NOW)
+    assert len(calls) == 3
+    assert report["kept"] == ["databases/daily/2026-12-03.joint.dump.cms"]
+    assert {"inventory", "pg_dump", "members", "hash_availability_observation",
+            "hash_native_trading_offer", "capture", "references"} <= report["checkpoint_seconds"].keys()
+
+
+def test_changed_inventory_restarts_entire_snapshot_with_new_controls(coordinated, monkeypatch):
+    root, _, _ = coordinated
+    original = checkpoint.inventory
+    calls = []
+    sql = []
+
+    def moving(directory):
+        if len(calls) == 1:
+            (root / "state/predict-current-config.json").write_bytes(b"next generation")
+        calls.append(original(directory))
+        return calls[-1]
+
+    def query(command):
+        sql.append(command.split()[0].rstrip(";"))
+        return f"A-B-{len(sql)}|{NOW.isoformat()}"
+
+    monkeypatch.setattr(checkpoint, "inventory", moving)
+    token, _, files, controls = checkpoint.stable_inputs(root, NOW.date(), query)
+    assert sql == ["BEGIN", "ROLLBACK", "BEGIN"]
+    assert token == "A-B-3" and files == calls[2] == calls[3]
+    assert controls["state/predict-current-config.json"] == b"next generation"
+
+
+def test_retry_yields_to_protected_capture(coordinated, monkeypatch):
+    root, _, _ = coordinated
+    calls = []
+
+    def busy(_):
+        calls.append(True)
+        raise checkpoint.SnapshotChanged("Active SQLite journal")
+
+    monkeypatch.setattr(checkpoint, "inventory", busy)
+    monkeypatch.setattr(database, "protected_capture_pending", lambda: True)
+    with pytest.raises(ValueError, match="Protected capture"):
+        checkpoint.stable_inputs(root, NOW.date(), lambda _: pytest.fail("unexpected query"))
+    assert len(calls) == 1
+
+
+def test_exhausted_capture_never_starts_dump(coordinated, monkeypatch):
+    root, storage, ledger = coordinated
+    monkeypatch.setattr(signal, "getitimer", lambda _: (0.5, 0))
+    report = database.upload_database(root, storage, ledger, now=NOW)
+    assert report["checkpoint_error"] == "TimeoutError"
+    assert "pg_dump" not in report["checkpoint_seconds"]
+    assert report["kept"] == ["databases/daily/2026-12-03.dump.cms"]
 
 
 def test_coordinated_daily_roundtrip_and_uncertain_retry(coordinated, recovery_certificate):
@@ -804,7 +886,6 @@ def test_pending_joint_frozen_on_disable_does_not_block_later_daily(coordinated,
 
 
 def test_interrupted_capture_reverts_to_plain_daily_and_exposes_failure(coordinated, monkeypatch):
-    import signal
 
     root, storage, ledger = coordinated
     handler = signal.getsignal(signal.SIGALRM)

@@ -188,10 +188,27 @@ headroom. Without the file the scheduled job retains the existing
 database-only behavior.
 
 Coordinated capture requires PostgreSQL 16 tools built with zstd support
-on both the writer and recovery host. The custom dump uses zstd level 8.
-The envelope also compresses the original response packs while retaining
-their exact bytes and hashes. Check the size of the encrypted result
+on both the writer and recovery host, and GNU `timeout` in the database
+container. The custom dump and newly compressed envelope members use
+zstd level 1 to reduce CPU time on the shared host. Already compressed
+odds shards retain their exact bytes after validation. Check the size of the encrypted result
 before transfer. Existing database-only backups retain their original format.
+
+The ten-minute capture deadline covers all attempts and the dump. The
+container also bounds the dump by the remaining time, since ending a Docker
+client alone can leave its process running. Control queries have a ten-second
+limit. The table fingerprints have a transaction-local 45-second statement
+limit, with the one-second lock limit unchanged. If a writer changes inputs
+during the initial inventory, the job can start over twice before streaming
+any data. Each retry rechecks protected capture and takes fresh inventories,
+controls and a new snapshot. Persistent changes still fail closed.
+
+Read `database.checkpoint_seconds` in the uploader status for the last run
+that attempted capture. The capture total includes inventory, original checks,
+table hashes, member writes and the dump. Reference verification runs after
+sealing with a separate deadline. Compare the phases and check the server log
+for a failed query before retrying. A database-only fallback leaves the
+coordinated recovery point outstanding.
 
 With the file present the uploader brackets one PostgreSQL snapshot
 with stable file inventories. The same encrypted envelope includes the
