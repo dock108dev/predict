@@ -147,9 +147,9 @@ class NativeReferenceRefresh:
             if (event['league'] not in leagues or starts <= at or (until is not None and starts > until)
                     or not worker.event_in_scope(event, at)):
                 continue
-            receipt = stamp(event["received_at"])
-            last_polled = stamp(event.get("last_polled_at", event["received_at"]))
-            due = max(receipt, last_polled, self.attempted.get(eid, receipt)) + REFRESH_PERIOD
+            working = stamp(event.get("working_poll_at", event["received_at"]))
+            last_polled = stamp(event["last_polled_at"]) if event.get("last_polled_at") else working
+            due = max(working, last_polled, self.attempted.get(eid, working)) + REFRESH_PERIOD
             if due >= starts:
                 continue
             deadlines.append(due)
@@ -160,13 +160,22 @@ class NativeReferenceRefresh:
         self.next_due_at = min(deadlines, default=None)
         if not due_events:
             return [], False
-        if due_events[0][-1] or (expand_distant and not any(near for _, _, near in due_events)):
-            return [due_events[0][-2]], True
+        _, first, near_start = due_events[0]
+        # One bounded alternate rejection must not starve the main market.
+        # Retry only at the next ordinary turn, with the same budget guards.
+        if worker.events[first].get('working_retry_main'):
+            return [first], False
+        # A distant event repeatedly at the front of a main-only batch
+        # otherwise never gets alternate prices. Use its own paid turn
+        # when the previous duration fits the existing single-object pace.
+        if near_start or (expand_distant and (worker.events[first].get('working_main_only')
+                                             or not any(near for _, _, near in due_events))):
+            return [first], True
         # Batch only consecutive oldest main-line requests. An alternate-line
         # request retains its turn and never changes which event is due first.
         event_ids = []
         for *_, eid, include_alternates in due_events[:object_limit]:
-            if include_alternates:
+            if include_alternates or (expand_distant and worker.events[eid].get('working_main_only')):
                 break
             event_ids.append(eid)
         return event_ids, False
@@ -211,8 +220,8 @@ class NativeReferenceRefresh:
         # A distant venue main line can be an alternate at every sportsbook.
         # Spend a single working-event slot on its full ladder when the paced
         # interval covers the last turn plus the mandatory post-request gap.
-        # Keep batching under pressure, including an overdue near-start game
-        # behind this batch. Never expand a multi-event response.
+        # Retain batches under pressure. A prior main-only turn can earn
+        # a single-event refresh. Never expand a multi-event response.
         expand = bool(plan and plan['working_objects_per_day'] and spacing > REQUEST_SPACING + self.last_turn_duration)
         event_ids, include_alternates = self.plan(at, horizon, object_limit=maximum, expand_distant=expand)
         self.next_scan = at + spacing
@@ -262,6 +271,8 @@ class NativeReferenceRefresh:
         except Exception as exc:
             failure(__name__, 'sgo_event_rejection', exc)
             return False
+        if error.stage == 'alternate_bounds':
+            self.worker.events[key] = dict(prior, working_retry_main=True)
         lane = self.worker.quote_lane
         lane.setdefault('rejected_events', {})[key] = dict(reason=error.stage, received_at=event['received_at'])
         lane.update(state='quiet', phase='schedule', reason='sgo_event_rejected')
