@@ -77,11 +77,12 @@ export function paperResults(data,{block,title,grid,quantity,inspect,attemptLink
     stage('Both checks passed','both'),
     stage('Verified at ≥3% EV / both passed','verified','both'),
     stage('Execution request / verified','execution_sent','verified'),
-    stage('Fills / verified','filled','verified'),
+    stage('Fills / verified','verified_fills','verified'),
     stage('Fill rate','filled'),
   ]),note('Rates use first attempts unless labeled otherwise. Conclusive means verified at ≥3% after fees or ruled out. A timely exchange rejection on price or size can rule out a purchase even if sportsbook verification was incomplete.'),
   note(quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,'known verification credit')+
     (fresh.unknown_charges?' · '+quantity(fresh.unknown_charges,'unknown charge'):'')+'. Shared requests count once in this selection.')));
+  if ((t.filled||0)>(t.verified_fills||0)) sections.push(note('Some recorded fills lack complete verification evidence. They count toward fill rate and are excluded from fills per verified attempt.'));
   const stops=Object.entries(failures).flatMap(([step,values])=>Object.entries(values).map(([reason,n])=>[
     stack(title(reason),title(step)),count(n),pct(n/all.attempts)
   ]));

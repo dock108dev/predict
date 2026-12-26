@@ -26,6 +26,16 @@ def _legs(row):
     )
 
 
+def _verified(row):
+    return (
+        row["verification"] == "combined"
+        and row["disposition"] == "confirmed"
+        and row["timely"] is True
+        and row["edge_survives"] is True
+        and all(_legs(row))
+    )
+
+
 def _exchange_declined(row):
     # The exchange verifier validates identity and freshness independently.
     # A truncated ladder never proves a shortage. These size statuses require
@@ -49,14 +59,12 @@ def outcome(row):
     status = row["paper_status"]
     if status in ("skipped", "missing", "filled"):
         return status
-    if status in ("waiting", "checking"):
-        return (
-            "execution_pending"
-            if row["disposition"] == "confirmed"
-            else "verification_pending"
-        )
-    if row["disposition"] == "confirmed":
-        return "execution_failed"
+    # Paper maintenance may lag a terminal verification decision.
+    waiting = status in ("waiting", "checking")
+    if waiting and row["disposition"] in ("pending", "checking"):
+        return "verification_pending"
+    if _verified(row):
+        return "execution_pending" if waiting else "execution_failed"
     if _exchange_declined(row) or (
         row["disposition"] == "edge_below_threshold"
         and row["timely"] is True
@@ -121,7 +129,7 @@ class Diagnostics:
 
     def _attempt(self, row, values):
         exchange, sports = _legs(row)
-        passed = row["disposition"] == "confirmed"
+        passed = _verified(row)
         result = row["paper_outcome"]
         values.update(
             attempts=1,
@@ -133,7 +141,8 @@ class Diagnostics:
             both=int(exchange and sports),
             verified=int(passed),
             conclusive=int(passed or result == "economic_rejection"),
-            execution_sent=int(bool(row.get("execution_requested_at"))),
+            execution_sent=int(passed and bool(row.get("execution_requested_at"))),
+            verified_fills=int(passed and result == "filled"),
         )
         if result == "verification_pending":
             return
@@ -146,12 +155,18 @@ class Diagnostics:
         if result == "execution_failed":
             self.failures["execution"][row["paper_reason"] or "unknown"] += 1
         if exchange and sports and not passed:
-            self.failures["combined"][row["reason"] or "unknown"] += 1
+            reason = row["reason"]
+            if row["disposition"] == "confirmed":
+                reason = "verification_evidence_incomplete"
+            self.failures["combined"][reason or "unknown"] += 1
 
     def _failure(self, row, name):
         reason = row[name + "_reason"]
-        if row[name + "_timely"] is False and reason in (None, "confirmed"):
-            reason = name + "_late"
+        if row[name + "_timely"] is False:
+            if reason in (None, "confirmed"):
+                reason = name + "_late"
+            elif not reason.endswith("_late") and reason != "late":
+                reason += "_late"
         self.failures[name][
             reason if reason and reason != "confirmed" else "unknown"
         ] += 1

@@ -331,3 +331,38 @@ def test_operating_date_preserves_attempt_cohort_and_actual_fill_day():
     assert days["2026-12-21"]["gaps"] == days["2026-12-22"]["gaps"] == 1
     assert days["2026-12-21"]["partial"] and not days["2026-12-22"]["partial"]
     assert days["2026-12-23"]["partial"] and not days["2026-12-23"]["observed"]
+
+
+def test_verification_cohorts_require_saved_evidence_and_use_terminal_result():
+    missing = dict(
+        verification="exchange_only",
+        exchange_timely=None,
+        sportsbook_timely=None,
+        timely=None,
+        edge_survives=None,
+        execution_requested_at="2026-12-21T00:00:00Z",
+    )
+    moved = dict(
+        disposition="price_moved",
+        exchange_disposition="price_moved",
+        exchange_reason="price_moved",
+        price_available=False,
+        checked_size_status="above_limit",
+    )
+    rows = [
+        diagnostic_row(1, "filled", **missing),
+        diagnostic_row(2, **missing),
+        diagnostic_row(3, "filled"),
+        diagnostic_row(4, "waiting", **moved),
+        diagnostic_row(5, **moved, exchange_timely=False),
+        diagnostic_row(6, edge_survives=None),
+    ]
+    data = report.summarize(rows, paper=True)["paper"]
+    assert (data["run_filled"], data["run_attempts"]) == (2, 6)
+    d = data["diagnostics"]
+    t = d["total"]
+    assert (t["both"], t["verified"], t["verified_fills"]) == (2, 1, 1)
+    assert not t["execution_sent"] and not t["execution_failed"]
+    assert (t["economic_rejection"], t["incomplete_verification"]) == (1, 3)
+    assert d["failures"]["exchange"]["price_moved"] == 1
+    assert d["failures"]["exchange"]["price_moved_late"] == 1
