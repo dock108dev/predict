@@ -1122,7 +1122,23 @@ class SportsGameOddsWorker:
                     or event['status'].get('completed') or event['status'].get('cancelled')):
                 next_events.pop(event['event_id'], None)
             else:
-                next_events[event['event_id']] = event
+                scheduled = event
+                previous = next_events.get(event['event_id'])
+                if getattr(self.service, 'activity_mode_enabled', False):
+                    if (params.get('leagueID') and previous and
+                            all(previous.get(k) == event.get(k) for k in
+                                ('league', 'teams', 'game_number', 'starts_at'))):
+                        # A discovery page updates main prices. It did not
+                        # check the ladder. Carry only the scheduling clock,
+                        # never the prior receipt or any prior market data.
+                        scheduled = dict(event, working_poll_at=previous.get(
+                            'working_poll_at', previous['received_at']))
+                        for field in ('last_polled_at', 'working_main_only', 'working_retry_main'):
+                            if field in previous:
+                                scheduled[field] = previous[field]
+                    elif requested and not params.get('includeAltLines'):
+                        scheduled = dict(event, working_main_only=True)
+                next_events[event['event_id']] = scheduled
         # SGO can return a replacement event for a requested old ID. Its
         # explicit alias updates scheduling only; it is not cross-provider
         # identity or authority to withdraw the old source observation.

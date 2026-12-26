@@ -301,6 +301,12 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         self.assertEqual(worker.quote_lane['rejected_events'][target_id]['reason'], 'alternate_bounds')
         self.assertEqual(len(transport.receipts), 2)
         self.assertEqual(worker.ledger.status(worker.window_id)['interrupted'], 1)
+        # Do not spend another credit now. The next eligible turn can
+        # recover main prices without repeatedly hitting the ladder bound.
+        self.assertTrue(worker.events[target_id]['working_retry_main'])
+        self.assertEqual(lane.plan(clock(), None), ([], False))
+        # The empty plan cleared due_at. The next direct fixture turn supplies its own clock.
+        lane.due_at = clock()
         # A later success for another game cannot clear the rejection.
         self.assertTrue(await lane._refresh_turn([healthy['eventID']], True, None, clock()))
         self.assertEqual(worker.events[target_id]['received_at'], prior)

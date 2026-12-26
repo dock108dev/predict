@@ -1097,3 +1097,70 @@ def test_budget_planner_and_diagnostics_share_the_requested_target(tmp_path, mon
         worker.ledger = worker.window_id = None
         assert await worker.cycle() is target
     asyncio.run(scenario())
+
+
+def test_discovery_does_not_delay_exact_working_turn_or_rewrite_receipt():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    service = SimpleNamespace(config=deepcopy(DEFAULT), activity_mode_enabled=True)
+    worker = SportsGameOddsWorker(service, transport=SimpleNamespace(), now=lambda: NOW)
+    worker.event_in_scope = lambda *_: True
+    previous = dict(event(1), received_at=(NOW-timedelta(minutes=15)).isoformat())
+    worker.events = {'e1': previous}
+    lane = NativeReferenceRefresh(worker)
+    page = Page((event(1),), (), None)
+    admitted, _, schedule, _ = worker._page_admission(page, {'leagueID': 'NFL'})
+    assert worker.events == {'e1': previous}
+    assert admitted.events == (event(1),)
+    assert schedule['e1']['received_at'] == NOW.isoformat()
+    worker.events = schedule
+    assert lane.plan(NOW, None, expand_distant=True) == (['e1'], True)
+    # Another discovery must not restart the timer. A changed occurrence must.
+    _, _, worker.events, _ = worker._page_admission(page, {'leagueID': 'NFL'})
+    assert lane.plan(NOW, None, expand_distant=True) == (['e1'], True)
+    moved = replace(page, events=(dict(event(1), starts_at=(NOW+timedelta(hours=2)).isoformat()),))
+    _, _, changed, _ = worker._page_admission(moved, {'leagueID': 'NFL'})
+    assert changed['e1'] == moved.events[0]
+    _, _, worker.events, _ = worker._page_admission(page, {'eventIDs': 'e1', 'includeAltLines': True})
+    assert lane.plan(NOW, None) == ([], False)
+    assert lane.next_due_at == NOW + timedelta(minutes=15)
+
+
+def test_distant_main_only_turn_gets_alternates_in_order_when_pacing_permits():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    service = SimpleNamespace(config=deepcopy(DEFAULT), activity_mode_enabled=True)
+    worker = SportsGameOddsWorker(service, transport=SimpleNamespace(), now=lambda: NOW)
+    worker.event_in_scope = lambda *_: True
+    lane = NativeReferenceRefresh(worker)
+    page = Page((event(1),), (), None)
+    _, _, worker.events, _ = worker._page_admission(page, {'eventIDs': 'e1'})
+    _, _, worker.events, _ = worker._page_admission(page, {'leagueID': 'NFL'})
+    worker.events.update(e2=dict(event(2), received_at=(NOW-timedelta(seconds=1)).isoformat()),
+                         e3=dict(event(3), starts_at=(NOW+timedelta(hours=1)).isoformat(),
+                                 received_at=(NOW+timedelta(seconds=1)).isoformat()))
+    at = NOW + timedelta(minutes=16)
+    assert lane.plan(at, None, expand_distant=False) == (['e2', 'e1'], False)
+    assert lane.plan(at, None, expand_distant=True) == (['e2'], False)
+    lane.attempted['e2'] = at
+    assert lane.plan(at, None, expand_distant=True) == (['e1'], True)
+    lane.attempted['e1'] = at
+    assert lane.plan(at, None, expand_distant=True) == (['e3'], True)
+
+
+def test_rejected_ladder_recovers_main_prices_once_at_next_due_turn():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    service = SimpleNamespace(config=deepcopy(DEFAULT), activity_mode_enabled=True)
+    worker = SportsGameOddsWorker(service, transport=SimpleNamespace(), now=lambda: NOW)
+    lane = NativeReferenceRefresh(worker)
+    item = dict(event(1), starts_at=(NOW+timedelta(hours=1)).isoformat())
+    worker.events = {'e1': dict(item, working_retry_main=True)}
+    lane.attempted['e1'] = NOW
+    page = Page((item,), (), None)
+    _, _, worker.events, _ = worker._page_admission(page, {'leagueID': 'NFL'})
+    assert lane.plan(NOW, None) == ([], False)
+    assert lane.plan(NOW+timedelta(minutes=15), None, expand_distant=True) == (['e1'], False)
+    later = dict(item, received_at=(NOW+timedelta(minutes=15)).isoformat())
+    _, _, worker.events, _ = worker._page_admission(replace(page, events=(later,)), {'eventIDs': 'e1'})
+    assert lane.plan(NOW+timedelta(minutes=30), None, expand_distant=True) == (['e1'], True)
