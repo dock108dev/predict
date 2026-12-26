@@ -5,14 +5,12 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      publish_only:
-        description: Check and publish current main without changing the server
-        type: boolean
-        default: false
-      schema_maintenance:
-        description: Deploy current main through the guarded backup and migration release
-        type: boolean
-        default: false
+      mode:
+        description: Choose an action for current main. Maintenance requires a backup and migration window.
+        type: choice
+        required: true
+        default: validate-only
+        options: [validate-only, publish-only, deploy, maintenance]
       broaden_validation:
         description: Run the broad focused release checks when recovering the installed revision outside CI
         type: boolean
@@ -28,7 +26,6 @@ env:
 jobs:
   candidate:
     name: Verify PR validation or run focused release checks
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -36,7 +33,8 @@ jobs:
       actions: read
       contents: read
     outputs:
-      combined: ${{ steps.validation.outputs.combined }}
+      mode: ${{ steps.intent.outputs.mode }}
+      combined: ${{ steps.validation.outputs.combined || steps.plan.outputs.combined }}
       superseded: ${{ steps.validation.outputs.superseded }}
       proof: ${{ steps.validation.outputs.proof }}
       selection: ${{ steps.plan.outputs.selection }}
@@ -45,6 +43,23 @@ jobs:
       portable_verified_sha: ${{ steps.preflight.outputs.portable_verified_sha }}
       system_replay_verified_sha: ${{ steps.preflight.outputs.system_replay_verified_sha }}
     steps:
+      - name: Require an explicit release intent on main
+        id: intent
+        env:
+          MODE: ${{ github.event_name == 'push' && 'deploy' || inputs.mode }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo 'CI requires main' >&2; exit 1; }
+          case "$GITHUB_EVENT_NAME/$MODE" in
+            push/deploy) ;;
+            workflow_dispatch/validate-only|workflow_dispatch/publish-only|workflow_dispatch/deploy|workflow_dispatch/maintenance)
+              tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+              [[ "$tip" == "$GITHUB_SHA" ]] || { echo 'Dispatch is no longer current main' >&2; exit 1; }
+              ;;
+            *) echo 'Invalid release mode or event' >&2; exit 1 ;;
+          esac
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "Requested **$MODE** for \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -65,9 +80,15 @@ jobs:
         if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          MODE: ${{ steps.intent.outputs.mode }}
           RELEASE_BROADEN_VALIDATION: ${{ inputs.broaden_validation || false }}
         run: |
           selection=$(python3 scripts/ci/fast_checks.py --ci-input)
+          # Unknown history needs Full in addition to all focused obligations.
+          broad=$(jq -er '.broad | tostring | select(. == "true" or . == "false")' <<< "$selection")
+          if [[ "$MODE" == validate-only || "$broad" == true ]]; then
+            echo 'combined=true' >> "$GITHUB_OUTPUT"
+          fi
           printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
           printf 'Release selection (execution pending)\n\n    %s\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.github/actions/setup
@@ -79,11 +100,18 @@ jobs:
         if: steps.validation.outputs.proof == '' && steps.plan.outputs.browser == 'true' && steps.validation.outputs.superseded != 'true'
         run: python -m playwright install --with-deps chromium
       - uses: ./.github/actions/replay-proxy
-        if: steps.validation.outputs.proof == '' && steps.plan.outputs.system_replay == 'true' && steps.validation.outputs.superseded != 'true'
+        id: proxy
+        if: steps.validation.outputs.proof == '' && steps.plan.outputs.system_replay == 'true' && steps.validation.outputs.superseded != 'true' || steps.intent.outputs.mode == 'validate-only'
+      - name: Verify the disposable proxy without publication
+        if: steps.intent.outputs.mode == 'validate-only'
+        env:
+          CADDY_BIN: ${{ steps.proxy.outputs.binary }}
+        run: bash deploy/smoke-proxy.sh
       - name: Run selected browser, PostgreSQL and portable tests
         id: preflight
         if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
         env:
+          CADDY_BIN: ${{ steps.proxy.outputs.binary }}
           PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
           RELEASE_SELECTION: ${{ steps.plan.outputs.selection }}
           POSTGRES_PREFLIGHT: ${{ steps.plan.outputs.postgres }}
@@ -123,16 +151,21 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/full-validation.yml
+    with:
+      combined: true
   prepare:
     name: Prepare checked personal release
     needs: [candidate, combined]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' &&
       needs.candidate.result == 'success' && needs.candidate.outputs.superseded != 'true' &&
+      (needs.candidate.outputs.mode == 'publish-only' || needs.candidate.outputs.mode == 'deploy' ||
+       needs.candidate.outputs.mode == 'maintenance') &&
       ((needs.candidate.outputs.combined == 'true' && needs.combined.result == 'success') ||
        (needs.candidate.outputs.combined == '' && needs.combined.result == 'skipped'))
     runs-on: ubuntu-24.04
     outputs:
+      mode: ${{ needs.candidate.outputs.mode }}
       manifest: ${{ steps.prepare.outputs.manifest }}
     permissions:
       contents: read
@@ -144,16 +177,23 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: ./.github/actions/fast-checks
+      - uses: ./.github/actions/setup
         with:
-          deployment-only: ${{ needs.candidate.outputs.proof != '' }}
-      - uses: ./.github/actions/personal-release
+          release: 'true'
+      - name: Install checksum-pinned validators for focused checks
+        if: needs.candidate.outputs.proof == ''
+        run: python scripts/ci/install_tools.py
+      - uses: ./.github/actions/replay-proxy
+        id: proxy
+      - name: Validate and prepare images for checked main
         id: prepare
-        with:
-          publish-only: ${{ inputs.publish_only || false }}
-          schema-maintenance: ${{ inputs.schema_maintenance || false }}
+        run: python deploy/fast-release.py
         env:
-          RELEASE_SHA: ${{ github.sha }}
+          CADDY_BIN: ${{ steps.proxy.outputs.binary }}
+          PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
+          RELEASE_MODE: ${{ needs.candidate.outputs.mode }}
+          RELEASE_FULL_RESULT: ${{ needs.combined.result }}
+          HETZNER_DEPLOY_ENABLED: ${{ vars.HETZNER_DEPLOY_ENABLED }}
           RELEASE_PR_PROOF: ${{ needs.candidate.outputs.proof }}
           RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
           RELEASE_POSTGRES_VERIFIED_SHA: ${{ needs.candidate.outputs.verified_sha }}
@@ -168,13 +208,16 @@ jobs:
           name: personal-prepared-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-results/fast/
-            test-results/release/
+            test-results/release/metrics.json
           if-no-files-found: warn
           retention-days: 7
   personal:
     name: Personal beta checks and deploy
     needs: prepare
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && github.ref == 'refs/heads/main' && needs.prepare.outputs.manifest != '' && !inputs.publish_only && vars.HETZNER_DEPLOY_ENABLED == 'true' }}
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && github.ref == 'refs/heads/main' &&
+      needs.prepare.outputs.manifest != '' && vars.HETZNER_DEPLOY_ENABLED == 'true' &&
+      (needs.prepare.outputs.mode == 'deploy' || needs.prepare.outputs.mode == 'maintenance')
     runs-on: ubuntu-24.04
     environment: hetzner
     permissions:
@@ -187,7 +230,7 @@ jobs:
       - name: Hand off exact checked digests
         env:
           RELEASE_MANIFEST: ${{ needs.prepare.outputs.manifest }}
-          RELEASE_SCHEMA_MAINTENANCE: ${{ inputs.schema_maintenance || false }}
+          RELEASE_MODE: ${{ needs.prepare.outputs.mode }}
           GH_TOKEN: ${{ github.token }}
           SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}
@@ -199,8 +242,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: personal-beta-${{ github.run_id }}-${{ github.run_attempt }}
-          path: test-results/
-          if-no-files-found: warn
+          path: test-results/handoff/
+          if-no-files-found: error
           retention-days: 7
   advisory:
     name: Exact release image advisories

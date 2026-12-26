@@ -734,3 +734,74 @@ class PerCheckTemporaryState(unittest.TestCase):
             root = Path((output / "temp-isolation.log").read_text().strip())
             self.assertTrue(root.name.startswith("predict-ci-check-"))
             self.assertFalse(root.exists())
+
+
+def test_full_sql_weights_preserve_membership_order_and_isolation():
+    from collections import Counter
+
+    import pytest
+
+    scheduler = load("sql_schedule")
+    postgres = load("postgres")
+    targets = scheduler.REGISTERED_SQL
+    shards = [postgres.shard_targets(targets, i, 4) for i in range(1, 5)]
+    assert shards == scheduler.registered_shards()
+    assert Counter(t for shard in shards for t in shard) == Counter(targets)
+    for shard in shards:
+        assert shard == [t for t in targets if t in shard]
+        assert not scheduler.SEPARATE <= set(shard)
+    # The two largest jobs cannot share a worker under longest-first scheduling.
+    assert not any(
+        {
+            "tests/test_result_dependencies_sql.py",
+            "tests/test_multisport_pipeline_sql.py",
+        }
+        <= set(shard)
+        for shard in shards
+    )
+    # Cost ties break by input order then shard number. Untimed cases still run.
+    weights = {"late": 13, "a": 11, "b": 11}
+    assert scheduler.partition(["a", "b", "late", "new"], weights, 2) == [
+        ["late", "new"],
+        ["a", "b"],
+    ]
+    # With ordinary greedy placement these two suites would land together.
+    guard = sorted(scheduler.SEPARATE)
+    assert scheduler.partition(["slow", *guard], {"slow": 50}, 2) == [
+        ["slow", guard[1]],
+        [guard[0]],
+    ]
+    with pytest.raises(ValueError, match="duplicate"):
+        scheduler.partition(["a", "a"], {}, 2)
+    for invalid in (0, -1, True, "1", float("inf")):
+        with pytest.raises(ValueError, match="seconds"):
+            scheduler.partition(["a"], {"a": invalid}, 1)
+
+
+def test_poppler_follows_the_actual_command_partition(monkeypatch, tmp_path):
+    import subprocess
+    import sys
+    import pytest
+
+    scheduler = load("offline_shards")
+    renderer = ("renderer", ["pytest", scheduler.PDF_MODULE], True)
+    other = ("example", ["pytest", "other.py"], True)
+    monkeypatch.setattr(scheduler, "COST", {})
+    assert scheduler.poppler_owner([other, renderer]) == 2
+    monkeypatch.setitem(scheduler.COST, "renderer", 100)
+    assert scheduler.poppler_owner([other, renderer]) == 1
+    for commands in ([other], [renderer, ("again", renderer[1], True)]):
+        with pytest.raises(ValueError, match="PDF renderer"):
+            scheduler.poppler_owner(commands)
+    result = subprocess.check_output(
+        [
+            sys.executable,
+            "scripts/ci/run_checks.py",
+            "--poppler-owner",
+            "--output",
+            str(tmp_path / "reports"),
+        ],
+        text=True,
+    )
+    assert 1 <= int(result) <= scheduler.PARTS
+    assert not (tmp_path / "reports").exists()

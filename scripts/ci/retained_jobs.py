@@ -20,13 +20,28 @@ def actions(repo, endpoint, **kwargs):
 def execution_jobs(repo, run, attempt, fetch):
     """GitHub can copy successful jobs under new IDs on a partial rerun."""
 
+    revision = os.environ.get(
+        "PR_HEAD_SHA"
+        if os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+        else "GITHUB_SHA"
+    )
+
     def inventory(endpoint, **params):
         data = fetch(repo, f"runs/{run}/{endpoint}", per_page=100, **params)
         jobs = data.get("jobs") if isinstance(data, dict) else None
         if (
             not isinstance(jobs, list)
             or data.get("total_count") != len(jobs)
-            or any(not isinstance(j, dict) for j in jobs)
+            or any(
+                not isinstance(j, dict)
+                or type(j.get("id")) is not int
+                or j["id"] <= 0
+                or str(j.get("run_id")) != str(run)
+                or not revision
+                or j.get("head_sha") != revision
+                for j in jobs
+            )
+            or len({j["id"] for j in jobs}) != len(jobs)
         ):
             raise ValueError("Rerun job inventory missing or truncated")
         return jobs
@@ -77,7 +92,7 @@ def execution_jobs(repo, run, attempt, fetch):
         resolved.append(original)
     # Reusable workflow job names include the caller. Match the complete
     # names above before projecting only the combined validation jobs.
-    if os.environ.get("GITHUB_EVENT_NAME") == "push":
+    if os.environ.get("CI_COMBINED") == "true":
         prefix = "Validate combined main / "
         resolved = [
             dict(job, name=job["name"].removeprefix(prefix))

@@ -47,6 +47,8 @@ from lane_targets import (
     SYSTEM_REPLAY_BROWSER,
     SYSTEM_REPLAY_CASE,
     DATABASE_REHEARSALS,
+    DA_SEPARATION_SQL,
+    REGISTERED_SQL,
     backend_targets,
     native_dashboard_path,
     required_browser_targets,
@@ -183,11 +185,14 @@ def plan(root, paths, *, broad=False):
     # A missing base runs each focused application selector. The historical Full
     # suite remains separately registered with its own execution contract.
     consumers, uncertainties = helper_consumers(root, paths)
-    consumers.update(client_consumers(paths))
-    clients = any(client_input(path) for path in set(paths) | consumers)
+    # Unknown deployment history or an unresolved fixture can hide extra
+    # SQL cases. A known CI deletion expands application rules only.
+    unknown_sql = (
+        broad
+        or bool(uncertainties)
+        or any(p.startswith(TEST_ROOTS) and not (root / p).is_file() for p in paths)
+    )
     inputs = set(paths) | consumers
-    if consumers:
-        notes.append("Transitive consumers: " + ", ".join(sorted(consumers)))
     for path in paths:
         candidate = Path(path)
         if candidate.is_absolute() or ".." in candidate.parts or not path:
@@ -247,6 +252,15 @@ def plan(root, paths, *, broad=False):
                 root, "ls-files", "-z", "--", "app", "deploy", ".github", "scripts/ci"
             )
         )
+        # Whole modules can contain cases outside the registered node lists.
+        if unknown_sql:
+            sql.update(set(DA_SEPARATION_SQL) - set(REGISTERED_SQL))
+    # Static assets introduced by expansion also own subprocess wrappers.
+    consumers.update(client_consumers(inputs))
+    inputs.update(consumers)
+    clients = any(client_input(path) for path in inputs)
+    if consumers:
+        notes.append("Transitive consumers: " + ", ".join(sorted(consumers)))
     all_pure, all_sql, all_browser = pure, sql, browser
     for path in sorted(inputs):
         candidate = Path(path)
@@ -850,71 +864,106 @@ def github(path):
     )
 
 
+HANDOFF = "Personal beta checks and deploy"
+COMBINED = "Validate combined main"
+OLD_CANDIDATE = "Select release checks and run affected browser tests"
+CANDIDATE = "Verify PR validation or run focused release checks"
+SPLIT_RELEASE = {
+    HANDOFF,
+    "Prepare checked personal release",
+    "Exact release image advisories",
+}
+
+
+def known_release_shape(jobs):
+    """Match complete caller versions. Never infer safety from a job count."""
+    names = set(jobs)
+    if names == {OLD_CANDIDATE, HANDOFF}:
+        return jobs[OLD_CANDIDATE]["conclusion"] in {"failure", "cancelled"}
+    if names in (SPLIT_RELEASE | {OLD_CANDIDATE}, SPLIT_RELEASE | {CANDIDATE}):
+        return True
+    caller = SPLIT_RELEASE | {CANDIDATE}
+    if names == caller | {COMBINED}:
+        return (
+            jobs[COMBINED]["conclusion"] == "skipped"
+            and jobs[COMBINED].get("steps") == []
+        )
+    common = {
+        "Source, security and package",
+        "Ordinary browser journey",
+        "Offline checks",
+        "Combined application coverage",
+    }
+    # The pre-diagnostics split placed these optional jobs in Full.
+    old_options = {
+        "Optional disposable deployment rehearsal",
+        "Optional source-to-screen performance baseline",
+    }
+    matrix = {
+        *(f"Offline part ({i})" for i in range(1, 13)),
+        *(f"PostgreSQL storage / SQL migrations and boards ({i})" for i in range(1, 5)),
+        "PostgreSQL storage / Storage result",
+    }
+    for options in (old_options, set()):
+        expected = (
+            common | options | {"CI readiness" if options else "Validation result"}
+        )
+        if names == caller | {f"{COMBINED} / {child}" for child in expected | matrix}:
+            return True
+        # When quality fails, GitHub can skip both matrix expansions.
+        skipped = {"Offline part (${{ matrix.part }})", "PostgreSQL storage"}
+        if names == caller | {f"{COMBINED} / {child}" for child in expected | skipped}:
+            return all(
+                jobs[f"{COMBINED} / {child}"]["conclusion"] == "skipped"
+                for child in skipped
+            )
+    return False
+
+
 def stopped_before_release(prefix, run):
-    conclusion = run.get("conclusion")
-    # A skipped release in a rerun gives no evidence about earlier attempts.
-    if conclusion not in {"success", "failure", "cancelled"} or run["run_attempt"] != 1:
-        return False
-    value = json.loads(
-        github(
-            f"{prefix}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"
-        )
-    )
-    jobs = value["jobs"]
-    minimum_jobs = 1 if conclusion == "cancelled" else 2
+    """Only the unique, never-started handoff of a complete first attempt is safe."""
     if (
-        value["total_count"] != len(jobs)
-        or not minimum_jobs <= len(jobs) <= 4
-        or any(
-            job["status"] != "completed"
-            or (job["run_id"], job["run_attempt"], job["head_sha"])
-            != (run["id"], run["run_attempt"], run["head_sha"])
-            for job in jobs
-        )
+        run.get("conclusion") not in {"success", "failure", "cancelled"}
+        or type(run.get("id")) is not int
+        or run["id"] <= 0
+        or type(run.get("run_attempt")) is not int
+        or run["run_attempt"] != 1
+        or not re.fullmatch("[a-f0-9]{40}", run.get("head_sha", ""))
     ):
         return False
-    candidate_names = {
-        "Select release checks and run affected browser tests",
-        "Verify PR validation or run focused release checks",
-    }
-    candidate = [job for job in jobs if job["name"] in candidate_names]
-    release_results = (
-        {"skipped", "cancelled"} if conclusion == "cancelled" else {"skipped"}
+    value = json.loads(
+        github(f"{prefix}/runs/{run['id']}/attempts/1/jobs?per_page=100")
     )
-    if any(job["name"] == "Prepare checked personal release" for job in jobs):
-        # The preparation and advisory jobs receive no host credential. Use
-        # completed exact-attempt job data to prove the handoff never started.
-        handoff = [
-            job for job in jobs if job["name"] == "Personal beta checks and deploy"
-        ]
-        names = {job["name"] for job in jobs}
-        return (
-            len(candidate) == len(handoff) == 1
-            and len(names) == len(jobs)
-            and names
-            <= {
-                *candidate_names,
-                "Prepare checked personal release",
-                "Personal beta checks and deploy",
-                "Exact release image advisories",
-            }
-            and handoff[0]["conclusion"] in release_results
-            and handoff[0]["steps"] == []
-        )
+    rows = value.get("jobs")
+    if not isinstance(rows, list) or value.get("total_count") != len(rows):
+        return False
+    jobs = {}
+    ids = set()
+    for job in rows:
+        if (
+            not isinstance(job, dict)
+            or type(job.get("id")) is not int
+            or job["id"] <= 0
+            or job["id"] in ids
+            or not isinstance(job.get("name"), str)
+            or job["name"] in jobs
+            or job.get("status") != "completed"
+            or job.get("conclusion")
+            not in {"success", "failure", "skipped", "cancelled", "timed_out"}
+            or type(job.get("run_id")) is not int
+            or job["run_id"] != run["id"]
+            or type(job.get("run_attempt")) is not int
+            or job["run_attempt"] != 1
+            or job.get("head_sha") != run["head_sha"]
+        ):
+            return False
+        jobs[job["name"]] = job
+        ids.add(job["id"])
+    handoff = jobs.get(HANDOFF, {})
     return (
-        conclusion != "success"
-        and len(jobs) <= 2
-        and len(candidate) == 1
-        and candidate[0]["conclusion"] in ("failure", conclusion)
-        and all(
-            job is candidate[0]
-            or (
-                job["name"] == "Personal beta checks and deploy"
-                and job["conclusion"] in release_results
-                and job["steps"] == []
-            )
-            for job in jobs
-        )
+        handoff.get("conclusion") == "skipped"
+        and handoff.get("steps") == []
+        and known_release_shape(jobs)
     )
 
 
@@ -936,7 +985,7 @@ def installed_release(repository, run_id):
         matches = [
             item for item in artifacts if item["name"] == name and not item["expired"]
         ]
-        if len(matches) != 1:
+        if len(matches) != 1 or listing.get("total_count") != 1 or len(artifacts) != 1:
             if (
                 not artifacts
                 and listing.get("total_count") == 0
@@ -947,12 +996,50 @@ def installed_release(repository, run_id):
             # The newest evidence is ambiguous. An older completion might omit
             # files reverted after this release, so select the broad baseline.
             raise ValueError(f"CI run {run['id']} has no usable deployment receipt")
+        origin = matches[0]["workflow_run"]
+        if (origin["id"], origin["head_sha"], origin["head_branch"]) != (
+            run["id"],
+            run["head_sha"],
+            "main",
+        ):
+            raise ValueError(
+                "Deployment artifact belongs to a different run or revision"
+            )
         data = github(f"{prefix}/artifacts/{matches[0]['id']}/zip")
         with ZipFile(BytesIO(data)) as archive:
+            if archive.namelist().count("release/metrics.json") != 1:
+                raise ValueError("Missing or ambiguous deployment receipt")
             receipt = json.loads(archive.read("release/metrics.json"))
         sha = run["head_sha"]
         if not re.fullmatch(r"[a-f0-9]{40}", sha) or receipt["sha"] != sha:
             raise ValueError("Deployment receipt revision does not match its CI run")
+        # Older handoff artifacts predate embedded run identity. Bind those
+        # by the exact Actions artifact owner, name, attempt and receipt SHA.
+        if {"run_id", "run_attempt", "mode", "receipt"} & receipt.keys():
+            if (
+                receipt.get("run_id") != str(run["id"])
+                or receipt.get("run_attempt") != str(run["run_attempt"])
+                or receipt.get("mode") not in ("deploy", "maintenance")
+                or receipt.get("handoff_uncertain")
+            ):
+                raise ValueError("Unconfirmed or foreign handoff receipt")
+            if receipt["deployed"] is True:
+                images = receipt["images"]
+                digests = [image["digest"] for image in images]
+                if (
+                    [image["role"] for image in images]
+                    != ["web", "collector", "archive"]
+                    or len(set(digests)) != 3
+                    or not all(
+                        re.fullmatch(
+                            r"ghcr\.io/dock108dev/predict@sha256:[a-f0-9]{64}", digest
+                        )
+                        for digest in digests
+                    )
+                    or receipt.get("receipt")
+                    != " ".join(["PREDICT_RELEASE_DEPLOYED", sha, *digests])
+                ):
+                    raise ValueError("Unbound deployment receipt")
         if (
             receipt["status"] == "PASS"
             and receipt["deployed"] is True
@@ -989,17 +1076,18 @@ def release_input(repository, head, run_id, *, force_broad=False):
                 or comparison["merge_base_commit"]["sha"] != base
             ):
                 raise ValueError("Installed revision is outside the candidate history")
-            if len(comparison["files"]) >= 300:
-                raise ValueError(
-                    "Candidate comparison reached GitHub's 300-file response limit"
-                )
             if not comparison["files"]:
                 raise ValueError("Candidate comparison has no file evidence")
             for item in comparison["files"]:
                 paths.add(item["filename"])
                 if item["status"] == "renamed":
                     paths.add(item["previous_filename"])
-        selection.update(paths=sorted(paths), base=base, base_run=base_run, broad=False)
+            selection["paths"] = sorted(paths)
+            if len(comparison["files"]) >= 300:
+                raise ValueError(
+                    "Candidate comparison reached GitHub's 300-file response limit"
+                )
+        selection.update(base=base, base_run=base_run, broad=False)
     except (KeyError, TypeError, BadZipFile, OSError, subprocess.SubprocessError):
         selection["reason"] = (
             "Hosted deployment receipt or candidate comparison is unavailable"

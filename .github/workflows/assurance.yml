@@ -5,16 +5,81 @@ on:
       scope:
         description: Bounded assurance checks
         type: choice
-        options: [all, postgres, security]
-        default: all
+        options: [health, security, postgres, compose, benchmark, all]
+        default: health
 env:
   CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.scope || 'security' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.scope }}
   cancel-in-progress: false
 jobs:
+  compose:
+    name: Optional disposable deployment rehearsal
+    if: inputs.scope == 'compose' || inputs.scope == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: '3.14'
+          browser: 'true'
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Build local candidate roles
+        run: |
+          docker build --target web -t predict-rehearsal-web .
+          docker build --target collector -t predict-rehearsal-collector .
+          docker build --target archive -t predict-rehearsal-archive .
+      - name: Exercise fresh storage and signed-in provider replay through built roles
+        env:
+          PREDICT_WEB_IMAGE: predict-rehearsal-web
+          PREDICT_COLLECTOR_IMAGE: predict-rehearsal-collector
+          PREDICT_ARCHIVE_IMAGE: predict-rehearsal-archive
+          PREDICT_CI_REPORT_ROOT: test-results/compose-rehearsal
+        run: bash deploy/smoke.sh
+      - name: Retain built-role replay evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compose-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/compose-rehearsal/
+          if-no-files-found: error
+          retention-days: 14
+  benchmark:
+    name: Optional source-to-screen performance baseline
+    timeout-minutes: 30
+    if: inputs.scope == 'benchmark' || inputs.scope == 'all'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: '3.14'
+          browser: 'true'
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - uses: ./.github/actions/replay-proxy
+        id: proxy
+      - name: Measure the identical replay under both workloads
+        env:
+          CADDY_BIN: ${{ steps.proxy.outputs.binary }}
+          PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
+        run: python scripts/ci/system_benchmark.py --report-dir test-results/system-benchmark
+      - name: Retain workload, samples and summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: system-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/system-benchmark/
+          if-no-files-found: error
+          retention-days: 14
   postgres:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.scope == 'all' || inputs.scope == 'postgres') }}
     name: PostgreSQL storage
@@ -34,17 +99,14 @@ jobs:
         id: setup
         with:
           python: '3.14'
-      - name: Audit current advisory data against locked dependencies
+      - name: Audit locked dependencies
         id: audit
-        run: |
-          mkdir -p test-results/quality
-          python -m pip_audit -r requirements-ci.txt -r requirements-browser.txt --require-hashes --disable-pip --progress-spinner off --timeout 20 -f json -o test-results/quality/audit.json
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python scripts/ci/uv_audit_requirements.py --audit ci
       - name: Audit alternate runtime lock
         id: uv_audit
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: |
-          python scripts/ci/uv_audit_requirements.py
-          python -m pip_audit -r test-results/quality/uv-requirements.txt --require-hashes --disable-pip --progress-spinner off --timeout 20 -f json -o test-results/quality/uv-audit.json
+        run: python scripts/ci/uv_audit_requirements.py --audit uv
       - name: Dependency refresh summary
         if: always()
         env:
@@ -59,6 +121,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   health:
+    if: inputs.scope == 'health' || inputs.scope == 'all'
     name: CI health sample
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -87,7 +150,7 @@ jobs:
 
   summary:
     name: Assurance result
-    needs: [postgres, security, health]
+    needs: [postgres, security, health, compose, benchmark]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -97,7 +160,7 @@ jobs:
           persist-credentials: false
       - name: Report requested checks and intentional scope skips
         env:
-          ASSURANCE_SCOPE: ${{ inputs.scope || 'security' }}
+          ASSURANCE_SCOPE: ${{ inputs.scope }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: python3 scripts/ci/assurance_report.py
       - name: Retain assurance result

@@ -50,7 +50,6 @@ def ensure_report(output, outcomes=None):
         baseline=None,
         tested_sha=os.environ.get("GITHUB_SHA"),
         pr_head=os.environ.get("PR_HEAD_SHA"),
-        merge_queue_sha=os.environ.get("MERGE_QUEUE_SHA"),
         ref=os.environ.get("GITHUB_REF"),
         event=os.environ.get("GITHUB_EVENT_NAME"),
         run_url=os.environ.get("CI_RUN_URL"),

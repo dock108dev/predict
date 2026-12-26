@@ -16,7 +16,6 @@ on:
 permissions:
   contents: read
 env:
-  MERGE_QUEUE_SHA: ${{ github.event.merge_group.head_sha }}
   PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
   CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 jobs:

@@ -9,12 +9,12 @@ from xml.etree.ElementTree import ParseError
 
 from reporting import case_status, junit, require_client_report
 from lane_targets import (
-    REGISTERED_SQL,
     SQL_BROWSER,
     SYSTEM_REPLAY_CASE,
     required_browser_targets,
 )
-from postgres import shard_targets
+from sql_schedule import registered_shards
+from offline_shards import PDF_MODULE, PDF_CASE
 from selection import (
     mixed_nodes,
     test_modules,
@@ -205,7 +205,65 @@ def system_replay_evidence(directory, candidate):
     )
 
 
-def validate(artifact, lane, shard, collection):
+def verify_preview(quality, expected):
+    preview = json.loads((quality / "affected.json").read_text())
+    if not isinstance(preview, dict) or any(
+        preview.get(k) != v for k, v in expected.items()
+    ):
+        raise ValueError("PR preview differs from the tested merge")
+    return expected["supplemental_sql"]
+
+
+def verify_primary_sql(toolchain):
+    if (
+        toolchain.get("postgres_major") != 16
+        or toolchain.get("qualification") != "primary"
+        or not re.fullmatch(r"3\.14\.\d+", str(toolchain.get("python")))
+    ):
+        raise ValueError("SQL runtime is not primary PostgreSQL 16 and Python 3.14")
+
+
+def verify_sql_selection(output, nodes):
+    selected = json.loads((output / "junit.nodes.json").read_text())
+    if not isinstance(selected, list) or sorted(nodes) != sorted(selected):
+        raise ValueError("SQL selection differs from the default collection")
+
+
+def verify_supplemental(quality, targets):
+    output = quality / "extra-sql"
+    if not targets:
+        if output.exists():
+            raise ValueError("Unexpected supplemental SQL evidence")
+        return dict(disposition="NO TARGETS", targets=[])
+    if (output / "failure.json").exists():
+        raise ValueError("Supplemental SQL did not finish")
+    if json.loads((output / "targets.json").read_text()) != targets:
+        raise ValueError("Supplemental SQL targets differ from the PR plan")
+    tooling = json.loads((output / "toolchain.json").read_text())
+    if not isinstance(tooling, dict) or (
+        tooling.get("suite"),
+        tooling.get("shard_index"),
+        tooling.get("shard_count"),
+    ) != ("focused-sql", 1, 1):
+        raise ValueError("Supplemental SQL requires the focused disposable fixture")
+    verify_primary_sql(tooling)
+    nodes = [
+        node
+        for node in collected_nodes(quality / "collected.txt")
+        if any(node == t or node.startswith((t + "::", t + "[")) for t in targets)
+    ]
+    policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
+    verify_sql_selection(output, nodes)
+    counts = validate_focused_junit(
+        output / "junit.xml",
+        targets,
+        policy["preflight_optional_skips"],
+        collected=nodes,
+    )
+    return dict(disposition="EXECUTED", targets=targets, **counts)
+
+
+def validate(artifact, lane, shard, collection, *, event=None, pr_selection=None):
     policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
     optional_skips = policy["preflight_optional_skips"]
 
@@ -248,8 +306,22 @@ def validate(artifact, lane, shard, collection):
         ):
             raise ValueError("Required check did not pass: " + check["name"])
     if lane == "ci-quality":
-        if set(names) != QUALITY_CHECKS:
+        pr = event == "pull_request"
+        if report.get("event", event) != event or (pr and "event" not in report):
+            raise ValueError("Quality report event differs from the workflow")
+        inventory = QUALITY_CHECKS | ({"affected", "supplemental_sql"} if pr else set())
+        if set(names) != inventory:
             raise ValueError("Quality check inventory changed or incomplete")
+        if pr:
+            if pr_selection is None:
+                raise ValueError("Missing verified PR comparison")
+            targets = verify_preview(path / "quality", pr_selection)
+            result = verify_supplemental(path / "quality", targets)
+            supplemental = next(c for c in checks if c["name"] == "supplemental_sql")
+            if supplemental.get("measurements") != result:
+                raise ValueError(
+                    "Reported supplemental SQL result differs from execution"
+                )
         verify(path / "quality/junit.xml", policy["quality"])
     elif lane in {"ci-browser", "storage"}:
         if names != ["browser" if lane == "ci-browser" else "postgres"]:
@@ -278,9 +350,13 @@ def validate(artifact, lane, shard, collection):
                 toolchain.get("suite"),
             ) != (int(shard), 4, "registered-sql"):
                 raise ValueError("SQL shard identity or registered suite differs")
-            targets = shard_targets(REGISTERED_SQL, int(shard), 4)
+            verify_primary_sql(toolchain)
+            targets = registered_shards()[int(shard) - 1]
             if json.loads((path / "targets.json").read_text()) != targets:
                 raise ValueError("SQL shard targets differ from the registered lane")
+            verify_sql_selection(
+                path, [node for target in targets for node in collection[target]]
+            )
             verify(path / "junit.xml", targets, skips=optional_skips)
     else:
         modules = offline_modules()
@@ -289,6 +365,12 @@ def validate(artifact, lane, shard, collection):
         # The corresponding local preflight exceptions do not apply here.
         exclusions = policy["archival_nodes"].keys() | mixed_nodes(modules.values())
         excluded = {node for target in exclusions for node in collection[target]}
+        if (
+            PDF_MODULE not in modules.values()
+            or PDF_CASE not in collection[PDF_MODULE]
+            or PDF_CASE in excluded
+        ):
+            raise ValueError("Full validation requires the real PDF extraction case")
         measured = 0
         for check in checks:
             if check.get("required", True) is False:
@@ -315,7 +397,17 @@ def validate(artifact, lane, shard, collection):
             raise ValueError("Offline report contains no executed suites")
 
 
-def evaluate(root, sha, run, attempt, repo, fetch_inherited=inherited):
+def evaluate(
+    root,
+    sha,
+    run,
+    attempt,
+    repo,
+    fetch_inherited=inherited,
+    *,
+    event=None,
+    pr_selection=None,
+):
     errors, selected = [], {}
     if not re.fullmatch(r"[0-9a-f]{40}", sha or "") or not all(
         re.fullmatch(r"[1-9][0-9]*", str(value or "")) for value in (run, attempt)
@@ -362,7 +454,7 @@ def evaluate(root, sha, run, attempt, repo, fetch_inherited=inherited):
     for key, artifact in selected.items():
         validity[key] = "PASS"
         try:
-            validate(artifact, *key, collection)
+            validate(artifact, *key, collection, event=event, pr_selection=pr_selection)
         except (OSError, ValueError, KeyError, TypeError, ParseError) as error:
             validity[key] = "FAIL"
             errors.append(f"{artifact['path'].name}: {error}")

@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from lane_targets import DA_SEPARATION_SQL, REGISTERED_SQL
+from sql_schedule import registered_shards
 
 
 def postgres_tools(pg_config, allow_other=False):
@@ -38,6 +39,8 @@ def shard_targets(targets, index, count):
     """Partition registered targets without dropping or duplicating any target."""
     if not 1 <= count <= len(targets) or not 1 <= index <= count:
         raise ValueError("Invalid SQL shard index/count")
+    if count == 4 and targets == REGISTERED_SQL:
+        return registered_shards()[index - 1]
     return targets[index - 1 :: count]
 
 

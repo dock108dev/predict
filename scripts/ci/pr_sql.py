@@ -1,13 +1,16 @@
 """Run focused SQL obligations outside Full validation's four standard shards."""
 
+import argparse
 import json
 from pathlib import Path
 import subprocess
 import sys
 
-from fast_checks import plan
+from affected import plan as local_plan
+from fast_checks import git_paths, plan
 from lane_targets import REGISTERED_SQL
-from required_evidence import collected_nodes, validate_focused_junit
+from pr_validation import pr_identity
+from required_evidence import verify_preview, verify_supplemental
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -28,37 +31,43 @@ def supplemental_sql(commands):
     ]
 
 
-def main():
-    quality = ROOT / "test-results/quality"
-    paths = json.loads((quality / "affected.json").read_text())["paths"]
+def pr_plan():
+    """Derive obligations from the verified merge, never from an uploaded command."""
+    base = pr_identity()["base"]
+    paths = sorted(
+        git_paths(ROOT, "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--")
+    )
     targets = supplemental_sql(plan(ROOT, paths)["commands"])
-    print("Extra PR SQL targets:", targets, flush=True)
-    if not targets:
+    return dict(comparison=base, paths=paths, supplemental_sql=targets)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--plan", action="store_true", help="Write the PR preview without running SQL"
+    )
+    args = parser.parse_args()
+    quality = ROOT / "test-results/quality"
+    expected = pr_plan()
+    if args.plan:
+        preview = local_plan(ROOT, expected["paths"]) | expected
+        (quality / "affected.json").write_text(json.dumps(preview, indent=2) + "\n")
         return
-    output = quality / "extra-sql"
-    subprocess.run(
-        [
-            sys.executable,
-            "scripts/ci/postgres.py",
-            "--report-dir",
-            str(output),
-            "--tests",
-            *targets,
-        ],
-        check=True,
-    )
-    nodes = [
-        node
-        for node in collected_nodes(quality / "collected.txt")
-        if any(node == t or node.startswith((t + "::", t + "[")) for t in targets)
-    ]
-    policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
-    validate_focused_junit(
-        output / "junit.xml",
-        targets,
-        policy["preflight_optional_skips"],
-        collected=nodes,
-    )
+    targets = verify_preview(quality, expected)
+    print("Extra PR SQL targets:", targets, flush=True)
+    if targets:
+        subprocess.run(
+            [
+                sys.executable,
+                "scripts/ci/postgres.py",
+                "--report-dir",
+                str(quality / "extra-sql"),
+                "--tests",
+                *targets,
+            ],
+            check=True,
+        )
+    verify_supplemental(quality, targets)
 
 
 if __name__ == "__main__":

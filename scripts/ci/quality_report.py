@@ -7,10 +7,14 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
 from lane_targets import SGO_RECEIPT_RETRY_CASE
+from pr_sql import pr_plan
+from required_evidence import verify_preview, verify_supplemental
 from reporting import (
     behavior_table,
     case_id,
@@ -94,6 +98,14 @@ STORAGE_BEHAVIOR = (
 )
 
 CHECK_BEHAVIOR = {
+    "affected": (
+        "Affected checks on the tested PR merge",
+        "Binds the preview to the exact base and committed changes",
+    ),
+    "supplemental_sql": (
+        "Supplemental PR PostgreSQL checks",
+        "Exercises selected SQL obligations outside the four standard shards",
+    ),
     "source": (
         "CI reporter failure and recovery tests",
         "Keeps missing, failed and skipped reports visible",
@@ -202,6 +214,13 @@ def render(
     )
     if expanded or audit:
         required["uv_audit"] = root / "quality/uv-audit.json"
+    pr = expanded and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    targets = None
+    if pr:
+        required.update(
+            affected=root / "quality/affected.json",
+            supplemental_sql=root / "quality/extra-sql/junit.xml",
+        )
     if expanded:
         required.update(
             lint=None,
@@ -219,7 +238,24 @@ def render(
             if name == "postgres" and (path.parent / "failure.json").exists():
                 failure = read(path.parent / "failure.json", dict)
                 raise ValueError(failure["reason"])
-            if path is None:
+            if name == "affected":
+                if status != "PASS":
+                    raise ValueError("Missing successful PR preview")
+                targets = verify_preview(path.parent, pr_plan())
+                record["measurements"] = dict(supplemental_sql=targets)
+            elif name == "supplemental_sql":
+                if targets is None:
+                    raise ValueError("PR preview unavailable")
+                if path.exists():
+                    sql_cases, _, _ = junit(path)
+                    first = next(
+                        (case_id(c) for c in sql_cases if case_status(c) == "FAIL"),
+                        None,
+                    )
+                    if first:
+                        raise ValueError(f"First failing case: {first}")
+                record["measurements"] = verify_supplemental(root / "quality", targets)
+            elif path is None:
                 pass  # Exit status is the evidence for source/static checks.
             elif path.suffix == ".xml":
                 cases, counts, declared = junit(path)
@@ -287,7 +323,14 @@ def render(
                 ):
                     raise ValueError("invalid build measurement")
                 record["measurements"] = data
-        except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            ET.ParseError,
+            subprocess.SubprocessError,
+        ) as error:
             record["reason"] = str(error)
             if status == "PASS":
                 record["status"] = "FAIL"
@@ -372,7 +415,23 @@ def render(
     )
     text += f"\n\nEvidence: {run_reference()}. JUnit counts represent serialized case records. Declared totals may also count subtests.\n"
     if errors:
-        blocker = next(r for r in records if r["status"] != "PASS")
+        order = (
+            "lint",
+            "secrets",
+            "workflow",
+            "docs",
+            "source",
+            "affected",
+            "supplemental_sql",
+            "audit",
+            "uv_audit",
+            "package",
+        )
+        by_name = {r["name"]: r for r in records if r["status"] != "PASS"}
+        blocker = next(
+            (by_name[key] for key in order if key in by_name),
+            next(iter(by_name.values())),
+        )
         earlier = next(
             (
                 name
@@ -382,11 +441,32 @@ def render(
             None,
         )
         text += f"\nNext action: inspect the {safe(earlier or blocker['name'])} step and its artifact. {safe(blocker.get('reason'))}.\n"
+    if pr:
+        artifact = f"ci-quality-{os.environ.get('GITHUB_RUN_ID', 'local')}-{os.environ.get('GITHUB_RUN_ATTEMPT', 'local')}"
+        text += (
+            f"\nPR evidence in `{safe(artifact)}` includes `quality/affected.json`. "
+        )
+        if targets:
+            text += "Check `quality/extra-sql/junit.xml`. "
+            if all(re.fullmatch(r"[a-zA-Z0-9_./:-]+", target) for target in targets):
+                text += "Reproduce from the tested merge with PostgreSQL 16 and a fresh report directory.\n\n"
+                text += (
+                    "`python scripts/ci/postgres.py --report-dir test-results/repro-sql --tests "
+                    + " ".join(targets)
+                    + "`\n"
+                )
+            else:
+                text += "Inspect the exact selected targets in the artifact.\n"
+        elif targets == []:
+            text += "No supplemental SQL targets outside the four standard shards.\n"
+        else:
+            text += "Supplemental SQL scope is unknown. Inspect the affected step.\n"
+    elif expanded:
+        text += "PR preview and supplemental SQL do not apply to this event.\n"
     if "audit" in required:
         text += "Dependency findings use the current live database queried by pip-audit, with no comparable baseline.\n"
     identity = f"\nPR head: `{safe(os.environ.get('PR_HEAD_SHA'))}`; ref: `{safe(os.environ.get('GITHUB_REF'))}`; run: {safe(os.environ.get('CI_RUN_URL'))}.\n"
     text += identity
-    text += f"Merge queue candidate: `{safe(os.environ.get('MERGE_QUEUE_SHA'))}`.\n"
     return text, records, bool(errors)
 
 
@@ -429,7 +509,6 @@ def main():
             {
                 "schema": 1,
                 "tested_sha": os.environ.get("GITHUB_SHA"),
-                "merge_queue_sha": os.environ.get("MERGE_QUEUE_SHA"),
                 "platform": platform.platform(),
                 "python": platform.python_version(),
                 "runner": {

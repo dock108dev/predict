@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+from pr_sql import pr_plan
 from pr_validation import pr_identity
 from reporting import behavior_table, run_reference, safe, step_status
 from required_evidence import evaluate as evaluate_evidence
@@ -35,13 +36,21 @@ CHECKS = {
 
 
 def evaluate(needs):
-    if not isinstance(needs, dict) or set(needs) != set(REQUIRED):
+    if not isinstance(needs, dict) or set(needs) != {*REQUIRED, "measurement"}:
         return False, ["Required job set is missing or unexpected"]
     errors = []
     for name in REQUIRED:
         status = step_status(needs, name, "result")
         if status != "PASS":
             errors.append(f"{name} · {status}")
+    quality = needs["quality"]
+    outputs = quality.get("outputs") if isinstance(quality, dict) else None
+    measure = outputs.get("measure") if isinstance(outputs, dict) else None
+    result = step_status(needs, "measurement", "result")
+    if measure not in ("true", "false") or result != (
+        "PASS" if measure == "true" else "SKIPPED"
+    ):
+        errors.append(f"Coverage request or execution mismatch · {result}")
     return not errors, errors
 
 
@@ -52,12 +61,15 @@ def main():
     except ValueError:
         needs = None
         passed, errors = False, ["Required job results are malformed JSON"]
+    event = os.environ.get("GITHUB_EVENT_NAME")
     evidence_errors, evidence = evaluate_evidence(
         Path("test-results/signals-inputs/current"),
         os.environ.get("GITHUB_SHA"),
         os.environ.get("GITHUB_RUN_ID"),
         os.environ.get("GITHUB_RUN_ATTEMPT"),
         os.environ.get("GITHUB_REPOSITORY", ""),
+        event=event,
+        pr_selection=pr_plan() if event == "pull_request" else None,
     )
     errors.extend(evidence_errors)
     passed = passed and not evidence_errors
@@ -86,7 +98,6 @@ def main():
         if os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
         else None,
         pr_head_sha=os.environ.get("PR_HEAD_SHA"),
-        merge_queue_sha=os.environ.get("MERGE_QUEUE_SHA"),
         event=os.environ.get("GITHUB_EVENT_NAME"),
         ref=os.environ.get("GITHUB_REF"),
         run_url=os.environ.get("CI_RUN_URL"),
@@ -97,6 +108,7 @@ def main():
             else "NOT RUN"
             for name in REQUIRED
         },
+        measurement=step_status(needs, "measurement", "result"),
         check_status=statuses,
         evidence_status=evidence_statuses,
         errors=errors,
@@ -122,9 +134,10 @@ def main():
     )
     text += (
         f"Tested SHA `{safe(value['tested_sha'])}`. PR head `{safe(value['pr_head_sha'])}`. "
-        f"Merge queue candidate `{safe(value['merge_queue_sha'])}`. Event {safe(value['event'])}, "
+        f"Event {safe(value['event'])}, "
         f"ref `{safe(value['ref'])}`, attempt {safe(value['run_attempt'])}. {run_reference()}.\n"
     )
+    text += f"\nCombined application coverage · {value['measurement']} (required when requested).\n"
     text += "\n### Why these tests ran\n\n"
     text += (
         "Manual full diagnostics requested: behavior lanes may run despite a failed quality job. "

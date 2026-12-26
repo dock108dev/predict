@@ -210,25 +210,33 @@ def test_guarded_dispatch_includes_failed_application_commit_and_test_followup(
         if "/runs/46107061746/artifacts" in path:
             return json.dumps(
                 {
+                    "total_count": 1,
                     "artifacts": [
                         {
+                            "workflow_run": dict(
+                                id=46107061746, head_sha=failed, head_branch="main"
+                            ),
                             "id": 15247819391,
                             "name": "personal-beta-46107061746-1",
                             "expired": False,
                         }
-                    ]
+                    ],
                 }
             ).encode()
         if "/runs/46092622283/artifacts" in path:
             return json.dumps(
                 {
+                    "total_count": 1,
                     "artifacts": [
                         {
+                            "workflow_run": dict(
+                                id=46092622283, head_sha=base, head_branch="main"
+                            ),
                             "id": 15241348428,
                             "name": "personal-beta-46092622283-1",
                             "expired": False,
                         }
-                    ]
+                    ],
                 }
             ).encode()
         if path.endswith("/zip"):
@@ -284,13 +292,17 @@ def test_guarded_dispatch_includes_failed_application_commit_and_test_followup(
         if "/runs/46107344514/artifacts" in path:
             return json.dumps(
                 {
+                    "total_count": 1,
                     "artifacts": [
                         {
+                            "workflow_run": dict(
+                                id=46107344514, head_sha=followup, head_branch="main"
+                            ),
                             "id": 15247968836,
                             "name": "personal-beta-46107344514-1",
                             "expired": False,
                         }
-                    ]
+                    ],
                 }
             ).encode()
         return github(path)
@@ -318,9 +330,9 @@ def test_manual_recovery_can_select_broad_checks_without_using_a_stale_receipt(
 @pytest.mark.parametrize(
     ("conclusion", "job_history", "total_count", "expected_broad"),
     [
-        pytest.param("cancelled", "candidate_only", 1, False, id="only-candidate"),
+        pytest.param("cancelled", "candidate_only", 1, True, id="only-candidate"),
         pytest.param(
-            "cancelled", "personal_empty", 2, False, id="cancelled-deploy-placeholder"
+            "cancelled", "personal_empty", 2, True, id="cancelled-deploy-placeholder"
         ),
         pytest.param(
             "cancelled", "personal_started", 2, True, id="deployment-could-have-started"
@@ -416,19 +428,30 @@ def test_unsuccessful_attempt_without_receipt_needs_complete_predeploy_evidence(
                     jobs=[
                         dict(
                             job,
+                            id=index,
                             run_id=44 if job_history == "wrong_run" else 43,
                             run_attempt=2 if job_history == "wrong_attempt" else 1,
                             head_sha=head if job_history == "wrong_sha" else failed,
                         )
-                        for job in jobs
+                        for index, job in enumerate(jobs, 1)
                     ],
                 )
             ).encode()
         assert not expected_broad, path
         if "/runs/42/artifacts?" in path:
-            return (
-                b'{"artifacts":[{"id":99,"name":"personal-beta-42-1","expired":false}]}'
-            )
+            return json.dumps(
+                dict(
+                    total_count=1,
+                    artifacts=[
+                        dict(
+                            id=99,
+                            name="personal-beta-42-1",
+                            expired=False,
+                            workflow_run=dict(id=42, head_sha=base, head_branch="main"),
+                        )
+                    ],
+                )
+            ).encode()
         if path.endswith("/artifacts/99/zip"):
             raw = BytesIO()
             with ZipFile(raw, "w") as archive:
@@ -477,7 +500,9 @@ def test_unsuccessful_attempt_without_receipt_needs_complete_predeploy_evidence(
             {
                 "status": "ahead",
                 "merge_base_commit": {"sha": "b" * 40},
-                "files": [{}] * 300,
+                "files": [
+                    dict(filename=f"docs/{i}.md", status="modified") for i in range(300)
+                ],
             },
             "limit",
         ),
@@ -498,6 +523,8 @@ def test_release_broadens_if_the_installed_diff_is_unavailable(
     monkeypatch.setattr(module, "github", github)
     result = module.release_input("dock108dev/predict", "c" * 40, "43")
     assert result["broad"] and result["base"] is None and expected in result["reason"]
+    if expected == "limit":
+        assert len(result["paths"]) == 300
     plan = module.plan(ROOT, result["paths"], broad=True)
     assert "tests/test_experiment_depth_stage.py" in command(plan, "portable")
     assert "tests/test_experiment_depth_sql.py" in command(plan, "postgres")
@@ -682,6 +709,7 @@ def test_split_publish_only_or_disabled_handoff_keeps_verified_base(
                 jobs=[
                     dict(
                         name=name,
+                        id=index,
                         conclusion=status,
                         steps=job_steps,
                         status="completed",
@@ -689,7 +717,7 @@ def test_split_publish_only_or_disabled_handoff_keeps_verified_base(
                         run_attempt=1,
                         head_sha=run["head_sha"],
                     )
-                    for name, status, job_steps in jobs
+                    for index, (name, status, job_steps) in enumerate(jobs, 1)
                 ],
             )
         ).encode(),
@@ -1685,3 +1713,124 @@ def test_unknown_history_preserves_client_consumers_and_supplemental_sql():
     assert set(lanes.DA_SEPARATION_SQL) - set(lanes.REGISTERED_SQL) <= set(
         command(plan, "postgres")
     )
+
+
+@pytest.mark.parametrize("historical", [True, False])
+def test_expanded_combined_inventory_requires_complete_unique_identity(
+    monkeypatch, historical
+):
+    tool = load("fast_checks")
+    run = dict(id=100, run_attempt=1, head_sha="a" * 40, conclusion="success")
+    children = [
+        "Source, security and package",
+        "Ordinary browser journey",
+        "Offline checks",
+        "CI readiness" if historical else "Validation result",
+        "Combined application coverage",
+        "PostgreSQL storage / Storage result",
+        *(f"Offline part ({n})" for n in range(1, 13)),
+        *(f"PostgreSQL storage / SQL migrations and boards ({n})" for n in range(1, 5)),
+    ]
+    if historical:
+        children.extend(
+            [
+                "Optional disposable deployment rehearsal",
+                "Optional source-to-screen performance baseline",
+            ]
+        )
+    names = [
+        "Verify PR validation or run focused release checks",
+        "Prepare checked personal release",
+        "Exact release image advisories",
+        *(f"Validate combined main / {child}" for child in children),
+        "Personal beta checks and deploy",
+    ]
+    jobs = [
+        dict(
+            id=i,
+            run_id=100,
+            run_attempt=1,
+            status="completed",
+            head_sha=run["head_sha"],
+            name=name,
+            conclusion="skipped" if i == len(names) else "success",
+            steps=[],
+        )
+        for i, name in enumerate(names, 1)
+    ]
+    listing = dict(total_count=len(jobs), jobs=jobs)
+    monkeypatch.setattr(tool, "github", lambda _: json.dumps(listing))
+    assert tool.stopped_before_release("repos/test/actions", run)
+    for defect in [
+        dict(id=1),
+        dict(name=names[1]),
+        dict(name="Unknown"),
+        dict(status="queued"),
+        dict(head_sha="b" * 40),
+        dict(run_attempt=2),
+        dict(run_id=101),
+    ]:
+        listing["jobs"] = [*jobs[:4], jobs[4] | defect, *jobs[5:]]
+        assert not tool.stopped_before_release("repos/test/actions", run)
+    for missing in [1, 4, -1]:
+        listing["jobs"] = jobs.copy()
+        listing["jobs"].pop(missing)
+        listing["total_count"] = len(jobs) - 1
+        assert not tool.stopped_before_release("repos/test/actions", run)
+
+
+def test_modern_installation_requires_bound_artifact_and_ordered_receipt(monkeypatch):
+    tool = load("fast_checks")
+    run = dict(id=43, head_sha="a" * 40, run_attempt=1)
+    owner = dict(id=43, head_sha=run["head_sha"], head_branch="main")
+    artifact = dict(id=10, name="personal-beta-43-1", expired=False, workflow_run=owner)
+    images = [
+        dict(role=name, digest="ghcr.io/dock108dev/predict@sha256:" + str(i) * 64)
+        for i, name in enumerate(["web", "collector", "archive"])
+    ]
+    receipt = dict(
+        sha=run["head_sha"],
+        run_id="43",
+        run_attempt="1",
+        mode="deploy",
+        status="PASS",
+        deployed=True,
+        publish_only=False,
+        handoff_uncertain=False,
+        images=images,
+        receipt=" ".join(
+            [
+                "PREDICT_RELEASE_DEPLOYED",
+                run["head_sha"],
+                *(image["digest"] for image in images),
+            ]
+        ),
+    )
+    listing = dict(total_count=1, artifacts=[artifact])
+
+    def github(path):
+        if "/workflows/" in path:
+            return json.dumps(dict(workflow_runs=[run]))
+        if path.endswith("/zip"):
+            data = BytesIO()
+            with ZipFile(data, "w") as archive:
+                archive.writestr("release/metrics.json", json.dumps(receipt))
+            return data.getvalue()
+        return json.dumps(listing)
+
+    monkeypatch.setattr(tool, "github", github)
+    assert tool.installed_release("dock108dev/predict", "44") == (run["head_sha"], 43)
+    for obj, field, value in [
+        (receipt, "run_id", "42"),
+        (receipt, "run_attempt", "2"),
+        (receipt, "handoff_uncertain", True),
+        (receipt, "images", images[::-1]),
+        (receipt, "receipt", "unbound"),
+        (owner, "id", 42),
+        (owner, "head_sha", "b" * 40),
+        (listing, "total_count", 2),
+    ]:
+        with monkeypatch.context() as m:
+            m.setitem(obj, field, value)
+            with pytest.raises(ValueError):
+                tool.installed_release("dock108dev/predict", "44")

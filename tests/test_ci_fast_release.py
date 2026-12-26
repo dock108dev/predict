@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import json
 import os
 import sys
+import subprocess
 import time
 
 import pytest
@@ -21,7 +22,14 @@ REPOSITORY = module["REPOSITORY"]
 def release(tmp_path, monkeypatch):
     for key, value in dict(
         RELEASE_SHA=SHA,
-        RELEASE_SELECTION=json.dumps({"head": SHA}),
+        RELEASE_MODE="deploy",
+        RELEASE_SELECTION=json.dumps(
+            {"head": SHA, "broad": False, "plan_id": "e" * 64}
+        ),
+        GITHUB_RUN_ID="42",
+        GITHUB_RUN_ATTEMPT="1",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_EVENT_NAME="workflow_dispatch",
         GITHUB_REPOSITORY="dock108dev/predict",
         GITHUB_ACTOR="fixture",
         GH_TOKEN="fixture-token",
@@ -40,7 +48,7 @@ def release(tmp_path, monkeypatch):
             super().__init__(tmp_path)
             self.commands = []
             self.requests = []
-            self.tips = [SHA, SHA]
+            self.tips = [SHA, SHA, SHA]
             self.checkout = SHA
 
         def run(self, command, **kwargs):
@@ -99,13 +107,14 @@ def test_checked_revision_must_match_checkout_before_any_release(release):
     assert len(release.commands) == 1
 
 
-@pytest.mark.parametrize("tips", [["b" * 40], [SHA, "b" * 40]])
+@pytest.mark.parametrize("tips", [["b" * 40], [SHA, "b" * 40], [SHA, SHA, "b" * 40]])
 @pytest.mark.parametrize("maintenance", [False, True])
 def test_main_advancing_before_build_or_handoff_never_contacts_server(
-    release, tips, maintenance
+    release, tips, maintenance, monkeypatch
 ):
-    release.schema_maintenance = maintenance
-    release.result["schema_maintenance"] = maintenance
+    if maintenance:
+        monkeypatch.setenv("RELEASE_MODE", "maintenance")
+        release = type(release)()
     release.tips = list(tips)
     release.execute()
     if release.result["status"] == "PASS":
@@ -115,14 +124,18 @@ def test_main_advancing_before_build_or_handoff_never_contacts_server(
     assert not any(command[0] == "ssh" for command in release.commands)
 
 
-def test_publish_only_has_no_server_or_main_requirement(release, monkeypatch):
+def test_publish_only_requires_current_main_but_no_server(release, monkeypatch):
     for name in module["SSH_VARIABLES"]:
         monkeypatch.delenv(name)
-    release.publish_only = True
+    monkeypatch.setenv("RELEASE_MODE", "publish-only")
+    release = type(release)()
     release.execute()
     assert release.result["status"] == "PASS"
     assert not release.result["deployed"]
-    assert not any(command[0] in ("ssh", "gh") for command in release.commands)
+    assert not any(command[0] == "ssh" for command in release.commands)
+    assert sum(command[0] == "gh" for command in release.commands) == 2
+    assert release.result["publish_only"]
+    assert "Published only" in release.result["reason"]
     assert ["python", "scripts/ci/fast_checks.py"] in release.commands
 
 
@@ -142,7 +155,7 @@ def test_current_checked_revision_hands_only_pinned_manifest_to_server(release):
         (
             "Schema maintenance required; current services unchanged. "
             "Use the full maintenance release for backup and migration.",
-            "schema_maintenance=true",
+            "mode=maintenance",
         ),
         (
             "Fast release could not verify the existing schema; current services unchanged.",
@@ -163,9 +176,11 @@ def test_fast_release_reports_confirmed_pending_schema(
         module["Release"].run(release, ["ssh"], name="server-release")
 
 
-def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(release):
-    release.schema_maintenance = True
-    release.result["schema_maintenance"] = True
+def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(
+    release, monkeypatch
+):
+    monkeypatch.setenv("RELEASE_MODE", "maintenance")
+    release = type(release)()
     release.started = int(time.time()) - 120
     release.execute()
     release.handoff(dict(release.result))
@@ -353,10 +368,25 @@ def test_only_fast_preparation_uses_the_preparation_deadline(release, monkeypatc
     assert deadlines[1:] == [None, None]
 
 
-def test_publish_only_and_maintenance_are_rejected_before_runner_work(release):
-    release.schema_maintenance = release.publish_only = True
-    with pytest.raises(ValueError, match="cannot run together"):
-        release.execute()
+@pytest.mark.parametrize(
+    "override",
+    [
+        dict(RELEASE_MODE="validate-only"),
+        dict(RELEASE_MODE=""),
+        dict(RELEASE_MODE="automatic"),
+        dict(RELEASE_MODE="publish-only", RELEASE_SCHEMA_MAINTENANCE="true"),
+        dict(RELEASE_MODE="maintenance", RELEASE_PUBLISH_ONLY="true"),
+        dict(RELEASE_MODE="maintenance", GITHUB_EVENT_NAME="push"),
+        dict(GITHUB_EVENT_NAME="pull_request"),
+        dict(GITHUB_REF="refs/heads/feature"),
+        dict(GITHUB_REF="refs/tags/main"),
+    ],
+)
+def test_invalid_intent_rejected_before_any_runner_work(release, monkeypatch, override):
+    for key, value in override.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError, match="explicit"):
+        type(release)()
     assert not release.commands and not release.requests
 
 
@@ -499,10 +529,12 @@ def test_partial_publication_recovers_only_missing_tags_before_one_handoff(
     assert calls.index("web-tag-readback") < calls.index("archive-tag-retry")
     assert len(registry.remote) == 6
     assert not release.requests
+    for image in release.result["images"]:
+        assert [image["digest"]] == registry.remote[image["tag"]]["digests"]
     release.handoff(dict(release.result))
     assert len(release.requests) == 1 and release.result["deployed"]
     for image in release.result["images"]:
-        assert [image["digest"]] == registry.remote[image["tag"]]["digests"]
+        assert set(image) == {"role", "digest", "inputs"}
     events = release.result["registry"]
     assert any(e.get("result") == "missing_blob" for e in events["web"])
     assert any(e.get("result") == "interrupted" for e in events["archive"])
@@ -689,7 +721,7 @@ def test_only_complete_recovery_emits_the_workflow_manifest(
             release.handoff(manifest)
             assert len(release.requests) == 1
         else:
-            with pytest.raises(RuntimeError, match="missing_blob"):
+            with pytest.raises(SystemExit, match="sanitized"):
                 module["main"]()
             assert not output.exists() and not release.requests
     finally:
@@ -697,6 +729,9 @@ def test_only_complete_recovery_emits_the_workflow_manifest(
     report = Path("test-results/release/metrics.json").read_text()
     assert "private-marker" not in report
     assert json.loads(report)["status"] == ("PASS" if recover else "FAIL")
+    if not recover:
+        assert json.loads(report)["publication"] == "partial_or_unconfirmed"
+        assert json.loads(report)["registry"]["web"][-1]["result"] == "missing_blob"
 
 
 @pytest.mark.parametrize(
@@ -805,10 +840,13 @@ def test_burst_installs_only_current_revision(release, monkeypatch):
     for revision, tips in [
         ("a" * 40, ["a" * 40, "b" * 40]),
         ("b" * 40, ["c" * 40]),
-        ("c" * 40, ["c" * 40, "c" * 40]),
+        ("c" * 40, ["c" * 40] * 3),
     ]:
         monkeypatch.setenv("RELEASE_SHA", revision)
-        monkeypatch.setenv("RELEASE_SELECTION", json.dumps({"head": revision}))
+        monkeypatch.setenv(
+            "RELEASE_SELECTION",
+            json.dumps({"head": revision, "broad": False, "plan_id": "e" * 64}),
+        )
         current = type(release)()
         current.checkout, current.tips = revision, tips
         current.execute()
@@ -820,3 +858,254 @@ def test_burst_installs_only_current_revision(release, monkeypatch):
         else:
             assert current.result["status"] == "SKIPPED"
     assert installed == ["c" * 40]
+
+
+@pytest.mark.parametrize(
+    "mode,event,ref,tip,allowed",
+    [
+        ("validate-only", "workflow_dispatch", "heads/main", SHA, True),
+        ("publish-only", "workflow_dispatch", "heads/main", SHA, True),
+        ("deploy", "workflow_dispatch", "heads/main", SHA, True),
+        ("maintenance", "workflow_dispatch", "heads/main", SHA, True),
+        ("deploy", "push", "heads/main", SHA, True),
+        ("maintenance", "push", "heads/main", SHA, False),
+        ("validate-only", "workflow_dispatch", "heads/topic", SHA, False),
+        ("deploy", "workflow_dispatch", "tags/main", SHA, False),
+        ("deploy", "workflow_dispatch", "heads/main", "f" * 40, False),
+        ("deploy\nmode=maintenance", "workflow_dispatch", "heads/main", SHA, False),
+        ("publish", "workflow_dispatch", "heads/main", SHA, False),
+    ],
+)
+def test_actual_intent_guard_before_checkout(tmp_path, mode, event, ref, tip, allowed):
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+    ).read_text()
+    candidate, rest = workflow.split("\n  prepare:", 1)
+    prepare, rest = rest.split("\n  personal:", 1)
+    personal = rest.split("\n  advisory:", 1)[0]
+    assert "default: validate-only" in candidate
+    assert "packages: write" in prepare and "packages: write" not in candidate + rest
+    assert "outputs.mode == 'validate-only'" not in prepare + personal
+    for value in ("deploy", "maintenance", "publish-only"):
+        assert f"needs.candidate.outputs.mode == '{value}'" in prepare
+        assert (f"needs.prepare.outputs.mode == '{value}'" in personal) == (
+            value != "publish-only"
+        )
+    assert "!cancelled()" in prepare and "!cancelled()" in personal
+    assert (
+        "environment: hetzner" in personal and "environment:" not in candidate + prepare
+    )
+    assert "vars.HETZNER_DEPLOY_ENABLED == 'true'" in personal
+    guard = candidate.split("run: |\n", 1)[1].split(
+        "      - uses: actions/checkout", 1
+    )[0]
+    output = tmp_path / "intent"
+    result = subprocess.run(
+        ["bash", "-ec", 'gh() { echo "$TIP"; }\n' + guard],
+        env=dict(
+            MODE=mode,
+            GITHUB_EVENT_NAME=event,
+            GITHUB_REF="refs/" + ref,
+            GITHUB_SHA=SHA,
+            GITHUB_OUTPUT=str(output),
+            GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+            TIP=tip,
+        ),
+        timeout=10,
+    )
+    assert (result.returncode == 0) == allowed
+    if allowed:
+        assert output.read_text() == "mode=" + mode + "\n"
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("event,broad", [("workflow_dispatch", True), ("push", False)])
+@pytest.mark.parametrize("result", ["skipped", "", "failure", "cancelled", "success"])
+def test_combined_validation_required_before_registry_access(
+    release, monkeypatch, event, broad, result
+):
+    selection = json.loads(os.environ["RELEASE_SELECTION"])
+    monkeypatch.setenv("RELEASE_SELECTION", json.dumps(selection | {"broad": broad}))
+    monkeypatch.setenv("RELEASE_FULL_RESULT", result)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    candidate = type(release)()
+    if result == "success":
+        candidate.execute()
+        assert candidate.result["publication"] == "verified"
+    else:
+        with pytest.raises(ValueError, match="combined"):
+            candidate.execute()
+        assert candidate.commands == [["git", "rev-parse", "HEAD"]]
+
+
+@pytest.mark.parametrize("stage", ["checks", "proxy"])
+def test_failed_validation_retains_failure_without_tag_or_cache_write(
+    release, registry, stage, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    marker = "private-validation-sentinel"
+
+    def fail():
+        raise RuntimeError(marker)
+
+    setattr(release, stage, fail)
+    monkeypatch.setattr(sys, "argv", ["fast-release.py"])
+    monkeypatch.setitem(module["main"].__globals__, "Release", lambda _: release)
+    mask = os.umask(0o077)
+    try:
+        with pytest.raises(SystemExit, match="sanitized"):
+            module["main"]()
+    finally:
+        os.umask(mask)
+    report = Path("test-results/release/metrics.json").read_text()
+    assert marker not in report + summary.read_text() + capsys.readouterr().out
+    assert json.loads(report)["status"] == "FAIL"
+    assert json.loads(report)["failed_stage"] == stage
+    assert all(role + "-build" in registry.calls for role in module["ROLES"])
+    assert (
+        not registry.remote and "publish" not in release.phases and not release.requests
+    )
+
+
+@pytest.mark.parametrize(
+    "at_publish,after_publish", [(109, 109.99), (109, 111), (111, 112)]
+)
+def test_shared_preparation_budget_includes_final_validation_and_publication(
+    release, registry, monkeypatch, at_publish, after_publish
+):
+    # Control wall time, while running the real parallel build and registry paths.
+    origin = release.started
+    now = [origin]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    publish = release.publish_all
+
+    def proxy():
+        now[0] = origin + at_publish
+
+    def finish(*args):
+        result = publish(*args)
+        now[0] = origin + after_publish
+        return result
+
+    release.proxy = proxy
+    release.publish_all = finish
+    assert module["PREPARATION_BUDGET_SECONDS"] == 110
+    if after_publish < 110:
+        release.execute()
+        assert release.result["preparation_seconds"] == after_publish
+    else:
+        with pytest.raises(RuntimeError, match="budget"):
+            release.execute()
+        assert release.result["status"] == "FAIL"
+        assert bool(registry.remote) == (at_publish < 110)
+    assert not release.requests
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"mode": "maintenance"},
+        {"run_id": "41"},
+        {"run_attempt": "2"},
+        {"event": "push"},
+        {"status": "CANCELLED"},
+        {"publication": "partial_or_unconfirmed"},
+        {"plan_id": ""},
+        {"preparation_seconds": 110.5},
+        {"deployed": True},
+    ],
+)
+def test_foreign_stale_or_unqualified_manifest_cannot_reach_ssh(release, changes):
+    release.execute()
+    with pytest.raises(ValueError, match="checked"):
+        release.handoff(release.result | changes)
+    assert not release.requests
+
+
+@pytest.mark.parametrize("outcome", ["disconnect", "duplicate", "mixed", "installed"])
+def test_only_sanitized_verified_receipt_and_warnings_leave_runner(
+    release, monkeypatch, capsys, tmp_path, outcome
+):
+    monkeypatch.chdir(tmp_path)
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    release.execute()
+    prepared = dict(release.result)
+    marker = "private-response-sentinel"
+    prepared["images"][0]["arbitrary"] = marker
+    receiver = type(release)()
+    original = receiver.run
+
+    def run(command, **kwargs):
+        result = original(command, **kwargs)
+        if command[0] == "ssh":
+            log = receiver.directory / "server-release.log"
+            installed = log.read_text()
+            with log.open("a") as stream:
+                print(marker, file=stream)
+                if outcome == "duplicate":
+                    stream.write(installed)
+                if outcome == "mixed":
+                    print("PREDICT_RELEASE_SUPERSEDED " + SHA, file=stream)
+                for warning in module["MAINTENANCE_WARNINGS"]:
+                    print(warning, file=stream)
+                print("Maintenance warning: " + marker, file=stream)
+            if outcome == "disconnect":
+                return SimpleNamespace(returncode=255)
+        return result
+
+    receiver.run = run
+    monkeypatch.setattr(sys, "argv", ["fast-release.py", "--handoff"])
+    monkeypatch.setitem(module["main"].__globals__, "Release", lambda _: receiver)
+    monkeypatch.setenv("RELEASE_MANIFEST", json.dumps(prepared))
+    mask = os.umask(0o077)
+    try:
+        if outcome == "installed":
+            module["main"]()
+        else:
+            with pytest.raises(SystemExit, match="sanitized"):
+                module["main"]()
+    finally:
+        os.umask(mask)
+    artifact = Path("test-results/handoff")
+    metrics = artifact / "release/metrics.json"
+    assert [p for p in artifact.rglob("*") if p.is_file()] == [metrics]
+    assert (
+        marker
+        not in metrics.read_text() + summary.read_text() + capsys.readouterr().out
+    )
+    receipt = json.loads(metrics.read_text())
+    assert len(receiver.requests) == 1
+    assert receipt["deployed"] == (outcome == "installed")
+    assert receipt["handoff_uncertain"] == (outcome != "installed")
+    if receipt["deployed"]:
+        assert receipt["receipt"] == " ".join(
+            [
+                "PREDICT_RELEASE_DEPLOYED",
+                SHA,
+                *(image["digest"] for image in receipt["images"]),
+            ]
+        )
+        assert receipt["maintenance_warnings"] == [
+            "image_cleanup",
+            "offsite_queue",
+            "other",
+        ]
+        assert "offsite_queue" in summary.read_text()
+    else:
+        assert "receipt" not in receipt and "Handoff uncertain" in summary.read_text()
+
+
+def test_disabled_deployment_is_reported_separately_from_publication(
+    release, monkeypatch
+):
+    monkeypatch.setenv("HETZNER_DEPLOY_ENABLED", "false")
+    release.execute()
+    assert release.result["publication"] == "verified"
+    assert "disabled" in release.result["reason"]
+    with pytest.raises(ValueError, match="checked release"):
+        release.handoff(release.result)
+    assert not release.requests

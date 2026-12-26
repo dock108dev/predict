@@ -6,13 +6,10 @@ import platform
 from datetime import datetime, timezone
 from pathlib import Path
 
-from reporting import behavior_table, run_reference, safe, step_status
+from reporting import behavior_table, run_reference, safe
 
-SCOPES = {
-    "all": {"postgres", "security"},
-    "postgres": {"postgres"},
-    "security": {"security"},
-}
+JOBS = ("postgres", "security", "health", "compose", "benchmark")
+SCOPES = {"all": set(JOBS), **{job: {job} for job in JOBS}}
 CHECKS = {
     "postgres": (
         "Migrations and transactions on disposable PostgreSQL",
@@ -29,6 +26,16 @@ CHECKS = {
         "Separates reruns, cancellations and unavailable measurements",
         "Advisory health artifact",
     ),
+    "compose": (
+        "Exercise local roles through Compose",
+        "Checks fresh storage, replacement and signed-in replay",
+        "Compose rehearsal artifact",
+    ),
+    "benchmark": (
+        "Measure ordinary and busy workloads",
+        "Records isolated synthetic replay samples",
+        "System benchmark artifact",
+    ),
     "contract": (
         "Validate the requested assurance scope",
         "Keeps a missing or unexpected job from qualifying a run",
@@ -38,11 +45,7 @@ CHECKS = {
 
 
 def evaluate(scope, needs):
-    if (
-        scope not in SCOPES
-        or not isinstance(needs, dict)
-        or set(needs) != {"postgres", "security", "health"}
-    ):
+    if scope not in SCOPES or not isinstance(needs, dict) or set(needs) != set(JOBS):
         return False, [
             dict(
                 name="contract",
@@ -51,7 +54,7 @@ def evaluate(scope, needs):
             )
         ]
     records = []
-    for name in ("postgres", "security"):
+    for name in JOBS:
         result = needs[name].get("result") if isinstance(needs[name], dict) else None
         required = name in SCOPES[scope]
         passed = result == ("success" if required else "skipped")
@@ -61,28 +64,17 @@ def evaluate(scope, needs):
                 status="PASS" if passed and required else "N/A" if passed else "FAIL",
                 required=required,
                 job_result=result,
-                reason="Requested assurance"
-                if required
-                else "Outside selected manual scope",
+                reason=(
+                    "Requested check" if required else "Outside selected manual scope"
+                )
+                + f" (job result {safe(result)})",
             )
         )
-    health = (
-        needs["health"].get("result") if isinstance(needs["health"], dict) else None
-    )
-    records.append(
-        dict(
-            name="health",
-            status="ADVISORY",
-            required=False,
-            job_result=health,
-            reason="Job execution only; sample availability and measurements are in its own report",
-        )
-    )
     return not any(r["status"] == "FAIL" for r in records), records
 
 
 def main():
-    scope = os.environ.get("ASSURANCE_SCOPE", "all")
+    scope = os.environ.get("ASSURANCE_SCOPE")
     try:
         needs = json.loads(os.environ.get("NEEDS_JSON", "{}"))
     except ValueError:
@@ -108,18 +100,12 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     (output / "metrics.json").write_text(json.dumps(value, indent=2) + "\n")
 
-    text = f"## Scheduled assurance — {value['overall']}\n\n"
+    text = f"## Manual diagnostics — {value['overall']}\n\n"
     text += behavior_table(
         [
             (
                 CHECKS[r["name"]][0],
-                "SKIPPED (N/A)"
-                if r["status"] == "N/A"
-                else (
-                    r["status"]
-                    if r["name"] == "contract"
-                    else step_status(needs, r["name"], "result")
-                ),
+                "SKIPPED (N/A)" if r["status"] == "N/A" else r["status"],
                 CHECKS[r["name"]][1],
                 f"{CHECKS[r['name']][2]}. {r['reason']}.",
             )

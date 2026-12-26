@@ -1,11 +1,27 @@
 # Measure Full validation
 
-Use **Actions → Full validation → Run workflow** and select the coverage
-option. Choose the revision deliberately. This workflow runs the standard
-test inventory using disposable fixtures. The optional measurement changes
-timings, particularly for Python processes that serve browser requests.
-Compare runs on the same tree, runner image and test inventory before using
-their elapsed times. No coverage percentage sets a release threshold.
+## Choose the comparison
+
+For the **whole PR**, put `[measure-coverage]` in the PR description before
+opening it, pushing an update (`synchronize`) or reopening it. Full validation
+reads the description from that event. It measures the GitHub test merge
+against the PR base, verifying both parents. Editing the description alone
+does not start a run. To add measurement later, set the marker before the
+next qualifying event. Remove it before a future event to return to ordinary
+checks.
+
+For **one commit**, choose **Actions → Full validation → Run workflow** on
+the intended ref and enable `measure_coverage`. The manual comparison uses
+the dispatched commit’s first parent, even on a PR branch. A manual result
+cannot qualify a PR for release. Avoid starting a second workflow for the
+same head when the PR comparison is what you need.
+
+Both paths run the standard test inventory using disposable fixtures.
+When requested, the measurement must succeed for readiness to pass.
+Missing inputs, cancellation or a failed measurement block qualification
+for that run. No coverage percentage sets a release threshold. Measurement
+changes timings, especially for Python processes serving browser requests.
+Compare elapsed times only for similar inputs, runner images and settings.
 
 ## Read the result
 
@@ -28,9 +44,25 @@ retained successful job on a partial rerun. It verifies the revision, run,
 attempt, configuration, Python minor, coverage.py version, context and file
 digest. A missing or repeated lane, duplicate content, invalid context or
 different executable inventory stops the combined report. A rerun cannot
-substitute a different revision. A manual measurement compares the tested commit with its first parent, even on a branch. This can cover just the latest commit in a multi-commit PR. Only compare changes where the base commit
-is available. A missing diff or no executable changes cannot establish
-changed-line coverage.
+substitute a different revision. Confirm `event`, `comparison`, `base` and
+`tested_sha` in `measurement.json` before interpreting the changed lines.
+A missing comparison fails measurement. An empty executable denominator
+displays as unavailable.
+
+### Why the base matters
+
+[PR #149](https://github.com/dock108dev/predict/pull/149) changed 20 files.
+Its [manual measurement](https://github.com/dock108dev/predict/actions/runs/51724145038)
+compared `6efa73cf` with `30f52366`. Only a browser test changed.
+[PR validation](https://github.com/dock108dev/predict/actions/runs/51724151464)
+tested merge `88c0aa48` against base `afdffef7`. The PR head, test merge
+and installed merge shared tree `a72d4d03`, allowing a local replay of the
+changed-line calculation with the retained manual data. The full PR diff
+included four added lines in `sportsgameodds_worker.py`, two in a docstring
+and two inside a SQL string. Neither comparison added an executable
+Python statement or branch exit. Both denominators stayed zero for
+different reasons. This replay demonstrates the comparison logic. It
+does not supply a new hosted PR measurement.
 
 ## Measurement boundaries
 

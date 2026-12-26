@@ -177,6 +177,7 @@ class RequiredEvidenceTests(unittest.TestCase):
         for defect, message in (
             ("missing-collection", "collection unavailable"),
             ("wrong-shard-targets", "SQL shard targets"),
+            ("wrong-shard-nodes", "SQL selection differs"),
             ("quality-skip", "Required case skipped"),
             ("ordinary-browser-skip", "Required case skipped"),
             ("sql-skip", "Required case skipped"),
@@ -190,6 +191,10 @@ class RequiredEvidenceTests(unittest.TestCase):
                 sql = paths[("storage", "1")]
                 if defect == "missing-collection":
                     (quality / "collected.txt").unlink()
+                elif defect == "wrong-shard-nodes":
+                    (sql / "junit.nodes.json").write_text(
+                        (paths[("storage", "2")] / "junit.nodes.json").read_text()
+                    )
                 elif defect == "wrong-shard-targets":
                     (sql / "targets.json").write_text(
                         (paths[("storage", "2")] / "targets.json").read_text()
@@ -273,7 +278,12 @@ class RequiredEvidenceTests(unittest.TestCase):
                 self.assertEqual(result["status"], "FAIL")
                 self.assertIn(name, result["error"])
 
-    @patch.dict("os.environ", GITHUB_EVENT_NAME="pull_request")
+    @patch.dict(
+        "os.environ",
+        GITHUB_EVENT_NAME="pull_request",
+        CI_COMBINED="false",
+        PR_HEAD_SHA="a" * 40,
+    )
     def test_reissued_job_ids_require_the_exact_prior_execution(self):
         from unittest.mock import Mock
 
@@ -294,14 +304,16 @@ class RequiredEvidenceTests(unittest.TestCase):
         )
         copy = dict(original, id=2, run_attempt=2, created_at="2026-12-21T05:19:26Z")
         copy_again = dict(copy, id=3, run_attempt=3, created_at="2026-12-21T05:35:27Z")
-        repeated = dict(original, name="Ordinary browser journey", run_attempt=3)
-        part = dict(original, name="Offline part (1)")
+        repeated = dict(original, id=4, name="Ordinary browser journey", run_attempt=3)
+        part = dict(original, id=5, name="Offline part (1)")
 
         def inventory(*jobs):
             return dict(jobs=list(jobs), total_count=len(jobs))
 
-        latest = inventory(copy_again, repeated, dict(copy_again, name=part["name"]))
-        second = inventory(copy, dict(copy, name=part["name"]))
+        latest = inventory(
+            copy_again, repeated, dict(copy_again, id=6, name=part["name"])
+        )
+        second = inventory(copy, dict(copy, id=7, name=part["name"]))
         fetch = Mock(side_effect=[latest, second, inventory(original, part)])
         result = module.execution_jobs("owner/repo", "10", "3", fetch)
         self.assertEqual(result, inventory(original, repeated, part))
@@ -333,13 +345,20 @@ class RequiredEvidenceTests(unittest.TestCase):
                     "owner/repo", "10", "2", Mock(side_effect=[inventory(copy), prior])
                 )
 
-    @patch.dict("os.environ", GITHUB_EVENT_NAME="pull_request")
+    @patch.dict(
+        "os.environ",
+        GITHUB_EVENT_NAME="pull_request",
+        CI_COMBINED="false",
+        PR_HEAD_SHA="a" * 40,
+    )
     def test_rerun_inventory_truncation_or_duplicates_grants_no_reuse(self):
         from unittest.mock import patch
 
         module = load("required_evidence")
         job = dict(
             name="Ordinary browser journey",
+            id=20,
+            head_sha="a" * 40,
             run_id=10,
             run_attempt=1,
             status="completed",
@@ -349,6 +368,8 @@ class RequiredEvidenceTests(unittest.TestCase):
             None,
             dict(jobs=[None], total_count=1),
             dict(jobs=[job], total_count=2),
+            dict(jobs=[job, job], total_count=2),
+            dict(jobs=[dict(job, head_sha="b" * 40)], total_count=1),
             dict(jobs=None, total_count=0),
         ):
             with (
@@ -366,7 +387,9 @@ class RequiredEvidenceTests(unittest.TestCase):
             ):
                 self.assertEqual(module.inherited("owner/repo", "10", "2"), {})
         with patch.object(
-            module, "actions", return_value=dict(jobs=[job, job], total_count=2)
+            module,
+            "actions",
+            return_value=dict(jobs=[job, dict(job, id=21)], total_count=2),
         ):
             self.assertEqual(module.inherited("owner/repo", "10", "2"), {})
 
@@ -386,6 +409,12 @@ class RequiredEvidenceTests(unittest.TestCase):
                 dict(
                     NEEDS_JSON=json.dumps(
                         {key: dict(result="success") for key in gate.REQUIRED}
+                        | dict(
+                            measurement=dict(result="skipped"),
+                            quality=dict(
+                                result="success", outputs={"measure": "false"}
+                            ),
+                        )
                     ),
                     GITHUB_SHA="a" * 40,
                     GITHUB_RUN_ID="10",
@@ -576,4 +605,192 @@ def test_manual_measurement_compares_only_the_tested_commit(monkeypatch):
     assert (
         measurement.measurement_base(".", "a" * 40, "workflow_dispatch", {}) == "b" * 40
     )
-    assert measurement.base_sha(".", "a" * 40, "workflow_dispatch", {}) is None
+    assert (
+        load("signals_context").base_sha(".", "a" * 40, "workflow_dispatch", {}) is None
+    )
+
+
+def test_full_rejects_skipped_or_uncollected_pdf_and_compatibility_sql(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    module = load("required_evidence")
+    paths = readiness_evidence(tmp_path)
+    sql = paths[("storage", "2")] / "toolchain.json"
+    toolchain = json.loads(sql.read_text())
+    sql.write_text(json.dumps(dict(toolchain, postgres_major=15)))
+    renderer = next(
+        name
+        for name, path in module.offline_modules().items()
+        if path == module.PDF_MODULE
+    )
+    junit = paths[("ci-offline", None)] / (renderer + ".xml")
+    suite = ET.parse(junit)
+    ET.SubElement(
+        suite.getroot()[0],
+        "skipped",
+        message="Poppler is a renderer deployment dependency",
+    )
+    suite.getroot().set("skipped", "1")
+    suite.write(junit)
+    errors, evidence = module.evaluate(tmp_path, "a" * 40, "10", "1", "owner/repo")
+    assert any("SQL runtime" in e for e in errors)
+    assert evidence["storage-2"]["status"] == "FAIL"
+    assert evidence["ci-offline"]["status"] == "FAIL"
+    collected = paths[("ci-quality", None)] / "quality/collected.txt"
+    collected.write_text(
+        collected.read_text().replace(
+            module.PDF_CASE, module.PDF_MODULE + "::test_unrelated"
+        )
+    )
+    errors, _ = module.evaluate(tmp_path, "a" * 40, "10", "1", "owner/repo")
+    assert any("real PDF extraction" in e for e in errors)
+
+
+def test_pr_preview_uses_only_verified_commits(monkeypatch):
+    import pytest
+
+    tool = load("pr_sql")
+    base = "b" * 40
+    monkeypatch.setattr(tool, "pr_identity", lambda: {"base": base})
+    paths = {"tests/test_latest_board_sql.py", "docs/CI.md"}
+
+    def committed(root, *args):
+        assert args == ("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--")
+        return paths
+
+    monkeypatch.setattr(tool, "git_paths", committed)
+    preview = tool.pr_plan()
+    assert preview["comparison"] == base
+    assert preview["paths"] == sorted(paths)
+    assert "tests/test_latest_board_sql.py" in preview["supplemental_sql"]
+    monkeypatch.setattr(tool, "pr_identity", lambda: {})
+    with pytest.raises(KeyError):
+        tool.pr_plan()
+
+
+def test_supplemental_sql_summary_and_readiness_recheck_the_same_obligations(
+    tmp_path, monkeypatch
+):
+    import html
+
+    # Run 50894783403 failed PostgreSQL after green source tests and reported PASS.
+    reporter = load("quality_report")
+    evidence = load("required_evidence")
+    root = readiness_evidence(tmp_path)[("ci-quality", None)]
+    quality = root / "quality"
+    package = root / "package"
+    package.mkdir()
+    (package / "metrics.json").write_text('{"status":"PASS","wheel_bytes":42}')
+    (quality / "secret-metrics.json").write_text('{"status":"PASS","findings":0}')
+    for name in ("audit.json", "uv-audit.json"):
+        (quality / name).write_text('{"dependencies":[{"name":"example","vulns":[]}]}')
+    outcomes = {name: {"outcome": "success"} for name in evidence.QUALITY_CHECKS}
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_RUN_ID", "10")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    text, _, failed = reporter.render(outcomes, root, expanded=True)
+    assert not failed and "do not apply" in text
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    for name in ("affected", "supplemental_sql"):
+        outcomes[name] = {"outcome": "success"}
+    preview = dict(comparison="b" * 40, paths=["docs/CI.md"], supplemental_sql=[])
+    monkeypatch.setattr(reporter, "pr_plan", lambda: preview)
+    plan = quality / "affected.json"
+    metrics = quality / "metrics.json"
+
+    def render(expected):
+        text, checks, failed = reporter.render(outcomes, root, expanded=True)
+        assert failed == expected, text
+        report = json.loads(metrics.read_text())
+        report.update(event="pull_request", checks=checks)
+        metrics.write_text(json.dumps(report))
+        return html.unescape(text)
+
+    def errors():
+        return evidence.evaluate(
+            tmp_path,
+            "a" * 40,
+            "10",
+            "1",
+            "owner/repo",
+            event="pull_request",
+            pr_selection=preview,
+        )[0]
+
+    assert "scope is unknown" in render(True)
+    plan.write_text(json.dumps(preview))
+    assert "No supplemental SQL targets" in render(False)
+    assert not errors()
+    target = "tests/test_current_publication_repair.py"
+    preview.update(paths=[target], supplemental_sql=[target])
+    assert errors()  # A passing empty plan copied from another comparison.
+    plan.write_text(json.dumps(preview))
+    assert "targets.json" in render(True)
+    sql = quality / "extra-sql"
+    sql.mkdir()
+    (sql / "targets.json").write_text(json.dumps([target]))
+    (sql / "toolchain.json").write_text(
+        json.dumps(
+            dict(
+                suite="focused-sql",
+                postgres_major=16,
+                qualification="primary",
+                python="3.14.5",
+                shard_index=1,
+                shard_count=1,
+            )
+        )
+    )
+    name = "test_temporal_source_reselection_cannot_be_overwritten_by_older_estimate"
+    node = f"{target}::PublicationRepairSQL::{name}"
+    (sql / "junit.nodes.json").write_text(json.dumps([node]))
+    collected = quality / "collected.txt"
+    nodes = evidence.collected_nodes(collected) + [node]
+    collected.write_text(
+        "\n".join([*nodes, "", f"{len(nodes)} tests collected in 0.1s"])
+    )
+    case = f'<testcase classname="tests.test_current_publication_repair.PublicationRepairSQL" name="{name}">'
+    xml = sql / "junit.xml"
+    report = (
+        '<testsuite tests="1" failures="0" errors="0" skipped="0">'
+        + case
+        + "</testcase></testsuite>"
+    )
+    xml.write_text(
+        report.replace('failures="0"', 'failures="1"').replace(
+            "</testcase>", "<failure/></testcase>"
+        )
+    )
+    outcomes["supplemental_sql"]["outcome"] = "failure"
+    text = render(True)
+    assert "Quality results · FAIL" in text and name in text
+    assert "ci-quality-10-1" in text and f"--tests {target}" in text
+    xml.write_text(report)
+    for status in ("failure", "cancelled", "skipped", None):
+        outcomes["supplemental_sql"]["outcome"] = status
+        render(True)
+        assert errors()
+    outcomes["supplemental_sql"]["outcome"] = "success"
+    render(False)
+    assert not errors()
+    xml.write_text(report.replace(name, "test_wrong_case"))
+    assert errors()
+    xml.unlink()
+    assert errors()
+
+
+def test_duplicate_attempt_alias_cannot_shadow_required_report(tmp_path):
+    import shutil
+
+    paths = readiness_evidence(tmp_path)
+    alias = tmp_path / "ci-quality-10-01"
+    shutil.copytree(paths[("ci-quality", None)], alias)
+    metrics = alias / "quality/metrics.json"
+    metrics.write_text(
+        json.dumps(dict(json.loads(metrics.read_text()), run_attempt="01"))
+    )
+    errors, _ = load("required_evidence").evaluate(
+        tmp_path, "a" * 40, "10", "1", "owner/repo"
+    )
+    assert errors

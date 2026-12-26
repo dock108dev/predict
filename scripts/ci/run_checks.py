@@ -15,7 +15,7 @@ import time
 import tempfile
 import xml.etree.ElementTree as ET
 
-from offline_shards import PARTS, combine, node_client, partition
+from offline_shards import PARTS, combine, node_client, partition, poppler_owner
 from selection import (
     offline_modules,
     offline_clients,
@@ -187,7 +187,6 @@ def write_report(output, records, started):
         },
         "tested_sha": os.environ.get("GITHUB_SHA"),
         "pr_head": os.environ.get("PR_HEAD_SHA"),
-        "merge_queue_sha": os.environ.get("MERGE_QUEUE_SHA"),
         "event": os.environ.get("GITHUB_EVENT_NAME", "local"),
         "run_id": os.environ.get("GITHUB_RUN_ID"),
         "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
@@ -271,7 +270,7 @@ def write_report(output, records, started):
         f"## Offline contract — {overall}",
         f"Candidate: `{safe(report['tested_sha'])}`; PR head: `{safe(report['pr_head'])}`; event: {safe(report['event'])}",
         f"{safe(report['platform'])}; Python {safe(platform.python_version())}; tools: {safe(report['tools'])}",
-        f"Ref: `{safe(report['ref'])}`; {run_reference()}; merge queue candidate: `{safe(report['merge_queue_sha'])}`",
+        f"Ref: `{safe(report['ref'])}` · {run_reference()}",
         (
             f"JUnit case records: {totals['tests']}; passed: {totals['passed']}; failed: {totals['failed']}; skipped: {totals['skipped']}."
             if report["counts"] is not None
@@ -329,13 +328,13 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--part", type=int, choices=range(1, PARTS + 1))
     mode.add_argument("--combine", type=Path)
+    mode.add_argument(
+        "--poppler-owner",
+        action="store_true",
+        help="Print the offline part requiring pdftotext and exit",
+    )
     args = parser.parse_args()
     output = Path(args.output).resolve()
-    if output.exists() and any(output.iterdir()):
-        parser.error(
-            "Use an empty report directory; stale reports must never qualify this run"
-        )
-    output.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
     commands = [
@@ -358,9 +357,6 @@ def main():
                 False,
             )
         )
-    # Each invocation owns its coverage DB; parallel/local checks cannot erase
-    # or inherit a prior measurement from the checkout.
-    os.environ["COVERAGE_FILE"] = str(output / ".coverage")
     for name, source in offline_modules(ROOT).items():
         commands.append(
             (
@@ -386,6 +382,17 @@ def main():
         )
     for name, source in offline_clients(ROOT).items():
         commands.append((name, ["node", str(ROOT / "tests" / source)], False))
+    if args.poppler_owner:
+        print(poppler_owner(commands))
+        return 0
+    if output.exists() and any(output.iterdir()):
+        parser.error(
+            "Use an empty report directory; stale reports must never qualify this run"
+        )
+    output.mkdir(parents=True, exist_ok=True)
+    # Each invocation owns its coverage DB; parallel/local checks cannot erase
+    # or inherit a prior measurement from the checkout.
+    os.environ["COVERAGE_FILE"] = str(output / ".coverage")
     reports = [
         (
             "coverage-json",
