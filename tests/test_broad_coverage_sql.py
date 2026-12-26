@@ -104,6 +104,11 @@ class BroadCoverageSQL(IsolatedAsyncioTestCase):
         self.assertNotIn('coverage',BACKGROUND.active)
 
     async def matrix(self):
+        # The worker runs inline here. Give it its own memory sample so earlier
+        # tests and coverage instrumentation don't consume its admission budget.
+        from app.collection.background_work import BackgroundWork
+        self.enterContext(patch('app.collection.background_work.BACKGROUND',
+                                BackgroundWork(sampler=lambda:64*1024*1024)))
         # Runtime, observation, estimate and Coverage owners precede every event.
         self.service.status=lambda:dict(issues=[],exclusions=[],database=dict(state='available'),
             coverage=self.service.coverage.snapshot())
@@ -132,7 +137,8 @@ class BroadCoverageSQL(IsolatedAsyncioTestCase):
             at=max(row['quote']['times']['received_at'] for row in CurrentRowStore(db).capture(include_depth=False)['records'])
             with patch('app.collection.runtime_status.clock',return_value=stamp(at)):
                 self.state.write(self.service)
-            self.assertTrue(reconcile(db,at=at)['published'])
+            result=reconcile(db,at=at)
+            self.assertTrue(result['published'],result)
             value=read(db,at=at)
         self.assertEqual(value['global_totals']['retained_observations'],72,(self.owner.observation_error,self.owner.coverage_error))
         self.assertEqual(value['global_totals']['supported_comparison_observations'],60,
@@ -260,8 +266,14 @@ class BroadCoverageSQL(IsolatedAsyncioTestCase):
         from app.storage import coverage_latest
 
         await self.matrix()
+        from app.collection.background_work import BACKGROUND
         with self.connect() as db:
             prior=db.execute("SELECT revision FROM comparison_publication WHERE kind='coverage'").fetchone()
+            with patch.object(BACKGROUND,'sampler',return_value=530*1024*1024):
+                deferred=reconcile(db)
+            self.assertFalse(deferred['published'])
+            self.assertEqual(deferred['reason'],'background_memory_capacity')
+            self.assertEqual(db.execute("SELECT revision FROM comparison_publication WHERE kind='coverage'").fetchone(),prior)
             with patch.object(coverage_latest,'MAX_CAPTURE_BYTES',1):
                 with self.assertRaisesRegex(ValueError,'coverage_capture_capacity'):
                     reconcile(db)
