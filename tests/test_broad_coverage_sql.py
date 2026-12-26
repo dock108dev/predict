@@ -69,7 +69,13 @@ class BroadCoverageSQL(IsolatedAsyncioTestCase):
                 return original_totals(connection,*args)
             with patch.object(coverage_latest,'_stream_capture_totals',side_effect=planned_capture):
                 result=reconcile(db)
-            self.assertTrue(result['published'])
+            # EXPLAIN runs before admission. Report the decision from this capture
+            # without dumping the plan or sampling memory again after the fact.
+            self.assertTrue(result['published'], dict(
+                reason=result.get('reason'), deferred=result.get('deferred'),
+                resident_bytes=result.get('resident_bytes'),
+                reserved_bytes=result.get('reserved_bytes'), plan_count=len(plans),
+            ))
             self.assertTrue(plans)
             self.assertTrue(all(plan == (False,'off') for plan in plans))
             self.assertEqual(db.execute('SHOW jit').fetchone()['jit'],'on')
