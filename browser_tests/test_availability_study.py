@@ -1006,14 +1006,17 @@ async def exercise_portfolio_replay(page, home, data):
     trade = page.locator(".portfolio-trade > summary")
     await expect(trade).to_have_count(1)
     await expect(trade).to_contain_text("Indiana −11.5")
-    await expect(trade).to_contain_text("17¢")
+    await expect(trade).to_contain_text("+488")
+    await expect(trade).not_to_contain_text("¢")
     await expect(trade).to_contain_text("+3.16%")
     await expect(trade).not_to_contain_text("+4.56%")
     await trade.press("Enter")
     path_steps = page.locator(".portfolio-path li")
     await expect(path_steps.nth(0)).to_contain_text("+4.56%")
+    await expect(path_steps.nth(0)).to_contain_text("+500 ask")
     await expect(path_steps.nth(1)).to_contain_text("+3.16%")
     await expect(path_steps.nth(3)).to_contain_text("+3.16%")
+    await expect(path_steps.nth(3)).to_contain_text("+488 average")
     await check_layout(page, "portfolio-synthetic-active")
     # Feed the normal Performance and Settled screens the same frozen example.
     from tests.test_sportsbook_close import fixture, END
@@ -1034,12 +1037,18 @@ async def exercise_portfolio_replay(page, home, data):
             await expect(report.locator("svg circle")).to_have_count(1)
             await report.locator("summary").first.press("Enter")
             await expect(report).to_contain_text("-22.86 pp")
+            await expect(report).to_contain_text("Fair close")
+            await expect(report).to_contain_text("+400")
         else:
-            await expect(trade).to_contain_text("Sportsbook close · -8.57%")
-            await trade.press("Enter")
-            await expect(page.locator(".trade-benchmark")).to_contain_text(
-                "Below the 3% rule"
+            await expect(trade).to_contain_text(
+                "Sportsbook close · +400 fair · EV -8.57%"
             )
+            await trade.press("Enter")
+            detail = page.locator(".trade-benchmark")
+            await expect(detail).to_contain_text("Below the 3% rule")
+            await expect(detail).to_contain_text("Fair odds at entry · FanDuel +300")
+            await expect(detail).to_contain_text("Fair odds at close · FanDuel +350")
+            await expect(detail).to_contain_text("DraftKings +400")
         await check_layout(page, "closing-" + name)
     await replay(purchase(modeled_stake_usd=None))
     await page.goto(home)
@@ -1094,6 +1103,7 @@ class VerifiedPaperStudy(LatestBoardFixture):
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.set_default_timeout(6500)
             api = str(server.make_url("/api/research/workspace/availability"))
+            page.set_default_timeout(7000)
             home = str(server.make_url("/experiments?view=availability"))
             with (
                 patch.dict(
@@ -1164,6 +1174,8 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 self.assertEqual(row["paper_status"], "filled")
                 self.assertEqual(row["grade_pnl_usd"], "-27")
                 self.assertEqual(row["execution_modeled_net_ev_pct"], "4.10")
+                self.assertEqual(row["execution_average_odds"], "+100")
+                self.assertEqual(row["execution_fair_odds"], "-118")
                 self.assertEqual(row["execution_receipt"], "execution-proof")
                 self.assertEqual(float(row["execution_dispatch_ms"]), 23)
                 for width in (390, 540, 820, 1366):
@@ -1177,6 +1189,7 @@ class VerifiedPaperStudy(LatestBoardFixture):
                     trade = page.locator(".portfolio-trade > summary")
                     await expect(trade).to_contain_text("Toronto")
                     await expect(trade).to_contain_text("Loss")
+                    await expect(trade).to_contain_text("-108 after fees")
                     await expect(trade).to_contain_text("-$27.00")
                     await expect(trade).to_contain_text("-$28.11")
                     await check_layout(page, "portfolio-settled-" + str(width))
@@ -1239,6 +1252,10 @@ class VerifiedPaperStudy(LatestBoardFixture):
                     inspect = page.get_by_role("button", name=f"Inspect #{oid}")
                     await inspect.press("Enter")
                     await expect(dialog).to_contain_text("Simulated fill · Loss")
+                    await expect(dialog).to_contain_text("Exchange ask")
+                    await expect(dialog).to_contain_text("50¢")
+                    await expect(dialog).to_contain_text("Fair odds")
+                    await expect(dialog).to_contain_text("-118")
                     await expect(dialog).to_contain_text("23 ms")
                     await expect(
                         dialog.get_by_text("Frozen evidence", exact=True)
@@ -1262,6 +1279,9 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 await expect(trade).not_to_contain_text("-$27.00")
                 await trade.press("Enter")
                 await expect(page.locator(".portfolio-path")).to_contain_text(
+                    "FanDuel · Fair odds -118"
+                )
+                await expect(page.locator(".portfolio-path")).to_contain_text(
                     "Result update pending"
                 )
                 inspect = page.get_by_role("button", name=f"Inspect evidence #{oid}")
@@ -1284,4 +1304,226 @@ class VerifiedPaperStudy(LatestBoardFixture):
                 await page.set_viewport_size(dict(width=390, height=844))
                 await exercise_portfolio_replay(page, home, data)
                 self.assertFalse(errors)
+            await browser.close()
+
+
+def main_grade(db, trade, state):
+    """Project a retained grade and its correction after the disposable purchase."""
+    terms = trade["execution"]["liquidity"]
+    identity = "main-" + state
+    if state == "win":
+        db.execute("""INSERT INTO ev_experiment_record(id,kind,payload_bytes,payload,game_id)
+            VALUES ('policy','policy',2,'{}',NULL),('schedule','schedule',2,'{}','game'),
+            ('main-win','outcome',2,'{}','game'),('main-loss','outcome',2,'{}','game')""")
+        db.execute("""INSERT INTO ev_experiment_game(id,policy_id,provider,source_event_id,event,
+            discovered_at,first_observed_at,schedule_id,outcome_id)
+            VALUES ('game','policy','sportsgameodds','sgo-game','{}',now(),now(),'schedule','main-win')""")
+    else:
+        db.execute(
+            "UPDATE ev_experiment_game SET outcome_id='main-loss' WHERE id='game'"
+        )
+    grade = dict(
+        state=state,
+        result_head_id=identity,
+        outcome_id=identity,
+        home_score=5 if state == "win" else 3,
+        away_score=4,
+        observed_at=datetime.now(timezone.utc).isoformat(),
+        staked_usd=terms["modeled_stake_usd"],
+        expected_usd=terms["modeled_expected_profit_usd"],
+        pnl_usd=terms["modeled_win_profit_usd"]
+        if state == "win"
+        else terms["modeled_loss_usd"],
+    )
+    db.execute(
+        """UPDATE verified_paper_attempt SET grade=%s,game_id='game',schedule_id='schedule'
+        WHERE observation_id=%s""",
+        (Jsonb(grade), trade["observation_id"]),
+    )
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class MainFirstStudy(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+
+    async def test_review_choice_stop_history_correction_and_weekly_snapshot(self):
+        from fractions import Fraction as F
+        from zipfile import ZipFile
+        from tests.main_first_fixture import purchase
+        from scripts.weekly_paper import evaluate
+        from scripts.weekly_paper_view import render
+        from app.storage import availability, main_measurements
+
+        with self.connect() as db:
+            legacy = availability.control(db, "start_paper", None)["run_id"]
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        errors = []
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as pw,
+        ):
+            browser = await pw.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            page = await browser.new_page(viewport=dict(width=390, height=844))
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.set_default_timeout(7000)
+            home = str(server.make_url("/experiments?view=availability"))
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+                await page.goto(home)
+                review = page.get_by_role("button", name="Review main-first")
+                stop = page.get_by_role("button", name="Stop paper experiment")
+                dialog = page.get_by_role("dialog")
+                await review.press("Enter")
+                await expect(dialog).to_contain_text("Review only")
+                start = dialog.get_by_role("button", name="Start main-first experiment")
+                await expect(start).to_have_count(0)
+                await page.keyboard.press("Escape")
+                await stop.click()
+                await expect(stop).to_have_count(0)
+                await review.click()
+                await expect(dialog).to_contain_text("$10 including fees")
+                await expect(dialog).to_contain_text("60 minutes")
+                await check_layout(page, "main-review")
+                await start.click()
+                await expect(
+                    page.get_by_text("No games sampled yet.", exact=False)
+                ).to_be_visible()
+                with self.connect() as db:
+                    run = availability.active_run(db)
+                    assert (
+                        str(run["id"]) != legacy
+                        and run["paper_policy"] == "main-first-v1"
+                    )
+                    trade = await purchase(db)
+                    at = datetime.now(timezone.utc)
+                    for key, reason, covered in (
+                        ("Thin", "insufficient_displayed_size", True),
+                        ("Stale", "stale", False),
+                        ("Single", None, True),
+                    ):
+                        main_measurements.observe(
+                            db,
+                            run,
+                            key,
+                            at + timedelta(minutes=45),
+                            at,
+                            [
+                                dict(
+                                    name=key,
+                                    id=key,
+                                    venue="kalshi",
+                                    family="moneyline",
+                                    side="away",
+                                    period="full_game",
+                                    role="main",
+                                    price="1/2",
+                                    liquidity="1",
+                                    covered=covered,
+                                    reason=reason,
+                                )
+                            ],
+                        )
+                for width in (390, 1280):
+                    await page.set_viewport_size(dict(width=width, height=900))
+                    await page.goto(home)
+                    panel = page.locator(".experiment-analytics")
+                    await expect(panel).to_contain_text("4 games observed")
+                    await expect(panel).to_contain_text(
+                        "1 of 1 decisions had multiple verified candidates"
+                    )
+                    await (
+                        panel.locator("summary").filter(has_text="Thin").press("Enter")
+                    )
+                    await expect(panel).to_contain_text("Too little depth")
+                    await (
+                        panel.locator("summary")
+                        .filter(has_text="Purchased")
+                        .press("Enter")
+                    )
+                    await expect(panel).to_contain_text(
+                        "Highest verified EV among mains"
+                    )
+                    await expect(panel.locator(".main-contender")).to_have_count(2)
+                    await expect(panel).to_contain_text("Main takes priority")
+                    await expect(panel).to_contain_text("Grade pending")
+                    await expect(panel).to_contain_text("Awaiting kickoff")
+                    await expect(panel).to_contain_text("Fair odds at entry")
+                    await panel.get_by_role(
+                        "button", name="Show sampled lines"
+                    ).first.click()
+                    await expect(panel).to_contain_text("Omitted line samples")
+                    await check_layout(page, "main-decisions-" + str(width))
+                    await panel.get_by_role("link", name="Open trade").click()
+                    await page.locator(".portfolio-trade > summary").press("Enter")
+                    await page.get_by_role("button", name="Inspect evidence").click()
+                    await expect(dialog).to_contain_text("Frozen evidence")
+                    await expect(dialog).to_contain_text("Full $10 model")
+                    await expect(dialog).not_to_contain_text("$25")
+                    await check_layout(page, "main-inspect-" + str(width))
+                    await page.keyboard.press("Escape")
+                    await page.get_by_role(
+                        "link", name="Performance", exact=True
+                    ).click()
+                    await expect(panel).to_contain_text("Simulated exposure")
+                    await check_layout(page, "main-performance-" + str(width))
+                await stop.click()
+                await expect(stop).to_have_count(0)
+                for state in ("win", "loss"):
+                    width = 390 if state == "loss" else 1280
+                    await page.set_viewport_size(dict(width=width, height=900))
+                    with self.connect() as db:
+                        main_grade(db, trade, state)
+                    await page.goto(home + "&run=" + str(run["id"]) + "&panel=settled")
+                    await expect(page.locator(".portfolio-trade")).to_contain_text(
+                        state.title()
+                    )
+                    await page.locator(".portfolio-trade > summary").press("Enter")
+                    await expect(page.locator(".portfolio-path")).to_contain_text(
+                        "Grade · " + state.title()
+                    )
+                    await check_layout(page, "main-settled-" + str(width))
+                    await page.get_by_role("link", name="Game decisions").click()
+                    async with page.expect_download() as download:
+                        await page.get_by_role("link", name="Export study ZIP").click()
+                    path = await (await download.value).path()
+                    with ZipFile(path) as archive:
+                        context = json.loads(archive.read("context.json"))
+                        rows = list(
+                            csv.DictReader(
+                                StringIO(archive.read("opportunities.csv").decode())
+                            )
+                        )
+                    stats = context["measurements"]
+                    assert (
+                        stats["unknown"],
+                        stats["zero"],
+                        stats["one"],
+                        stats["multiple"],
+                    ) == (1, 1, 1, 1)
+                    assert sorted(r["paper_status"] for r in rows) == [
+                        "contender",
+                        "filled",
+                    ]
+                    result = evaluate(rows, context)
+                    assert result["exposure"]["active_usd"] == "0"
+                    assert F(result["exposure"]["peak_usd"]) == F("9.9984")
+                    assert result["total"]["actual"] == F(
+                        "10.8316" if state == "win" else "-9.9984"
+                    )
+                    assert "Main-first" in render(result)
+                assert not errors, errors
             await browser.close()

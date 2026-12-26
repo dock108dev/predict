@@ -222,6 +222,7 @@ def test_reciprocal_rejection_has_one_receipt_item_and_both_exact_destinations(m
     (dict(posted_probability=None, book_observed=False), 'book_unobserved', (0, 0, 0, 0, 0)),
     (dict(execution_expired=True, posted_probability='4/5'), 'native_book_confirmation_expired', (1, 0, 0, 0, 0)),
     (dict(posted_probability='4/5', best_level_purchase_usd='0'), 'odds_outside_range', (1, 0, 0, 0, 0)),
+    (dict(best_level_purchase_usd=None), 'displayed_size_unknown', (1, 1, 0, 0, 0)),
     (dict(best_level_purchase_usd='24.999'), 'below_minimum_size', (1, 1, 0, 0, 0)),
     (dict(reference_changed=True, valuation_gap='reference_revision_changed'),
      'reference_revision_changed', (1, 1, 1, 0, 0)),

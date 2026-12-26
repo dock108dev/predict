@@ -4,6 +4,7 @@ from fractions import Fraction as F
 
 from psycopg.types.json import Jsonb
 
+from app.comparison import main_risk, net_win
 from app.comparison.pregame_valuation import decimal_display
 from app.comparison.event_links import provider_key
 from app.storage.store import encoded, hashed, stamp
@@ -46,8 +47,13 @@ def _cashflows(execution):
     flows = depth['modeled_cashflows']
     win, loss = (F(flows[k]['net_profit_usd']) for k in ('win', 'loss'))
     expected = probability * win + (1-probability) * loss
+    if depth.get('version') == main_risk.VERSION:
+        valid = (depth.get('paper_policy') == main_risk.POLICY and main_risk.valid_terms(depth)
+                 and win == F(depth['modeled_win_profit_usd']) and loss == F(depth['modeled_loss_usd']))
+    else:
+        valid = win >= net_win.TARGET
     if (depth['cashflow_scope'] != 'completed_full_game' or set(flows) != {'win', 'loss'}
-            or not 0 < probability < 1 or cost <= 0 or loss != -cost or win < 25
+            or not 0 < probability < 1 or cost <= 0 or loss != -cost or not valid
             or expected != F(depth['modeled_expected_profit_usd']) or expected != cost * F(depth['modeled_net_ev'])):
         raise ValueError('inconsistent_frozen_cashflows')
     return dict(win=win, loss=loss, expected=expected, cost=cost)

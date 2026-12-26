@@ -117,6 +117,54 @@ def _first_order(path, *, posted, target):
     return None
 
 
+def price_path(result, receipt, at, expected, price_limit, fees_enabled, target):
+    """Authenticate one native book and fee schedule before either sizing rule."""
+    if not receipt:
+        result.update(reason='no_book_receipt')
+        return None
+    _result_fields(result, receipt)
+    if receipt.get('reason'):
+        result.update(reason=receipt['reason'])
+        return None
+    if receipt['venue'] not in VENUES or target <= 0:
+        raise ValueError('depth_contract_outside_scope')
+    contract = execution_contract.validate_receipt(receipt, at, expected)
+    if receipt.get('lifecycle_valid_until') and stamp(receipt['lifecycle_valid_until']) <= at:
+        raise ValueError('native_market_halted')
+    if not receipt['levels']:
+        if receipt['complete'] is True:
+            result.update(status='confirmed_empty', size_status='confirmed_empty',
+                          available_native_quantity='0', available_purchase_usd='0', reason='confirmed_empty')
+        else:
+            result.update(reason='truncated')
+        return None
+    ask = F(receipt['levels'][0]['price'])
+    limit = ask if price_limit is None else F(price_limit)
+    if not 0 < limit < 1:
+        raise ValueError('depth_price_limit_invalid')
+    _, ladder, levels, _ = _book(receipt, limit, bands=receipt['price_bands'])
+    step = F(receipt['quantity_increment'])
+    if (step not in (F('.01'), 1) or F(receipt['payout_usd']) != 1
+            or any(size % step for _, size, _ in levels)):
+        raise ValueError('depth_quantity_grid_unverified')
+    complete = receipt['complete'] is True or ladder[-1][0] > limit
+    _availability(result, levels, payout=F(1), complete=complete)
+    quantity = ladder[0][1]
+    result.update(limit_price=wire(limit), best_price=wire(ask), quantity_increment=wire(step),
+                  best_level_quantity=wire(quantity), best_level_purchase_usd=wire(ask * quantity),
+                  quantity_unit='native_contracts', posted_odds=american(1 / ask))
+    if not levels:
+        result.update(status='above_limit', size_status='above_limit', reason='above_limit')
+        return None
+    if fees_enabled is not True:
+        raise ValueError('fee_mode_disabled')
+    result.update(_fee_terms(receipt, at))
+    execution_contract.completed_game_equality(contract)
+    path = _PricePath(receipt, levels)
+    path.bound = True
+    return path
+
+
 def evaluate(receipt, *, at, probability, expected, price_limit=None, fees_enabled=True,
              target=TARGET, probabilities=None, cashflow_rules=None):
     """Without a limit, price a target at the ask even if thin.
@@ -132,45 +180,13 @@ def evaluate(receipt, *, at, probability, expected, price_limit=None, fees_enabl
                   price_model=posted, status='unknown', size_status='unknown', reason=None,
                   target_status='unknown', full_size_supported=False, modeled_net_ev=None,
                   eligible=False, supported_eligible=False, qualifies=False)
-    if not receipt:
-        return dict(result, reason='no_book_receipt')
-    _result_fields(result, receipt)
     try:
-        if receipt.get('reason'):
-            return dict(result, reason=receipt['reason'])
-        if receipt['venue'] not in VENUES or target <= 0:
-            raise ValueError('depth_contract_outside_scope')
-        contract = execution_contract.validate_receipt(receipt, at, expected)
-        if receipt.get('lifecycle_valid_until') and stamp(receipt['lifecycle_valid_until']) <= at:
-            raise ValueError('native_market_halted')
-        if not receipt['levels']:
-            if receipt['complete'] is True:
-                return dict(result, status='confirmed_empty', size_status='confirmed_empty',
-                            available_native_quantity='0', available_purchase_usd='0', reason='confirmed_empty')
-            return dict(result, reason='truncated')
-        ask = F(receipt['levels'][0]['price'])
-        limit = ask if posted else F(price_limit)
-        if not 0 < limit < 1:
-            raise ValueError('depth_price_limit_invalid')
-        _, ladder, levels, _ = _book(receipt, limit, bands=receipt['price_bands'])
-        step = F(receipt['quantity_increment'])
-        if (step not in (F('.01'), 1) or F(receipt['payout_usd']) != 1
-                or any(size % step for _, size, _ in levels)):
-            raise ValueError('depth_quantity_grid_unverified')
-        complete = receipt['complete'] is True or ladder[-1][0] > limit
-        _availability(result, levels, payout=F(1), complete=complete)
-        quantity = ladder[0][1]
-        result.update(limit_price=wire(limit), best_price=wire(ask), quantity_increment=wire(step),
-                      best_level_quantity=wire(quantity), best_level_purchase_usd=wire(ask * quantity),
-                      quantity_unit='native_contracts', posted_odds=american(1 / ask))
-        if not levels:
-            return dict(result, status='above_limit', size_status='above_limit', reason='above_limit')
-        if fees_enabled is not True:
-            raise ValueError('fee_mode_disabled')
-        result.update(_fee_terms(receipt, at))
-        execution_contract.completed_game_equality(contract)
-        path = _PricePath(receipt, levels)
-        path.bound = True
+        path = price_path(result, receipt, at, expected, price_limit, fees_enabled, target)
+        if path is None:
+            return result
+        complete = not result['availability_is_lower_bound']
+        ask, quantity = path.levels[0][0], F(result['best_level_quantity'])
+        step, contract = path.step, receipt['contract']
         order = _first_order(path, posted=posted, target=target)
         if order is None:
             if not complete or posted:

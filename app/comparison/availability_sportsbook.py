@@ -11,7 +11,7 @@ from app.storage.availability import WINDOW
 from app.storage.sgo_schedule_review import canonical_roles
 from app.storage.sportsgameodds_reference import prepare_page
 from app.storage.store import stamp
-from . import availability_result
+from . import availability_result, main_first
 from .current_pregame import BEST_BOOKS, reference_key
 from .game_phase import scheduled_phase
 from .pregame_reference import target
@@ -98,6 +98,16 @@ def verify(original, page, *, trigger_at, at, evidence=None):
         ref, _, reason = native_trading.reference(original['record'], game, rows, at=at)
         if not ref:
             return dict(result, reason=reason, attempted_prices=list(quotes))
+        if original.get('paper_policy') == main_first.POLICY:
+            inputs = native_trading.reference_inputs(game['sgo_event_id'], prepare_page(page), at,
+                                                     kickoff=stamp(game['sgo_start']))
+            try:
+                current = main_first.classify(original['record'], ref, inputs, at)
+            except ValueError as error:
+                return dict(result, reason=str(error))
+            result['classification'] = current
+            if any(current[k] != original['classification'][k] for k in ('role', 'anchor', 'strike')):
+                return dict(result, reason='classification_changed')
         change = _price_change(original['reference'], ref)
         if stamp(page.received_at) > trigger_at + WINDOW:
             return dict(result, status='late', reason='sportsbook_late', reference=ref, price_change=change)

@@ -1,0 +1,206 @@
+"""Main-first path through working tables, verification, fill and independent export."""
+import csv
+import io
+from fractions import Fraction as F
+
+from app.storage import availability, main_sampler
+from app.research import availability_report, verified_grades
+from scripts import weekly_paper
+from tests.latest_board_fixture import LatestBoardFixture
+from tests.main_first_fixture import purchase
+
+
+class MainFirst(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            db.execute("TRUNCATE availability_run, ev_experiment_game, native_trading_offer, native_trading_snapshot, current_event, sgo_quote_revision CASCADE")
+            self.run = availability.control(db,'start_main',None)['run_id']
+
+    async def test_round_trip(self):
+        with self.connect() as db:
+            trade = await purchase(db)
+            assert F(trade['execution']['liquidity']['modeled_stake_usd']) == F('9.9984')
+            main_sampler.sample(db,{})
+            assert verified_grades.grade_batch(db) == 1
+            availability.control(db,'stop',self.run)
+            with db.transaction():
+                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                report = availability_report.read(db,run_id=self.run)
+                with availability_report.read(db,run_id=self.run,export=True) as raw:
+                    rows = list(csv.DictReader(io.TextIOWrapper(raw)))
+            assert len(rows) == 2
+            result = weekly_paper.evaluate(rows,report)
+            assert result['decisions'][0]['reason'] == 'highest_main_ev'
+            assert report['measurements']['multiple'] == 1
+
+    async def test_after_stop_correction_preserves_fill_and_replay(self):
+        from datetime import timedelta
+        from app.research import experiment
+        from app.storage.store import stamp
+        from app.collection import sgo_game_results
+        from app.collection.sportsgameodds_adapter import parse_page
+        from tests.test_availability_sportsbook import body
+        import json
+
+        with self.connect() as db:
+            trade = await purchase(db)
+            assert verified_grades.grade_batch(db) == 1
+            availability.control(db, 'stop', self.run)
+            start = stamp(trade['execution']['book']['contract']['starts_at'])
+            for minutes, points, state, pnl in ((95,'5','win','10.8316'), (96,'2','loss','-9.9984')):
+                at = start+timedelta(minutes=minutes)
+                data = json.loads(body(start,kickoff=start))
+                event = data['data'][0]
+                event['status'].update(completed=True,started=True,finalized=True,ended=True)
+                event['teams']['home']['score'] = points
+                event['teams']['away']['score'] = '4'
+                page = parse_page(json.dumps(data).encode(),at.isoformat())
+                observations = sgo_game_results.observations(page,known_at=at.isoformat())
+                assert experiment.observe_outcomes(db,observations,at=at)['matched'] == 1
+                assert verified_grades.grade_batch(db) == 1
+                saved = db.execute('SELECT grade,execution FROM verified_paper_attempt').fetchone()
+                assert saved['execution'] == trade['execution']
+                assert saved['grade']['state'] == state, saved['grade']
+                assert F(saved['grade']['pnl_usd']) == F(pnl)
+                assert F(saved['grade']['expected_usd']) == F('.4166')
+
+    async def test_unchanged_clock_opens_main_without_refresh(self):
+        from datetime import timedelta
+        from tests.main_first_fixture import publish, now
+        with self.connect() as db:
+            kickoff = publish(db, minutes=61, expire=85)
+            run = availability.active_run(db)
+            game = db.execute('SELECT canonical_game_id FROM native_trading_offer LIMIT 1').fetchone()['canonical_game_id']
+            main_sampler.sample_game(db,run,game,kickoff,at=now())
+            assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+            at = kickoff-timedelta(minutes=60)
+            main_sampler.sample_game(db,run,game,kickoff,at=at)
+            [row] = db.execute('SELECT original,deadline FROM availability_observation').fetchall()
+            assert row['original']['classification']['role'] == 'main'
+            assert row['deadline'] == at+timedelta(seconds=25)
+            main_sampler.sample_game(db,run,game,kickoff,at=kickoff-timedelta(minutes=30))
+            assert db.execute('SELECT count(*) n FROM availability_observation').fetchone()['n'] == 1
+            from app.storage.main_measurements import report
+            assert report(db,run)['games'][0]['windows']['both']['reasons']['stale'] == 2
+
+    async def test_live_or_rescheduled_blocks_execution(self):
+        from app.storage import verified_paper
+        from tests.main_first_fixture import publish, verify, transport, response
+        with self.connect() as db:
+            publish(db)
+            main_sampler.sample(db,{})
+            async with transport(response) as native:
+                await verify(db,native)
+            job = verified_paper.claim(db,'kalshi')
+            assert job and not verified_paper.allowed(db,job)
+            for update in ("""jsonb_set(facts,'{status,live}','true')""",
+                           """jsonb_set(facts,'{scheduled_start}',to_jsonb((clock_timestamp()+interval '2 hours')::text))"""):
+                with db.transaction(force_rollback=True):
+                    db.execute("UPDATE current_event SET facts="+update)
+                    assert verified_paper.allowed(db,job,saving=True) == 'occurrence_changed'
+            with db.transaction(force_rollback=True):
+                db.execute("UPDATE availability_observation SET deadline=clock_timestamp()")
+                from tests.main_first_fixture import now
+                job['deadline'] = now()
+                assert verified_paper.allowed(db,job,saving=True) == 'execution_expired'
+
+    async def test_worker_and_owner_transition(self):
+        import asyncio
+        from unittest.mock import patch
+        from app.collection import availability_worker as worker
+        from app.storage import database_roles
+        from tests.main_first_fixture import publish, transport, response, fresh
+        with self.connect() as db:
+            availability.control(db,'stop',self.run)
+            prior = availability.control(db,'start_paper',self.run)['run_id']
+            publish(db,minutes=55)
+            old = db.execute('SELECT count(*) n FROM availability_observation').fetchone()['n']
+            assert old
+            availability.control(db,'stop',prior)
+            run = availability.control(db,'start_main',prior)['run_id']
+            database_roles.enable(db)
+
+            def connect():
+                db = self.connect()
+                db.execute('SET ROLE predict_collector')
+                return db
+
+            async with transport(response) as native, asyncio.timeout(12):
+                with patch.object(worker.availability_sgo,'fetch',fresh):
+                    owner = worker.AvailabilityWorker(native,connector=connect,service=object())
+                    owner.start()
+                    try:
+                        while not (result := db.execute("""SELECT status,reason FROM verified_paper_attempt
+                                WHERE run_id=%s AND finished_at IS NOT NULL""",(run,)).fetchone()):
+                            await asyncio.sleep(.03)
+                    finally:
+                        await owner.close()
+            assert result['status'] == 'filled', result
+            db.execute('SET ROLE predict_web')
+            availability.control(db,'stop',run)
+            assert db.execute('SELECT count(*) n FROM availability_observation WHERE run_id=%s',(prior,)).fetchone()['n'] == old
+            with db.transaction():
+                assert availability_report.read(db,run_id=run)['total'] == 1
+                assert availability_report.read(db,run_id=prior)['total'] == old
+
+    async def test_stopped_close_replays_after_source_rotation(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from app.research import closing_receipts, sportsbook_close
+        from app.storage import main_measurements
+        from app.storage.store import stamp
+
+        with self.connect() as db:
+            trade = await purchase(db)
+            assert verified_grades.grade_batch(db) == 1
+            availability.control(db,'stop',self.run)
+            oid = trade['observation_id']
+            kickoff = stamp(trade['execution']['book']['contract']['starts_at'])
+            close = (kickoff-timedelta(minutes=3)).isoformat()
+            proof = closing_receipts.collect(db,self.run,[oid],kickoff-timedelta(seconds=1))[str(oid)]
+            assert proof['same_schedule']
+            prices = [dict(q,source_at=close,price_american='-110') for q in proof['entry_prices']]
+            frame = dict(received_at=close,parsed_at=close,receipt='authored', event_id='game',
+                         teams=proof['teams'],league='NBA',starts_at=kickoff.isoformat(),phase='pregame',
+                         status={},alternates=True,quotes=prices)
+            pending = [{str(oid):dict(error='unavailable')},
+                       {str(oid):dict(proof,frames=[dict(error='unavailable')])},
+                       {str(oid):dict(proof,frames=[frame])}]
+            with patch.object(closing_receipts,'collect',side_effect=pending) as collect:
+                for seconds in [0,10,60,65,360]:
+                    main_measurements.retain_close(db,at=kickoff+timedelta(seconds=seconds))
+                assert collect.call_count == 3
+            db.execute("DELETE FROM main_paper_window")
+            with patch.object(closing_receipts.sqlite3,'connect',side_effect=AssertionError):
+                main_measurements.retain_close(db,at=kickoff)
+                restored = closing_receipts.collect(db,self.run,[oid],kickoff)
+                with db.transaction():
+                    report = availability_report.read(db,run_id=self.run)
+            assert restored[str(oid)]['frames'] == [frame]
+            assert report['measurements']['multiple'] == 1
+            row = report['paper']['portfolio']['active']['rows'][0]
+            result = sportsbook_close.summarize([row],restored,kickoff)
+            assert result['matched'] == result['positive'] == 1, result['missing']
+            assert F(result['trades'][str(oid)]['expected_exact']) == F('.4166')
+
+    async def test_capacity_gap_needs_a_real_write_and_coalesces(self):
+        with self.connect() as db:
+            run = availability.active_run(db)
+            for _ in range(3):
+                main_sampler._coverage(db, run, {'measurement_capacity'}, {'different_game'})
+                main_sampler._coverage(db, run, set(), set())
+                [gap] = db.execute("SELECT * FROM availability_gap").fetchall()
+                assert gap['ended_at'] is None and gap['reason'] == 'measurement_capacity'
+                main_sampler._coverage(db, run, set(), {'resumed'})
+                [gap] = db.execute("SELECT * FROM availability_gap").fetchall()
+                assert gap['ended_at'] is not None
+
+    async def test_earlier_sportsbook_cutoff_matches_window(self):
+        from app.storage.main_measurements import report
+        with self.connect() as db:
+            await purchase(db)
+            db.execute("""UPDATE availability_observation SET original=jsonb_set(original,
+                '{row,kickoff}',to_jsonb((detected_at+interval '30 minutes 15 seconds')::text))""")
+            [game] = report(db,self.run)['games']
+            assert list(game['windows']) == ['both']
+            assert 'measurement_missing' not in game['reasons']

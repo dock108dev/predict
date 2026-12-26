@@ -12,7 +12,7 @@ from .native_trading_dashboard import (
 )
 from .native_trading_eligibility import BOOK_GAP, current_reference_reason, dashboard_exclusion
 from .native_trading_projection import dashboard_row
-from .native_trading_values import DASHBOARD_MIN_DEPTH_USD, HORIZON, verified_main_line
+from .native_trading_values import DASHBOARD_STAKE_USD, HORIZON, verified_main_line
 from .store import stamp
 
 
@@ -78,7 +78,7 @@ def _paper_observed_clock(row):
 
 def _paper_offer(db, row, saved, *, at, mode):
     row = {**row, **{name: saved[name] for name in ('committed_depth', 'committed_calculation')}}
-    stake, shortest, longest = F(DASHBOARD_MIN_DEPTH_USD), F(1), F(0)
+    stake, shortest, longest = F(DASHBOARD_STAKE_USD), F(1), F(0)
     try:
         _rank_dashboard_depth(db, [row], at=at, mode=mode, stake=stake, shortest=shortest, longest=longest)
         if not row.get('dashboard_depth'):

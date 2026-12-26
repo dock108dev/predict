@@ -35,6 +35,7 @@ from .native_trading_dashboard import (
 )
 from .native_trading_values import (
     DASHBOARD_EVIDENCE_AGE,
+    DASHBOARD_STAKE_USD,
     DASHBOARD_LAST_SEEN as DASHBOARD_LAST_SEEN,
     DASHBOARD_MIN_DEPTH_USD as DASHBOARD_MIN_DEPTH_USD,
     DASHBOARD_ODDS_MAX as DASHBOARD_ODDS_MAX,
@@ -759,7 +760,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 dashboard_depth = _dashboard_depth(
                     current_calculation, dict(
                         book=receipt, record=record, reference=ref, book_valid_until=book_deadline,
-                    ), at=at, stake=F(DASHBOARD_MIN_DEPTH_USD), mode=mode,
+                    ), at=at, stake=F(DASHBOARD_STAKE_USD), mode=mode,
                 )
             payload["dashboard_depth"] = dashboard_depth
             payload["dashboard_calculation"] = dashboard_calculation(dashboard_depth)

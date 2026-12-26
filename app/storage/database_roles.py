@@ -124,6 +124,9 @@ def _grant_policy(db):
         grant_updates(db, 'public', 'verified_paper_attempt', terminal, WEB)
         grant_updates(db, 'public', 'verified_paper_attempt',
                       (*terminal, 'claimed_at', 'execution', 'game_id', 'schedule_id', 'grade'), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.main_paper_budget') IS NOT NULL AS present").fetchone()['present']:
+        grant_updates(db, 'public', 'main_paper_budget', ('generation',), COLLECTOR)
+        grant(db, 'INSERT, UPDATE', 'public', ('main_paper_game', 'main_paper_window'), COLLECTOR)
     if db.execute("SELECT to_regclass('public.ev_experiment_depth') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('ev_experiment_depth',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.ev_experiment_checkpoint_commit') IS NOT NULL AS present").fetchone()['present']:

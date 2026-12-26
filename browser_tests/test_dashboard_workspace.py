@@ -4209,7 +4209,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
 
     reads, details = [], []
     fail = False
-    default = dict(min_depth_usd="25", odds_min=-300, odds_max=300)
+    default = dict(min_depth_usd="1", odds_min=-500, odds_max=500)
     short_book = dict(
         priced=3, in_odds_range=3, at_price_minimum=0, current_reference=0, modeled=0
     )
@@ -4295,7 +4295,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         table = page.get_by_role("table", name="Upcoming markets")
         expect(table).to_be_visible()
         applied = page.locator("#dashboard-applied")
-        expect(applied).to_have_text("$25 minimum size to rank")
+        expect(applied).to_have_text("$1 minimum size to rank")
         assert reads[0] == dict(limit="50", offset="0", view="upcoming", live="1")
         ev_cells = table.locator('[data-label="Recorded EV"], [data-label="EV"]')
         expect(ev_cells).to_have_text(["+3.00%", "-2.00%"])

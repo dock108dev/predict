@@ -11,24 +11,28 @@ export const paperRules=[first,after,limits,credits,
   'Partial and repeat quotes stay in Opportunities without new verification requests. A missing attempt record indicates an evidence gap.',
   'A simulated fill uses visible depth and modeled fees. Execution, queue position and settlement payouts are not guaranteed. Results use matching recorded outcomes.'];
 
-export function reviewPaper(start) {
+export function reviewPaper(start,policy) {
   const dialog=node('dialog',undefined,'study-detail');
   dialog.setAttribute('aria-labelledby','paper-start-title');
   const header=node('header',undefined,'experiment-header');
-  const heading=node('h2','Start verified paper trading?');
+  const heading=node('h2',policy?(start?'Start main-first paper trading?':'Main-first paper trading'):'Start verified paper trading?');
   heading.id='paper-start-title';
   header.append(heading);
   const buttons=node('div',undefined,'workspace-links');
-  const cancel=node('button','Cancel');
+  const cancel=node('button',start?'Cancel':'Close');
   cancel.onclick=()=>dialog.close();
-  const submit=node('button','Start paper experiment','control-primary');
+  const submit=node('button',policy?'Start main-first experiment':'Start paper experiment','control-primary');
   submit.onclick=()=>{
     submit.disabled=true;
     dialog.close();
     start();
   };
-  buttons.append(cancel,submit);
-  dialog.append(header,node('p','Start a new pregame simulation on Kalshi and Polymarket US. Only new quotes count.'),
+  buttons.append(cancel);
+  if (start) buttons.append(submit);
+  if (policy) {
+    dialog.append(header,...policy.map(text=>node('p',text)),
+      ...(!start?[note('A run is active. Review only. Starting a new study requires an explicit Stop.')]:[]),buttons);
+  } else dialog.append(header,node('p','Start a new pregame simulation on Kalshi and Polymarket US. Only new quotes count.'),
     node('p',first),node('p',after),node('p',limits),
     note(credits),buttons);
   dialog.onclose=()=>dialog.remove();
@@ -37,12 +41,12 @@ export function reviewPaper(start) {
   cancel.focus();
 }
 
-export function paperHeadline(paper,quantity,pinned) {
+export function paperHeadline(paper,quantity,pinned,main) {
   const panel=node('div',undefined,'study-headline');
   const result=node('div'), text=node('div');
   result.append(node('strong',paper.run_attempts?pct(paper.run_filled/paper.run_attempts):'No attempts'),
-    node('p',quantity(paper.run_filled,'simulated fill')+' / '+quantity(paper.run_attempts,'first attempt')));
-  text.append(note((pinned?'All observations through #'+pinned:'Full run')+' · First full-size attempt per selection and exchange. Fills require a fresh order book after both checks.'));
+    node('p',quantity(paper.run_filled,'simulated fill')+' / '+quantity(paper.run_attempts,main?'decision':'first attempt')));
+  text.append(note((pinned?'All observations through #'+pinned:'Full run')+(main?' · One decision per comparison. A game can fill only once.':' · First full-size attempt per selection and exchange. Fills require a fresh order book after both checks.')));
   panel.append(result,text);
   return panel;
 }
@@ -51,25 +55,28 @@ const ratio=(n=0,d=0)=>d?stack(count(n)+' / '+count(d),pct(n/d)):'Unavailable';
 
 export function paperResults(data,{block,title,grid,quantity,inspect,attemptLink}) {
   const {paper,selected_combined:fresh}=data;
+  const main=!!data.measurements;
   const {statuses:s,results,most_attempts_one_game:peak,games,diagnostics}=paper;
   const {overall:all,kalshi,polymarket_us:poly}=results;
   const {total:t,groups,failures,filled_games}=diagnostics;
   const byVenue=(label,fn)=>[label,...[all,kalshi,poly].map(fn)];
   const comparison=rows=>grid(['Measure','All','Kalshi','Polymarket US'],rows);
-  const outcomes=data.paper_outcomes.filter(key=>!['missing','skipped'].includes(key)).map(key=>[
+  const outcomes=data.paper_outcomes.filter(key=>!['missing','skipped','contender'].includes(key)).map(key=>[
     t[key]?attemptLink(title(key),key):title(key),count(t[key]||0),all.attempts?pct((t[key]||0)/all.attempts):'Unavailable'
   ]);
-  const sections=[block('First attempt outcomes',
+  const sections=[block(main?'Decision outcomes':'First attempt outcomes',
+    main?note(quantity(data.selected,'contender')+' · '+quantity(all.attempts,'decision')+
+      '. Each decision appears on the selected offer or one representative row if the comparison failed.'):
     note(quantity(data.selected,'observation')+' · '+quantity(s.skipped||0,'skip')+' · '+quantity(all.attempts,'first attempt')),
-    note(count(t.full_size||0)+' full size · '+count(t.paper_duplicate||0)+' repeats · '+count(t.paper_partial||0)+' partial size'+
+    main?note('Venue filters keep decisions represented on that exchange. See Game decisions for all contenders together.'):note(count(t.full_size||0)+' full size · '+count(t.paper_duplicate||0)+' repeats · '+count(t.paper_partial||0)+' partial size'+
       (t.unknown_size?' · '+count(t.unknown_size)+' with unknown size':'')),
     grid(['One per attempt','Count','Share'],outcomes),
     note(quantity(games,'game')+' with attempts · '+quantity(filled_games,'game')+' with fills'+
-      (peak>1?' · Peak of '+count(peak)+' attempts in one game · Shared risk within games':'')),inspect)];
+      (peak>1?' · Peak of '+count(peak)+(main?' comparisons in one game':' attempts in one game · Shared risk within games'):'')),inspect)];
   if (s.missing) sections.push(node('p',count(s.missing)+' observations have a missing attempt record. Check the evidence before interpreting results.','study-warning'));
   const stage=(name,key,base='attempts')=>[name,...[t,groups.venue.kalshi||{},groups.venue.polymarket_us||{}].map(g=>ratio(g[key],g[base]))];
   sections.push(block('Verification and execution',comparison([
-    stage('First attempts / observations','attempts','observed'),
+    stage(main?'Decisions / contenders':'First attempts / observations','attempts','observed'),
     stage('Conclusive verification','conclusive'),
     stage('Exchange price held or improved','price'),
     stage('Exchange price and size','exchange'),
@@ -79,7 +86,7 @@ export function paperResults(data,{block,title,grid,quantity,inspect,attemptLink
     stage('Execution request / verified','execution_sent','verified'),
     stage('Fills / verified','verified_fills','verified'),
     stage('Fill rate','filled'),
-  ]),note('Rates use first attempts unless labeled otherwise. Conclusive means verified at ≥3% after fees or ruled out. A timely exchange rejection on price or size can rule out a purchase even if sportsbook verification was incomplete.'),
+  ]),note(main?'Rates are per decision unless labeled otherwise. A contender alone contributes only to the observation count. An unresolved higher-priority choice can block a fill.':'Rates use first attempts unless labeled otherwise. Conclusive means verified at ≥3% after fees or ruled out. A timely exchange rejection on price or size can rule out a purchase even if sportsbook verification was incomplete.'),
   note(quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,'known verification credit')+
     (fresh.unknown_charges?' · '+quantity(fresh.unknown_charges,'unknown charge'):'')+'. Shared requests count once in this selection.')));
   if ((t.filled||0)>(t.verified_fills||0)) sections.push(note('Some recorded fills lack complete verification evidence. They count toward fill rate and are excluded from fills per verified attempt.'));
@@ -135,8 +142,8 @@ export function paperBreakdowns(data,dimensions,{block,title,choose,when}) {
   };
   selector.select.onchange=render;
   render();
-  return [block('First attempts and fills',selector.label,
-    note('All rates use first attempts. Conclusive includes economic rejections. Verified requires both checks and at least 3% after fees.'),results)];
+  return [block(data.measurements?'Decisions and fills':'First attempts and fills',selector.label,
+    note(data.measurements?'All rates use the decision representative. Contenders count separately in Observed.':'All rates use first attempts. Conclusive includes economic rejections. Verified requires both checks and at least 3% after fees.'),results)];
 }
 
 export function paperLabel(row,title) {

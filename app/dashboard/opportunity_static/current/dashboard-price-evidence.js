@@ -42,6 +42,8 @@ const reasons = {
   reference_withdrawn: 'Sportsbook reference withdrawn',
   unverified_main_line: 'Main line unverified',
   alternate_line: 'Alternate line',
+  displayed_size_unknown: 'Size at ask unknown',
+  insufficient_model_depth: 'Thin at the modeled stake',
   truncated: 'Insufficient proven depth',
 };
 
@@ -58,6 +60,8 @@ export const exclusionLabels = {
   no_price: 'No current exchange price',
   price: 'Outside odds range',
   quantity: 'Below minimum size',
+  model_depth: reasons.insufficient_model_depth,
+  size_unknown: reasons.displayed_size_unknown,
   waiting: 'Awaiting first recorded sportsbook update',
   line: 'Missing exact sportsbook line',
   opposite: 'One side missing at the same book',

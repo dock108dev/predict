@@ -38,7 +38,7 @@ from .native_trading_schedule import occurrence_groups, schedule_display, schedu
 from .pregame_known_withdrawals import phase_closed, reference_known_unavailable
 from .store import hashed, stamp
 from .native_trading_values import (
-    DASHBOARD_EVIDENCE_AGE, DASHBOARD_LAST_SEEN, DASHBOARD_MIN_DEPTH_USD,
+    DASHBOARD_EVIDENCE_AGE, DASHBOARD_LAST_SEEN, DASHBOARD_MIN_DEPTH_USD, DASHBOARD_STAKE_USD,
     DASHBOARD_ODDS_MAX, DASHBOARD_ODDS_MIN, HORIZON, PRIORITY_WINDOW,
     _dashboard_depth, _default_dashboard_calculation, _default_dashboard_inputs,
     dashboard_calculation, dashboard_price,
@@ -297,22 +297,27 @@ def _dashboard_inputs(db, rows):
     return {entry["id"]: entry for entry in inputs}
 
 
-def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
-    candidates, coverage = depth_candidates(rows, stake=stake, shortest=shortest, longest=longest)
+def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest, minimum=None):
+    candidates, coverage = depth_candidates(rows, stake=stake if minimum is None else minimum,
+                                             shortest=shortest, longest=longest)
     # The writer publishes the default basis together with each offer. A
     # user-selected amount can still be previewed against that same image.
-    default = stake == F(DASHBOARD_MIN_DEPTH_USD)
+    default = stake == F(DASHBOARD_STAKE_USD)
     # Unranked Novig observations still need the posted-price basis. Never
     # substitute the discovery projection (a different size and price scope).
     # Older heads without a pair predate publication of venue-only depth.
     price_only = []
     for row in rows:
-        if not (row.get("observed") and row.get("venue") == "novig" and row["fresh"]):
+        if not row.get("observed") or not row["fresh"] or row["venue"] in net_win.VENUES:
+            continue
+        if not supports_stake(row["best_level_purchase_usd"], stake):
+            row.update(comparison_stake=wire(stake), venue_depth=None, comparison_shortage=True)
+            continue
+        if row["venue"] != "novig":
             continue
         row["venue_depth"] = None
         row["comparison_stake"] = wire(stake)
-        if row["fee_mode"] != mode or not row["posted_probability"] or not supports_stake(
-                row["best_level_purchase_usd"], stake):
+        if row["fee_mode"] != mode or not row["posted_probability"]:
             continue
         if default and row["committed_depth"]:
             row["venue_depth"] = row["committed_depth"]
@@ -327,6 +332,8 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
         row["venue_depth"] = _dashboard_depth(row, dict(evidence, reference=None), at=at, stake=stake, mode=mode)
     qualified = []
     for row, _ in candidates:
+        if row.get("comparison_shortage"):
+            continue
         evidence = by_id.get(row["snapshot_id"])
         depth = (_dashboard_depth(row, evidence, at=at, stake=stake, mode=mode)
                  if evidence else row["committed_depth"])
@@ -343,11 +350,11 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
 
 
 def _retained_dashboard_depth(
-    db, live, *, parameters, search_filter, stake, shortest, longest, offer_ids=None
+    db, live, *, parameters, search_filter, stake, minimum, shortest, longest, offer_ids=None
 ):
     at = parameters["at"]
     floor = at - DASHBOARD_LAST_SEEN
-    use_published_depth = stake == F(DASHBOARD_MIN_DEPTH_USD)
+    use_published_depth = stake == F(DASHBOARD_STAKE_USD)
     rows = db.execute(
         """WITH live_slots AS (
             SELECT * FROM unnest(%(live_ids)s::text[],%(live_bets)s::text[],
@@ -451,7 +458,7 @@ def _retained_dashboard_depth(
     for row in rows:
         if (
             not in_odds_range(F(row["posted_probability"]), longest, shortest)
-            or not supports_stake(row["best_level_purchase_usd"], stake)
+            or not supports_stake(row["best_level_purchase_usd"], minimum)
         ):
             continue
         key = row["id"], dashboard_bet_key(row)
@@ -882,8 +889,6 @@ def _current_market_heads(
             parameters[f"{name}_denominator"] = value.denominator
         price = "(rank.posted->>'native_price_probability')"
         size_ok = _wire_ratio_bound("(rank.liquidity->>'best_level_purchase_usd')", ">=", "size")
-        if observed:
-            size_ok = f"({size_ok} OR (snap.dashboard_depth IS NULL AND ({execution_until})<=o.published_at))"
         qualifies = " AND ".join((
             size_ok,
             _wire_ratio_bound(price, "<=", "shortest"),
@@ -1224,7 +1229,7 @@ def _current_market_heads(
 def current_offers(
     db, *, at, until=None, games=None, members=None, sport=None, family=None, event=None, ids=None,
     paper=False, exact=False, priced_only=False, main_only=False, observed=False, include_recheck=False,
-    comparison_stake=DASHBOARD_MIN_DEPTH_USD,
+    comparison_stake=DASHBOARD_STAKE_USD,
 ):
     """Read current offers on the Dashboard's published basis without paging.
 
@@ -1248,7 +1253,11 @@ def current_offers(
     if observed and not paper:
         apply_market_deadlines(rows, tracked, at=at)
     stake, shortest, longest = F(comparison_stake), F(1), F(0)
-    _rank_dashboard_depth(db, rows, at=at, mode=mode, stake=stake, shortest=shortest, longest=longest)
+    # Game and Details reads share the Dashboard's default admission, while
+    # legacy paper reads and manual comparison budgets retain their own size.
+    minimum = (F(DASHBOARD_MIN_DEPTH_USD) if observed and not paper and stake == F(DASHBOARD_STAKE_USD)
+               else stake)
+    _rank_dashboard_depth(db, rows, at=at, mode=mode, minimum=minimum, stake=stake, shortest=shortest, longest=longest)
     # Games already has the projection, exact witnesses and interruption
     # verdict on each classified head. Direct and paper reads reopen evidence.
     if by_member:
@@ -1264,7 +1273,7 @@ def current_offers(
         saved = row if by_member else displayed[row["snapshot_id"]]
         authority = row.get("quote_authority")
         if not row.get("dashboard_depth"):
-            row["eligibility_reason"] = dashboard_exclusion(row, stake=stake, shortest=shortest, longest=longest)
+            row["eligibility_reason"] = dashboard_exclusion(row, stake=minimum, shortest=shortest, longest=longest)
         quote = dashboard_row(saved["view"], {
             **row, **saved, "show_witnesses": True, "reference_interrupted": interrupted or row.get("reference_interrupted"),
             "upcoming_unranked": "eligibility_reason" in row,
@@ -1413,9 +1422,12 @@ def dashboard(
     qualified = upcoming or view in (None, "", "ranked")
     if focused and not (live_projection and qualified):
         raise ValueError("Focused Dashboard requires a ranked projection.")
-    stake = shortest = longest = None
+    # The default filter must not silently turn a $25 stake preview into
+    # a $1 purchase. Custom amounts retain the existing preview contract.
+    minimum = F(min_depth_usd)
+    stake = F(DASHBOARD_STAKE_USD) if minimum == F(DASHBOARD_MIN_DEPTH_USD) else minimum
+    shortest = longest = None
     if qualified:
-        stake = F(min_depth_usd)
         shortest, longest = ((F(1), F(0)) if worktable
                              else (dashboard_price(odds_min), dashboard_price(odds_max)))
     parameters = dict(
@@ -1455,7 +1467,7 @@ def dashboard(
         db, parameters=parameters, at=at, timings=timings, pins=pins, search=search,
         ids=recent_heads,
         update_scope=update_scope, focused=focused, compact=first_page_heads,
-        qualified=qualified, stake=stake, shortest=shortest, longest=longest, filter_odds=filter_odds,
+        qualified=qualified, stake=minimum, shortest=shortest, longest=longest, filter_odds=filter_odds,
         observed=True, worktable=worktable, snapshot_cache=snapshot_cache,
     )
     if recent_novig:
@@ -1466,11 +1478,11 @@ def dashboard(
         # The same displayed ask has the same sizing basis in inventory
         # and ranked views. Only the latter applies an EV/odds filter.
         observed = [row for row in current if row["venue"] == "novig" and row["fresh"]]
-        _rank_dashboard_depth(db, observed, at=at, mode=mode, stake=F(min_depth_usd), shortest=F(1), longest=F(0))
+        _rank_dashboard_depth(db, observed, at=at, mode=mode, stake=stake, minimum=minimum, shortest=F(1), longest=F(0))
         for row in observed:
             if not row.get("dashboard_depth"):
                 row.update(net_ev=None, upcoming_unranked=True, eligibility_reason=dashboard_exclusion(
-                    row, stake=F(min_depth_usd), shortest=F(1), longest=F(0)))
+                    row, stake=minimum, shortest=F(1), longest=F(0)))
     price_available = any(
         row["fresh"] and row["posted_odds"] is not None for row in current
     )
@@ -1487,14 +1499,14 @@ def dashboard(
             current,
             at=at,
             mode=mode,
-            stake=stake,
+            stake=stake, minimum=minimum,
             shortest=shortest,
             longest=longest,
         )
         for item in tracked.values():
             if not item.get("dashboard_depth"):
                 item["eligibility_reason"] = dashboard_exclusion(
-                    item, stake=stake, shortest=shortest, longest=longest,
+                    item, stake=minimum, shortest=shortest, longest=longest,
                 )
     elif view == "fresh":
         current = [
@@ -1525,7 +1537,7 @@ def dashboard(
                                         bool(displayed) and parameters["reference_health"]["interrupted"], ranked=ranked)
         timings["presentation"] = (monotonic() - start) * 1000
         return dict(packet,
-                    filters=dict(min_depth_usd=wire(stake), odds_min=odds_min, odds_max=odds_max),
+                    filters=dict(min_depth_usd=wire(minimum), odds_min=odds_min, odds_max=odds_max),
                     fee_mode=mode)
 
     grouped = {}
@@ -1565,7 +1577,7 @@ def dashboard(
         for row in inventory:
             grouped.setdefault(dashboard_bet_key(row), []).append(
                 dict(row, upcoming_unranked=True, eligibility_reason=dashboard_exclusion(
-                    row, stake=stake, shortest=shortest, longest=longest,
+                    row, stake=minimum, shortest=shortest, longest=longest,
                 ))
             )
     groups = list(grouped.values())
@@ -1599,7 +1611,7 @@ def dashboard(
         if history_ids:
             retained = _retained_dashboard_depth(
                 db, current, parameters=parameters, search_filter=search_filter,
-                stake=stake, shortest=shortest, longest=longest, offer_ids=history_ids,
+                stake=stake, minimum=minimum, shortest=shortest, longest=longest, offer_ids=history_ids,
             )
         for row in retained:
             last_calculations[row["id"], dashboard_bet_key(row)] = dict(
@@ -1676,7 +1688,7 @@ def dashboard(
         offset=offset,
         stored_offers=first_page_heads["offers"] if first_page_heads else count,
         filters=dict(
-            min_depth_usd=wire(F(min_depth_usd)), odds_min=odds_min, odds_max=odds_max
+            min_depth_usd=wire(minimum), odds_min=odds_min, odds_max=odds_max
         )
         if parameters["qualified"]
         else None,
@@ -1834,7 +1846,7 @@ def detail(db, query, *, at, stake="100", frozen=False, quote_identity=None):
         output["liquidity_evidence"] = None
         # The selected purchase budget is independent of the optional
         # target net profit. Both previews must use the same committed head.
-        comparison_stake = query.get("comparison_stake_usd") or DASHBOARD_MIN_DEPTH_USD
+        comparison_stake = query.get("comparison_stake_usd") or DASHBOARD_STAKE_USD
         offers = current_offers(db, at=at, ids=[query["offer_id"]], exact=True, observed=True,
                                 comparison_stake=comparison_stake)
         if not offers:

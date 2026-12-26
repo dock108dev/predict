@@ -17,6 +17,7 @@ from app.comparison.pregame_valuation import decimal_display
 from app.storage.availability import SETTINGS
 from app.storage.store import hashed, stamp
 from app.storage.verified_paper import POLICY
+from app.comparison.main_first import POLICY as MAIN_POLICY
 from . import exchange_checks, paper_diagnostics, verified_portfolio, verified_report
 from .workspace import UnknownSelection
 
@@ -86,6 +87,10 @@ COLUMNS = (
     "revision",
     "selection_id",
     "episode",
+    "offer_id",
+    "main_classification",
+    "main_decision",
+    "sportsbook_start",
     "change_reason",
     "venue",
     "game",
@@ -179,6 +184,8 @@ _CURRENT_GRADE = """
 # reads scalar evidence and Inspect loads the full snapshot for just one row.
 _ROWS = """
 SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.revision, o.change_reason,
+       o.original#>>'{row,id}' AS offer_id, o.original#>>'{game_link,sgo_start}' AS sportsbook_start,
+       o.original->'classification' AS main_classification, o.result->'decision' AS main_decision,
        o.detected_at, o.committed_at, o.claimed_at, o.sent_at, o.response_at, o.persisted_at, o.disposition,
        CASE WHEN p.observation_id IS NOT NULL THEN jsonb_build_object(
             'status',p.status,'reason',p.reason,'pick',p.pick,'claimed_at',p.claimed_at,'finished_at',p.finished_at,
@@ -707,7 +714,7 @@ def summarize(records, *, page=1, filters=None, paper=False, fills=None, window=
 
 
 def _csv_value(value):
-    if isinstance(value, list):
+    if isinstance(value, (list, dict)):
         return json.dumps(value, ensure_ascii=False)
     # Leave signed numerical prices usable. Never hand a formula to a spreadsheet.
     if (
@@ -721,16 +728,26 @@ def _csv_value(value):
 
 def _export(records, filters, *, paper=False):
     columns = COLUMNS
+    odds = {}
     if paper:
         columns += verified_report.COLUMNS + tuple("execution_" + key for key in MEASURES)
+        # Append display columns, keeping the original evidence for exact replay.
+        odds = {
+            f"{stage}_{name}_odds": f"{stage}_{source}"
+            for stage in ("original", "checked", "execution")
+            for name, source in (("average", "modeled_average_price"), ("fair", "fair_probability"))
+        }
     output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
     try:
         line = StringIO(newline="")
         writer = csv.writer(line)
-        writer.writerow(columns)
+        writer.writerow((*columns, *odds))
         for row in records:
             if _matches(row, filters):
-                writer.writerow(_csv_value(row[key]) for key in columns)
+                writer.writerow([
+                    *(_csv_value(row[key]) for key in columns),
+                    *(verified_report.american_price(row[key]) for key in odds.values()),
+                ])
                 output.write(line.getvalue().encode("utf-8"))
                 line.seek(0)
                 line.truncate()
@@ -772,6 +789,7 @@ def read(
     export=False,
     through=None,
     history_key=None,
+    full_measurements=False,
 ):
     runs = db.execute("""SELECT id::text,started_at,stopped_at,settings,worker_at,pressure
         FROM public.availability_run ORDER BY started_at DESC""").fetchall()
@@ -784,7 +802,7 @@ def read(
     if run_id and not run:
         raise UnknownSelection("This study run is unavailable.")
     run_id = run["id"] if run else None
-    paper = bool(run and run["settings"].get("paper_policy") == POLICY)
+    paper = bool(run and run["settings"].get("paper_policy") in (POLICY, MAIN_POLICY))
     records = _records(db, run_id, through, export=export, paper=paper)
     if history_key:
         return history(records, history_key, page=page, filters=filters or {})
@@ -813,6 +831,14 @@ def read(
     fills = []
     window = (run["started_at"], run["stopped_at"] or at, through, gaps) if paper else None
     report = summarize(records, page=page, filters=filters, paper=paper, fills=fills, window=window)
+    main = bool(run and run["settings"].get("paper_policy") == MAIN_POLICY)
+    if main:
+        from app.storage import main_measurements
+        from . import main_report
+
+        report["measurements"] = main_measurements.report(db, run, game="*" if full_measurements else None)
+        report["exposure"] = main_report.exposure(fills)
+        report["purchase_groups"] = main_report.grouped(fills)
     if paper:
         from psycopg import Error as DatabaseError
         from app.diagnostics import failure
@@ -838,8 +864,8 @@ def read(
         gaps=gaps,
         verifier_overdue=overdue,
         dispositions=DISPOSITIONS,
-        paper_statuses=verified_report.STATUSES if paper else (),
-        paper_outcomes=paper_diagnostics.OUTCOMES if paper else (),
+        paper_statuses=tuple(k for k in verified_report.STATUSES if main or k != "contender") if paper else (),
+        paper_outcomes=tuple(k for k in paper_diagnostics.OUTCOMES if main or k != "contender") if paper else (),
         health=health,
     )
 
@@ -863,3 +889,33 @@ def detail(db, observation_id):
         if row[key]:
             row[key] = row[key].isoformat()
     return row
+
+
+def snapshot(db, run_id):
+    """Export membership, current corrections and closing proofs in one read-only snapshot."""
+    from shutil import copyfileobj
+    from zipfile import ZipFile, ZIP_DEFLATED
+    from .workspace import SelectionError
+
+    report = read(db, run_id=run_id, full_measurements=True)
+    if not report["paper"]:
+        raise SelectionError("Choose a verified paper run.")
+    with SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b") as output:
+        with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+            archive.writestr("context.json", json.dumps(report, ensure_ascii=False, allow_nan=False))
+            with archive.open("opportunities.csv", "w") as sink, read(
+                db, run_id=run_id, export=True
+            ) as rows:
+                copyfileobj(rows, sink)
+        output.seek(0)
+        return output.read()
+
+
+def measured_game(db, run_id, game):
+    from app.storage import main_measurements
+
+    records = main_measurements.report(db, run_id, game=game)
+    for item in records["games"]:
+        if item["game"] == game:
+            return item
+    raise UnknownSelection("This game has no saved measurements.")

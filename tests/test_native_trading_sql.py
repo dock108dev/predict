@@ -1632,7 +1632,7 @@ class NativeTradingSQL(PregameFixture):
                 dashboard = native_trading.dashboard(db, at=received, until=received + timedelta(hours=2), view="upcoming")
                 (market,) = dashboard["rows"]
             self.assertEqual(market["revision"], thin_revision)
-            self.assertEqual(market["eligibility_reason"], "below_minimum_size")
+            self.assertEqual(market["eligibility_reason"], "insufficient_model_depth")
             standard = (await check("25", quote_anchor=anchor))["result"]
             self.assertEqual(standard["preview_offer"]["revision"], thin_revision)
             depth = standard["liquidity"]
@@ -1963,15 +1963,15 @@ class NativeTradingSQL(PregameFixture):
 
             board = native_trading.dashboard(db, **scope)
             self.assertEqual(
-                board["filters"], dict(min_depth_usd="25", odds_min=-500, odds_max=500)
+                board["filters"], dict(min_depth_usd="1", odds_min=-500, odds_max=500)
             )
             self.assertEqual(
                 board["valuation_coverage"],
                 dict(
                     priced=5,
                     in_odds_range=3,
-                    at_price_minimum=2,
-                    current_reference=2,
+                    at_price_minimum=3,
+                    current_reference=3,
                     modeled=2,
                 ),
             )
@@ -2023,7 +2023,7 @@ class NativeTradingSQL(PregameFixture):
             (thin,) = [quote for row in native_trading.dashboard(db, **scope, view="upcoming")["rows"]
                        for quote in (row, *row["other_quotes"])
                        if quote["native_source"]["native_market_id"] == "thin_at_quote"]
-            self.assertEqual(thin["eligibility_reason"], "below_minimum_size")
+            self.assertEqual(thin["eligibility_reason"], "insufficient_model_depth")
             self.assertEqual(thin["display"]["posted_odds"], "+300")
             self.assertTrue(thin["display"]["fair_odds"])
             # The discovery ladder priced more than the top level. That

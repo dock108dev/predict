@@ -28,6 +28,8 @@ _REASONS = {
     "fee_schedule_unverified": "fees",
     "fee_mode_changed": "fees",
     "below_minimum_size": "quantity",
+    "displayed_size_unknown": "size_unknown",
+    "insufficient_model_depth": "model_depth",
     "odds_outside_range": "price",
 }
 

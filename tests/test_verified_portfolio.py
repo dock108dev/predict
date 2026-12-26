@@ -59,6 +59,26 @@ def portfolio(rows, **kwargs):
     return report.summarize(rows, paper=True, **kwargs)["paper"]["portfolio"]
 
 
+def test_paper_csv_keeps_raw_inputs_and_appends_american_odds():
+    row = dict(
+        purchase(),
+        original_fair_probability=None,
+        checked_fair_probability="268/785",
+        execution_fair_probability="572/1139",
+        execution_modeled_average_price="0.31",
+        execution_effective_odds="+208",
+    )
+    with TextIOWrapper(report._export([row], {}, paper=True)) as src:
+        (saved,) = csv.DictReader(src)
+    assert saved["original_fair_odds"] == ""
+    assert saved["checked_fair_odds"] == "+193"
+    assert saved["execution_fair_odds"] == "-101"
+    assert saved["execution_fair_probability"] == "572/1139"
+    assert saved["execution_average_odds"] == "+223"
+    assert saved["execution_modeled_average_price"] == "0.31"
+    assert saved["execution_effective_odds"] == "+208"
+
+
 def test_repeats_and_confirmed_but_unfilled_are_not_purchases():
     skipped = purchase(3, status="skipped")
     unfilled = purchase(2, status="unfilled")

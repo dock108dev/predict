@@ -9,7 +9,7 @@ from uuid import uuid4
 import anyio
 import httpx
 
-from app.comparison import availability_result, availability_sportsbook
+from app.comparison import main_first, availability_result, availability_sportsbook
 from app.comparison.availability_result import unknown
 from app.diagnostics import failure
 from app.storage import availability_checks as checks, availability_jobs as jobs, verified_paper
@@ -215,7 +215,7 @@ async def verify(db, native, job):
         # Freeze membership before the first GET. Paper selections need
         # distinct books, unlike repeated revisions in a non-paper study.
         peers = await owned_thread(jobs.claim_peers, db, job)
-        if peers and job.get('paper_policy') == verified_paper.POLICY and checks.combined(job):
+        if peers and job.get('paper_policy') in (verified_paper.POLICY, main_first.POLICY) and checks.combined(job):
             await _verify_pair(DirectReads(native, db, job), DirectReads(native, db, peers[0]))
             return
         group = _PendingReads()
@@ -477,7 +477,9 @@ class AvailabilityWorker:
             try:
                 db = await owned_thread(self.connector)
                 try:
+                    from app.storage import main_sampler
                     last_grade = None
+                    sampled = {}
                     if venue != 'maintenance':
                         await owned_thread(db.execute, 'LISTEN predict_availability')
                     while True:
@@ -487,6 +489,9 @@ class AvailabilityWorker:
                                 from app.research.verified_grades import grade_batch
                                 last_grade = monotonic()
                                 await owned_thread(grade_batch, db)
+                                from app.storage.main_measurements import retain_close
+                                await owned_thread(retain_close, db)
+                            await owned_thread(main_sampler.sample, db, sampled)
                             await asyncio.sleep(1)
                         elif venue == 'sportsgameodds':
                             if group := await owned_thread(checks.claim_event, db):
@@ -498,7 +503,7 @@ class AvailabilityWorker:
                             # A continuing burst must not consume every turn
                             # until already verified purchases expire. Alternate
                             # one ready execution with one verification group.
-                            if (venue == 'polymarket_us' and job.get('paper_policy') == verified_paper.POLICY
+                            if (venue == 'polymarket_us' and job.get('paper_policy') in (verified_paper.POLICY, main_first.POLICY)
                                     and (ready := await owned_thread(verified_paper.claim, db, venue))):
                                 await _verify_one(db, self.native, ready)
                         elif job := await owned_thread(verified_paper.claim, db, venue):

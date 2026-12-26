@@ -15,6 +15,7 @@ from app.owned_work import joined_thread
 from app.storage.native_trading_dashboard import (
     DASHBOARD_LIVE_MAX_HEADS, DASHBOARD_REFRESH_SECONDS as REFRESH_SECONDS, NOVIG_HEAD_BATCH,
 )
+from app.storage.native_trading_values import DASHBOARD_MIN_DEPTH_USD
 from app.storage.store import hashed, stamp
 from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_saved_availability, apply_saved_deadlines, page_etag
 from .local_security import HEADERS
@@ -259,7 +260,11 @@ class DashboardWorktable:
         if packet is None and default_landing:
             saved = self.prepared.frame('dashboard', at=at)
             # An older prepared page used a different presentation contract.
-            if saved.get('worktable') and saved.get('snapshot_version'):
+            # A landing page ranked at another minimum cannot establish
+            # membership or ordering for this default after a restart.
+            basis = (saved.get('filters') or {}).get('min_depth_usd')
+            if (saved.get('worktable') and saved.get('snapshot_version')
+                    and basis in (None, DASHBOARD_MIN_DEPTH_USD)):
                 packet = saved
         overdue = page.started is not None and monotonic() - page.started >= SLOW_BUILD_SECONDS
         delayed = page.novig_failed if snapshot is novig and novig is not None else page.failed or overdue

@@ -170,3 +170,68 @@ class DashboardFocusSQL(PregameFixture):
                         self.assertEqual(row['posted']['native_price_probability'], price)
                         self.assertEqual(row['liquidity']['available_purchase_usd'], depth)
                 now += timedelta(seconds=1)
+
+    async def test_best_ask_dollars_gate_exact_revisions_before_grouping(self):
+        from fractions import Fraction
+        from app.dashboard.dashboard_snapshot import DashboardSnapshot, DEFAULT_VIEW
+        from tests.test_native_trading_sql import exchange_book
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            books = {}
+            expected = {}
+            for i, qty in enumerate(('3.96', '3.99', '4', '4.04', '18', '200')):
+                # $0.99, $0.9975, $1, $1.01, $4.50 and $50 at the exact ask.
+                venue = 'kalshi' if i % 2 == 0 else 'polymarket_us'
+                book = exchange_book(db, at, venue, size=qty)
+                market = f'ask-{i}'
+                book['market_id'] = market
+                book['_record']['quote']['source']['native_market_id'] = market
+                book['levels'].append(dict(price='.26', quantity='500'))
+                book['contract']['settlement'].update(
+                    shortened_game='void', forfeit='void' if i < 4 else 'official', void='refund', void_payout='1',
+                    overtime='included')
+                books[market] = book
+                expected[market] = Fraction(qty) / 4
+            self.assertEqual(native_trading.publish(db, books, at=at)['published'], len(books))
+            heads = list(db.execute('SELECT id,native_market_id,snapshot_id FROM native_trading_offer'))
+            self.assertEqual(len(heads), len(books))
+            pins = [head['id'] for head in heads]
+            for minimum in ('1', '1.01', '25'):
+                options = {} if minimum == '1' else dict(min_depth_usd=minimum)
+                scope = dict(at=at, until=at + native_trading.HORIZON, **options)
+                members = {r['id']: r['snapshot_id'] for r in heads
+                           if expected[r['native_market_id']] >= Fraction(minimum)}
+                wide = native_trading.dashboard(db, view='upcoming', worktable=True, **scope)
+                board = DashboardSnapshot(dict(wide, read_at=at.isoformat()))
+                for view in ('upcoming', 'ranked'):
+                    direct = native_trading.dashboard(db, view=view, live_projection=True, pins=pins, **scope)
+                    checked = native_trading.dashboard(db, view=view, live_projection=True, focused=True,
+                                                       pins=pins, **scope)
+                    pages = [board.select(None, None, None, **dict(DEFAULT_VIEW, view=view, limit=1, offset=i))
+                             for i in range(direct['total'])]
+                    self.assertGreater(len(pages), 0)
+                    if minimum == '1':
+                        self.assertEqual(len(pages), 2)
+                    for packet in (direct, checked, *pages):
+                        self.assertEqual(Fraction(packet['filters']['min_depth_usd']), Fraction(minimum))
+                        self.assertEqual({r['id']: r['revision'] for r in packet['positive_offers']}, members)
+                    for packet in (direct, pages[0]):
+                        self.assertEqual(packet['valuation_coverage']['at_price_minimum'], len(members))
+                        self.assertEqual(packet['valuation_coverage']['modeled'], len(members))
+                    for packet in (checked, direct):
+                        self.assertEqual(len(packet['tracked_offers']), len(heads))
+                        for row in packet['tracked_offers']:
+                            self.assertEqual(row.get('eligibility_reason'),
+                                             None if row['id'] in members else 'below_minimum_size')
+                    for groups in (direct['rows'], [p['rows'][0] for p in pages]):
+                        quotes = [r for group in groups for r in (group, *group['other_quotes'])]
+                        self.assertEqual(len(quotes), len(heads) if view == 'upcoming' else len(members))
+                        self.assertEqual({q['id']: q['revision'] for q in quotes if not q.get('upcoming_unranked')},
+                                         members)
+                        for row in quotes:
+                            cost = expected[row['native_source']['native_market_id']]
+                            self.assertEqual(Fraction(row['liquidity']['best_level_purchase_usd']), cost)
+                            self.assertEqual(row['calculation']['target_profit_usd'], '25')
+                            self.assertEqual(row['liquidity']['full_size_supported'], cost == 50)

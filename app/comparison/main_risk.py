@@ -1,0 +1,117 @@
+"""Main-first paper pricing. Resolve the intended size independently of available depth."""
+
+from fractions import Fraction as F
+
+from app.storage.store import stamp
+from . import execution_contract, net_win
+from .cashflows import exact_wire as wire
+from .experiment_depth_execution import _execution_values, _size_value
+from .main_first import POLICY
+from .pregame_valuation import american, under_budget
+
+VERSION = 'native-main-risk-1'
+RISK = F(10)
+ODDS_REASON = 'effective_odds_out_of_range'
+
+
+def in_range(win, risk):
+    """Inclusive −300 to +300 on exact signed outcomes, before rendering."""
+    return risk > 0 and risk <= 3 * win and win <= 3 * risk
+
+
+def qualifies(win, risk, ev):
+    return risk <= RISK and in_range(win, risk) and net_win.rounded_ev(ev) >= net_win.MINIMUM_EV
+
+
+def valid_terms(values, prefix=''):
+    """Validate a frozen main-first order, also from a flattened report row."""
+    def field(name):
+        return values[prefix + name]
+
+    def amount(name):
+        return F(field('modeled_' + name))
+
+    try:
+        cost, win = amount('stake_usd'), amount('win_profit_usd')
+        quantity, fee = amount('native_quantity'), amount('fee_usd')
+        average, purchase = amount('average_price'), amount('purchase_usd')
+        ev = amount('net_ev')
+        return (field('version') == VERSION and field('size_status') == 'full_size'
+                and qualifies(win, cost, ev) and 0 < average < 1 and fee >= 0
+                and quantity == win + cost and purchase == quantity * average
+                and purchase + fee == cost and amount('expected_profit_usd') == cost * ev)
+    except (ArithmeticError, KeyError, ValueError, TypeError):
+        return False
+
+
+def _intended(path):
+    # In detection only the posted level is eligible. A subsequent check
+    # may have cheaper levels ahead of the limit. Keep those actual levels,
+    # then extend the last eligible ask *only* to measure the requested
+    # quantity. Never change the book, reported depth or executable quantity.
+    maximum = RISK // (path.step * path.levels[0][0])
+    if maximum < path.minimum_ticks:
+        return None
+    last, count = path.levels[-1]
+    path.levels[-1] = last, max(count, maximum)
+
+    def commitment(ticks):
+        fill, gross = path.order(ticks)
+        return fill[0], fill, gross
+
+    # Cumulative debits are monotonic under both reviewed fee bounds, even
+    # where profit is not. The next legal tick must exceed the all-in cap.
+    solved = under_budget(commitment, RISK, path.minimum_ticks, maximum)
+    if solved is not None:
+        ticks, (_, fill, gross) = solved
+        return ticks, fill, gross
+    return None
+
+
+def evaluate(receipt, *, at, probability, expected, price_limit=None, fees_enabled=True):
+    at = stamp(at)
+    posted = price_limit is None
+    result = dict(version=VERSION, paper_policy=POLICY, sizing_mode='fixed_risk',
+                  intended_stake_usd=wire(RISK), as_of=at.isoformat(),
+                  cashflow_scope='completed_full_game', actual_fills=None,
+                  price_limit_policy='posted_ask' if posted else 'original_or_better',
+                  price_model=posted, status='unknown', size_status='unknown', reason=None,
+                  target_status='unknown', full_size_supported=False, modeled_net_ev=None,
+                  eligible=False, supported_eligible=False, qualifies=False)
+    try:
+        path = net_win.price_path(result, receipt, at, expected, price_limit, fees_enabled, RISK)
+        if path is None:
+            return result
+        order = _intended(path)
+        if order is None:
+            return dict(result, reason='minimum_order_exceeds_risk')
+        ticks, fill, gross = order
+        result.update(intended_native_quantity=wire(ticks * path.step),
+                      quantity_minimum=wire(path.minimum_ticks * path.step))
+        full = ticks <= path.total_ticks
+        if not full:
+            if result['availability_is_lower_bound']:
+                return dict(result, reason='truncated')
+            result.update(status='partial_size', size_status='partial_size',
+                          target_status='shortage', reason='insufficient_displayed_size')
+            if not posted:
+                return result
+        else:
+            result.update(size_status='full_size', target_status='supported', full_size_supported=True)
+        _size_value(result, ticks, gross, fill, path)
+        cost = fill[0]
+        win = gross - cost
+        result.update(modeled_win_receipt_usd=wire(gross), effective_odds=american(gross / cost),
+                      effective_odds_in_range=in_range(win, cost), modeled_settlement_fee_usd='0')
+        partition, rules = execution_contract.settled_partition(receipt['contract'], probability)
+        cash, ev, score = _execution_values(partition, rules, fill, gross)
+        passed = full and qualifies(win, cost, ev)
+        result.update(status='price_model' if posted else 'full_size', modeled_cashflows=cash,
+                      modeled_probabilities={name: wire(p) for name, p in partition.items()},
+                      modeled_expected_profit_usd=wire(cost * ev), modeled_net_ev=wire(ev),
+                      modeled_score=wire(score), eligible=passed, supported_eligible=passed, qualifies=passed)
+        if full and not passed:
+            result['reason'] = ODDS_REASON if not in_range(win, cost) else 'edge_below_threshold'
+    except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+        result['reason'] = str(exc) if isinstance(exc, ValueError) and str(exc).isidentifier() else 'depth_inputs_invalid'
+    return result

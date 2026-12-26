@@ -16,6 +16,7 @@ OUTCOMES = (
     "execution_pending",
     "skipped",
     "missing",
+    "contender",
 )
 
 
@@ -57,8 +58,11 @@ def _exchange_declined(row):
 def outcome(row):
     """Explain the saved result without changing its primary status or reason."""
     status = row["paper_status"]
-    if status in ("skipped", "missing", "filled"):
+    if status in ("skipped", "missing", "filled", "contender"):
         return status
+    if row.get("main_decision") and not row["main_decision"].get("winner"):
+        return ("economic_rejection" if row["main_decision"]["reason"] == "no_verified_choice"
+                else "incomplete_verification")
     # Paper maintenance may lag a terminal verification decision.
     waiting = status in ("waiting", "checking")
     if waiting and row["disposition"] in ("pending", "checking"):
@@ -116,7 +120,7 @@ class Diagnostics:
             ):
                 skip = "unknown_size"
             values[skip or "unknown_skip"] += 1
-        elif result != "missing":
+        elif result not in ("missing", "contender"):
             self._attempt(row, values)
         if result == "filled":
             if row.get("canonical_game_id"):
@@ -129,7 +133,7 @@ class Diagnostics:
 
     def _attempt(self, row, values):
         exchange, sports = _legs(row)
-        passed = _verified(row)
+        passed = _verified(row) and (not row.get("main_decision") or bool(row["main_decision"]["winner"]))
         result = row["paper_outcome"]
         values.update(
             attempts=1,
@@ -154,7 +158,9 @@ class Diagnostics:
             values["both_unconfirmed"] += 1
         if result == "execution_failed":
             self.failures["execution"][row["paper_reason"] or "unknown"] += 1
-        if exchange and sports and not passed:
+        if row.get("main_decision") and not row["main_decision"].get("winner"):
+            self.failures["comparison"][row["main_decision"]["reason"]] += 1
+        elif exchange and sports and not passed:
             reason = row["reason"]
             if row["disposition"] == "confirmed":
                 reason = "verification_evidence_incomplete"

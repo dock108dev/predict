@@ -6,6 +6,7 @@ working candidates and browser saves never enter this population.
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
+from app.comparison.main_first import POLICY as MAIN_POLICY
 from app.storage.store import stamp
 from app.storage.verified_paper import POLICY as VERIFIED_POLICY
 
@@ -46,7 +47,7 @@ def schedules(db, *, game_id=None, game_ids=None, day=None, verified=None):
     """Unique frozen schedules with recorded modeled or signed execution tickets."""
     # Only the SportsGameOdds result path consumes verified fills. After
     # Stop they may receive ordinary scores but cannot authorize paid reads.
-    params = dict(game=game_id, games=game_ids, day=day, paper_policy=VERIFIED_POLICY,
+    params = dict(game=game_id, games=game_ids, day=day, paper_policy=[VERIFIED_POLICY, MAIN_POLICY],
                   verified=verified in ('receipt', 'active', 'only'), receipt=verified == 'receipt',
                   legacy=verified != 'only')
     rows = db.execute('''SELECT DISTINCT d.game_id,d.schedule_id,NULL::text checkpoint_id
@@ -82,7 +83,7 @@ def schedules(db, *, game_id=None, game_ids=None, day=None, verified=None):
         FROM public.verified_paper_attempt a
         JOIN public.availability_run r ON r.id=a.run_id
         WHERE %(verified)s AND a.status='filled' AND a.game_id IS NOT NULL
-          AND r.settings->>'paper_policy'=%(paper_policy)s AND (%(receipt)s OR r.stopped_at IS NULL)
+          AND r.settings->>'paper_policy'=ANY(%(paper_policy)s) AND (%(receipt)s OR r.stopped_at IS NULL)
           AND (%(game)s::text IS NULL OR a.game_id=%(game)s)
           AND (%(games)s::text[] IS NULL OR a.game_id=ANY(%(games)s))
         ''', params).fetchall()
@@ -244,11 +245,11 @@ def verified_outcome_games(db, *, at, leagues):
         JOIN public.availability_run r ON r.id=a.run_id
         JOIN public.ev_experiment_game g ON g.id=a.game_id
         LEFT JOIN public.ev_experiment_task t ON t.game_id=g.id AND t.checkpoint='outcome'
-        WHERE a.status='filled' AND r.settings->>'paper_policy'=%s
+        WHERE a.status='filled' AND r.settings->>'paper_policy'=ANY(%s)
           AND ((r.stopped_at IS NULL AND g.event->>'league'=ANY(%s)
               AND (t.game_id IS NULL OR (t.state<>'exhausted' AND t.target_at<=%s)))
             OR (r.stopped_at IS NOT NULL AND t.state IN ('pending','claimed','refused')))""",
-        (VERIFIED_POLICY, list(leagues), at)).fetchall()
+        ([VERIFIED_POLICY, MAIN_POLICY], list(leagues), at)).fetchall()
     if not rows:
         return []
     current = {row['id']: occurrence(row['event']) for row in rows}

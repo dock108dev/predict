@@ -6,7 +6,7 @@ from psycopg.types.json import Jsonb
 from app.collection.current_storage_policy import require_sql_runway
 from app.collection.odds_http import BudgetStop
 from app.collection.runtime_status import HEARTBEAT_SECONDS
-from app.comparison import availability_result, availability_sportsbook, fee_mode
+from app.comparison import main_first, availability_result, availability_sportsbook, fee_mode
 from . import availability as ledger, availability_checks as checks, verified_paper
 from .native_trading_values import _reference_checked_at
 from .store import stamp
@@ -52,7 +52,7 @@ def _claim_listing_peer(db, job):
 
 def claim_peers(db, job):
     """Freeze a bounded set of committed changes before any network request."""
-    if job.get('paper_policy') == verified_paper.POLICY and checks.combined(job):
+    if job.get('paper_policy') in (verified_paper.POLICY, main_first.POLICY) and checks.combined(job):
         return _claim_listing_peer(db, job)
 
     from .native_trading import PUBLICATION_BATCH

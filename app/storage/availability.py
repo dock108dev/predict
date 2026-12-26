@@ -6,7 +6,7 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 from app.collection.runtime_status import LATEST_HTTP_PAUSES_SQL
-from app.comparison import fee_mode
+from app.comparison import fee_mode, main_first
 from app.comparison.net_win import MINIMUM_EV, rounded_ev
 from . import verified_paper
 from .store import encoded, hashed, stamp
@@ -30,13 +30,20 @@ def control(db, action, expected_run):
         prior = db.execute("""SELECT id::text,stopped_at FROM public.availability_run
             ORDER BY started_at DESC LIMIT 1 FOR UPDATE""").fetchone()
         active = prior and prior['stopped_at'] is None
-        if (prior and prior['id']) != expected_run or action not in ('start', 'start_paper', 'stop'):
+        if (prior and prior['id']) != expected_run or action not in ('start', 'start_paper', 'start_main', 'stop'):
             raise SelectionError('Study changed. Refresh before changing the run.')
-        if action in ('start', 'start_paper') and not active:
+        if action in ('start', 'start_paper', 'start_main') and not active:
             run = str(uuid4())
             settings = SETTINGS
             if action == 'start_paper':
                 settings = dict(SETTINGS, paper_policy=verified_paper.POLICY, execution_window_ms=5000)
+            elif action == 'start_main':
+                from app.comparison import main_risk
+                settings = dict(version='availability-2', paper_policy=main_first.POLICY,
+                    calculation=main_risk.VERSION, risk_usd='10', minimum_ev='3/100', odds=[-300, 300],
+                    observation_hours=24, main_minutes=60, alternate_minutes=30, stop_minutes=5,
+                    cooldown_seconds=int(main_first.COOLDOWN.total_seconds()), execution_window_ms=5000,
+                    dispatch_target_ms=1000, result_window_ms=5000, reference='sportsgameodds', venues=list(VENUES))
             db.execute('INSERT INTO public.availability_run(id,settings) VALUES (%s,%s)', (run, Jsonb(settings)))
         elif action == 'stop' and active:
             run = prior['id']
@@ -174,7 +181,7 @@ def _end_episode(db, run, prior, payload, reason, controls, at, *, interrupted):
 
 def capture(db, run, payloads, at, *, recovering=False):
     """Called before commit, while the existing publication fence orders writers."""
-    if not run or not payloads:
+    if not run or not payloads or run.get('paper_policy') == main_first.POLICY:
         return
     at = stamp(at)
     from app.collection.current_storage_policy import require_sql_runway
@@ -322,7 +329,9 @@ def guarded_capture(db, operation, *args, **kwargs):
     import psycopg
 
     run = active_run(db)
-    if not run:
+    # The main-first worker reads one committed game across venues. Never
+    # feed the legacy per-change journal (including the SGO publication hook).
+    if not run or run['paper_policy'] == main_first.POLICY:
         return
     try:
         with db.transaction():
@@ -343,6 +352,7 @@ def reconcile(db, *, at=None):
         if not db.execute("""SELECT 1 FROM public.availability_gap g
                 JOIN public.availability_run r ON r.id=g.run_id
                 WHERE r.stopped_at IS NULL AND NOT r.pressure AND g.ended_at IS NULL
+                  AND r.settings->>'paper_policy' IS DISTINCT FROM 'main-first-v1'
                   AND left(g.reason,8)='capture_' LIMIT 1""").fetchone():
             return
         if not db.execute('SELECT pg_try_advisory_xact_lock(%s) AS held',

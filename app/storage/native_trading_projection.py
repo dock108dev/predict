@@ -15,7 +15,7 @@ from app.comparison.pregame_valuation import decimal_display
 from .current_pregame_depth import unknown
 from .native_trading_eligibility import BOOK_CONFIRMATION_EXPIRED, BOOK_GAP, current_reference_reason
 from .native_trading_values import (
-    DASHBOARD_MIN_DEPTH_USD, _reference_as_of, _saved_dashboard_values, dashboard_calculation,
+    DASHBOARD_STAKE_USD, _reference_as_of, _saved_dashboard_values, dashboard_calculation,
 )
 from .store import hashed
 
@@ -136,7 +136,7 @@ def dashboard_row(row, found):
             for key in ("best_level_purchase_usd", "best_level_quantity", "fee_mode", "book_received_at"):
                 if key in original:
                     depth[key] = original[key]
-            if reason == "below_minimum_size":
+            if reason in ("below_minimum_size", "insufficient_model_depth"):
                 depth["size_status"] = "partial_size"
             row["liquidity"] = dict(depth, full_size_supported=False)
     if last_seen := found.get("last_seen"):
@@ -144,7 +144,7 @@ def dashboard_row(row, found):
             book_status="last_seen",
             last_seen=last_seen,
             ranked_until=last_seen["stopped_at"],
-            liquidity=unknown("last_seen", stake=depth.get("intended_stake_usd") or DASHBOARD_MIN_DEPTH_USD),
+            liquidity=unknown("last_seen", stake=depth.get("intended_stake_usd") or DASHBOARD_STAKE_USD),
         )
         row.pop("dashboard_depth")
         return row
@@ -218,7 +218,7 @@ def stored_calculation(row, depth, calculation):
                 evidence_available=True,
                 posted_odds=row['display']['posted_odds'],
                 **(dict(target_profit_usd=depth["target_profit_usd"]) if depth.get("price_model")
-                   else dict(basis_usd=wire(F(depth.get("intended_stake_usd") or DASHBOARD_MIN_DEPTH_USD)))))
+                   else dict(basis_usd=wire(F(depth.get("intended_stake_usd") or DASHBOARD_STAKE_USD)))))
 
 
 def dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted, *, ranked=()):

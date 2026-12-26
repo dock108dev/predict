@@ -1,14 +1,15 @@
 import {count,details,link,node,pairs,pct,readJSON,stack,table,money} from './workspace-ui.js';
-import {number,readable,selection,venue} from './workspace-format.js';
+import {fairOdds,number,readable,selection,venue} from './workspace-format.js';
 
 import {paperBreakdowns,paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
 
+import {comparison,gameDecisions,mainPolicy,mainRules,riskReport} from './main-first.js';
 import {watchPaper} from './paper-live.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
 const api='/api/research/workspace/availability';
 const missing='Unavailable';
-const labels={economic_rejection:'Ruled out on price, size or EV',incomplete_verification:'Incomplete verification',
+const labels={contender:'Comparison candidate',main_first:'Main-first comparison',economic_rejection:'Ruled out on price, size or EV',incomplete_verification:'Incomplete verification',
   execution_failed:'Execution failed after verification',verification_pending:'Verification pending',execution_pending:'Execution pending',
   paper_duplicate:'Already attempted on this exchange',paper_partial:'Full size unconfirmed at detection',
   paper_identity_unverified:'Selection identity unverified',missing:'Missing attempt record',filled:'Simulated fill',
@@ -52,6 +53,8 @@ const laneNames={kalshi_rest:'Kalshi books',polymarket_us_rest:'Polymarket US bo
 const title=value=>labels[value]||readable(value).replace(/^sgo /,'SportsGameOdds ').replace(/^./,letter=>letter.toUpperCase());
 const signed=value=>value==null?missing:String(value).replace(/^-/, '−');
 const units=value=>number(value)?.toLocaleString('en-US',{maximumFractionDigits:6})??missing;
+const odds=value=>fairOdds(value)??missing;
+const exchangeAsk=value=>number(value)==null?missing:units(number(value)*100)+'¢';
 const latency=value=>value==null?missing:units(value)+' ms';
 const rate=(confirmed,total)=>total?pct(confirmed/total):'No observations';
 const verdict=value=>value==null?'Unknown':value?'Yes':'No';
@@ -62,6 +65,8 @@ const url=params=>'/experiments?'+new URLSearchParams({view:'availability',...pa
 const tabs=[['results','Results'],['observations','Observations'],['breakdowns','Breakdowns'],['coverage','Coverage'],['rules','Rules']];
 const paperTabs=[['active','Active trades'],['settled','Settled trades'],['performance','Performance'],
   ['observations','Opportunities'],['results','Diagnostics'],['rules','Rules']];
+const mainTabs=[['decisions','Game decisions'],...paperTabs];
+const sectionsFor=data=>data.measurements?mainTabs:data.paper?paperTabs:tabs;
 const diagnostics=[['results','Execution'],['breakdowns','Breakdowns'],['coverage','Coverage']];
 const conditions={price_available:'Same price or better',sufficient_depth:'Enough for $25 net',edge_survives:'EV ≥3% after fees',timely:'Result saved within 5 seconds'};
 const timingNames={queue_ms:'Queue to claim',dispatch_ms:'Commit to exchange request',upstream_ms:'Exchange response',
@@ -117,7 +122,7 @@ function controls(data,navigate,setStatus,beforeCommand) {
   const run=data.run, active=run&&!run.stopped_at;
   const state=active?'Running':run?'Stopped':'Off';
   const period=run ? ' · Started '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):'') : ' · Fresh quotes only';
-  heading.append(node('strong',state));
+  heading.append(node('strong',state+(data.measurements?' · Main-first':data.paper?' · $25 net win':'')));
   if (data.runs.length<2 || run?.stopped_at) heading.append(node('span',period,'experiment-note'));
   if (!data.paper) heading.append(node('small','Read '+when(data.as_of),'study-read'));
   const bar=node('div',undefined,'workspace-links');
@@ -139,9 +144,12 @@ function controls(data,navigate,setStatus,beforeCommand) {
         }
       }
     };
-    if (active) bar.append(action(data.paper?'Stop paper experiment':'Stop study',()=>change('stop'),'study-stop'));
-    else bar.append(action('Start study',()=>change('start'),'control-primary'),
-      action('Review paper trading',()=>reviewPaper(()=>change('start_paper'))));
+    if (active) {
+      bar.append(action(data.paper?'Stop paper experiment':'Stop study',()=>change('stop'),'study-stop'));
+      if (!data.measurements) bar.append(action('Review main-first',()=>reviewPaper(null,mainRules)));
+    } else bar.append(action('Review main-first',()=>reviewPaper(()=>change('start_main'),mainRules),'control-primary'),
+      action('Review paper trading · $25 net win',()=>reviewPaper(()=>change('start_paper'))),
+      action('Start study',()=>change('start')));
   } else {
     bar.append(link('Current study',url({}),'research-button'));
   }
@@ -154,7 +162,7 @@ function controls(data,navigate,setStatus,beforeCommand) {
   bar.append(refresh);
   header.append(heading,bar);
   if (data.runs.length>1) {
-    const selector=choose('Study run',data.runs.map(r=>[r.id,(r.settings.paper_policy?'Paper · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
+    const selector=choose('Study run',data.runs.map(r=>[r.id,(r.settings.paper_policy===mainPolicy?'Main-first · ':r.settings.paper_policy?'Paper · $25 · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
     selector.select.onchange=()=>navigate({view:'availability',run:selector.select.value});
     header.append(selector.label);
   }
@@ -214,9 +222,9 @@ function results(data,scope) {
   }
   const traffic=Object.entries(data.exchange_traffic||{});
   if (traffic.length) {
-    const metrics=[['observations','Observations'],['first','First full-size picks'],['unique_429','Distinct direct refusals (HTTP 429)'],
+    const metrics=[['observations','Observations'],['first',data.measurements?'Decision records':'First full-size picks'],['unique_429','Distinct direct refusals (HTTP 429)'],
       ['http_429','Checks refused directly'],['cooldown','Checks blocked by a pause'],['unknown_origin','Pauses with unknown origin'],
-      ['unknown_rate_limit','Rate limit with unknown cause'],['affected_first','First picks refused or paused'],
+      ['unknown_rate_limit','Rate limit with unknown cause'],['affected_first',data.measurements?'Decision records refused or paused':'First picks refused or paused'],
       ['local_budget','Local budget stops'],['capacity','No scheduling capacity'],['deadline','Deadline passed'],['stale','Stale data'],
       ['timeout','Request timed out'],['transport_error','Connection failed'],['exchange_unavailable','Exchange unavailable'],
       ['response_capacity','Response too large']];
@@ -264,6 +272,7 @@ function breakdowns(data) {
   const dimensions={verification:'Verification rule',venue:'Exchange',sport:'Sport',league:'League',family:'Market',line_role:'Exchange line',
     sportsbook_line_role:'Selected sportsbook line',
     odds:'Posted American odds',ev:'Original after-fee EV',kickoff:'Time to kickoff',latency:'Time to result'};
+  if (data.measurements) delete dimensions.line_role;
   if (data.paper) return paperBreakdowns(data,dimensions,{block,title,choose,when});
   const panels=Object.entries(dimensions).map(([key,name])=>block(name,grid(['Group','Confirmed','Total','Rate'],
     Object.entries(data.breakdowns[key]).map(([label,value])=>[title(label),count(value.confirmed),
@@ -273,6 +282,8 @@ function breakdowns(data) {
 }
 
 function rules(settings) {
+  if (settings.paper_policy===mainPolicy) return [block('Main-first paper trading',
+    ...mainRules.map(text=>node('p',text)),details('Saved settings',settings))];
   const paper=settings.paper_policy?[block('Verified paper trading',...paperRules.map(text=>node('p',text)))]:[];
   return [...paper,block('Qualifying quotes',
     node('p','Kalshi and Polymarket US are checked independently throughout pregame. All supported leagues, both directions and full-game moneylines, spreads and totals are included, across main and alternate lines.'),
@@ -293,11 +304,11 @@ const evPercent=(ratio,rounded)=>rounded==null?pct(ratio):rounded+'%';
 
 function terms(row) {
   const fields=[['After-fee EV','modeled_net_ev',evPercent],['Profit if won','modeled_win_profit_usd',money],
-    ['Best ask','best_price',units],['Posted American odds','posted_odds',signed],['After-fee odds','effective_odds',signed],
+    ['Exchange ask','best_price',exchangeAsk],['Posted American odds','posted_odds',signed],['After-fee odds','effective_odds',signed],
     ['At best ask','best_level_quantity',units],['Eligible contracts','available_native_quantity',units],
-    ['Required contracts','modeled_native_quantity',units],['Average price','modeled_average_price',units],
+    ['Required contracts','modeled_native_quantity',units],['Average odds','modeled_average_price',odds],
     ['Purchase','modeled_purchase_usd',money],['Total fees','modeled_fee_usd',money],['Cash committed','modeled_stake_usd',money],
-    ['Fair probability','fair_probability',pct],
+    ['Fair odds','fair_probability',odds],
     ['Sportsbook','reference_book',v=>v?venue(v):missing],['Expected profit','modeled_expected_profit_usd',money],
     ['Exact EV ratio','modeled_net_ev',v=>v??missing]];
   const columns=['original','checked'], headings=['Measure','Original','Recheck'];
@@ -415,10 +426,11 @@ async function inspect(button,row) {
     node('strong',(row.paper_status?'Verification · ':'Overall · ')+evidenceLabels.map(title).join(' · ')),
     combined?pairs(checks(row)):node('p','Earlier check · Exchange + stored odds. Sportsbook prices were not independently rechecked.'),
     ...paperFacts(row,{block,title,when,latency}),
+    ...(row.main_decision?[comparison(row.main_decision,{title,when})]:[]),
     ...requestExplanation(row,'verification'),
     ...requestExplanation(row,'execution'),
-    pairs(Object.fromEntries(Object.entries(conditions).map(([key,label])=>[label,verdict(row[key])]))),
-    terms(row),node('p','Rechecked exchange prices with the original fair probability · '+evPercent(row.original_fair_ev,row.original_fair_ev_pct)+' EV'),
+    pairs(Object.fromEntries(Object.entries(conditions).map(([key,label])=>[row.main_classification&&key==='sufficient_depth'?'Full $10 model supported':label,verdict(row[key])]))),
+    terms(row),node('p','Rechecked exchange prices at original fair odds '+odds(row.original_fair_probability)+' · '+evPercent(row.original_fair_ev,row.original_fair_ev_pct)+' EV'),
     node('p',combined?'The 3.00% threshold uses EV rounded to two percentage decimals, with halves rounded up.':'This earlier check applied the 3% threshold before rounding.','experiment-note'),
     node('p','Original required size is modeled at the posted ask. Rechecked size uses observed eligible levels. Monetary amounts are rounded for display.','experiment-note'),
     block('Timing',pairs(Object.fromEntries(Object.entries(timingNames).filter(([key])=>combined||row[key]!=null)
@@ -463,7 +475,7 @@ async function inspect(button,row) {
       'Previous result':prior.outcome_id}))]:[]),
       ...(combined?sportsbookPrices(saved):[]),node('h3','Frozen evidence'),
       pairs({'Observation revision':saved.revision,'Episode':saved.episode,'Change':title(saved.change_reason),
-        'Exchange line':title(row.line_role||'unknown'),'Selected sportsbook line':title(row.sportsbook_line_role||'unknown'),
+        [row.main_classification?'Policy line':'Exchange line']:title(row.line_role||'unknown'),'Selected sportsbook line':title(row.sportsbook_line_role||'unknown'),
         'Exchange market':row.market_id,'Outcome':row.outcome_id,'Direction':row.native_side}),
       details('Original and rechecked sportsbook prices',{original:saved.original.reference,checked:saved.result?.sportsbook?.reference||saved.result?.reference}),
       details('Exchange levels, fees and modeled allocations',{original:saved.original.row.liquidity,
@@ -521,7 +533,7 @@ function changeText(row) {
   const reason=row.change_reason||'';
   if (reason.startsWith('reentry:')) return 'Qualified again';
   const fields={quantity:['best_level_quantity','Size',units],price:['posted_odds','Odds',signed],
-    probability:['fair_probability','Fair chance',pct],economics:['modeled_net_ev','EV',evText]};
+    probability:['fair_probability','Fair odds',odds],economics:['modeled_net_ev','EV',evText]};
   return reason.split('+').map(key=>{
     if (!fields[key]) return title(key);
     const [field,label,format]=fields[key];
@@ -623,7 +635,7 @@ function selectionRow(group,pinned,signal) {
   const {combined,exchange_only:earlier}=group.rules;
   const primary=combined||earlier;
   const fraction=checks=>count(checks.confirmed)+' / '+count(checks.count);
-  const decisions=group.count-(group.paper?.skipped||0)-(group.paper?.missing||0);
+  const decisions=group.count-(group.paper?.skipped||0)-(group.paper?.missing||0)-(group.paper?.contender||0);
   summary.append(heading,
     group.paper?metric('Simulated fills',count(group.paper.filled||0)+' / '+count(decisions),
       count(group.confirmed)+' combined passes'):metric(combined?'Combined confirmed':'Earlier confirmed',fraction(primary),
@@ -652,7 +664,7 @@ function observations(data,params,navigate,signal) {
   if (!data.selection_groups.length) return [...children,node('p','No selections on this page. Reset filters to see the full run.')];
   const list=node('div',undefined,'study-picks');
   list.append(...data.selection_groups.map(group=>selectionRow(group,pinned,signal)));
-  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once · Eastern time'+(data.paper?' · First attempt per exchange for fills':data.rules.exchange_only?' · Earlier checks used stored odds':''),'experiment-note'),
+  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once · Eastern time'+(data.measurements?' · One purchase per game':data.paper?' · First attempt per exchange for fills':data.rules.exchange_only?' · Earlier checks used stored odds':''),'experiment-note'),
     list,
     node('p','CSV · All matches through #'+data.through+'. Pending outcomes can change before export.','experiment-note'));
   return children;
@@ -674,7 +686,7 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   if (data.run) params.run=data.run.id;
   delete params.page;
   // Rendering and live refresh must agree when a saved link names an unknown panel.
-  const sections=data.paper?paperTabs:tabs;
+  const sections=sectionsFor(data);
   const diagnostic=data.paper&&diagnostics.some(([key])=>key===requested);
   const panel=diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
   const passive=new AbortController();
@@ -688,7 +700,7 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
     return pane;
   };
   const pane=paint(data);
-  heading.textContent=data.paper?'Verified paper trading':'Availability · 3% net EV';
+  heading.textContent=data.measurements?'Main-first paper trading':data.paper?'Verified paper trading':'Availability · 3% net EV';
   root.replaceChildren(pane);
   if (data.paper&&!params.through&&['active','settled','performance'].includes(panel)) {
     request.set('run',data.run.id);
@@ -699,12 +711,12 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
 function availabilityPane(data,params,active,sort,navigate,setStatus,navigationSignal,beforeCommand) {
   const pinned=params.through;
   if (!data.paper) delete params.through;
-  const sections=data.paper?paperTabs:tabs;
+  const sections=sectionsFor(data);
   const diagnostic=data.paper&&diagnostics.some(([key])=>key===active);
   const nav=node('nav',undefined,'experiment-nav');
   nav.setAttribute('aria-label',data.paper?'Paper portfolio':'Availability study');
   for (const [key,label] of sections) {
-    const target={...params,panel:key};
+    const target=key==='decisions'?{run:data.run.id,panel:key}:{...params,panel:key};
     if (sort&&['active','settled'].includes(key)) target.sort=sort;
     const tab=link(label,url(target));
     if (key===(diagnostic?'results':active)) tab.setAttribute('aria-current','page');
@@ -718,7 +730,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
   if (pinned) body.append(node('p','Showing observations through #'+pinned+'. Refresh for the latest quotes.'));
   if (data.run&&(params.search||params.venue||params.disposition||params.verification||params.paper_status||params.paper_outcome)) {
     const subset=node('p',data.paper?'Filtered results · '+quantity(data.selected,'observation')+' · '+
-      quantity(data.paper.results.overall.attempts,'first attempt')+' · '+quantity(data.paper.results.overall.filled,'simulated fill')+'. ':
+      quantity(data.paper.results.overall.attempts,data.measurements?'decision':'first attempt')+' · '+quantity(data.paper.results.overall.filled,'simulated fill')+'. ':
       'Filtered results · '+data.selected_confirmed+' confirmed / '+data.selected+' matching observations · '+
       (params.verification?title(params.verification):'All rules as recorded')+'. ');
     if (params.paper_outcome) subset.append(node('span',title(params.paper_outcome)+'. '));
@@ -735,14 +747,18 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
       links.append(tab);
     }
     body.append(links);
-    if (active==='results') body.append(paperHeadline(data.paper,quantity,pinned));
+    if (active==='results') body.append(paperHeadline(data.paper,quantity,pinned,!!data.measurements));
   }
   switch (active) {
+    case 'decisions': body.append(...gameDecisions(data,{api,url,block,when,title})); break;
     case 'active':
     case 'settled':
       body.append(...tradeList(data,active,params,sort,{api,url,navigate,inspect,choose,when,title}));
       break;
-    case 'performance': body.append(...performanceReport(data.paper.portfolio,navigationSignal,title,data.closing)); break;
+    case 'performance':
+      body.append(...performanceReport(data.paper.portfolio,navigationSignal,title,data.closing));
+      if (data.measurements) body.append(...riskReport(data,{block,when,title}));
+      break;
     case 'results': body.append(...results(data,params)); break;
     case 'observations': body.append(...observations(data,params,navigate,navigationSignal)); break;
     case 'breakdowns': body.append(...breakdowns(data)); break;

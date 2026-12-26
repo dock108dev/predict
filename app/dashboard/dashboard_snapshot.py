@@ -17,7 +17,7 @@ from app.storage.native_trading_eligibility import (
 from app.storage.native_trading_projection import stored_calculation
 from app.storage.native_trading_quote import expiry_reason
 from app.storage.native_trading_schedule import schedule_display, schedule_matches
-from app.storage.native_trading_values import DASHBOARD_ODDS_MIN, DASHBOARD_ODDS_MAX, dashboard_price
+from app.storage.native_trading_values import DASHBOARD_MIN_DEPTH_USD, DASHBOARD_ODDS_MIN, DASHBOARD_ODDS_MAX, dashboard_price
 from app.storage.store import hashed, stamp
 from .comparison_coverage import comparison_gap
 
@@ -104,7 +104,7 @@ class DashboardSnapshot:
     def __init__(self, packet):
         self.packet = packet
         self.at = stamp(packet['read_at'])
-        self.stake = Fraction((packet.get('filters') or {}).get('min_depth_usd', '25'))
+        self.stake = Fraction((packet.get('filters') or {}).get('min_depth_usd', DASHBOARD_MIN_DEPTH_USD))
         refresh_ids = packet.pop('novig_refresh_ids', None)
         self.novig_generations = packet.pop('novig_generations', {})
         self.novig_reads = None if refresh_ids is None else dict.fromkeys(refresh_ids, self.at)
@@ -351,7 +351,7 @@ class DashboardSnapshot:
                                   or self.packet.get('availability', {}).get('reference_interrupted'))),
             scheduled_games=schedule, schedule_only=schedule_only,
             next_eligibility_at=None if view == 'all' else self._next_eligibility(at, horizon),
-            positive_offers=[_display(row, view, True, False) for row in candidates],
+            positive_offers=[_arrival(row) for row in candidates],
             venue_books=venue_books,
             confirmed_venue_books=dict(scope=dict(sport=sport, family=family,
                                                      horizon_seconds=int(horizon.total_seconds())),
@@ -419,6 +419,10 @@ class DashboardSnapshot:
                 rechecks += expired or row.get('eligibility_reason') == BOOK_EXPIRED
                 supported = row.get('liquidity', {}).get('best_level_purchase_usd')
                 enough = fresh and in_band and supports_stake(supported, self.stake)
+                if available and has_ask and in_band and not enough:
+                    reason = 'displayed_size_unknown' if supported is None else 'below_minimum_size'
+                    row = dict(row, eligibility_reason=reason)
+                    available = False
                 at_size += enough
                 referenced += bool(enough and row.get('display', {}).get('fair_odds') and not row.get('fair_is_saved'))
                 # Use every side in the selected scope, including other venues
@@ -432,7 +436,7 @@ class DashboardSnapshot:
                     elif not in_band:
                         counts['excluded', 'price'] += 1
                     elif not available:
-                        counts['excluded', 'quantity' if not enough else comparison_gap(row)] += 1
+                        counts['excluded', comparison_gap(row)] += 1
                 if ((ranked and filter_odds and not in_band) or
                         (view == 'ranked' and not (available and in_band)) or
                         (view == 'fresh' and not (fresh and price)) or
@@ -472,6 +476,19 @@ def _order(item, view, sort):
     return (ev is None, -ev if ev is not None else 0, kickoff,
             row.get('line_role') != 'main' if ev is None else False,
             row.get('book_status') != 'fresh' if ev is None else False, row['id'])
+
+
+def _arrival(row):
+    # Novig delivery reconciles current quantities against saved_price by
+    # revision, including arrivals that also appear in this page's rows.
+    if row.get('venue') == 'novig':
+        return _display(row, 'upcoming', True, False)
+    # Positive arrivals cover every page. Keep exact current sizing and
+    # clocks, without duplicating liquidity as dashboard_depth or including
+    # unrelated historical witnesses for each off-page offer.
+    return {key: value for key, value in row.items()
+            if not key.startswith(('_', 'saved_'))
+            and key not in ('dashboard_depth', 'reference_keys', 'last_calculation')}
 
 
 def _display(row, view, ev, outside):

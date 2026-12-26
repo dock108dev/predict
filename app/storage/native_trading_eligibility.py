@@ -102,12 +102,11 @@ def apply_market_deadlines(current, tracked, *, at):
                    dashboard_evidence_expired=reason, net_ev=None)
 
 
-def _price_rejection(row, *, stake, shortest, longest, legacy=False, coverage=None):
+def _price_rejection(row, *, stake, shortest, longest, coverage=None):
     """Walk the same ordered gates for ranking and explaining rejected pins.
 
-    Count only the stages reached during ranking. A legacy observation may
-    request revaluation without committed depth. If that fails the pin still
-    needs the ordinary minimum-size explanation.
+    Count only the stages reached during ranking. Repricing a legacy image
+    still requires an observed purchase amount at its own posted price.
     """
     if not row["fresh"]:
         return row["book_reason"] or "book_unobserved"
@@ -123,7 +122,9 @@ def _price_rejection(row, *, stake, shortest, longest, legacy=False, coverage=No
         return "odds_outside_range"
     if coverage is not None:
         coverage["in_odds_range"] += 1
-    if not legacy and not supports_stake(row["best_level_purchase_usd"], stake):
+    if row["best_level_purchase_usd"] is None:
+        return "displayed_size_unknown"
+    if not supports_stake(row["best_level_purchase_usd"], stake):
         return "below_minimum_size"
     if coverage is not None:
         coverage["at_price_minimum"] += 1
@@ -136,7 +137,8 @@ def dashboard_exclusion(row, *, stake, shortest, longest):
     if not row["active"]:
         return "native_market_withdrawn"
     return (_price_rejection(row, stake=stake, shortest=shortest, longest=longest)
-            or row["valuation_gap"] or row.get("valuation_reason") or "valuation_unavailable")
+            or row["valuation_gap"] or ("insufficient_model_depth" if row.get("comparison_shortage") else None)
+            or row.get("valuation_reason") or "valuation_unavailable")
 
 
 def depth_candidates(rows, *, stake, shortest, longest):
@@ -151,8 +153,7 @@ def depth_candidates(rows, *, stake, shortest, longest):
                   and old_deadline <= row["published_at"])
         if row.get('execution_recheck') and price:
             coverage["execution_recheck"] = coverage.get("execution_recheck", 0) + 1
-        reason = _price_rejection(row, stake=stake, shortest=shortest, longest=longest,
-                                  legacy=legacy, coverage=coverage)
+        reason = _price_rejection(row, stake=stake, shortest=shortest, longest=longest, coverage=coverage)
         if reason:
             continue
         if not row["reference_valid_until"] or current_reference_reason(row):

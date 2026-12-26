@@ -248,8 +248,9 @@ the saved fill details when the current connection can reopen the order.
 ## Calculation settings
 
 Dashboard uses the posted-price model. In `/admin?section=calculations`,
-**Include fees** changes the fee assumption for current calculations. The Dashboard's
-modeled stake selects the published board. In a supported native quote, the
+**Include fees** changes the fee assumption for current calculations. The $1 default
+ranking minimum counts displayed purchase dollars at the best ask. The
+default stake for stake-based calculations remains $25. For a supported native quote, the
 inspector can model a $25, $50 or $100 net win at the posted ask and show the
 stake and size required. [Dashboard sizing and evidence](personal-data-workspace.md#dashboard)
 

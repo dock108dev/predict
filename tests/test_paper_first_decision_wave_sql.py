@@ -956,7 +956,7 @@ class FirstDecisionWaveSQL(WaveFixture):
                     quote = board['quote']
                     # 5,000 penny contracts at 30 cents provide only $15.
                     # The legacy study can size independently below $25.
-                    self.assertEqual(quote['eligibility_reason'], 'below_minimum_size')
+                    self.assertEqual(quote['eligibility_reason'], 'insufficient_model_depth')
                     self.assertIsNone(quote['calculation']['net_ev_percent'])
                     self.assertEqual(quote['liquidity']['best_level_purchase_usd'], '15')
                     self.assertEqual(board['executable'], age < 20)

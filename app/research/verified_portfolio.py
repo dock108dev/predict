@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from fractions import Fraction as F
 
+from app.comparison import main_risk, net_win
 from app.comparison.pregame_valuation import decimal_display
 from app.storage.store import stamp
 
@@ -27,10 +28,18 @@ def _terms(row):
     expected = F(row["execution_modeled_expected_profit_usd"])
     ev = F(row["execution_modeled_net_ev"])
     win = F(row["execution_modeled_win_profit_usd"])
+    valid = win >= net_win.TARGET
+    if row.get("execution_version") == main_risk.VERSION:
+        p = F(row["execution_fair_probability"])
+        valid = (
+            main_risk.valid_terms(row, "execution_")
+            and 0 < p < 1
+            and p * win - (1 - p) * stake == expected
+        )
     if (
         row["execution_size_status"] != "full_size"
         or stake <= 0
-        or win < 25
+        or not valid
         or expected != stake * ev
     ):
         raise ValueError("inconsistent_execution_terms")
@@ -47,7 +56,7 @@ def project(row):
     row.update(source_grade_state=state, missing_terms=False, grade_difference_usd=None)
     try:
         stake, expected, win = _terms(row)
-    except (ArithmeticError, TypeError, ValueError):
+    except (ArithmeticError, KeyError, TypeError, ValueError):
         row["missing_terms"] = True
         reason = "execution_terms_unavailable"
     else:

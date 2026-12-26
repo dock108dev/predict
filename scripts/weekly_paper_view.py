@@ -3,7 +3,9 @@
 from fractions import Fraction as F
 from html import escape
 from math import ceil, floor
+from app.comparison import main_first
 from app.comparison.pregame_valuation import decimal_display
+from app.research.verified_report import american_price
 from app.storage.store import stamp
 
 HEAD = """<!doctype html><html lang="en"><meta charset="utf-8">
@@ -153,7 +155,9 @@ def trades_table(rows):
             "Game",
             "Pick",
             "Exchange",
-            "Entry ¢",
+            "Posted odds",
+            "Average entry odds",
+            "After-fee odds",
             "Contracts",
             "Fee $",
             "Stake $",
@@ -161,7 +165,7 @@ def trades_table(rows):
             "Detection EV",
             "Verification EV",
             "Fill EV",
-            "Fair probability",
+            "Fair odds at entry",
             "State",
             "Expected $ at entry",
             "Actual $",
@@ -173,7 +177,10 @@ def trades_table(rows):
                 r["game"],
                 selection(r),
                 r["venue"],
-                number(100 * r["price"] if r["price"] is not None else None, 3),
+                american_price(r.get("execution_best_price")),
+                american_price(r["price"]),
+                american_price(F(r["stake"]) / F(r["execution_modeled_native_quantity"]))
+                if r["stake"] is not None else None,
                 r["execution_modeled_native_quantity"],
                 r["execution_modeled_fee_usd"],
                 number(r["stake"]),
@@ -181,7 +188,7 @@ def trades_table(rows):
                 pct(r["original_modeled_net_ev"]),
                 pct(r["checked_modeled_net_ev"]),
                 pct(r["ev"]),
-                pct(r["probability"]),
+                american_price(r["probability"]),
                 r["grade_state"],
                 number(r["expected"], 6),
                 number(r["actual"]),
@@ -251,17 +258,22 @@ def closing_section(data):
         or "none"
     )
     trades = closing["trades"]
+    def fair_prices(values):
+        return ", ".join(f"{book} {american_price(F(p) / 100)}" for book, p in values.items()) or None
+
     individual = table(
         "Closing evidence by purchase",
         [
             "Trade",
             "Game",
             "Status",
-            "Entry %",
-            "Close %",
+            "Entry EV %",
+            "Closing EV %",
             "Change pp",
             "Selected book",
-            "Fair %",
+            "Fair odds at close",
+            "Fair by book at entry",
+            "Fair by book at close",
             "Oldest source (s)",
             "Books changed",
             "Grade",
@@ -276,7 +288,9 @@ def closing_section(data):
                 number(t["close_pct"], 2),
                 number(t["change_pp"], 2),
                 t.get("book"),
-                number(t["probability_pct"], 2),
+                american_price(t.get("probability_exact")),
+                fair_prices(t.get("entry_books", {})),
+                fair_prices(t.get("books", {})),
                 number(t["age_seconds"], 1),
                 {True: "Yes", False: "No", None: None}[t["books_changed"]],
                 r["grade_state"],
@@ -331,7 +345,56 @@ def closing_section(data):
     )
 
 
+def main_section(data):
+    risk, decisions = data["exposure"], data["decisions"]
+    out = [
+        '<section id="decisions"><h2>Main-first decisions</h2>',
+        f"<p>Active risk $ {number(risk['active_usd'])} · Peak simultaneous risk $ {number(risk['peak_usd'])} "
+        f"at {escape(risk['peak_at'] or '—')}. Risk remains open until the current retained grade time. Corrections may revise this estimate.</p>",
+    ]
+    m = data.get("measurements")
+    if m:
+        out.append(f"<p>{int(m['observed'])} games observed · {int(m['eligible'])} sampled in a purchase window. "
+                   "Peak simultaneous qualifying offers per game before independent checks follow.</p>")
+        out.append(table("Sampled games", ["None observed", "One", "Multiple", "Unknown"],
+                         [[m[k] for k in ("zero", "one", "multiple", "unknown")]]))
+        missed = sum(g["max_qualifying"] is not None and g["max_qualifying"] > 0 and not g["attempts"]
+                     for g in m["games"])
+        out.append(f"<p>{missed} of {int(m['one']) + int(m['multiple'])} games with qualifying samples had no comparison group. "
+                   "Actual missed fills are unknown. Sampled windows and exclusions are in Exact values.</p>")
+    else:
+        out.append("<p>Sample coverage unavailable in this snapshot.</p>")
+    comparisons = mixed = 0
+    rows = []
+    for d in decisions:
+        choices = d.get("candidates", [])
+        verified = [c for c in choices if not c.get("reason")]
+        comparisons += len(verified) > 1
+        mixed += len({c["role"] for c in verified}) > 1
+        for c in choices or [{}]:
+            selected = c.get("id") is not None and c["id"] == d.get("winner")
+            rows.append([
+                d["game"], d["cutoff"], c.get("observation_id"), c.get("venue"), c.get("family"),
+                c.get("side"), number(c.get("line"), 2), c.get("role"), number(c.get("anchor"), 2),
+                number(c.get("distance"), 2), c.get("effective_odds"), american_price(c.get("probability")),
+                pct(c.get("ev")), number(c.get("risk")), number(c.get("expected"), 6),
+                "Selected" if selected else c.get("reason") or ("Verified" if c else None),
+                d["reason"].replace("_", " "), d["status"], d["outcome"],
+                ", ".join(d.get("unchanged_failures", [])) or None,
+            ])
+    out.append(f"<p>{comparisons} of {len(decisions)} decisions had multiple verified contenders. "
+               f"{mixed} included both mains and alternates. Selection and missing coverage limit comparisons.</p>")
+    out.append("<p>Contender terms precede execution. A selected offer still needs a supported fill. Spread anchors use the home side.</p>")
+    out.append(table("Contenders at selection", [
+        "Game", "Cutoff", "Observation", "Exchange", "Market", "Side", "Line", "Role", "Main", "Distance",
+        "After fees", "Fair", "Net EV", "Risk $", "Expected $", "Check", "Reason for choice", "Decision state",
+        "Outcome reason", "Skipped unchanged failures",
+    ], rows))
+    return "".join(out) + "</section>"
+
+
 def render(data):
+    main = data.get("policy") == main_first.POLICY
     total, active, settled, states = (
         data["total"],
         data["active"],
@@ -411,6 +474,8 @@ def render(data):
     out.append(
         f"<small>Drawdown measures the largest simulated decline from a prior peak including zero. The chart uses purchase order and current grades. Ordering current results by observation time and grouping ties gives a drawdown of ${number(data['grade_drawdown'])}. Both measures are retrospective.</small></section>"
     )
+    if main:
+        out.append(main_section(data))
     out.append(closing_section(data))
     out.append(
         '<section id="purchases"><h2>Frozen purchases</h2><p>Entry uses the modeled average price. Each trade shows its own expectation, including active positions. Scroll across for the three EV observations and grades.</p>'
@@ -500,8 +565,8 @@ def render(data):
         "League",
         "Market",
         "Sportsbook pair at detection",
-        "Dashboard line role",
-        "Entry price",
+        "Policy line role" if main else "Dashboard line role",
+        "After-fee odds" if main else "Entry price",
         "Time to start",
         "Exact fill EV",
         "Fair probability",
@@ -532,15 +597,17 @@ def render(data):
     out.append('</section><section id="coverage"><h2>Opportunity coverage</h2>')
     c = data["coverage"]
     out.append(
+        f"<p>{data['observations']} saved contenders. {c.get('No decision recorded', 0)} of {c.get('Decision cohorts', 0)} comparison groups have no decision recorded. Requests are counted per contender, including shared requests.</p>" if main else
         f"<p>{data['observations']} saved observations. Within this ledger, {c.get('Missing first attempt', 0)} eligible first selections lack an attempt record. Independent Dashboard coverage outside the ledger is unknown. An attempt can be recorded even when neither check could be sent. Request times describe checks per selection, including shared requests.</p>"
     )
     for k, title in (
         ("coverage", "Observations"),
-        ("dispatch", "Recorded checks per first attempt"),
-        ("dispositions", "First-attempt outcomes"),
+        ("dispatch", "Recorded checks per contender" if main else "Recorded checks per first attempt"),
+        ("dispositions", "Decision outcomes" if main else "First-attempt outcomes"),
     ):
         out.append(table(title, [title, "Count"], sorted(data[k].items())))
     out.append(
+        "<p>Only enrolled contenders enter the decision ledger. A missing or interrupted check cannot establish whether an offer would have filled. Gaps outside recorded coverage are unknown.</p>" if main else
         "<p>The ledger records qualifying changes, including repeats and thin quotes. An unavailable check gives no evidence of a fill. Historical defects and changes in source coverage affect which selections reached execution. Detailed exchange comparisons require the matching verification history.</p>"
     )
     out.append(

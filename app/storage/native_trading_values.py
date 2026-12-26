@@ -21,7 +21,10 @@ VERSION = "native-trading-offers-1"
 
 
 HORIZON = timedelta(hours=24)
-DASHBOARD_MIN_DEPTH_USD = "25"
+# Discovery counts exact dollars at the best price. Published stake-based
+# comparisons and legacy paper observations keep their original budget.
+DASHBOARD_MIN_DEPTH_USD = "1"
+DASHBOARD_STAKE_USD = "25"
 DASHBOARD_ODDS_MIN = -500
 DASHBOARD_ODDS_MAX = 500
 
@@ -375,7 +378,7 @@ def _default_dashboard_inputs(row, *, check_odds=True):
     at, book_until = stamp(captured), stamp(book_until)
     reference_until = stamp(reference_until) if reference_until else None
     if (at >= min(book_until, reference_until or book_until)
-            or row["venue"] not in net_win.VENUES and not supports_stake(size, F(DASHBOARD_MIN_DEPTH_USD))
+            or row["venue"] not in net_win.VENUES and not supports_stake(size, F(DASHBOARD_STAKE_USD))
             or check_odds and not in_odds_range(
                 F(price), dashboard_price(DASHBOARD_ODDS_MAX), dashboard_price(DASHBOARD_ODDS_MIN))):
         return None
@@ -388,7 +391,7 @@ def _default_dashboard_calculation(row, evidence):
     if not inputs or not evidence["fee_mode"] or not evidence["reference"]:
         return None
     at = inputs.pop("at")
-    stake = F(DASHBOARD_MIN_DEPTH_USD)
+    stake = F(DASHBOARD_STAKE_USD)
     depth = _dashboard_depth(inputs, evidence, at=at, stake=stake, mode=evidence["fee_mode"])
     if not depth:
         return None

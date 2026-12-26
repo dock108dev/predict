@@ -1,0 +1,222 @@
+"""Sample ordinary working heads from the existing maintenance turn. No provider calls."""
+from datetime import timedelta
+from fractions import Fraction as F
+
+import psycopg
+
+from app.collection.native_trading_identity import expected, link
+from app.comparison import fee_mode, main_first, main_risk
+from app.comparison.native_evidence import native_book
+from app.comparison.pregame_valuation import decimal_display
+from . import availability, main_decisions, native_trading, verified_paper
+from .native_trading_values import _reference_checked_at
+from .store import hashed, stamp
+
+
+def current_game(db, original, at, anchors=None):
+    old = original['game_link']
+    if old.get('status') != 'matched':
+        return False
+    current = link(original['record']['event'], native_trading.anchors(db, at) if anchors is None else anchors,
+                   prior=old)
+    return current['status'] == 'matched' and all(current.get(k) == old.get(k)
+        for k in ('canonical_game_id','sgo_event_id','native_start','sgo_start','roles'))
+
+
+def can_execute(db, original, at):
+    """An independent book must also still refer to the same pregame occurrence."""
+    row = original['row']
+    head = db.execute("""SELECT record,game_link,active,book->>'reason' reason
+        FROM public.native_trading_offer WHERE id=%s AND canonical_game_id=%s""",
+        (row['id'], row['canonical_game_id'])).fetchone()
+    old = original['game_link']
+    if (not head or not head['active'] or head['reason'] or head['record'] != original['record']
+            or any(head['game_link'].get(k) != old.get(k) for k in
+                   ('status','sgo_event_id','sgo_start','roles','native_start'))
+            or not current_game(db, original, at)):
+        return 'occurrence_changed'
+    return main_first.window(min(stamp(old['sgo_start']), stamp(old['native_start']))-at, row['line_role'])
+
+
+def price(head, inputs, at, mode, controls, unavailable=None):
+    """Value the raw book at its ask. A Dashboard calculation is never an input."""
+    book, record, game = head['book'], head['record'], head['game_link']
+    saved = head['view']
+    start = min(stamp(saved['kickoff']), stamp(game.get('sgo_start') or saved['kickoff']))
+    sample = {k: saved[k] for k in ('id','venue','family','side','line','period','revision')}
+    sample.update(name=saved['game'], role='unknown', anchor=None, reason=unavailable, covered=False,
+                  age=max(0, int((at-stamp(book['received_at'])).total_seconds())), ev=None,
+                  price=None, probability=None, liquidity=None)
+    if book.get('levels'):
+        ask = book['levels'][0]
+        sample['price'] = ask['price']
+        if ask.get('quantity') is not None:
+            sample['liquidity'] = str(F(ask['price'])*F(ask['quantity']))
+    if unavailable:
+        return sample, None
+    ref, until, missing = native_trading.reference(record, game, inputs, at=at)
+    if missing or not ref:
+        return dict(sample, reason=missing or 'reference_missing'), None
+    sample['probability'] = ref['probability']
+    try:
+        role = main_first.classify(record, ref, inputs, at)
+    except ValueError as error:
+        return dict(sample, reason=str(error)), None
+    sample.update(role=role['role'], anchor=role['anchor'])
+    evidence = native_book(book, at=at, known_at=at)
+    if evidence['reason'] or not book.get('valid_until') or stamp(book['valid_until']) <= at:
+        return dict(sample, reason=evidence['reason'] or 'stale'), None
+    depth = main_risk.evaluate(book, at=at, expected=expected(record), probability=ref['probability'],
+                               fees_enabled=mode['enabled'])
+    ev = depth['modeled_net_ev']
+    deadline = min(stamp(book['valid_until']), until, start, stamp(evidence['current_until']))
+    row = {key:saved[key] for key in ('id','venue','game','league','family','period','side','line','kickoff',
+           'selection_label','bet_id','native_source','canonical_game_id','revision','posted','times')}
+    row.update(line_role=role['role'], liquidity=depth, calculation_until=deadline.isoformat(),
+               reference_checked_at=_reference_checked_at(ref),
+               calculation=dict(reason=depth['reason'], net_ev_ratio=ev, version=main_risk.VERSION),
+               display=dict(posted_odds=depth.get('posted_odds'), effective_odds=depth.get('effective_odds'),
+                            fair_odds=ref['fair_odds'], net_ev=None if ev is None else decimal_display(F(ev)*100)+'%'))
+    original = dict(row=row, book=book, record=record, game_link=game, reference=ref, fee_mode=mode,
+                    paper_policy=main_first.POLICY, classification=role, verification='combined',
+                    cutoff=at.isoformat(), version=main_risk.VERSION)
+    reason = availability.unavailable(original, at, controls)
+    sample.update(ev=ev, covered=reason in (None, 'insufficient_displayed_size', 'effective_odds_out_of_range',
+                  'edge_below_threshold', 'confirmed_empty'), reason=reason or main_first.window(start-at,role['role']))
+    if sample['reason']:
+        return sample, None
+    row['calculation_until'] = min(deadline,start-main_first.CLOSE).isoformat()
+    return sample, original
+
+
+def _read(db, run, game, kickoff, at, writes):
+    from . import main_measurements
+
+    heads = db.execute("""SELECT o.active,o.book,o.record,o.game_link,s.payload->'row' AS view
+        FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON o.snapshot_id=s.id
+        WHERE o.canonical_game_id=%s AND o.venue=ANY(%s) ORDER BY o.id""",
+        (game,list(availability.VENUES))).fetchall()
+    anchors = native_trading.anchors(db, at)
+    mode, controls = fee_mode.read(db), availability.health(db, at)
+    inputs, samples, originals = {}, [], []
+    interrupted = availability.interrupted_images(db, heads, at)
+    identities = {}
+    for i, head in enumerate(heads):
+        old = head['game_link']
+        event = old.get('sgo_event_id')
+        key = hashed([head['record']['event'],old])
+        if key not in identities:
+            identities[key] = current_game(db, head, at, anchors)
+        reason = ('inactive' if not head['active'] else 'stream_interrupted' if i in interrupted else
+                  'occurrence_changed' if not identities[key] else None)
+        if not reason and event not in inputs:
+            rows = native_trading.read_event(db, event, bookmakers=native_trading.math.BEST_BOOKS, dashboard=True)
+            inputs[event] = native_trading.reference_inputs(event, rows, at, kickoff=stamp(old['sgo_start']))
+        sample, original = price(head, inputs.get(event), at, mode, controls, reason)
+        samples.append(sample)
+        if original:
+            originals.append(original)
+    # The latest in-memory sampling clock is optional. Durable admissions and
+    # Stop serialize here, after expensive reads, without any publication lock.
+    if not db.execute("""SELECT 1 FROM public.availability_run WHERE id=%s
+        AND stopped_at IS NULL AND NOT pressure FOR NO KEY UPDATE""", (run['id'],)).fetchone():
+        return
+    refusal = None
+    if originals:
+        # Only economic changes (including a newly open member), never an
+        # updated receipt id or clock, can start another comparison.
+        for o in originals:
+            o['economic_key'] = hashed([verified_paper.selection_key(o['row']),o['classification']['role'],
+                                       o['classification']['anchor'],availability.terms(o)])
+        opportunity = hashed(sorted({o['economic_key'] for o in originals}))
+        for o in originals:
+            o['opportunity'] = opportunity
+        originals.sort(key=lambda o:(o['row']['line_role'] != 'main',
+                                      -F(o['row']['liquidity']['modeled_net_ev']), o['row']['id']))
+        refusal = main_decisions.enroll(db, run, game, at, originals)
+    return main_measurements.observe(db, run, game, kickoff, at, samples, exclusion=refusal, writes=writes)
+
+
+def sample_game(db, run, game, kickoff, *, at=None, writes=None):
+    with db.transaction():
+        db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+        at = at or db.execute('SELECT statement_timestamp() AS at').fetchone()['at']
+        if at < run['started_at']:
+            return
+        return _read(db, run, game, kickoff, at, writes)
+
+
+def _coverage(db, run, failures, writes):
+    """A skipped interval never proves recovery. Merge recurring gaps conservatively."""
+    if not failures and not writes:
+        return
+    with db.transaction():
+        if not db.execute("""SELECT 1 FROM public.availability_run WHERE id=%s
+                AND stopped_at IS NULL FOR NO KEY UPDATE""", (run['id'],)).fetchone():
+            return
+        previous = {r['reason']:r['ended_at'] for r in db.execute("""SELECT reason,ended_at
+            FROM public.availability_gap WHERE run_id=%s AND venue='all'
+            AND (left(reason,9)='sampling_' OR left(reason,12)='measurement_')""",(run['id'],))}
+        for reason in failures:
+            if reason not in previous:
+                availability.gap(db,run,'all',reason)
+            elif previous[reason]:
+                db.execute("""UPDATE public.availability_gap SET ended_at=NULL
+                    WHERE run_id=%s AND venue='all' AND reason=%s""", (run['id'],reason))
+        if writes and not failures:
+            db.execute("""UPDATE public.availability_gap SET ended_at=clock_timestamp()
+                WHERE run_id=%s AND ended_at IS NULL AND venue='all'
+                  AND (reason='measurement_capacity' OR left(reason,9)='sampling_')""", (run['id'],))
+
+
+def sample(db, cache):
+    """Process changed eligible games first and rotate earlier games across turns."""
+    run = availability.active_run(db)
+    if not run or run['paper_policy'] != main_first.POLICY or run['pressure']:
+        cache.clear()
+        return
+    main_decisions.resolve(db)
+    slate = db.execute("""WITH slate AS (
+            SELECT canonical_game_id AS game,min(starts_at) AS kickoff,
+                max(published_at) AS changed,count(*) AS members
+            FROM public.native_trading_offer WHERE venue=ANY(%s)
+              AND starts_at BETWEEN statement_timestamp() AND statement_timestamp()+interval '24 hours'
+            GROUP BY canonical_game_id
+        )
+        SELECT s.game,least(s.kickoff,e.scheduled_start::timestamptz) AS kickoff,
+               s.changed,s.members,p.revision,statement_timestamp() AS at
+        FROM slate s LEFT JOIN public.native_trading_sgo_game g ON g.canonical_game_id=s.game
+        LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=g.sgo_event_id
+        LEFT JOIN public.native_trading_reference_pending p ON p.event_id=g.sgo_event_id
+        ORDER BY 2,s.game""", (list(availability.VENUES),)).fetchall()
+    for key in cache.keys() - {r['game'] for r in slate}:
+        del cache[key]
+    due, early = [], []
+    for r in slate:
+        game, at = r['game'], r['at']
+        remaining = r['kickoff']-at
+        window = tuple(remaining <= timedelta(minutes=m) for m in (60,30,5))
+        key = (run['id'],r['kickoff'],window,r['changed'],r['members'],r['revision'])
+        last, sampled = cache.get(game,(None, run['started_at']))
+        if window[0] and not window[2]:
+            if last != key or at-sampled >= main_first.COOLDOWN:
+                due.append((r,key))
+        elif not last or last[:3] != key[:3] or at-sampled >= timedelta(minutes=1 if window[2] else 5):
+            early.append((sampled,r,key))
+    if early:
+        _, r, key = min(early,key=lambda item:item[0])
+        due.append((r,key))
+    writes, failures = set(), set()
+    for r, key in due:
+        try:
+            written = set()
+            if reason := sample_game(db, run, r['game'], r['kickoff'], writes=written):
+                failures.add(reason)
+            writes.update(written)
+            cache[r['game']] = key,r['at']
+        except psycopg.errors.SerializationFailure:
+            # A Stop or concurrent sampler committed first. Re-read next turn.
+            continue
+        except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError, psycopg.Error) as error:
+            failures.add('sampling_'+type(error).__name__)
+    _coverage(db,run,failures,writes)

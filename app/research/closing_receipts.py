@@ -9,10 +9,11 @@ from datetime import datetime, timezone, timedelta
 from functools import lru_cache
 import json
 import sqlite3
+import zlib
 
 from app.collection import original_receipts
 from app.collection.sportsgameodds_adapter import parse_page
-from app.comparison import current_pregame, execution_contract, net_win
+from app.comparison import current_pregame, execution_contract, main_risk, net_win
 from app.comparison.source_clock import CURRENT_DESK_MAX_AGE_SECONDS
 from app.storage.store import hashed, stamp
 from . import verified_grades
@@ -32,12 +33,13 @@ QUOTE = (
     "settlement",
 )
 FILL = """
-SELECT o.id::text, p.finished_at, p.execution,
+SELECT o.id::text, p.finished_at, p.execution, m.closing_frames,
        o.original->'record' AS record, o.original->'game_link' AS link,
        g.event, g.schedule_id=p.schedule_id AS same_schedule
 FROM public.verified_paper_attempt p
 JOIN public.availability_observation o ON o.id=p.observation_id AND o.run_id=p.run_id
 LEFT JOIN public.ev_experiment_game g ON g.id=p.game_id
+LEFT JOIN public.main_paper_game m ON m.run_id=p.run_id AND m.game=p.main_game
 WHERE p.run_id=%s AND p.status='filled' AND p.observation_id=ANY(%s::bigint[])
 """
 MEMBERS = """
@@ -101,7 +103,7 @@ def freeze(fill):
         or stamp(link["native_start"]) != stamp(contract["starts_at"])
         or reference["selection_policy"] != current_pregame.REFERENCE_POLICY
         or reference["conditioning"] != "decisive_completed_game"
-        or depth["version"] != net_win.VERSION
+        or depth["version"] not in (net_win.VERSION, main_risk.VERSION)
         or depth["size_status"] != "full_size"
         or not stamp(depth["as_of"]) <= finished < cutoff
         or len({(q["received_at"], q["receipt_sha256"]) for q in source}) != 1
@@ -325,6 +327,17 @@ def collect(db, run_id, ids, at):
         proofs[fill["id"]] = proof
         until = stamp(proof["cutoff"])
         if until > stamp(at) or not proof["same_schedule"]:
+            continue
+        if fill.get("closing_frames"):
+            # A proof is never transferred to a different game or revised schedule.
+            # Replay the entire exact-line sequence, including negative evidence.
+            try:
+                saved = json.loads(zlib.decompress(fill["closing_frames"]))
+                if saved["entry"] != hashed(proof):
+                    raise ValueError("closing proof identity changed")
+                proof["frames"] = saved["frames"]
+            except (*BAD, zlib.error):
+                proof["error"] = "invalid_terms"
             continue
         key = proof["event_id"], until
         try:

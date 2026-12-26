@@ -342,9 +342,11 @@ def test_coverage_exact_populations_retries_and_offline_weekly_replay():
     snapshot["closing"] = json.loads(json.dumps(result))
     receipts._read_page.cache_clear()
     report = weekly_paper.evaluate(rows, snapshot)
-    assert report["closing"] == result and "5 / 6 elapsed" in weekly_paper_view.render(
-        report
-    )
+    html = weekly_paper_view.render(report)
+    assert report["closing"] == result and "5 / 6 elapsed" in html
+    assert "Average entry odds" in html and "<td>+400</td><td>+357</td>" in html
+    assert "Fair odds at entry" in html and "<td>+300</td>" in html
+    assert "Fair odds at close" in html and "<td>draftkings</td><td>+400</td>" in html
     snapshot["closing"]["trades"]["1"]["close_pct"] = "0"
     with pytest.raises(ValueError, match="sportsbook close"):
         weekly_paper.evaluate(rows, snapshot)
