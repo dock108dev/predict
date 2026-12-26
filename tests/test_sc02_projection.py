@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import timedelta
 from fractions import Fraction as F
+from functools import cache
 from unittest import TestCase
 from unittest.mock import patch
 from app.comparison.current_dependencies import digest, instant
@@ -12,7 +13,21 @@ from tests.test_ev09_n01 import AT
 
 
 def frame(count=1):
-    rows=[];inputs={};template=pair_rows()
+    # External consumers still build fresh fixtures on every call.
+    return _assemble_frame(count, pair_rows())
+
+
+@cache
+def _projection_seed():
+    return pair_rows()
+
+
+def _projection_frame(count=1):
+    return _assemble_frame(count, _projection_seed())
+
+
+def _assemble_frame(count, template):
+    rows=[];inputs={}
     for index in range(count):
         items=deepcopy(template)
         for leg,i in enumerate(items):
@@ -49,7 +64,7 @@ def test_capture_only_publication_discards_both_financial_receipt_types():
     from app.storage.scanner_latest import publish
 
     p = Projection(clock=lambda: AT, evaluator=fake)
-    f, x = frame()
+    f, x = _projection_frame()
     p.ingest(f, x)
     p.drain()
     p.partial_receipts = dict(p.receipts)
@@ -68,7 +83,7 @@ class Global(TestCase):
     def make(self,n=1,evaluator=fake):
         self.now=AT
         p=Projection(clock=lambda:self.now,evaluator=evaluator)
-        f,x=frame(n);p.ingest(f,x)
+        f,x=_projection_frame(n);p.ingest(f,x)
         return p,f,x
 
     def finish(self,p):
@@ -78,7 +93,7 @@ class Global(TestCase):
     def test_private_immutable_proofs_reuse_exact_facts_but_revalidate_clocks(self):
         from app.storage.store import encoded
         from app.storage.scanner_preparation import is_immutable_fact
-        f,x=frame(2)
+        f,x=_projection_frame(2)
         for value in x.values():value['event']['unknown']={'items':[{'note':'preserved'}]}
         f,x=immutable_capture(f,x);self.now=AT;p=Projection(clock=lambda:self.now,evaluator=fake)
         with patch('app.comparison.scanner_projection.dependencies',wraps=dependencies) as owner, \
@@ -110,7 +125,7 @@ class Global(TestCase):
 
     def test_default_and_mutable_private_ingest_always_recompute_owner_proof(self):
         from app.storage.store import encoded
-        f,x=frame();self.now=AT;p=Projection(clock=lambda:self.now,evaluator=fake)
+        f,x=_projection_frame();self.now=AT;p=Projection(clock=lambda:self.now,evaluator=fake)
         with patch('app.comparison.scanner_projection.dependencies',wraps=dependencies) as owner:
             for _ in range(2):p._ingest_capture(deepcopy(f),x,input_bytes_bound=len(encoded(x)));self.finish(p)
             self.assertEqual(owner.call_count,2);self.assertEqual(p._dependency_proofs,{})
@@ -126,7 +141,7 @@ class Global(TestCase):
     def test_immutable_proof_falls_back_for_identity_order_pair_context_and_temporal_changes(self):
         from app.storage.store import encoded
         from dataclasses import replace
-        f,x=frame();f,x=immutable_capture(f,x);self.now=AT;p=Projection(clock=lambda:self.now,evaluator=fake)
+        f,x=_projection_frame();f,x=immutable_capture(f,x);self.now=AT;p=Projection(clock=lambda:self.now,evaluator=fake)
         def install(current_f,current_x,policy=None):
             p._ingest_capture(current_f,current_x,input_bytes_bound=len(encoded(current_x)),policy=policy)
             self.finish(p)
@@ -169,7 +184,7 @@ class Global(TestCase):
 
     def test_immutable_proof_metadata_caps_fall_back_and_prune_all_lifecycles(self):
         from app.storage.store import encoded
-        f,x=frame(3);f,x=immutable_capture(f,x);self.now=AT;p=Projection(clock=lambda:self.now,evaluator=fake)
+        f,x=_projection_frame(3);f,x=immutable_capture(f,x);self.now=AT;p=Projection(clock=lambda:self.now,evaluator=fake)
         def install(current_f=f,current_x=x):
             p._ingest_capture(current_f,current_x,input_bytes_bound=len(encoded(current_x)));self.finish(p)
         install();one_charge=next(iter(p._dependency_proofs.values()))[4]
@@ -561,3 +576,35 @@ class Global(TestCase):
         p,f,x=self.make(evaluator=unknown);self.finish(p)
         self.assertEqual(p.view()['coverage']['state'],'incomplete')
         self.assertFalse(p.view()['coverage']['no_qualifying_opportunities'])
+
+
+def test_private_projection_fixture_is_fresh_and_independent():
+    # Keep the raw pair independent of the assembly shared by both paths.
+    fresh = pair_rows()
+    expected = _assemble_frame(2, deepcopy(fresh))
+    f, x = _projection_frame(2)
+    assert (f, x) == expected
+    other = _projection_frame(2)
+    for index in range(2):
+        for leg in range(2):
+            row = f['instruments'][index * 2 + leg]
+            assert row['model_versions'] == fresh[leg]['model_versions']
+            assert row['clocks'] == fresh[leg]['clocks']
+            quote = x[f'{index}:{leg}']['quote']
+            assert quote['original'] == {'value': str(index + 1)}
+            assert quote['times'] == {'source_at': AT, 'received_at': AT}
+    instrument = f['instruments'][0]
+    instrument['native_key'][1] = 'mutated'
+    instrument['model_versions']['fee'] = 'mutated'
+    instrument['predicate']['predicate'] = 'mutated'
+    instrument['clocks']['received_at'] = 'mutated'
+    instrument['checks']['execution']['reason_codes'].append('mutated')
+    f['pairs'][0]['input_check']['state'] = 'mutated'
+    x['0:0']['quote']['original']['value'] = '999'
+    x['0:0']['quote']['times'].update(source_at='changed', received_at='changed')
+    assert f['instruments'][1:] == expected[0]['instruments'][1:]
+    assert f['pairs'][1:] == expected[0]['pairs'][1:]
+    for key in x.keys() - {'0:0'}:
+        assert x[key] == expected[1][key]
+    assert other == expected
+    assert _projection_frame(2) == expected

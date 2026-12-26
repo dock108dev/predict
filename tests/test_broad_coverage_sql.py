@@ -56,6 +56,7 @@ class BroadCoverageSQL(IsolatedAsyncioTestCase):
         self.assertEqual(counts(whole),counts(divided))
 
     async def test_capture_plan_avoids_jit_without_changing_session_policy(self):
+        from app.collection.background_work import BACKGROUND, MIB
         from app.storage import coverage_latest
         await self.owner.close()
         original_totals=coverage_latest._stream_capture_totals
@@ -67,9 +68,20 @@ class BroadCoverageSQL(IsolatedAsyncioTestCase):
                 plan=db.execute('EXPLAIN (FORMAT JSON) '+coverage_latest._OFFER_SQL,args).fetchone()['QUERY PLAN'][0]
                 plans.append(('JIT' in plan,db.execute('SHOW jit').fetchone()['jit']))
                 return original_totals(connection,*args)
-            with patch.object(coverage_latest,'_stream_capture_totals',side_effect=planned_capture):
+            # Prior tests can push the shared interpreter over the worker budget.
+            # Fix only its memory sample while checking the real capture plan.
+            with (
+                patch.object(BACKGROUND,'sampler',return_value=64*MIB),
+                patch.object(coverage_latest,'_stream_capture_totals',side_effect=planned_capture),
+            ):
                 result=reconcile(db)
-            self.assertTrue(result['published'])
+            # EXPLAIN runs before admission. Report the decision from this capture
+            # without dumping the plan or sampling memory again after the fact.
+            self.assertTrue(result['published'], dict(
+                reason=result.get('reason'), deferred=result.get('deferred'),
+                resident_bytes=result.get('resident_bytes'),
+                reserved_bytes=result.get('reserved_bytes'), plan_count=len(plans),
+            ))
             self.assertTrue(plans)
             self.assertTrue(all(plan == (False,'off') for plan in plans))
             self.assertEqual(db.execute('SHOW jit').fetchone()['jit'],'on')
@@ -77,6 +89,30 @@ class BroadCoverageSQL(IsolatedAsyncioTestCase):
             outside=db.execute('EXPLAIN (FORMAT JSON) SELECT sum(n) FROM generate_series(1,1000) AS x(n)').fetchone()['QUERY PLAN'][0]
             available=db.execute('SELECT pg_jit_available() AS available').fetchone()['available']
             self.assertEqual('JIT' in outside,available)
+
+    async def test_empty_capture_defers_at_memory_limit_then_recovers(self):
+        from app.collection.background_work import BackgroundWork, MIB
+        # An empty capture still reserves 24 MiB. The total must stay strictly
+        # below the process limit after allowing for ingress and source work.
+        reservation=24*MIB
+        work=BackgroundWork()
+        boundary=work.limit-work.headroom-work.runway-reservation
+        with self.connect() as db, patch('app.collection.background_work.BACKGROUND',work):
+            db.execute('SET jit=on')
+            with patch.object(work,'sampler',return_value=boundary):
+                result=reconcile(db)
+            self.assertFalse(result['published'])
+            self.assertTrue(result['deferred'])
+            self.assertEqual(result['reason'],'background_memory_capacity')
+            self.assertEqual(result['reserved_bytes'],reservation)
+            self.assertFalse(work.active)
+            self.assertIn('coverage',work.waiting)
+            self.assertIsNone(db.execute("SELECT 1 FROM comparison_publication WHERE kind='coverage'").fetchone())
+            self.assertEqual(db.execute('SHOW jit').fetchone()['jit'],'on')
+            with patch.object(work,'sampler',return_value=boundary-1):
+                self.assertTrue(reconcile(db)['published'])
+            self.assertFalse(work.active)
+            self.assertFalse(work.waiting)
 
     async def test_shutdown_during_real_capture_first_fetch(self):
         from threading import Event
