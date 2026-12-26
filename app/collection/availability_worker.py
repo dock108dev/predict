@@ -20,6 +20,7 @@ from . import availability_kalshi, availability_poly, availability_sgo
 from .bulk_checkpoint import owned_thread
 from .dashboard_pmus import DOCUMENT_BYTES
 from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter, budget_fits, request_endpoint
+from .pmus_dispatch import TURN_SECONDS
 from .shutdown import cancel_and_join
 
 READERS = {'kalshi': availability_kalshi.read_book, 'polymarket_us': availability_poly.read_book}
@@ -29,7 +30,7 @@ class Refused(Exception):
     pass
 
 
-def _ordinary_reserve(window, budget, slots, now, limit, *, evidence=None):
+def _ordinary_reserve(window, budget, slots, now, limit, *, evidence=None, protect_listing=False):
     """Protect the remaining ordinary readers even under sustained study load."""
     # One serial verifier shares the pool. Hold the other slots' share for
     # the remaining fraction of the hour. Ordinary traffic has no such cap.
@@ -39,6 +40,9 @@ def _ordinary_reserve(window, budget, slots, now, limit, *, evidence=None):
     fraction = remaining * (slots - 1) / slots
     requests = max(1, ceil(budget['request_limit'] * fraction))
     size = max(DOCUMENT_BYTES, ceil(budget['byte_limit'] * fraction))
+    if protect_listing:
+        requests += 1
+        size += DOCUMENT_BYTES
     return budget_fits(window, budget, limit, now, requests=requests, size=size, evidence=evidence)
 
 
@@ -64,7 +68,7 @@ class DirectReads:
         self.cooldown = self.native.cooldown_origins.get(venue)
         raise Refused('local_cooldown')
 
-    async def get(self, url, *, needs_listing=False):
+    async def get(self, url, *, needs_listing=False, protect_listing=False):
         native, venue = self.native, self.job['venue']
         pmus = venue == 'polymarket_us'
         self.stage = request_endpoint(url, venue)
@@ -121,7 +125,7 @@ class DirectReads:
                     raise Refused('cutoff_passed')
                 usage = budget['usage'].get(venue)
                 if not _ordinary_reserve(usage, budget, native.concurrency, loop.time(), limit,
-                                         evidence=self.budget_stop):
+                                         evidence=self.budget_stop, protect_listing=protect_listing):
                     reset = sent + timedelta(seconds=self.budget_stop['reset_in_seconds'])
                     self.budget_stop.update(checked_at=sent.isoformat(), reset_at=reset.isoformat())
                     raise Refused('provider_budget')
@@ -208,14 +212,112 @@ class _PendingReads:
 
 async def verify(db, native, job):
     if job['venue'] == 'polymarket_us':
-        # The two paced GETs would otherwise serialize every revision of
-        # the same selection. Never attach work that arrived during a GET.
+        # Freeze membership before the first GET. Paper selections need
+        # distinct books, unlike repeated revisions in a non-paper study.
         peers = await owned_thread(jobs.claim_peers, db, job)
+        if peers and job.get('paper_policy') == verified_paper.POLICY and checks.combined(job):
+            await _verify_pair(DirectReads(native, db, job), DirectReads(native, db, peers[0]))
+            return
         group = _PendingReads()
         for claimed in (job, *peers):
             await _verify_one(db, native, claimed, group)
     else:
         await _verify_one(db, native, job)
+
+
+def _peer_timeout(first, peer, pending):
+    """At most one book turn plus a response interval. Keep the head's listing feasible."""
+    native = first.native
+    loop = asyncio.get_running_loop()
+    now = native.now()
+    # Don't enter a full recovery window or queue a second book ahead of
+    # an ordinary reader already waiting for recovery.
+    if (native.pmus.ordinary_book.locked() or native.pmus.ordinary.locked()
+            or native.pmus.next_book(now) > loop.time() + TURN_SECONDS
+            or native.pmus.next_start(now) > loop.time() + PMUS_CHECKPOINT_REQUEST_INTERVAL):
+        return 0
+    until = min(pending.expires, *(min(r.job['deadline'], r.job['committed_at'] + WINDOW)
+                                  for r in (first, peer)))
+    remaining = (until - now).total_seconds()
+    if remaining < WINDOW.total_seconds() / 2:
+        return 0
+    budget = native.ordinary_budget
+    if not budget or not _ordinary_reserve(budget['usage'].get(first.job['venue']), budget,
+            native.concurrency, loop.time(), 512 * 1024, protect_listing=True):
+        return 0
+    return min(TURN_SECONDS + PMUS_CHECKPOINT_REQUEST_INTERVAL,
+               remaining - 2 * PMUS_CHECKPOINT_REQUEST_INTERVAL)
+
+
+async def _prepare(reads, request_id, *, timeout=None):
+    try:
+        async with asyncio.timeout(timeout):
+            return await availability_poly.prepare_book(
+                reads.job['original']['book'], trigger_at=reads.job['committed_at'],
+                request_id=request_id, get=lambda url: reads.get(
+                    url, needs_listing=True, protect_listing=timeout is not None))
+    except TimeoutError as error:
+        # The short speculative turn expired before transport. Let the
+        # untouched peer take its ordinary place after the head's listing.
+        return None if timeout is not None and not reads.requests else error
+    except Exception as error:
+        return error
+
+
+async def _verify_pair(first, peer):
+    """Two sequential books, then at most one listing for those that need it."""
+    waiting = [first, peer]
+    try:
+        request_id = uuid4().hex
+        head = await _prepare(first, request_id)
+        other = None
+        if isinstance(head, availability_poly.PendingListing):
+            if timeout := _peer_timeout(first, peer, head):
+                other = await _prepare(peer, request_id, timeout=timeout)
+            shared = isinstance(other, availability_poly.PendingListing) and other.url == head.url
+            # One physical receipt, with its real ID even on a failed send.
+            # The peer never uses a listing requested before its own book.
+            count = len(first.requests)
+            try:
+                listing = await first.get(head.url)
+            except Exception as error:
+                head = error
+                if shared:
+                    other = error
+                    peer.cooldown, peer.budget_stop = first.cooldown, first.budget_stop
+            else:
+                head = availability_poly.corroborate(head, listing)
+                if shared:
+                    other = availability_poly.corroborate(other, listing)
+            finally:
+                if shared:
+                    peer.stage = first.stage
+                    peer.requests.extend(first.requests[count:])
+        await _finish_checked(first, head)
+        waiting.remove(first)
+        if other is not None:
+            if isinstance(other, availability_poly.PendingListing):
+                other = Refused('mismatched_receipt')
+            await _finish_checked(peer, other)
+            return
+    except asyncio.CancelledError:
+        for reads in waiting:
+            await _interrupt(reads)
+        raise
+    # Insufficient slack or rejected first book. No earlier response can
+    # corroborate this new read, even if the listing URL would be identical.
+    await _verify_one(peer.db, peer.native, peer.job, _PendingReads())
+
+
+def _read_failure(error):
+    if isinstance(error, Refused):
+        return unknown(str(error))
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        return unknown('timeout')
+    if isinstance(error, httpx.HTTPError):
+        return unknown('transport_error')
+    failure(__name__, 'availability_check', error)
+    return unknown('verification_error')
 
 
 async def _verify_one(db, native, job, group=None):
@@ -235,28 +337,42 @@ async def _verify_one(db, native, job, group=None):
             if job['venue'] == 'polymarket_us':
                 options.update(get=lambda url: reads.get(url, needs_listing=True))
         book = await READERS[job['venue']](receipt, trigger_at=job['committed_at'], **options)
-        if not book.get('reason'):
-            reads.stage = None
-        if paper:
-            result = await owned_thread(availability_result.assess, job['original'], book,
-                job['result']['reference'], at=native.now(), trigger_at=job['committed_at'], round_ev=True)
-        else:
-            result = await owned_thread(jobs.compare, db, job, book)
     except asyncio.CancelledError:
-        if paper:
-            await owned_thread(verified_paper.finish, db, job, unknown('execution_interrupted'), reads.requests)
-        elif job['venue'] == 'polymarket_us' or checks.combined(job):
-            await owned_thread(jobs.interrupt, db, job, reads.requests, reads.stage)
+        await _interrupt(reads)
         raise
-    except Refused as error:
-        result = unknown(str(error))
-    except (TimeoutError, httpx.TimeoutException):
-        result = unknown('timeout')
-    except httpx.HTTPError:
-        result = unknown('transport_error')
     except Exception as error:
-        failure(__name__, 'availability_check', error)
-        result = unknown('verification_error')
+        book = error
+    try:
+        await _finish_checked(reads, book)
+    except asyncio.CancelledError:
+        await _interrupt(reads)
+        raise
+
+
+async def _interrupt(reads):
+    job = reads.job
+    if job.get('paper_execution'):
+        await owned_thread(verified_paper.finish, reads.db, job, unknown('execution_interrupted'), reads.requests)
+    elif job['venue'] == 'polymarket_us' or checks.combined(job):
+        await owned_thread(jobs.interrupt, reads.db, job, reads.requests, reads.stage)
+
+
+async def _finish_checked(reads, book):
+    job, db = reads.job, reads.db
+    paper = job.get('paper_execution')
+    try:
+        if isinstance(book, Exception):
+            result = _read_failure(book)
+        else:
+            if not book.get('reason'):
+                reads.stage = None
+            if paper:
+                result = await owned_thread(availability_result.assess, job['original'], book,
+                    job['result']['reference'], at=reads.native.now(), trigger_at=job['committed_at'], round_ev=True)
+            else:
+                result = await owned_thread(jobs.compare, db, job, book)
+    except Exception as error:
+        result = _read_failure(error)
     if reads.stage and result['disposition'] == 'inconclusive':
         result['stage'] = reads.stage
     if reads.budget_stop:
@@ -267,7 +383,10 @@ async def _verify_one(db, native, job, group=None):
 
 
 async def verify_event(db, native, service, group, watch=None):
-    """One attempt for this fixed cohort. A later commit needs its own GET."""
+    """Freeze the cohort at the last unsent boundary. Never join a GET."""
+    group = list(group)
+    excluded = {}
+
     async def permitted(job):
         if native.closed or not native.allowed('sportsgameodds') or not native.allowed(job['venue']):
             return 'source_paused'
@@ -282,6 +401,28 @@ async def verify_event(db, native, service, group, watch=None):
                 return None
         return reason
 
+    async def freeze():
+        # A concurrent exchange claim can hold an earlier row during the
+        # initial SKIP LOCKED. Revisit it once, after the account read.
+        await owned_thread(checks.claim_event, db, extend=group)
+        for job in group:
+            if reason := await permitted(job):
+                excluded[job['id']] = reason
+        if len(excluded) == len(group):
+            return excluded[group[-1]['id']]
+
+    def member_proof(job, proof):
+        # A member can expire while a later peer's authority is checked.
+        # Only members present at dispatch may link to a paid request,
+        # including when cancellation interrupts transport or pricing.
+        reason = excluded.get(job.get('id'))
+        sent = proof.get('requested_at')
+        if not reason and sent and stamp(sent) >= min(job['deadline'], job['committed_at'] + WINDOW):
+            reason = 'dispatch_late'
+        if reason:
+            return dict(status='unverified', credits=0, reason=reason)
+        return proof
+
     latest = group[-1]
     event = latest['original']['game_link']
     deadline = max(min(j['deadline'], j['committed_at'] + WINDOW) for j in group)
@@ -293,10 +434,11 @@ async def verify_event(db, native, service, group, watch=None):
         else:
             proof, page = await availability_sgo.fetch(
                 service, event_id=event['sgo_event_id'], league=latest['original']['row']['league'],
-                starts_at=event['sgo_start'], deadline=deadline, allowed=allowed, watch=watch)
+                starts_at=event['sgo_start'], deadline=deadline, allowed=allowed, watch=watch, freeze=freeze)
         for job in group:
             result = await owned_thread(availability_sportsbook.verify, job['original'], page,
-                                        trigger_at=job['committed_at'], at=native.now(), evidence=proof)
+                                        trigger_at=job['committed_at'], at=native.now(),
+                                        evidence=member_proof(job, proof))
             if gate := result.get('reader_gate'):
                 cutoff = min(job['deadline'], job['committed_at'] + WINDOW)
                 result['reader_gate'] = dict(gate, member_deadline=cutoff.isoformat(),
@@ -309,7 +451,7 @@ async def verify_event(db, native, service, group, watch=None):
             proof = exc.evidence
         interrupted = dict(proof, status='unverified', reason='collector_interrupted')
         for job in group:
-            await owned_thread(checks.save, db, job, 'sportsbook', interrupted)
+            await owned_thread(checks.save, db, job, 'sportsbook', member_proof(job, interrupted))
         raise
 
 
@@ -353,6 +495,12 @@ class AvailabilityWorker:
                                 await owned_thread(_wait, db)
                         elif job := await owned_thread(jobs.claim, db, venue):
                             await verify(db, self.native, job)
+                            # A continuing burst must not consume every turn
+                            # until already verified purchases expire. Alternate
+                            # one ready execution with one verification group.
+                            if (venue == 'polymarket_us' and job.get('paper_policy') == verified_paper.POLICY
+                                    and (ready := await owned_thread(verified_paper.claim, db, venue))):
+                                await _verify_one(db, self.native, ready)
                         elif job := await owned_thread(verified_paper.claim, db, venue):
                             await _verify_one(db, self.native, job)
                         else:

@@ -14,33 +14,51 @@ def combined(job):
     return job['original'].get('verification') == 'combined'
 
 
-def claim_event(db):
-    """Freeze the eligible set before dispatch, including the other venue."""
+def claim_event(db, *, extend=None):
+    """Claim one event or finish the same cohort at the dispatch boundary."""
     from .native_trading import PUBLICATION_BATCH
 
+    anchor = extend[0]['id'] if extend else None
+    limit = PUBLICATION_BATCH - len(extend or ())
+    if limit <= 0:
+        return []
     with db.transaction():
         # One sportsbook reader. SKIP LOCKED also lets a finishing exchange
         # release its row without blocking unrelated events or Stop.
         rows = db.execute("""WITH candidates AS MATERIALIZED (
-                SELECT o.id, o.original#>>'{game_link,sgo_event_id}' AS event_id
+                SELECT o.id
                 FROM public.availability_observation o
                 JOIN public.availability_run r ON r.id=o.run_id
                 WHERE o.disposition IN ('pending','checking') AND r.stopped_at IS NULL
                   AND o.original->>'verification'='combined'
                   AND NOT (COALESCE(o.result,'{}') ? 'sportsbook_claimed_at')
+            ), anchor AS (
+                SELECT run_id, original FROM public.availability_observation
+                WHERE id=COALESCE(%s, (SELECT min(id) FROM candidates))
             ), batch AS (
                 SELECT o.id FROM public.availability_observation o
                 JOIN candidates c ON c.id=o.id
-                WHERE c.event_id IS NOT DISTINCT FROM
-                    (SELECT event_id FROM candidates ORDER BY id LIMIT 1)
+                JOIN anchor a ON o.run_id=a.run_id
+                WHERE (o.original#>>'{game_link,sgo_event_id}', o.original#>>'{game_link,sgo_start}',
+                       o.original#>>'{row,league}') IS NOT DISTINCT FROM
+                      (a.original#>>'{game_link,sgo_event_id}', a.original#>>'{game_link,sgo_start}',
+                       a.original#>>'{row,league}')
+                  AND (%s OR (o.deadline>statement_timestamp()
+                            AND o.committed_at+%s>statement_timestamp()))
                   AND o.disposition IN ('pending','checking')
                   AND NOT (COALESCE(o.result,'{}') ? 'sportsbook_claimed_at')
                 ORDER BY o.id LIMIT %s FOR UPDATE OF o SKIP LOCKED
             )
             UPDATE public.availability_observation o SET result=COALESCE(o.result,'{}') ||
                 jsonb_build_object('sportsbook_claimed_at',clock_timestamp())
-            FROM batch WHERE o.id=batch.id RETURNING o.*""", (PUBLICATION_BATCH,)).fetchall()
-    return sorted(rows, key=lambda row: row['id'])
+            FROM batch WHERE o.id=batch.id RETURNING o.*""",
+            (anchor, anchor is None, ledger.WINDOW, limit)).fetchall()
+    rows.sort(key=lambda row: row['id'])
+    if extend is not None:
+        # The joined thread completes this mutation even on cancellation.
+        # Its caller must retain interruption evidence for every durable claim.
+        extend.extend(rows)
+    return rows
 
 
 def _verdict(job, evidence, at, reason):

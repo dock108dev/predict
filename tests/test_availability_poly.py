@@ -302,3 +302,189 @@ def test_bad_route_or_wrong_venue_never_sends():
             == "mismatched_receipt"
         )
         assert calls == []
+
+
+def _burst_inputs():
+    """Seven distinct totals in one event. Neither prices nor depth represent a fill."""
+    receipts, books, markets = [], {}, []
+    for index in range(7):
+        receipt, book, event = sample(family="total")
+        market = event["markets"][0]
+        mid = market["id"] = receipt["market_id"] = str(101 + index)
+        slug = market["slug"] = receipt["route"] = book["marketSlug"] = f"line-{index}"
+        market["line"] = receipt["contract"]["signed_line"] = f"{191 + index}.5"
+        for side in market["marketSides"]:
+            side["marketId"] = mid
+            side["id"] += str(index)
+        receipt.update(outcome_id=f"a{index}", opposite_outcome_id=f"b{index}")
+        markets.append(market)
+        receipts.append(receipt)
+        books[slug] = book
+    event["markets"] = markets
+    return receipts, books, event
+
+
+@pytest.mark.parametrize("boundary", [
+    "serial", "paired", "partial", "refusal", "shared_refusal", "cancel",
+    "stop", "stale", "recovery", "budget", "deadline", "unsent",
+])
+def test_seven_line_burst(monkeypatch, boundary):
+    """Drive actual dispatch and receipt parsing at deterministic half-second turns."""
+    from app.collection import availability_worker as worker
+    from app.collection.native_experiment_depth import NativeExperimentDepth
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        venue = "polymarket_us"
+        clock = .0011
+        calls, results, interruptions = [], [], []
+        receipts, books, event = _burst_inputs()
+        if boundary == "partial":
+            del event["markets"][1]
+        if boundary == "stale":
+            books["line-1"]["transactTime"] = (AT - timedelta(seconds=31)).isoformat()
+        start = AT - timedelta(seconds=3) if boundary == "deadline" else AT
+        jobs = [
+            dict(venue=venue, id=i, original=dict(book=receipt, verification="combined"),
+                 committed_at=start + timedelta(microseconds=160*i), deadline=AT+timedelta(hours=1),
+                 paper_policy=worker.verified_paper.POLICY)
+            for i, receipt in enumerate(receipts)
+        ]
+        if boundary not in ("paired", "serial"):
+            del jobs[2:]
+
+        def now():
+            return AT + timedelta(seconds=clock)
+
+        async def advance(seconds):
+            nonlocal clock
+            clock += seconds
+
+        async def inline(fn, db, job, *args, **kwargs):
+            if fn is worker.jobs.claim_peers:
+                return [jobs.pop(0)] if jobs and boundary != "serial" else []
+            if fn is worker.jobs.allowed:
+                if boundary == "stop" and len(calls) >= 1:
+                    return "stopped"
+                return None
+            if fn is worker.jobs.interrupt:
+                interruptions.append((job["id"], *args))
+                return
+            if fn is worker.jobs.compare:
+                book, = args
+                return dict(reason=book["reason"], disposition="inconclusive", book=book)
+            assert fn is worker.jobs.finish
+            results.append((job["id"], *args, clock))
+
+        def serve(request):
+            path = request.url.path
+            calls.append((clock, path))
+            if boundary == "cancel" and len(calls) == 3:
+                raise asyncio.CancelledError
+            if ((boundary == "refusal" and len(calls) == 2)
+                    or (boundary == "shared_refusal" and len(calls) == 3)):
+                return httpx.Response(429, headers={"Retry-After": "10"})
+            if path.endswith("/book"):
+                data = dict(marketData=books[path.split("/")[-2]])
+            else:
+                data = dict(events=[event])
+            return httpx.Response(200, json=data,
+                headers={"Date": format_datetime(now(), usegmt=True), "CF-Cache-Status": "MISS"})
+
+        monkeypatch.setattr(worker, "owned_thread", inline)
+        if boundary == "unsent":
+            get = worker.DirectReads.get
+
+            async def delayed(self, url, **kwargs):
+                if kwargs.get("protect_listing"):
+                    raise TimeoutError
+                return await get(self, url, **kwargs)
+
+            monkeypatch.setattr(worker.DirectReads, "get", delayed)
+        monkeypatch.setattr(loop, "time", lambda: clock)
+        monkeypatch.setattr(asyncio, "sleep", advance)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        async with NativeExperimentDepth(client=http, now=now) as native:
+            native.ordinary_budget = dict(request_limit=6 if boundary == "budget" else 100,
+                                          byte_limit=128*1024**2, usage={})
+            if boundary == "recovery":
+                at = AT - timedelta(seconds=12)
+                native._note_throttle(venue, "10", at, sent=at, consumer="dashboard",
+                                      endpoint="book", receipt_id="ordinary")
+                native.pmus.books.extend([-7., -5., -3., -2.])
+            try:
+                while jobs:
+                    await worker.verify(None, native, jobs.pop(0))
+            except asyncio.CancelledError:
+                assert boundary == "cancel"
+            usage = native.ordinary_budget["usage"][venue]
+            assert not usage["reserved"] and usage["requests"] == len(calls)
+            assert all(b[0]-a[0] >= .5-1e-9 for a,b in zip(calls, calls[1:]))
+            reasons = [result["reason"] for _, result, _, _ in results]
+            if boundary in ("serial", "paired"):
+                assert 13 * worker.PMUS_CHECKPOINT_REQUEST_INTERVAL == 6.5
+                assert all(end < 5 for _, _, _, end in results)
+                assert reasons.count(None) == (5 if boundary == "serial" else 6), (calls, reasons)
+                assert len(calls) == 10
+                assert sum(path == "/v1/events" for _, path in calls) == (5 if boundary == "serial" else 4)
+            elif boundary in ("deadline", "recovery"):
+                assert calls[1][1] == "/v1/events"
+                assert reasons[0] is None
+            elif boundary == "unsent":
+                assert len(calls) == 4 and reasons == [None, None]
+                assert [path.endswith("/book") for _, path in calls] == [True, False, True, False]
+            elif boundary == "budget":
+                assert len(calls) == 2 and reasons == [None, "provider_budget"]
+            elif boundary == "stop":
+                assert len(calls) == 1 and reasons == ["stopped", "stopped"]
+            elif boundary == "cancel":
+                assert not results and len(interruptions) == 2 and len(calls) == 3
+                assert interruptions[0][1][1] == interruptions[1][1][1]
+            elif boundary == "refusal":
+                assert len(calls) == 2 and reasons == ["local_cooldown", "exchange_rate_limited"]
+                assert results[0][1]["cooldown"]["receipt_id"] == results[1][2][0]["receipt_id"]
+            elif boundary == "shared_refusal":
+                assert len(calls) == 3 and reasons == ["exchange_rate_limited"] * 2
+                assert results[0][2][1] == results[1][2][1]
+            else:
+                assert len(calls) == 3 and reasons == [None, "stale" if boundary == "stale" else "mismatched_receipt"]
+    asyncio.run(run())
+
+
+def test_ready_execution_gets_a_turn_during_a_verification_burst(monkeypatch):
+    from app.collection import availability_worker as worker
+    from unittest.mock import Mock
+
+    async def run():
+        db = Mock()
+        order = []
+        policy = worker.verified_paper.POLICY
+        claims = iter([dict(id=1, paper_policy=policy), dict(id=3, paper_policy=policy)])
+        executions = iter([dict(id=1, paper_execution=True)])
+
+        async def inline(fn, *args, **kwargs):
+            if fn is worker.jobs.claim:
+                return next(claims)
+            if fn is worker.verified_paper.claim:
+                return next(executions)
+            if fn is db.execute:
+                return
+            return db
+
+        async def verify(db, native, job):
+            order.append(("verify", job["id"]))
+            if job["id"] == 3:
+                raise asyncio.CancelledError
+
+        async def execute(db, native, job):
+            assert job["paper_execution"]
+            order.append(("execute", job["id"]))
+
+        monkeypatch.setattr(worker, "owned_thread", inline)
+        monkeypatch.setattr(worker, "verify", verify)
+        monkeypatch.setattr(worker, "_verify_one", execute)
+        with pytest.raises(asyncio.CancelledError):
+            await worker.AvailabilityWorker(None).run("polymarket_us")
+        assert order == [("verify", 1), ("execute", 1), ("verify", 3)]
+
+    asyncio.run(run())

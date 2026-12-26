@@ -155,6 +155,85 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                     assert request['status'] == proof['status'] == 200
                     assert all(request[key] == proof[key] for key in ('url', 'sha256', 'requested_at', 'received_at'))
 
+    async def test_polymarket_distinct_lines_share_only_the_post_book_listing(self):
+        from app.collection.native_trading_identity import native_event, record
+        from tests.test_availability_poly import sample, level
+
+        venue = 'polymarket_us'
+        at = now()
+        kickoff = at + timedelta(hours=2)
+        lines, books, markets = [], {}, []
+        for index, line in enumerate(('191.5', '192.5', '193.5')):
+            initial, book, event = sample(family='total')
+            market = event['markets'][0]
+            slug = initial['route'] = book['marketSlug'] = market['slug'] = f'total-{index}'
+            mid = initial['market_id'] = market['id'] = str(101 + index)
+            for side in market['marketSides']:
+                side['marketId'] = mid
+                side['id'] += str(index)
+            initial.update(outcome_id=f'a{index}', opposite_outcome_id=f'b{index}',
+                           source_at=at.isoformat(), received_at=at.isoformat())
+            initial['fee']['schedule_revision'] = 'fixture'
+            contract = initial['contract']
+            contract['signed_line'] = market['line'] = line
+            contract['starts_at'] = event['startTime'] = market['gameStartTime'] = kickoff.isoformat()
+            contract['settlement'].update(available=True, rule_id='fixture', overtime='included',
+                                           equality='not_possible')
+            game = native_event(venue, event['id'], 'NBA', kickoff, dict(home='b', away='a'),
+                                dict(home='Home', away='Away'), proof={})
+            rec = record(venue, game, mid, initial['outcome_id'], 'Long', 'total', 'over', line,
+                         settlement=contract['settlement'])
+            book['offers'][0] = level('0.5250', '140.0000')
+            books[slug] = book
+            markets.append(market)
+            lines.append(dict(book=initial, record=rec, verification='combined', game_link={},
+                              reference=dict(probability='.62'),
+                              row=dict(posted=dict(native_price_probability='.525' if not index else '.52'))))
+        event['markets'] = markets
+        calls = []
+
+        def handler(request):
+            path = request.url.path
+            calls.append(path)
+            if path.endswith('/book'):
+                book = books[path.split('/')[-2]]
+                book['transactTime'] = now().isoformat()
+                payload = dict(marketData=book)
+            else:
+                payload = dict(events=[event])
+            return httpx.Response(200, json=payload,
+                headers={'Date': format_datetime(now(), usegmt=True), 'CF-Cache-Status': 'MISS'})
+
+        with self.connect() as db:
+            availability.control(db, 'stop', self.run_id)
+            run = availability.control(db, 'start_paper', self.run_id)['run_id']
+            def enqueue(i):
+                return db.execute("""INSERT INTO availability_observation
+                    (run_id, selection_id, episode, venue, revision, original, change_reason, deadline)
+                    VALUES (%s,%s,%s,%s,%s,%s,'price',%s) RETURNING id""",
+                    (run, str(i), uuid4(), venue, uuid4().hex, Jsonb(lines[i]), kickoff)).fetchone()['id']
+            a, b, c = [enqueue(i) for i in range(3)]
+            async with transport(handler) as native:
+                await verify(db, native, jobs.claim(db, venue))
+                assert calls == ['/v1/markets/total-0/book', '/v1/markets/total-1/book', '/v1/events']
+                r1, r2 = [lookup(db, i)['result']['exchange'] for i in (a,b)]
+                assert [r1['reason'], r2['reason']] == ['confirmed', 'price_moved']
+                assert lookup(db, c)['disposition'] == 'pending'
+                assert r1['requests'][0]['receipt_id'] != r2['requests'][0]['receipt_id']
+                assert r1['requests'][1] == r2['requests'][1]
+                assert r1['requests'][0]['received_at'] < r2['requests'][0]['requested_at']
+                assert r2['requests'][0]['received_at'] < r1['requests'][1]['requested_at']
+                usage = native.ordinary_budget['usage'][venue]
+                assert usage['requests'] == 3 and not usage['reserved']
+                assert usage['bytes'] == sum(r['bytes'] for r in r1['requests'] + r2['requests'][:1])
+                assert native.pmus.counts['availability_book_sent'] == 2
+                assert native.pmus.counts['availability_events_sent'] == 1
+                # Do not skip a different event to find a compatible later line.
+                lines[0]['book']['event_id'] = '5'
+                d, e = enqueue(0), enqueue(1)
+                assert jobs.claim_peers(db, jobs.claim(db, venue)) == []
+                assert all(lookup(db, i)['disposition'] == 'pending' for i in (d,e))
+
     async def test_real_listener_missed_wake_and_aggregated_times(self):
         calls = []
 
@@ -627,6 +706,157 @@ class CombinedChecksTest(LatestBoardFixture):
             db.execute('TRUNCATE availability_run CASCADE')
             self.run_id = availability.control(db, 'start', None)['run_id']
 
+    async def test_exchange_lock_splits_claim_but_not_guarded_event_read(self):
+        from tempfile import TemporaryDirectory
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+        from tests.test_availability_sgo import setup
+
+        with self.connect() as db, self.connect() as exchange, TemporaryDirectory() as directory:
+            source, args, _ = await setup(Path(directory))
+            at = args['starts_at'] - timedelta(hours=2)
+            with db.transaction():
+                first = combined_row(db, self.run_id, at)
+                peer = combined_row(db, self.run_id, at, 'polymarket_us')
+                db.execute("""UPDATE availability_observation SET original=jsonb_set(
+                    original,'{record,selection,signed_line}','"17/2"') WHERE id=%s""", (peer,))
+            with exchange.transaction():
+                job = jobs.claim(exchange, 'kalshi')
+                assert job['id'] == first
+                group = checks.claim_event(db)
+                assert [o['id'] for o in group] == [peer]
+
+            # Another event has unrelated work. A new same-event line
+            # during transport must also require an independent request.
+            other = combined_row(db, self.run_id, at)
+            db.execute("""UPDATE availability_observation SET original=jsonb_set(
+                original,'{game_link,sgo_event_id}','"another"') WHERE id=%s""", (other,))
+            respond = source.transport.fetch.side_effect
+            arrivals = []
+
+            async def send(*args):
+                arrivals.append(combined_row(db, self.run_id, at))
+                return await respond(*args)
+
+            source.transport.fetch.side_effect = send
+            async with transport(response) as native:
+                await worker.verify_event(db, native, source.service, group)
+            source.transport.fetch.assert_awaited_once()
+            assert source.ledger.status(source.window_id)['charged'] == 1
+            a, b = [lookup(db, key)['result']['sportsbook'] for key in (first, peer)]
+            assert a['request_id'] == b['request_id'] and a['status'] == b['status'] == 'confirmed'
+            assert {q['line'] for q in a['reference']['required_input_prices']} == {'7.5'}
+            assert {q['line'] for q in b['reference']['required_input_prices']} == {'8.5'}
+            assert [row['id'] for row in checks.claim_event(db)] == [other]
+            assert [row['id'] for row in checks.claim_event(db)] == arrivals
+            assert not checks.claim_event(db)
+
+    async def test_dispatch_freeze_excludes_revoked_member_and_preserves_other_venue(self):
+        from tempfile import TemporaryDirectory
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+        from tests.test_availability_sgo import setup
+
+        with self.connect() as db, TemporaryDirectory() as directory:
+            source, args, _ = await setup(Path(directory))
+            at = args['starts_at'] - timedelta(hours=2)
+            first = combined_row(db, self.run_id, at)
+            group = checks.claim_event(db)
+            peer = combined_row(db, self.run_id, at, 'polymarket_us')
+            async with transport(response) as native:
+                with patch.object(native, 'allowed', side_effect=lambda venue: venue != 'polymarket_us'):
+                    await worker.verify_event(db, native, source.service, group)
+            assert lookup(db, first)['result']['sportsbook']['status'] == 'confirmed'
+            blocked = lookup(db, peer)['result']['sportsbook']
+            assert blocked['reason'] == 'source_paused' and not blocked.get('request_id')
+            assert not checks.claim_event(db)
+
+    async def test_stop_while_reading_shared_page_keeps_both_claims_terminal(self):
+        from tempfile import TemporaryDirectory
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+        from tests.test_availability_sgo import setup
+
+        with self.connect() as db, TemporaryDirectory() as directory:
+            source, args, _ = await setup(Path(directory))
+            at = args['starts_at'] - timedelta(hours=2)
+            first = combined_row(db, self.run_id, at)
+            group = checks.claim_event(db)
+            peer = combined_row(db, self.run_id, at)
+            respond = source.transport.fetch.side_effect
+
+            async def stop(*args):
+                availability.control(db, 'stop', self.run_id)
+                return await respond(*args)
+
+            source.transport.fetch.side_effect = stop
+            async with transport(response) as native:
+                await worker.verify_event(db, native, source.service, group)
+            source.transport.fetch.assert_awaited_once()
+            assert source.ledger.status(source.window_id)['charged'] == 1
+            for key in (first, peer):
+                row = lookup(db, key)
+                assert row['disposition'] == 'stopped' and row['result']['reason'] == 'owner_stop'
+                assert row['result']['sportsbook']['request_id']
+            assert not checks.claim_event(db)
+
+    async def test_cancel_during_transport_does_not_charge_excluded_or_expired_peers(self):
+        from tempfile import TemporaryDirectory
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+        from tests.test_availability_sgo import setup
+
+        with self.connect() as db, TemporaryDirectory() as directory:
+            source, args, _ = await setup(Path(directory))
+            at = args['starts_at'] - timedelta(hours=2)
+            first = combined_row(db, self.run_id, at)
+            expired = combined_row(db, self.run_id, at)
+            db.execute("UPDATE availability_observation SET committed_at=now()-interval '6 seconds' WHERE id=%s",
+                       (expired,))
+            group = checks.claim_event(db)
+            peer = combined_row(db, self.run_id, at, 'polymarket_us')
+            source.transport.fetch.side_effect = asyncio.CancelledError()
+            async with transport(response) as native:
+                with patch.object(native, 'allowed', side_effect=lambda venue: venue != 'polymarket_us'), \
+                        self.assertRaises(asyncio.CancelledError):
+                    await worker.verify_event(db, native, source.service, group)
+            sent = lookup(db, first)['result']['sportsbook']
+            assert sent['request_id'] and sent['credits'] is None
+            assert source.ledger.status(source.window_id)['interrupted'] == 1
+            for key, reason in ((peer, 'source_paused'), (expired, 'dispatch_late')):
+                blocked = lookup(db, key)['result']['sportsbook']
+                assert blocked['reason'] == reason and blocked['credits'] == 0 and not blocked.get('request_id')
+            assert not checks.claim_event(db)
+
+    async def test_cancel_during_final_claim_records_every_member_and_releases_unsent_credit(self):
+        from tempfile import TemporaryDirectory
+        from app.collection import availability_worker as worker
+        from app.storage import availability_checks as checks
+        from tests.test_availability_sgo import setup
+
+        with self.connect() as db, TemporaryDirectory() as directory:
+            source, args, _ = await setup(Path(directory))
+            at = args['starts_at'] - timedelta(hours=2)
+            first = combined_row(db, self.run_id, at)
+            group = checks.claim_event(db)
+            peer = combined_row(db, self.run_id, at)
+            claim = checks.claim_event
+
+            def cancel_after_claim(db, *, extend):
+                claim(db, extend=extend)
+                raise asyncio.CancelledError()
+
+            async with transport(response) as native:
+                with patch.object(checks, 'claim_event', cancel_after_claim), self.assertRaises(asyncio.CancelledError):
+                    await worker.verify_event(db, native, source.service, group)
+            source.transport.fetch.assert_not_awaited()
+            status = source.ledger.status(source.window_id)
+            assert status['charged'] == status['held'] == 0
+            for key in (first, peer):
+                saved = lookup(db, key)['result']['sportsbook']
+                assert saved['reason'] == 'collector_interrupted' and saved['credits'] == 0
+            assert not checks.claim_event(db)
+
     async def test_parallel_listeners_persist_independent_results_before_combining(self):
         from dataclasses import replace
         from app.collection import availability_worker as worker
@@ -829,7 +1059,8 @@ class CombinedChecksTest(LatestBoardFixture):
         priced = dict(proof, status='unverified', reason='reference_line_missing')
         with self.connect() as db, patch.object(worker.availability_sgo, 'fetch', return_value=(proof, object())), \
                 patch.object(worker.availability_sportsbook, 'verify', side_effect=[priced, asyncio.CancelledError()]):
-            first, second = [combined_row(db, self.run_id, now()) for _ in range(2)]
+            at = now()
+            first, second = [combined_row(db, self.run_id, at) for _ in range(2)]
             async with transport(response) as native:
                 with self.assertRaises(asyncio.CancelledError):
                     await worker.verify_event(db, native, None, checks.claim_event(db))
