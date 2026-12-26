@@ -49,12 +49,21 @@ def latest_run(repo, head):
         f"?event=pull_request&head_sha={head}&per_page=100"
     )
     runs = result["workflow_runs"]
-    if not runs or len(runs) != result["total_count"]:
+    if (
+        not runs
+        or len(runs) != result["total_count"]
+        or len({run["run_number"] for run in runs}) != len(runs)
+        or len({run["id"] for run in runs}) != len(runs)
+    ):
         raise ValueError("Missing or incomplete PR run history")
     # Never search backwards for a passing run after a failure or cancellation.
     run = max(runs, key=lambda item: item["run_number"])
     if (
-        run["event"] != "pull_request"
+        any(
+            type(run[key]) is not int or run[key] <= 0
+            for key in ("id", "run_number", "run_attempt")
+        )
+        or run["event"] != "pull_request"
         or run["path"] != WORKFLOW
         or run["repository"]["full_name"] != repo
         or run["head_repository"]["full_name"] != repo
@@ -74,6 +83,7 @@ def readiness(repo, run):
         or gate["run_id"] != number
         or gate["run_attempt"] != attempt
         or gate["head_sha"] != run["head_sha"]
+        or gate.get("status") != "completed"
         or gate["conclusion"] != "success"
     ):
         raise ValueError("CI readiness did not pass on the latest attempt")
@@ -85,7 +95,8 @@ def readiness(repo, run):
         or artifact["name"] != name
         or artifact["expired"]
         or artifact["workflow_run"]["id"] != number
-        or artifact["size_in_bytes"] > 1024 * 1024
+        or artifact["workflow_run"].get("head_sha") != run["head_sha"]
+        or not 0 < artifact["size_in_bytes"] <= 1024 * 1024
     ):
         raise ValueError("Missing or invalid readiness artifact")
     # Treat PR artifacts strictly as data. Never extract files or run PR commands.

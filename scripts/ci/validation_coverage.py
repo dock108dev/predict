@@ -11,8 +11,9 @@ from tempfile import TemporaryDirectory
 
 from browser_groups import ORDINARY_GROUPS
 from js_measurement import summarize
+from pr_sql import pr_plan
 from required_evidence import evaluate, offline_clients
-from signals_context import base_sha, first_parent
+from signals_context import first_parent
 from signals_evidence import changed_coverage, patch_lines, ratio, totals
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -202,11 +203,15 @@ def node_attempts(directory, attempt):
 
 
 def measurement_base(root, sha, event_name, event):
-    # The opt-in artifact compares this commit alone, including manual runs
-    # outside main. Do not change the baseline used by the readiness trend.
-    if event_name == "workflow_dispatch":
-        return first_parent(root, sha)
-    return base_sha(root, sha, event_name, event)
+    base = first_parent(root, sha)
+    if not base or event_name not in ("workflow_dispatch", "pull_request"):
+        raise ValueError(
+            "Measurement needs a PR merge or manual single commit with a parent"
+        )
+    # pr_plan() independently verifies both parents and the checkout.
+    if event_name == "pull_request" and base != event["pull_request"]["base"]["sha"]:
+        raise ValueError("Measurement parent differs from PR base")
+    return base
 
 
 def report(inputs, output):
@@ -214,8 +219,15 @@ def report(inputs, output):
         os.environ[name]
         for name in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
     )
+    event_name = os.environ["GITHUB_EVENT_NAME"]
     errors, accepted = evaluate(
-        inputs, sha, run, attempt, os.environ["GITHUB_REPOSITORY"]
+        inputs,
+        sha,
+        run,
+        attempt,
+        os.environ["GITHUB_REPOSITORY"],
+        event=event_name,
+        pr_selection=pr_plan() if event_name == "pull_request" else None,
     )
     if errors:
         raise ValueError("Missing or failed execution evidence: " + "; ".join(errors))
@@ -252,7 +264,16 @@ def report(inputs, output):
         json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()),
     )
     changes = patch_lines(ROOT, base, sha)
+    if changes is None:
+        raise ValueError("Missing measurement diff")
+    comparison = (
+        "PR test merge against PR base"
+        if event_name == "pull_request"
+        else "Manual single commit against first parent"
+    )
     result = dict(
+        event=event_name,
+        comparison=comparison,
         tested_sha=sha,
         base=base,
         run=run,
@@ -278,7 +299,7 @@ def report(inputs, output):
     (output / "measurement.json").write_text(json.dumps(result, indent=2))
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as stream:
         stream.write(
-            "## Measured Full validation\n\nThe same revision passed the execution checks. Coverage records executed code and cannot establish assertion quality.\n\n"
+            f"## Measured Full validation\n\n{comparison} · `{base}` to `{sha}`.\n\nThe same revision passed the execution checks. Coverage records executed code and cannot establish assertion quality.\n\n"
         )
         stream.write(
             "| Python scope | Statements | Branch exits |\n| --- | --- | --- |\n"

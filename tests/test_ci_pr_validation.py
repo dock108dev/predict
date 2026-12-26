@@ -41,6 +41,7 @@ def candidate(monkeypatch):
     )
     gate = dict(
         name="CI readiness",
+        status="completed",
         run_id=105,
         run_attempt=2,
         head_sha=HEAD,
@@ -50,7 +51,7 @@ def candidate(monkeypatch):
         id=22,
         name="ci-readiness-105-2",
         expired=False,
-        workflow_run=dict(id=105),
+        workflow_run=dict(id=105, head_sha=HEAD),
         size_in_bytes=4096,
     )
     report = dict(
@@ -131,7 +132,12 @@ def test_pr_records_real_parents_and_tree(candidate, monkeypatch, tmp_path):
         ("run.head_sha", BASE),
         ("gate.conclusion", "skipped"),
         ("gate.run_attempt", 1),
+        ("gate.status", "in_progress"),
         ("artifact.expired", True),
+        ("artifact.workflow_run", dict(id=105, head_sha=BASE)),
+        ("artifact.workflow_run", dict(id=104, head_sha=HEAD)),
+        ("run.run_number", 10),
+        ("run.id", 104),
         ("artifact.name", "ci-readiness-105-1"),
         ("pr.merge_commit_sha", HEAD),
         ("report.run_id", "104"),
@@ -184,6 +190,9 @@ def test_squash_reuses_validation_and_still_checks_proxy_and_images(
     release = run_path(str(ROOT / "deploy/fast-release.py"))
     for key, val in dict(
         RELEASE_SHA=SHA,
+        RELEASE_MODE="deploy",
+        GITHUB_RUN_ID="40",
+        GITHUB_RUN_ATTEMPT="1",
         RELEASE_PR_PROOF=json.dumps(proof),
         GITHUB_REF="refs/heads/main",
         GITHUB_EVENT_NAME="push",
@@ -234,7 +243,9 @@ def test_pr_preserves_focused_sql_outside_the_four_shards():
     lanes = load("lane_targets")
     changes = sorted(set(lanes.DA_SEPARATION_SQL) - set(lanes.REGISTERED_SQL))
     assert extra.supplemental_sql(extra.plan(ROOT, changes)["commands"]) == changes
-    assert extra.supplemental_sql(extra.plan(ROOT, [], broad=True)["commands"]) == []
+    assert (
+        extra.supplemental_sql(extra.plan(ROOT, [], broad=True)["commands"]) == changes
+    )
     assert extra.supplemental_sql(extra.plan(ROOT, ["docs/CI.md"])["commands"]) == []
 
 
@@ -343,10 +354,13 @@ def test_same_base_different_resolution_never_qualifies(candidate):
         candidate.tool.verify(REPO, SHA, BASE, "1" * 40)
 
 
-def test_combined_partial_rerun_uses_only_matching_nested_jobs(monkeypatch):
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_combined_partial_rerun_uses_only_matching_nested_jobs(monkeypatch, event):
     retained = load("retained_jobs")
     parent = "Validate combined main / "
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("CI_COMBINED", "true")
+    monkeypatch.setenv("GITHUB_SHA", SHA)
     entries = [
         dict(name=parent + name, run_attempt=1)
         for name in (
@@ -357,9 +371,18 @@ def test_combined_partial_rerun_uses_only_matching_nested_jobs(monkeypatch):
     entries.append(dict(name="Offline part (1)", run_attempt=2))
 
     def fetch(*args, **kwargs):
-        return dict(jobs=entries, total_count=len(entries))
+        return dict(
+            jobs=[
+                dict(row, id=i, run_id=10, head_sha=SHA)
+                for i, row in enumerate(entries, 1)
+            ],
+            total_count=len(entries),
+        )
 
     result = retained.execution_jobs(REPO, "10", "2", fetch)
+    for row in result["jobs"]:
+        for field in ("id", "run_id", "head_sha"):
+            row.pop(field)
     assert result == dict(
         total_count=2,
         jobs=[
@@ -372,3 +395,19 @@ def test_combined_partial_rerun_uses_only_matching_nested_jobs(monkeypatch):
     entries.append(entries[0])
     with pytest.raises(ValueError, match="duplicate"):
         retained.execution_jobs(REPO, "10", "2", fetch)
+
+
+def test_standalone_manual_full_does_not_project_combined_jobs(monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("CI_COMBINED", "false")
+    monkeypatch.setenv("GITHUB_SHA", SHA)
+    entries = [
+        dict(name="Offline part (1)", run_id=10, id=1, head_sha=SHA, run_attempt=1)
+    ]
+    inventory = dict(jobs=entries, total_count=1)
+    assert (
+        load("retained_jobs").execution_jobs(
+            REPO, "10", "2", lambda *args, **kwargs: inventory
+        )
+        == inventory
+    )

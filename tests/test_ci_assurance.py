@@ -96,6 +96,8 @@ class RequiredGateTests(unittest.TestCase):
     def test_same_run_failures_skips_cancellation_missing_and_malformed_fail(self):
         gate = load("gate")
         passing = {name: {"result": "success"} for name in gate.REQUIRED}
+        passing["quality"]["outputs"] = {"measure": "false"}
+        passing["measurement"] = {"result": "skipped"}
         self.assertTrue(gate.evaluate(passing)[0])
         for status in ("failure", "skipped", "cancelled", "NOT RUN"):
             with self.subTest(status=status):
@@ -250,13 +252,13 @@ class AssuranceContractTests(unittest.TestCase):
         for scope, selected in module.SCOPES.items():
             needs = {
                 name: {"result": "success" if name in selected else "skipped"}
-                for name in ("postgres", "security")
+                for name in module.JOBS
             }
-            needs["health"] = {"result": "failure"}
             passed, records = module.evaluate(scope, needs)
             self.assertTrue(passed)
             self.assertEqual(
-                sum(r["status"] == "N/A" for r in records), 2 - len(selected)
+                sum(r["status"] == "N/A" for r in records),
+                len(module.JOBS) - len(selected),
             )
             for name in selected:
                 for failure in ("failure", "cancelled", "skipped", None):
@@ -358,7 +360,10 @@ class AssuranceArtifactTests(unittest.TestCase):
 
         for outcome, expected in (("success", 0), ("failure", 1)):
             with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
-                needs = {name: {"result": "skipped"} for name in ("postgres", "health")}
+                needs = {
+                    name: {"result": "skipped"}
+                    for name in load("assurance_report").JOBS
+                }
                 needs["security"] = {"result": outcome}
                 with patch.dict(
                     os.environ,
@@ -550,6 +555,8 @@ class ReadinessArtifactTests(unittest.TestCase):
 
         gate = load("gate")
         passing = {name: {"result": "success"} for name in gate.REQUIRED}
+        passing["quality"]["outputs"] = {"measure": "false"}
+        passing["measurement"] = {"result": "skipped"}
         for raw, expected in (
             (json.dumps(passing), "PASS"),
             ("{broken", "FAIL"),
@@ -635,7 +642,9 @@ class QualityFirstWorkflowTests(unittest.TestCase):
             "part: " + str(list(range(1, load("offline_shards").PARTS + 1))), candidate
         )
         readiness = candidate.split("  readiness:\n", 1)[1]
-        self.assertIn("    needs: [offline, quality, postgres, browser]", readiness)
+        self.assertIn(
+            "    needs: [offline, quality, postgres, browser, measurement]", readiness
+        )
         self.assertIn("    if: always()", readiness)
         dispatch = candidate.split("  workflow_dispatch:", 1)[1].split("\nenv:", 1)[0]
         self.assertIn("      full_diagnostics:", dispatch)
@@ -646,12 +655,15 @@ class QualityFirstWorkflowTests(unittest.TestCase):
         self.assertIn("python scripts/ci/browser_groups.py", candidate)
         self.assertIn("uses: ./.github/workflows/storage.yml", candidate)
         self.assertIn("  pull_request:\n    branches: [main]", candidate)
-        self.assertEqual(candidate.count("scripts/ci/affected.py"), 1)
+        self.assertIn("id: affected", candidate)
+        self.assertIn("id: supplemental_sql", candidate)
+        self.assertIn("run: python scripts/ci/pr_sql.py --plan", candidate)
+        self.assertIn("run: python scripts/ci/pr_sql.py\n", candidate)
+        self.assertEqual(candidate.count("[measure-coverage]"), 1)
         self.assertIn(
-            'affected.py --base "$BASE" --plan > test-results/quality/affected.json',
-            candidate,
+            "github.event_name == 'pull_request' && 'CI readiness' || 'Validation result'",
+            readiness,
         )
-        self.assertIn("run: python scripts/ci/pr_sql.py", candidate)
 
     def test_readiness_reports_quality_failure_skip_and_manual_override_without_bypass(
         self,
@@ -676,6 +688,8 @@ class QualityFirstWorkflowTests(unittest.TestCase):
                     name: dict(result=quality if name == "quality" else behavior)
                     for name in load("gate").REQUIRED
                 }
+                needs["quality"]["outputs"] = {"measure": "false"}
+                needs["measurement"] = {"result": "skipped"}
                 with (
                     contextlib.chdir(folder),
                     patch.dict(
@@ -953,3 +967,51 @@ class BrowserGroupTests(unittest.TestCase):
             self.assertEqual(
                 len(tool.ET.parse(root / "junit.xml").findall(".//failure")), 2
             )
+
+
+def test_requested_coverage_must_finish_and_unrequested_coverage_must_skip():
+    gate = load("gate")
+    for flag in ("true", "false", "", None):
+        for result in ("success", "failure", "cancelled", "skipped", None):
+            needs = {k: dict(result="success") for k in gate.REQUIRED}
+            needs["quality"]["outputs"] = {"measure": flag}
+            needs["measurement"] = dict(result=result)
+            assert gate.evaluate(needs)[0] == (
+                (flag, result) in {("true", "success"), ("false", "skipped")}
+            )
+
+
+def test_pr_measurement_rejects_missing_or_mismatched_base(monkeypatch):
+    import pytest
+
+    tool = load("validation_coverage")
+    event = {"pull_request": {"base": {"sha": "b" * 40}}}
+    for parent in ("b" * 40, "c" * 40, None):
+        monkeypatch.setattr(tool, "first_parent", lambda *_: parent)
+        if parent == "b" * 40:
+            assert tool.measurement_base(".", "a" * 40, "pull_request", event) == parent
+        else:
+            with pytest.raises(ValueError):
+                tool.measurement_base(".", "a" * 40, "pull_request", event)
+
+
+def test_both_audits_enforce_hashes_and_propagate_failure(tmp_path, monkeypatch):
+    import subprocess
+    import pytest
+
+    tool = load("uv_audit_requirements")
+    calls = []
+
+    def run(args, check):
+        assert check
+        calls.append(args)
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+    for lock in ("ci", "uv"):
+        with pytest.raises(subprocess.CalledProcessError):
+            tool.audit(lock, tmp_path)
+        assert {"--require-hashes", "--disable-pip"} <= set(calls[-1])
+    assert {"requirements-ci.txt", "requirements-browser.txt"} <= set(calls[0])
+    assert str(tmp_path / "uv-requirements.txt") in calls[1]
+    assert calls[0][-1] != calls[1][-1]

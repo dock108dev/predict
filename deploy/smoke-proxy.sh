@@ -216,7 +216,13 @@ check 200 GET /api/health --cookie "$work/current"
 grep -qi '^X-Predict-Reload: fixture' "$work/headers"
 "$caddy" reload --address "$admin" --config "$work/rollback.Caddyfile" --adapter caddyfile
 check 200 GET /api/health --cookie "$work/current"
-! grep -qi '^X-Predict-Reload:' "$work/headers"
+if grep -qi '^X-Predict-Reload:' "$work/headers"; then
+    echo 'Rollback left the candidate proxy header active.' >&2
+    exit 1
+else
+    # grep status 1 alone proves absence. A read error must fail the smoke.
+    [[ $? == 1 ]]
+fi
 check 401 GET /api/health
 printf 'fixture %s\n' "$hash" > "$work/predict-auth.new"
 chmod 0600 "$work/predict-auth.new"

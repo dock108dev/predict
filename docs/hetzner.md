@@ -140,24 +140,39 @@ curl -sS -D - -o /dev/null https://predict.dock108.dev/api/bet-journal
 
 ## Releases
 
-Push to `main` to run **CI**. For merged PRs the candidate job verifies
-Full validation on the identical tree. A valid earlier base triggers fresh
-focused checks and Full validation of the combined revision. Direct pushes and manual recovery
-select and verify the affected portable, PostgreSQL, and Chromium cases. The release job checks
-the exact candidate evidence, exercises the private proxy, builds or reuses
-role images, publishes pinned digests, and deploys through restricted SSH.
-The ordinary release has 110 seconds to prepare the handoff. Candidate
-validation, GitHub queue time and host rollout are measured separately.
-Failed checks stop the release, and main is rechecked before build and server
-handoff. Manual Full validation cannot substitute for the PR run.
-[CI contract](CI.md)
+An authorized push or merge to `main` can deploy automatically. [CI](CI.md)
+checks the newest associated PR validation, including both parents and the
+tested tree. A missing PR association or verified older base requires fresh
+focused checks plus Full validation of the exact main revision. A failed or
+ambiguous associated PR blocks automatic release. Manual Full and Diagnostics
+runs cannot supply that PR proof.
 
-For manual rescue, select **Run workflow** on **CI**, choosing `main`, or use
-`gh workflow run ci.yml --ref main`. The same focused checks run first. Optional
-`publish_only` verifies and publishes images without changing the server. This
-personal setup deploys current main only; it has no feature-branch release funnel.
-The run summary records exact SHA, selected validation, cache/build, smoke,
-publication and deployment times. An intentional stale/disabled skip is explicit.
+For an authorized recovery, select **Run workflow** on **CI**, choose `main`
+and select one mode. The equivalent CLI is
+`gh workflow run ci.yml --ref main -f mode=validate-only`. Substitute the
+authorized mode from the table.
+
+| Mode | What runs | Production effect |
+| --- | --- | --- |
+| `validate-only` (default) | Focused preflight, disposable proxy and Full validation | No package write or SSH |
+| `publish-only` | Focused checks, proxy and verified image publication | Registry writes only |
+| `deploy` | Publication followed by ordinary handoff when enabled | Preserves the running collector or refuses rollout |
+| `maintenance` | Publication followed by guarded handoff when enabled | Can stop writers. Requires a separately approved disruptive window |
+
+Every manual request checks current main before setup. Use the independent
+`-f broaden_validation=true` option after an out-of-band rollback. A broad
+comparison, including unavailable installed history, adds Full validation to
+the focused checks. An ambiguous SSH outcome still requires reconciliation
+before any new handoff.
+
+Image builds overlap the proxy and remaining checks. Only after they pass
+and current main is rechecked can the publisher write role and cache tags.
+Preparation includes setup and registry verification in the existing
+110-second ordinary budget. Queue time, candidate validation and host rollout
+are separate. If publication is `partial_or_unconfirmed`, inspect the per-role
+registry history in the preparation artifact. Some writes may have committed.
+Only a fully verified manifest can reach the SSH job. A superseded or disabled
+handoff does not establish installation.
 
 Normal releases use the fast image-manifest protocol. They check for pending
 migrations before rollout and again after database verification. A late
@@ -166,18 +181,27 @@ release refuses any change requiring replacement of the running collector.
 Do not use the maintenance switch to bypass a continuity refusal. Maintenance
 can stop acquisition and requires an authorized disruptive window.
 
-For an authorized schema release, choose
-**Run workflow** on **CI**, select `main`, and enable `schema_maintenance`, or run
-`gh workflow run ci.yml --ref main -f schema_maintenance=true`. Leave
-`publish_only` off. The same focused checks and current-main checks run before
-the guarded release. The host retains its pre-migration backup, applies the
-migration, and verifies service health. Subsequent pushes use the normal fast path.
+For an authorized schema release, use
+`gh workflow run ci.yml --ref main -f mode=maintenance`. The host retains
+its pre-migration backup, applies the migration and verifies service health.
+Subsequent pushes use the normal fast path.
 
 Once SSH hands off a complete manifest, the host writes
 `/srv/predict/last-release.log` and retains the deploy lock through health
-verification and any rollback, including if SSH disconnects. Inspect that log
-and compare running images with `current-images.env` before retrying a
-disconnected deployment.
+verification and any rollback, including if SSH disconnects. Detailed logs
+stay private. The `personal-beta-<run>-<attempt>` artifact exposes only
+`release/metrics.json`. Match the SHA, run, attempt, mode and ordered role
+digests in the `receipt` field. An installed receipt can coexist with
+`maintenance_warnings`. Verify the next protected backup for `offsite_queue`,
+check image retention for `image_cleanup`, and inspect the host log for
+`other`.
+
+If SSH disconnected, the receipt is missing or `handoff_uncertain` is true,
+do not retry automatically. Wait for lock release and reconcile the host
+log, running digests, `current-images.env`, service health and collector
+identity. Check migration and backup state if applicable. A manifest from
+another run or attempt cannot authorize SSH. If a fresh release is still
+needed, use the approved mode on current main with fresh qualification.
 
 The deploy job requires `HETZNER_DEPLOY_ENABLED=true` and a branch allowed by
 the `hetzner` GitHub environment. Set `HETZNER_HOST` and the pinned `HETZNER_KNOWN_HOSTS`
@@ -237,10 +261,11 @@ only the handler. The old process must then exit without changing Compose,
 services or data.
 
 Only the exact guard receipt followed by that refusal allows the runner
-to proceed. It retains `server-guard.log`, checks current main again and
+to proceed. It reports the handler hash in
+`installed_database_guard`, checks current main again and
 sends the original manifest once over a new connection. The replacement
 handler acquires the lock, checks main again and performs the ordinary
-backup, image, cluster and health checks. Verify `server-release.log` and
+backup, image, cluster and health checks. Verify the protected host log and
 the final deployment receipt. A guard receipt alone proves no rollout.
 An already upgraded handler uses the normal single handoff.
 
@@ -263,8 +288,8 @@ root-owned.
    syntax, and atomically replaces only the forced-command script. Verify
    both `RELEASE_PROTOCOL_VERSION=2` and `DATABASE_TRANSITION_VERSION=1` in
    `/srv/predict/release.sh`.
-3. Restore the restricted key and dispatch current `main` through **CI**.
-   Use `schema_maintenance=true` when the candidate requires a migration.
+3. Restore the restricted key and dispatch current `main` through **CI**
+   using `mode=deploy`. Use `mode=maintenance` for an authorized migration.
    Check the host receipt against the manifest. An earlier failed v2 request
    should have left the installed image references unchanged.
 

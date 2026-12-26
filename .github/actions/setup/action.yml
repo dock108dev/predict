@@ -1,6 +1,9 @@
 name: Locked Python and Node
 description: Install the offline toolchain without dependency resolution
 inputs:
+  release:
+    description: Use the isolated preparation cache and skip Node after candidate validation
+    default: 'false'
   python:
     description: Python minor version
     required: true
@@ -26,14 +29,20 @@ runs:
           false|true) ;;
           *) echo "Expected true or false for the CI browser option" >&2; exit 1 ;;
         esac
-    - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: ${{ inputs.python }}
-        cache: pip
-        cache-dependency-path: |
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: '0.13.1'
+        enable-cache: true
+        cache-suffix: ${{ inputs.release == 'true' && 'preparation' || 'validation' }}
+        cache-dependency-glob: |
+          pyproject.toml
           requirements-ci.txt
           requirements-browser.txt
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      if: inputs.release != 'true'
       with:
         node-version-file: '.nvmrc'
     - shell: bash
@@ -44,7 +53,9 @@ runs:
         if [[ $CI_BROWSER == true ]]; then
           locks+=(-r requirements-browser.txt)
         fi
-        python -m pip install --require-hashes "${locks[@]}"
+        target=(--system --python "$(command -v python)")
+        uv pip install "${target[@]}" --require-hashes "${locks[@]}"
         python scripts/ci/validate_lock.py
-        python -m pip install --no-deps --no-build-isolation -e '.[stream]'
+        uv pip install "${target[@]}" --no-deps --no-build-isolation -e '.[stream]'
+        uv pip check "${target[@]}"
         python -m pip check

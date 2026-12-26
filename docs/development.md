@@ -51,7 +51,9 @@ python3.14 -m venv .venv
 .venv/bin/python -m pip check
 ```
 
-The CI lock includes runtime, stream, test and build dependencies. The
+The CI lock includes runtime, stream, test and build dependencies. Hosted
+jobs install these same hashed requirements with pinned uv. Both local pip
+and hosted uv validate the locks before the editable install. The
 [README](../README.md) uses a smaller installation for ordinary operation.
 Install both locks to run browser tests. On Ubuntu 24.04, install Chromium with
 `--with-deps` to match the extended browser job.
@@ -272,12 +274,29 @@ your test interpreter differs. The portable runner sets it itself.
 The SQL harness creates and tears down a disposable socket-only PostgreSQL 16
 cluster. Run it as an ordinary user. If needed, set `PG_CONFIG` or pass
 `--pg-config /path/to/postgresql@16/bin/pg_config` to select tools.
-Select specific modules with `--tests`, or use the registered suite with no
-selection. Use a fresh report directory for each run.
+Select specific modules with `--tests`. Use a fresh report directory for
+each run.
 
 ```sh
 .venv/bin/python scripts/ci/postgres.py --report-dir "$(mktemp -d)" \
   --tests browser_tests/test_paper_campaign_integration.py
+```
+
+For all registered SQL targets, use the same [four shards](engineering/actions-performance.md)
+as Full validation. This keeps incompatible fixtures apart and gives each
+process its own 900-second limit. The local `affected.py --full` command also
+runs these shards, plus the other behavior lanes.
+
+```sh
+(
+  set -e
+  reports=$(mktemp -d)
+  echo "$reports"
+  for shard in 1 2 3 4; do
+    .venv/bin/python scripts/ci/postgres.py --report-dir "$reports/$shard" \
+      --shard-count 4 --shard-index "$shard"
+  done
+)
 ```
 
 Use `--da-separation` when checking app and collector isolation, per-game

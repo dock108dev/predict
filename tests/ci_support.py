@@ -40,6 +40,8 @@ def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
         for target in targets:
             if any(other.startswith(target + "::") for other in targets):
                 continue
+            if target == module.PDF_MODULE:
+                target = module.PDF_CASE
             if target == "integration_tests":
                 target = "integration_tests/test_storage.py"
             if "::" not in target or not target.rpartition("::")[2].startswith("test_"):
@@ -55,7 +57,9 @@ def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
             SubElement(
                 report, "testcase", classname=".".join([module_name, *parts]), name=name
             )
-        if path.parent.name == "workspace-sql":
+        if path.parent.name == "workspace-sql" or path.parent.name.startswith(
+            "storage-"
+        ):
             path.with_suffix(".nodes.json").write_text(json.dumps(cases))
         path.write_bytes(tostring(report))
         collected.extend(cases)
@@ -99,12 +103,19 @@ def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
                 json.dumps(dict(schema="system-replay-1", revision=sha, status="PASS"))
             )
         if shard:
-            targets = module.REGISTERED_SQL[int(shard) - 1 :: 4]
+            targets = module.registered_shards()[int(shard) - 1]
             (path / "targets.json").write_text(json.dumps(targets))
             write_cases(path / "junit.xml", targets)
             (path / "toolchain.json").write_text(
                 json.dumps(
-                    dict(shard_index=int(shard), shard_count=4, suite="registered-sql")
+                    dict(
+                        shard_index=int(shard),
+                        shard_count=4,
+                        suite="registered-sql",
+                        postgres_major=16,
+                        qualification="primary",
+                        python="3.14.5",
+                    )
                 )
             )
         metrics = path / (

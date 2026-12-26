@@ -6,6 +6,9 @@ import shutil
 
 
 PARTS = 12
+PDF_MODULE = "tests/test_kalshi_fee_renderer.py"
+PDF_CASE = PDF_MODULE + "::test_renderer_extracts_real_pdf_and_hashes_original_bytes"
+
 # Approximate seconds from full validation 50705259705. These are scheduling
 # hints only. Every command, including new or renamed modules, runs once.
 COST = {
@@ -82,6 +85,19 @@ def partition(commands):
     for command in commands:
         bins[owners[command[0]]].append(command)
     return bins
+
+
+def poppler_owner(commands):
+    """Resolve from the same commands and partition as execution and reduction."""
+    owners = [
+        part
+        for part, group in enumerate(partition(commands), 1)
+        for _, argv, junit in group
+        if junit and PDF_MODULE in argv
+    ]
+    if len(owners) != 1:
+        raise ValueError("Expected exactly one PDF renderer owner")
+    return owners[0]
 
 
 def attempts(jobs):

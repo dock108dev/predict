@@ -4,6 +4,8 @@ Predict has one owner and one active working copy. Releases come from `main`. No
 data, calculations and the personal server. It does not qualify a public launch,
 multiple users, onboarding, marketing or an enterprise release process.
 
+[Workflow graph and decisions](engineering/actions-modernization.md) · [Execution parity](engineering/actions-parity.md) · [Timing study](engineering/actions-performance.md) · [Governance options](engineering/actions-security.md)
+
 ## Check authority
 
 | Checkpoint | Candidate and comparison | What the result establishes |
@@ -11,21 +13,29 @@ multiple users, onboarding, marketing or an enterprise release process.
 | Local `affected.py` | Index, worktree and untracked paths plus optional merge base | Selected local behavior. `--plan` only previews commands. |
 | [Full validation](../.github/workflows/full-validation.yml) on PRs to main | GitHub test merge with both parents verified | Source, discovery, security, package, clients, offline, Chromium, system replay and four PostgreSQL shards. `CI readiness` binds successful execution to the PR and tested tree. |
 | [CI](../.github/workflows/ci.yml) on main push | Identical PR tree or fresh combined validation | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
-| Manual Full validation | Dispatched SHA and run attempt | The same registered suites plus optional diagnostics. Cannot substitute for a PR run. |
-| Manual CI on main | Current main against a confirmed installed ancestor | Fresh focused preflight for recovery, publication or guarded schema maintenance. |
-| [Assurance](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Storage, audits and operational diagnostics. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
+| Manual Full validation | Dispatched SHA and run attempt | Standard suites with optional single-commit measurement. Cannot substitute for a PR run. |
+| Manual CI on main | Current main against a confirmed installed ancestor | Defaults to validation only. Choose publication, ordinary deployment or guarded maintenance explicitly. |
+| [Optional diagnostics](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Select health, audits, PostgreSQL, Compose, benchmarks or all. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
 
-On December 20, 2026 the [main ruleset](https://github.com/dock108dev/predict/rules/27599510)
+On December 26, 2026 UTC the [main ruleset](https://github.com/dock108dev/predict/rules/27599510)
 required one approving review and dismissed stale approvals. GitHub did not
 require a status check at merge. Check `gh api repos/dock108dev/predict/rules/branches/main`
 for current rules. Release qualification is enforced in the workflow.
-PR jobs have read-only permissions and no deployment credentials.
+The current PR workflow requests read-only permissions and no deployment credentials.
+The production environment still needs a separate main-only policy decision.
 
 ## PR to deployment
 
 Full validation replaces the separate PR discovery workflow. New commits cancel
 superseded PR runs. The quality artifact includes the default collection and
-`affected.json`, a preview of local commands. The four registered SQL shards
+`affected.json`, a preview of local commands for the verified PR base and
+test merge. The preview and supplemental SQL have separate step outcomes.
+Readiness independently derives the expected targets and checks the report.
+A successful empty plan differs from a missing report or a non-PR run.
+To request coverage on the next PR event, include `[measure-coverage]` in
+the PR body before opening or pushing. That event binds the choice for all
+lanes. A requested measurement must pass before readiness. Only a PR gets
+the `CI readiness` job name. Other Full runs report `Validation result`. The four registered SQL shards
 always run after quality succeeds. When an edit requires additional focused SQL
 targets outside those shards, [PR SQL](../scripts/ci/pr_sql.py) runs them in a
 disposable cluster and checks their JUnit identities against the collection.
@@ -54,7 +64,11 @@ push must then pass [Full validation](../.github/workflows/full-validation.yml)
 on its exact SHA before preparation. An empty PR lookup can mean either a direct
 push or a merge that GitHub has not indexed yet. Both run the same extra
 Full check. A failed or incomplete associated PR still blocks deployment.
-Manual recovery uses the existing focused checks.
+Manual recovery uses the [explicit modes](hetzner.md#releases). A plain
+manual CI dispatch on main runs focused checks, the disposable proxy and Full
+without writing packages or requesting SSH. An unknown or explicitly broadened
+comparison requires focused checks including supplemental SQL and Full before
+publication. A manual Full run alone cannot supply release proof.
 
 | Result | Next action |
 | --- | --- |
@@ -198,9 +212,11 @@ and publication on the fast release path. GitHub queue time, candidate
 validation and host rollout are measured separately. Failure in either job
 prevents a production handoff.
 
-After locked tool installation, focused validation runs alongside private-proxy
-checks and image preparation/publication. Every selected check, the proxy check
-and all image identities must pass before SSH handoff. A successful preparation
+After locked tool installation, independent local image builds overlap the
+proxy and remaining validation. The publisher waits for both and checks
+current main again before writing role or cache tags. An incomplete registry
+write cannot produce a deployment manifest. Every selected check, the proxy
+check and all image identities must pass before SSH handoff. A successful preparation
 emits the checked SHA, exact role digests and role input fingerprints. After
 handoff, the deployment job waits for the
 host's health checks and any rollback under the host's existing Compose wait limits.
@@ -245,7 +261,7 @@ schema keyed to the exact migration manifest. Fresh migrations run once; each
 class keeps its own database, validates the complete migration ledger and gets a
 distinct storage epoch. A clone-isolation regression checks data and DDL separation. Private proxy smoke verifies owner access and
 credential stripping. Current-main identity is checked before build and before
-SSH handoff. The full disposable Compose rehearsal remains in manual validation.
+SSH handoff. The full disposable Compose rehearsal is in Optional diagnostics.
 
 The [selector](../scripts/ci/fast_checks.py) compares the exact candidate against
 the newest same-workflow receipt whose successful SSH result confirms hosted
@@ -253,9 +269,10 @@ deployment. It verifies the receipt's revision against the `main` workflow run
 and requires an ancestor comparison. A fixture-only follow-up therefore keeps
 the earlier failed application's changes and migration in the release plan.
 Publish-only runs and failures before SSH leave the prior base eligible. A
-failed or cancelled first attempt without a receipt also leaves it eligible when the
-exact attempt shows a failed preflight and a skipped release with zero deploy
-steps. The next plan compares against the last verified installed revision and
+missing receipt leaves it eligible only for a complete first-attempt inventory
+in a known workflow shape, with distinct jobs bound to the run, attempt and
+SHA. The one handoff must be skipped with zero steps. A cancelled handoff,
+a missing step list or a partial matrix cannot prove that. The next plan compares against the last verified installed revision and
 includes changes carried over from the failed candidate.
 Ambiguous deployments, missing receipts, divergent history and capped comparisons
 broaden the focused checks and record why. A skipped rerun leaves earlier deploy
@@ -288,8 +305,8 @@ workflow was removed.
 Only current `main` deploys to [the personal workspace](https://predict.dock108.dev/).
 The preparation job reuses content-identified role images and BuildKit layers
 and publishes pinned digests. Only the handoff step receives the restricted
-`hetzner` SSH credential. Publish-only and validation runs use the temporary
-GitHub registry token without entering that environment.
+`hetzner` SSH credential. Publish-only runs can write to the registry without entering that environment.
+Validate-only runs cannot start the package writer or handoff.
 
 The [publisher](../deploy/fast-release.py) records a separate registry history
 for web, collector and archive in the preparation artifact's
@@ -341,9 +358,10 @@ Record the environment, UTC observation time and source of each fact.
    [handoff runner](../deploy/fast-release.py). In the matching
    `personal-beta-<run>-<attempt>` artifact check `release/metrics.json`
    for the expected SHA, `status=PASS`, `publish_only=false` and
-   `deployed=true`. Match `PREDICT_RELEASE_DEPLOYED` in
-   `release/server-release.log` to that SHA and the ordered web,
-   collector and archive digests. A passing
+   `deployed=true`. Match the embedded run ID, attempt, mode and
+   `PREDICT_RELEASE_DEPLOYED` receipt to the SHA and ordered web, collector
+   and archive digests. For older artifacts consult the retained release
+   log privately. Check maintenance warnings even when installation passed. A passing
    preparation, publish-only run, guard receipt or superseded handoff
    cannot establish deployment. Keep this receipt as a point in time.
 3. On the authorized host compare the [release log](hetzner.md#releases)
@@ -447,20 +465,26 @@ decides sequencing, governance, production authorization, merge and closure.
 
 ## Optional extended checks
 
-[Full validation](../.github/workflows/full-validation.yml) preserves broader
-regression, browser, package/security and four-shard PostgreSQL checks on PRs
-and manual dispatch. Its optional manual `compose_rehearsal`
-input boots disposable storage and all role images, checks the role cutover
-and rollback, and runs the same signed-in system replay through the built web
-and collector images. It uses disposable fixture credentials. Passing
-`system_benchmark=true` runs the isolated ordinary and busy-slate performance
-baseline. It can be combined with `compose_rehearsal=true`.
-The workflow retains the benchmark summary and raw samples in the
-`system-benchmark` artifact and the built-role report in the
-`compose-rehearsal` artifact for the dispatched revision.
-The older focused [assurance workflow](../.github/workflows/assurance.yml)
-is also manual-only. Neither adds a hidden nightly or weekly full-test gate.
-Dependabot and GitHub dependency alerts remain separate.
+Use [Optional diagnostics](../.github/workflows/assurance.yml) for a
+targeted check. Select the intended revision and exactly one scope.
+The default `health` samples recent CI history. Its job must run successfully
+when requested. The sample may still report unavailable history.
+
+| Scope | Evidence |
+| --- | --- |
+| `security` | Both the combined Python locks and alternate runtime lock against current advisory data |
+| `postgres` | The same four disposable SQL shards and result job as Full |
+| `compose` | Local role builds, fresh storage, cutover and signed-in provider replay |
+| `benchmark` | Two ordinary and two busy synthetic replays with samples |
+| `all` | All five scopes, including health |
+
+For example, `gh workflow run assurance.yml --ref main -f scope=postgres`
+requests only storage after the workflow changes are on main. The summary
+requires every selected job to succeed and every other job to skip. No
+diagnostics dispatch qualifies a release. Full still accepts
+`full_diagnostics=true` to exercise behavior after a quality failure.
+A failed quality result always fails readiness. Dependabot and managed
+security scanning are separate.
 
 The pre-simplification tests and workflow sources were preserved at commit
 `02cd1286e5d1c527b4fd854f778f7bbe0f7399e5` and in a verified private source archive
@@ -539,7 +563,7 @@ probability quality and trading results.
 
 Record preparation, including setup and cold downloads, against its 110-second
 budget. Record host rollout, GitHub queue and migration time separately.
-The release artifact includes the server log when SSH returns it. After a
+The handoff artifact contains sanitized metrics only. After a
 disconnect, check `/srv/predict/last-release.log` and the active image digests
 before retrying.
 

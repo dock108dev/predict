@@ -391,6 +391,55 @@ class AffectedSelection(unittest.TestCase):
         self.assertTrue(selected["fallback"])
         self.assertTrue(any("shared helpers" in r for r in selected["reasons"]))
 
+    def test_full_and_fallback_use_the_same_four_disposable_shards(self):
+        from unittest.mock import patch
+
+        self.write("config/new-input.json", "{}")
+        for selected in (
+            self.module.plan(self.root, [], full=True),
+            self.module.plan(self.root, ["config/new-input.json"]),
+        ):
+            shards = [
+                command
+                for command in selected["commands"]
+                if "--shard-index" in command
+            ]
+            self.assertEqual(
+                [command[1:] for command in shards],
+                [
+                    [
+                        "scripts/ci/postgres.py",
+                        "--shard-index",
+                        str(i),
+                        "--shard-count",
+                        "4",
+                    ]
+                    for i in range(1, 5)
+                ],
+            )
+            extras = set(self.module.DA_SEPARATION_SQL) - set(
+                self.module.REGISTERED_SQL
+            )
+            self.assertTrue(
+                any(extras <= set(command) for command in selected["commands"])
+            )
+        expected = self.module.registered_shards()
+        for i, (command, targets) in enumerate(zip(shards, expected, strict=True)):
+            directory = self.root / f"part-{i}"
+            directory.mkdir()
+            (directory / "targets.json").write_text(json.dumps(targets))
+            command.extend(["--report-dir", str(directory)])
+        with (
+            patch.object(self.module.subprocess, "run") as run,
+            patch.object(self.module, "verify_selected_report") as verify,
+        ):
+            run.return_value.returncode = 0
+            self.assertEqual(self.module.execute(shards, self.root), 0)
+            self.assertEqual([call.args[1] for call in verify.call_args_list], expected)
+            (self.root / "part-1/targets.json").write_text(json.dumps(expected[0]))
+            with self.assertRaisesRegex(ValueError, "Disposable test selection"):
+                self.module.execute(shards, self.root)
+
     def test_docs_no_changes_full_override_and_archival_exclusions(self):
         self.write("docs/guide.md", "Authored guide")
         docs = self.module.plan(self.root, ["docs/guide.md"])

@@ -90,11 +90,19 @@ def artifacts(root, sha, run, attempt, inherited_attempts):
             continue
         lane, number, version, shard = match.groups()
         key = (lane, shard)
-        if (
-            number != str(run)
-            or int(version) != inherited_attempts.get(key, int(attempt))
-            or (lane == "storage") != bool(shard)
+        # Do not let an alias such as "01" shadow the real attempt, or
+        # permit fallback to an older artifact when this inventory is ambiguous.
+        if number.lstrip("0") != str(run):
+            continue
+        if any(
+            not re.fullmatch("[1-9][0-9]*", value)
+            for value in (number, version, shard)
+            if value is not None
         ):
+            return {}
+        if version != str(inherited_attempts.get(key, int(attempt))) or (
+            lane == "storage"
+        ) != bool(shard):
             continue
         metadata = read_json(
             path / ("quality/metrics.json" if lane == "ci-quality" else "metrics.json")

@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from required_evidence import verify_selected_report
+from sql_schedule import registered_shards
 from selection import (
     client_consumers,
     client_input,
@@ -262,7 +263,18 @@ def plan(root, paths, *, full=False):
         sql_browser = sorted(path for path in SQL_BROWSER if (root / path).is_file())
         commands = [
             [python, "scripts/ci/run_checks.py"],
-            [python, "scripts/ci/postgres.py"],
+            # Keep Full's isolated fixtures and per-process timeout locally.
+            *(
+                [
+                    python,
+                    "scripts/ci/postgres.py",
+                    "--shard-index",
+                    str(index),
+                    "--shard-count",
+                    "4",
+                ]
+                for index in range(1, 5)
+            ),
             [
                 python,
                 "-m",
@@ -341,7 +353,9 @@ def execute(commands, root):
             targets = (
                 command[command.index("--tests") + 1 : command.index("--report-dir")]
                 if "--tests" in command
-                else REGISTERED_SQL
+                else registered_shards()[
+                    int(command[command.index("--shard-index") + 1]) - 1
+                ]
             )
             if json.loads((directory / "targets.json").read_text()) != targets:
                 raise ValueError("Disposable test selection differs from local plan")

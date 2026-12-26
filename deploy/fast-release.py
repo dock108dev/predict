@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,10 @@ PREPARATION_BUDGET_SECONDS = 110
 DIGEST = re.compile(re.escape(REPOSITORY) + r"@sha256:[a-f0-9]{64}")
 REVISION = re.compile(r"[a-f0-9]{40}")
 FINGERPRINT = re.compile(r"[a-f0-9]{64}")
+MAINTENANCE_WARNINGS = {
+    "Maintenance warning: could not queue the R2 upload; check the host timer.": "offsite_queue",
+    "Maintenance warning: obsolete-image cleanup failed; the verified release remains installed.": "image_cleanup",
+}
 SSH_VARIABLES = ("SSH_HOST", "SSH_KEY", "SSH_KNOWN_HOSTS")
 SCHEMA_MAINTENANCE_REQUIRED = (
     "Schema maintenance required; current services unchanged. "
@@ -87,14 +90,34 @@ class Release:
         self.directory = Path(directory)
         self.started = int(os.environ.get("PREDICT_CICD_STARTED", time.time()))
         self.sha = os.environ["RELEASE_SHA"]
-        self.publish_only = os.environ.get("RELEASE_PUBLISH_ONLY") == "true"
-        self.schema_maintenance = os.environ.get("RELEASE_SCHEMA_MAINTENANCE") == "true"
+        self.mode = os.environ.get("RELEASE_MODE")
+        event = os.environ.get("GITHUB_EVENT_NAME")
+        run_id = os.environ.get("GITHUB_RUN_ID", "")
+        attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+        if (
+            os.environ.get("GITHUB_REF") != "refs/heads/main"
+            or not REVISION.fullmatch(self.sha)
+            or not re.fullmatch(r"[1-9][0-9]*", run_id)
+            or not re.fullmatch(r"[1-9][0-9]*", attempt)
+            or self.mode not in ("publish-only", "deploy", "maintenance")
+            or event not in ("push", "workflow_dispatch")
+            or (event == "push" and self.mode != "deploy")
+            or "RELEASE_PUBLISH_ONLY" in os.environ
+            or "RELEASE_SCHEMA_MAINTENANCE" in os.environ
+        ):
+            raise ValueError("Expected an explicit publication or deployment mode on main")
+        self.publish_only = self.mode == "publish-only"
+        self.schema_maintenance = self.mode == "maintenance"
         self.phases = {}
         self.previous_cache = {}
         self.registry_events = {role: [] for role in ROLES}
         self.result = dict(
             schema=1,
             sha=self.sha,
+            run_id=run_id,
+            run_attempt=attempt,
+            event=event,
+            mode=self.mode,
             publish_only=self.publish_only,
             schema_maintenance=self.schema_maintenance,
             status="FAIL",
@@ -141,12 +164,10 @@ class Release:
         log = self.directory / (name + ".log")
         details = log.read_text(errors="replace")[-12000:]
         if name == "registry-login":
-            raise RuntimeError(
-                "Registry login failed: " + registry_failure(details, "")
-            )
+            self.result["registry_login"] = registry_failure(details, "")
+            raise RuntimeError("Registry login failed: " + self.result["registry_login"])
         if name.endswith(("-identity", "-restore-cache", "-build")):
             raise RuntimeError(name + " failed: " + registry_failure(details, ""))
-        print(details)
         if (
             name == "server-release"
             and not self.schema_maintenance
@@ -155,7 +176,7 @@ class Release:
             self.result["maintenance_required"] = True
             raise RuntimeError(
                 SCHEMA_MAINTENANCE_REQUIRED
-                + " Run `gh workflow run ci.yml --ref main -f schema_maintenance=true`."
+                + " Run `gh workflow run ci.yml --ref main -f mode=maintenance`."
             )
         raise RuntimeError(name + " failed with exit " + str(returncode))
 
@@ -164,6 +185,9 @@ class Release:
         print("Starting " + name, flush=True)
         try:
             return fn()
+        except Exception:
+            self.result.setdefault("failed_stage", name)
+            raise
         finally:
             self.phases[name] = round(time.monotonic() - start, 3)
             print(name + " took " + str(self.phases[name]) + " seconds", flush=True)
@@ -202,6 +226,7 @@ class Release:
             os.environ.get("GITHUB_EVENT_NAME") != "push"
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("RELEASE_SELECTION")
+            or set(proof) != {"sha", "tree", "base", "head", "tested", "run", "attempt", "number"}
             or proof.get("sha") != self.sha
             or proof.get("tree") != tree
             or not all(REVISION.fullmatch(proof.get(key, "")) for key in ("tree", "base", "head", "tested"))
@@ -214,32 +239,9 @@ class Release:
         return self.run(["python", "scripts/ci/fast_checks.py"], name="focused-checks")
 
     def proxy(self):
-        cached = Path(".local/ci-tools/caddy").resolve()
-        binary = str(cached) if cached.is_file() else shutil.which("caddy")
-        if not binary:
-            package = self.directory / "caddy"
-            package.mkdir()
-            if self.run(
-                ["apt-get", "download", "caddy"],
-                name="caddy-download",
-                cwd=package,
-                check=False,
-            ).returncode:
-                self.run(["sudo", "apt-get", "update", "-qq"], name="caddy-index")
-                self.run(
-                    ["apt-get", "download", "caddy"], name="caddy-download", cwd=package
-                )
-            deb = next(package.glob("*.deb"))
-            self.run(["dpkg-deb", "-x", str(deb), str(package)], name="caddy-extract")
-            binary = str(package / "usr/bin/caddy")
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(binary, cached)
-            binary = str(cached)
-        self.run(
-            ["bash", "deploy/smoke-proxy.sh"],
-            name="private-proxy",
-            env=dict(os.environ, CADDY_BIN=binary),
-        )
+        if not os.environ.get("CADDY_BIN"):
+            raise ValueError("Release requires the pinned replay proxy")
+        self.run(["bash", "deploy/smoke-proxy.sh"], name="private-proxy")
 
     def registry(self, role, stage, action, ref):
         name = role + "-" + stage
@@ -475,14 +477,28 @@ class Release:
         return published
 
     def execute(self):
-        if self.publish_only and self.schema_maintenance:
-            raise ValueError("Publish-only and schema maintenance cannot run together")
         self.verify_checkout()
         if raw := os.environ.get("RELEASE_PR_PROOF"):
             self.check_pr_proof(json.loads(raw))
         elif not os.environ.get("RELEASE_SELECTION"):
             raise ValueError("Release requires PR proof or a focused selection")
-        if not self.publish_only and not self.current():
+        else:
+            plan = json.loads(os.environ["RELEASE_SELECTION"])
+            if (
+                plan.get("head") != self.sha
+                or type(plan.get("broad")) is not bool
+                or not FINGERPRINT.fullmatch(plan.get("plan_id", ""))
+            ):
+                raise ValueError("Selection does not identify the checked release")
+            self.result["plan_id"] = plan["plan_id"]
+            # The focused runner independently regenerates the complete plan
+            # and checks its lane proofs before publication.
+            if (
+                (self.result["event"] == "push" or plan["broad"])
+                and os.environ.get("RELEASE_FULL_RESULT") != "success"
+            ):
+                raise ValueError("Missing combined Full validation on main")
+        if not self.current():
             self.result.update(status="SKIPPED", reason="Main advanced before build")
             return
         if not self.schema_maintenance:
@@ -511,10 +527,19 @@ class Release:
                     pool.map(lambda role: self.build(role, inputs[role]), ROLES)
                 ),
             )
-            images = self.phase("publish", lambda: self.publish_all(pool, images))
             if checks is not None:
                 checks.result()
             proxy.result()
+            if not self.current():
+                self.result.update(status="SKIPPED", reason="Main advanced before publication")
+                return
+            if not self.schema_maintenance:
+                require_time(self.started, 0, "publication")
+            # A lost reply can conceal a committed tag. Do not infer rollback
+            # from a failed push, or emit a manifest until every digest verifies.
+            self.result["publication"] = "partial_or_unconfirmed"
+            images = self.phase("publish", lambda: self.publish_all(pool, images))
+            self.result["publication"] = "verified"
         self.result["images"] = images
         if not self.schema_maintenance:
             require_time(self.started, 0, "checked image publication")
@@ -523,6 +548,8 @@ class Release:
             status="PASS",
             reason="Published only; no server access"
             if self.publish_only
+            else "Images prepared. Deployment variable disabled"
+            if os.environ.get("HETZNER_DEPLOY_ENABLED") != "true"
             else "Images prepared",
         )
 
@@ -530,10 +557,24 @@ class Release:
         self.verify_checkout()
         if "pr_validation" in prepared:
             self.check_pr_proof(prepared["pr_validation"])
+            if "plan_id" in prepared:
+                raise ValueError("Ambiguous validation in checked manifest")
+        elif FINGERPRINT.fullmatch(prepared.get("plan_id", "")):
+            self.result["plan_id"] = prepared["plan_id"]
+        else:
+            raise ValueError("Missing validation in checked manifest")
         images = prepared.get("images", [])
         if (
-            prepared.get("sha") != self.sha
+            any(
+                prepared.get(key) != self.result[key]
+                for key in ("sha", "mode", "event", "run_id", "run_attempt")
+            )
             or prepared.get("status") != "PASS"
+            or prepared.get("publication") != "verified"
+            or prepared.get("deployed") is not False
+            or type(prepared.get("preparation_seconds")) not in (float, int)
+            or not 0 <= prepared["preparation_seconds"] < float("inf")
+            or (not self.schema_maintenance and prepared["preparation_seconds"] > PREPARATION_BUDGET_SECONDS)
             or prepared.get("publish_only") is not False
             or prepared.get("schema_maintenance") is not self.schema_maintenance
             or self.publish_only
@@ -553,7 +594,11 @@ class Release:
                     "Checked role digests and inputs do not match the candidate"
                 )
         self.result.update(
-            images=images, preparation_seconds=prepared["preparation_seconds"]
+            images=[
+                {key: image[key] for key in ("role", "digest", "inputs")}
+                for image in images
+            ],
+            preparation_seconds=prepared["preparation_seconds"],
         )
         if not self.current():
             self.result.update(
@@ -642,13 +687,20 @@ class Release:
                 return
             self.run(command, name="server-release", stdin=request)
 
+        self.result["handoff_uncertain"] = True
         self.phase("deploy", deploy)
         if self.result["status"] == "SKIPPED":
+            self.result["handoff_uncertain"] = False
             return
-        log = (self.directory / "server-release.log").read_text().splitlines()
-        if f"PREDICT_RELEASE_SUPERSEDED {self.sha}" in log:
+        log = (self.directory / "server-release.log").read_text(errors="replace").splitlines()
+        receipts = [
+            line for line in log
+            if line.startswith(("PREDICT_RELEASE_", "PREDICT_DATABASE_GUARD_"))
+        ]
+        if receipts == [f"PREDICT_RELEASE_SUPERSEDED {self.sha}"]:
             self.result.update(
                 status="SKIPPED",
+                handoff_uncertain=False,
                 host_unchanged="installed_database_guard" not in self.result,
                 reason="Main advanced after server handoff",
             )
@@ -660,13 +712,20 @@ class Release:
                 *(image["digest"] for image in images),
             ]
         )
-        if installed not in log:
+        if receipts != [installed]:
             raise RuntimeError(
                 "Host did not confirm the candidate and exact role digests"
             )
-        self.result.update(status="PASS", deployed=True)
+        warnings = {
+            MAINTENANCE_WARNINGS.get(line, "other")
+            for line in log if line.startswith("Maintenance warning:")
+        }
+        self.result.update(
+            status="PASS", deployed=True, receipt=installed,
+            handoff_uncertain=False, maintenance_warnings=sorted(warnings),
+        )
 
-    def report(self):
+    def report(self, *, handoff=False):
         self.result.update(
             elapsed_seconds=round(time.time() - self.started, 3),
             preparation_budget_seconds=(
@@ -674,12 +733,11 @@ class Release:
             ),
             observed_at=datetime.now(timezone.utc).isoformat(),
         )
-        output = Path("test-results/release")
+        # The dedicated handoff upload contains only this allowlisted record.
+        # Preserve the historical release/metrics.json path inside its archive.
+        root = Path("test-results/handoff" if handoff else "test-results")
+        output = root / "release"
         output.mkdir(parents=True, exist_ok=True)
-        for name in ("server-release.log", "server-guard.log"):
-            server_log = self.directory / name
-            if server_log.exists():
-                shutil.copyfile(server_log, output / server_log.name)
         (output / "metrics.json").write_text(json.dumps(self.result, indent=2) + "\n")
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
@@ -702,8 +760,16 @@ class Release:
                     summary.write("Superseded. Follow the newest main run.\n\n")
                 elif self.result["deployed"]:
                     summary.write("Installed. Verify service health and source progress.\n\n")
+                    for warning in self.result["maintenance_warnings"]:
+                        summary.write(f"**Maintenance warning** `{warning}`. Check the protected host log.\n\n")
+                elif self.result.get("handoff_uncertain"):
+                    summary.write("Handoff uncertain. Reconcile the host log, lock and running digests before retrying.\n\n")
                 elif self.result["status"] == "FAIL":
                     summary.write("Release failed. Verify installed digests and rollback state before retrying.\n\n")
+                if stage := self.result.get("failed_stage"):
+                    summary.write(f"Failed stage `{stage}`.\n\n")
+                if self.result.get("publication") == "partial_or_unconfirmed":
+                    summary.write("Publication incomplete. Inspect per-role registry results. No manifest issued.\n\n")
                 summary.write("| Stage | Seconds |\n| --- | ---: |\n")
                 for name, value in self.phases.items():
                     summary.write("| " + name + " | " + str(value) + " |\n")
@@ -735,10 +801,12 @@ def main():
             else:
                 raise ValueError("Expected no arguments or --handoff")
         except Exception as error:
-            release.result["reason"] = type(error).__name__ + ": " + str(error)
-            raise
+            # Subprocess exceptions and raw server logs may contain secrets.
+            # Report bounded categories only and suppress the original traceback.
+            release.result.update(status="FAIL", reason=type(error).__name__)
+            raise SystemExit("Release failed. See the sanitized release summary.") from None
         finally:
-            release.report()
+            release.report(handoff=sys.argv[1:] == ["--handoff"])
 
 
 if __name__ == "__main__":
