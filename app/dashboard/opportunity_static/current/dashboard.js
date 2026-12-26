@@ -724,7 +724,7 @@ function bookCue(row) {
     const cue = node('span', state, 'dashboard-book-cue');
     const size = number(liquidity?.best_level_purchase_usd);
     if (row.book_status === 'fresh' && size !== null &&
-        ['below_minimum_size', 'odds_outside_range'].includes(row.eligibility_reason)) {
+        ['below_minimum_size', 'odds_outside_range', 'insufficient_model_depth'].includes(row.eligibility_reason)) {
       cue.append(node('small', `${cash.format(size)} available`));
     }
     if (row.eligible_until_reason) cue.title = `Validity limited by ${readable(row.eligible_until_reason)}`;

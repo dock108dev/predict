@@ -1250,8 +1250,8 @@ class DashboardInspectorBooks(PregameFixture):
                 await budget.focus()
                 await dialog.evaluate("(element) => { element.scrollTop += 25; }")
                 before_scroll = await dialog.evaluate("(element) => element.scrollTop")
-                # Under the Ranked depth floor. The drawer has to resolve the
-                # replacement from stored instrument identity rather than the list.
+                # The ask clears discovery, but cannot cover the modeled stake.
+                # Keep following the exact instrument in the open drawer.
                 thin = publish([(".4", "2000")], ttl=8)
                 await expect(result).to_contain_text("$8.00", timeout=5500)
                 await expect(budget).to_have_value("100")
@@ -1265,7 +1265,8 @@ class DashboardInspectorBooks(PregameFixture):
                 )
                 if view == "ranked":
                     row = button.locator("xpath=ancestor::tr")
-                    await expect(row).to_contain_text("Below minimum size")
+                    await expect(row).to_contain_text("Thin at the modeled stake")
+                    await expect(row).to_contain_text("$8.00 available")
                     await expect(button).to_have_attribute(
                         "data-exact-quote", re.compile(thin["revision"])
                     )
@@ -1275,6 +1276,13 @@ class DashboardInspectorBooks(PregameFixture):
                     for packet in previews
                 )
                 await expect(result).to_contain_text("$8.00")
+                if view == "ranked":
+                    below = publish([(".4", "200")])
+                    await expect(row).to_contain_text("Below minimum size")
+                    await expect(row).to_contain_text("$0.80 available")
+                    await expect(button).to_have_attribute(
+                        "data-exact-quote", re.compile(below["revision"])
+                    )
                 publish([])
                 await expect(result).to_contain_text("No displayed size")
                 await expect(result).not_to_contain_text("$8.00")
