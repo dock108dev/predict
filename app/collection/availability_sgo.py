@@ -45,7 +45,7 @@ def _protected(worker):
     return objects + max(worker.page_limit, DISTANT_EVENT_BATCH), requests + 1
 
 
-def _admit(worker, at):
+def _admit(worker, at, *, recovered=False):
     """Apply study-only ceilings inside the shared slot, before reservation."""
     ledger, window = worker.ledger, worker.window_id
     objects, requests = _protected(worker)
@@ -53,11 +53,14 @@ def _admit(worker, at):
     if ledger.request_capacity(window, now=at)['available'] < 1 + requests:
         raise Blocked('sgo_request_headroom')
     cycle = ledger.rolling_objects(window, since=at - timedelta(minutes=15), lane=LANE)
-    if cycle >= STUDY_CYCLE_OBJECTS:
+    # An extra turn recovered from contention leaves the last study credit
+    # for an ordinary first attempt. Uncertain reservations count as used.
+    reserve = 1 if recovered else 0
+    if cycle + reserve >= STUDY_CYCLE_OBJECTS:
         raise Blocked('sgo_verification_cycle_budget')
     day = ledger.rolling_objects(window, since=operating_day_start(at), include_since=True, lane=LANE)
     plan = worker.ordinary_planning_snapshot(at)
-    if day >= plan['daily_allowance'] // 10:
+    if day + reserve >= plan['daily_allowance'] // 10:
         raise Blocked('sgo_verification_daily_budget')
 
 
@@ -128,6 +131,31 @@ def _check_worker(worker, league, start, deadline, *, entering=False, evidence=N
 BUSY = {'sgo_ordinary_busy', 'sgo_request_in_flight', 'sgo_checkpoint_due'}
 TRACE_LIMIT = 16
 SAMPLE_SECONDS = .05
+# Six observed working-page handoffs cleared in 51–140 ms. Allow the
+# next sample after that range, without waiting behind a scheduled turn.
+HANDOFF_SECONDS = .2
+
+
+async def _enter(worker, league, start, deadline, evidence):
+    """Probe only a finishing ordinary page. Never queue on its lock."""
+    loop = asyncio.get_running_loop()
+    until = loop.time() + HANDOFF_SECONDS
+    while True:
+        try:
+            _check_worker(worker, league, start, deadline, entering=True, evidence=evidence)
+        except Blocked as exc:
+            gate = evidence['reader_gate']
+            if (str(exc) != 'sgo_ordinary_busy'
+                    or set(gate['flags']) != {'working_due', 'request_lock', 'page_in_progress'}
+                    or stamp(gate['scheduled']['working']) > stamp(gate['checked_at'])
+                    or gate['remaining_ms'] <= HANDOFF_SECONDS * 1000
+                    or loop.time() >= until):
+                raise
+            evidence.setdefault('initial_reader_gate', gate)
+            await asyncio.sleep(min(SAMPLE_SECONDS, max(0, until-loop.time())))
+        else:
+            evidence.pop('reader_gate', None)
+            return
 
 
 class ReaderWatch:
@@ -201,7 +229,7 @@ def _check_event(page, event_id, league, start):
         raise Blocked('sgo_event_unavailable')
 
 
-async def _read(worker, event_id, league, start, deadline, allowed, evidence):
+async def _read(worker, event_id, league, start, deadline, allowed, evidence, freeze):
     params = worker.params(event_ids=[event_id], include_alternates=True)
     params['bookmakerID'] = ','.join(BEST_BOOKS)
     protected = _protected(worker)
@@ -211,17 +239,17 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence):
 
     async def eligible(_):
         _check_worker(worker, league, start, deadline, evidence=evidence)
-        _admit(worker, worker.now())
+        _admit(worker, worker.now(), recovered='initial_reader_gate' in evidence)
         return True
 
-    async def authority():
+    async def authority(check):
         async with asyncio.timeout(remaining()):
-            if reason := await allowed():
+            if reason := await check():
                 raise Blocked(reason)
         _check_worker(worker, league, start, deadline, evidence=evidence)
 
     async def usage():
-        await authority()
+        await authority(allowed)
         async with asyncio.timeout(remaining()):
             observed = await worker.collector.account_usage()
         # A verified account reset can rebind the owning worker during usage.
@@ -229,7 +257,7 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence):
         return observed
 
     async def reserved(_):
-        await authority()
+        await authority(freeze or allowed)
         # The ledger already includes this request. Do not count it twice.
         objects, requests = _protected(worker)
         if objects > protected[0] or requests > protected[1]:
@@ -271,7 +299,7 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence):
     return page
 
 
-async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watch=None):
+async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watch=None, freeze=None):
     """Return JSON-safe transport evidence and a parsed Page or None."""
     evidence = dict(status='unverified', reason=None, event_id=event_id, request_id=None,
                     requested_at=None, received_at=None, receipt_sha256=None, credits=0)
@@ -284,11 +312,11 @@ async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watc
         if not isinstance(event_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', event_id):
             raise Blocked('sgo_event_id_invalid')
         start, deadline = stamp(starts_at), stamp(deadline)
-        _check_worker(worker, league, start, deadline, entering=True, evidence=evidence)
+        await _enter(worker, league, start, deadline, evidence)
         async with worker.request_lock:
             worker.availability_in_progress = worker.page_in_progress = True
             try:
-                page = await _read(worker, event_id, league, start, deadline, allowed, evidence)
+                page = await _read(worker, event_id, league, start, deadline, allowed, evidence, freeze)
             finally:
                 worker.availability_in_progress = worker.page_in_progress = False
         return dict(evidence, status='received'), page

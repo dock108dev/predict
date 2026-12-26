@@ -497,3 +497,80 @@ async def test_reader_watch_bounds_bursts_and_fails_closed_during_storage(tmp_pa
     assert len(worker.metrics['availability_reader_traces']) == sgo.TRACE_LIMIT
     assert all(t['state'] == 'stopped' for t in worker.metrics['availability_reader_traces'])
     worker.transport.fetch.assert_not_awaited()
+
+
+async def working_page(worker):
+    worker.quote_lane['next_working_check_at'] = now().isoformat()
+    worker.page_in_progress = True
+    await worker.request_lock.acquire()
+
+
+@pytest.mark.parametrize(('change', 'reason'), [
+    ('ready', None), ('paused', 'source_paused'), ('stop', 'stopped'),
+    ('due', 'sgo_ordinary_busy'), ('held', 'sgo_account_reservation_pending'),
+    ('last_credit', 'sgo_verification_cycle_budget'), ('quota', 'sgo_provider_interval_limit')])
+@run_async
+async def test_initial_working_page_handoff_rechecks_priority_and_authority(tmp_path, change, reason):
+    worker, args, usage = await setup(tmp_path)
+    if change == 'last_credit':
+        for _ in range(sgo.STUDY_CYCLE_OBJECTS - 1):
+            prior, _ = await sgo.fetch(worker.service, **args)
+            assert prior['credits'] == 1
+            usage['used'] += 1
+        worker.transport.fetch.reset_mock()
+        worker.usage_reader.reset_mock()
+    await working_page(worker)
+    if change == 'quota':
+        usage['intervals']['per-minute'] = interval(requests=50, used_requests=50)
+    if change == 'held':
+        worker.ledger.reserve(worker.window_id, 'prior', objects=1, now=now())
+
+    def finish():
+        worker.page_in_progress = False
+        worker.request_lock.release()
+        worker.quote_lane['next_working_check_at'] = None
+        if change == 'due':
+            worker.metrics['next_refresh_at'] = args['deadline'].isoformat()
+        if change == 'paused':
+            worker.service.paused_sources.add('sportsgameodds')
+        if change == 'stop':
+            args['allowed'].return_value = 'stopped'
+
+    asyncio.get_running_loop().call_soon(finish)
+    evidence, page = await sgo.fetch(worker.service, **args)
+    assert evidence['initial_reader_gate']['reason'] == 'sgo_ordinary_busy'
+    assert evidence['reason'] == reason
+    assert not worker.request_lock.locked()
+    if change == 'ready':
+        assert page and 'reader_gate' not in evidence
+        assert evidence['credits'] == worker.ledger.status(worker.window_id)['charged'] == 1
+        worker.transport.fetch.assert_awaited_once()
+        worker.usage_reader.assert_awaited_once()
+    else:
+        assert not page and evidence['credits'] == 0 and evidence['request_id'] is None
+        worker.transport.fetch.assert_not_awaited()
+        if change != 'quota':
+            worker.usage_reader.assert_not_awaited()
+
+
+@pytest.mark.parametrize('change', ['busy', 'near_deadline', 'cancel'])
+@run_async
+async def test_handoff_leaves_an_unfinished_page_alone(tmp_path, change):
+    worker, args, _ = await setup(tmp_path)
+    await working_page(worker)
+    if change == 'near_deadline':
+        args['deadline'] = now() + timedelta(seconds=sgo.HANDOFF_SECONDS / 2)
+    task = asyncio.create_task(sgo.fetch(worker.service, **args))
+    if change == 'cancel':
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(sgo.Interrupted) as interrupted:
+            await task
+        assert interrupted.value.evidence['credits'] == 0
+    else:
+        evidence, page = await asyncio.wait_for(task, timeout=1)
+        assert not page and evidence['reason'] == 'sgo_ordinary_busy'
+        assert ('initial_reader_gate' in evidence) == (change == 'busy')
+    assert worker.request_lock.locked() and worker.page_in_progress
+    worker.transport.fetch.assert_not_awaited()
+    worker.usage_reader.assert_not_awaited()

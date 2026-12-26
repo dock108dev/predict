@@ -16,16 +16,45 @@ def claim(db, venue):
     """Each pending id is its own durable cursor. Never resend a claimed read."""
     with db.transaction():
         return db.execute("""WITH next AS (
-            SELECT o.id FROM public.availability_observation o
+            SELECT o.id,r.settings->>'paper_policy' AS paper_policy
+            FROM public.availability_observation o
             JOIN public.availability_run r ON r.id=o.run_id
             WHERE o.venue=%s AND o.disposition='pending' AND r.stopped_at IS NULL
             ORDER BY o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
         ) UPDATE public.availability_observation o SET disposition='checking',
-            claimed_at=clock_timestamp() FROM next WHERE o.id=next.id RETURNING o.*""", (venue,)).fetchone()
+            claimed_at=clock_timestamp() FROM next WHERE o.id=next.id RETURNING o.*,next.paper_policy""", (venue,)).fetchone()
+
+
+def _claim_listing_peer(db, job):
+    """Only the next queued first attempt can join. Never jump a different game."""
+    with db.transaction():
+        return db.execute("""WITH head AS MATERIALIZED (
+            SELECT o.id FROM public.availability_observation o
+            JOIN public.availability_run r ON r.id=o.run_id
+            WHERE o.run_id=%s AND o.venue=%s AND o.disposition='pending'
+              AND r.stopped_at IS NULL ORDER BY o.id LIMIT 1
+        ), peer AS (
+            SELECT o.id FROM public.availability_observation o JOIN head h ON h.id=o.id
+            JOIN public.availability_observation a ON a.id=%s AND a.run_id=o.run_id
+            WHERE o.disposition='pending' AND o.original->>'verification'='combined'
+              AND a.disposition='checking'
+              AND o.original#>>'{book,event_id}'=a.original#>>'{book,event_id}'
+              AND o.original#>>'{book,contract,league}'=a.original#>>'{book,contract,league}'
+              AND o.original#>>'{book,contract,family}'=a.original#>>'{book,contract,family}'
+              AND o.original#>>'{book,contract,starts_at}'=a.original#>>'{book,contract,starts_at}'
+              AND o.original#>>'{book,route}'<>a.original#>>'{book,route}'
+              AND o.deadline>statement_timestamp() AND o.committed_at+%s>statement_timestamp()
+            FOR UPDATE OF o SKIP LOCKED
+        ) UPDATE public.availability_observation o SET disposition='checking',
+          claimed_at=clock_timestamp() FROM peer WHERE o.id=peer.id RETURNING o.*""",
+            (job['run_id'], job['venue'], job['id'], ledger.WINDOW)).fetchall()
 
 
 def claim_peers(db, job):
     """Freeze a bounded set of committed changes before any network request."""
+    if job.get('paper_policy') == verified_paper.POLICY and checks.combined(job):
+        return _claim_listing_peer(db, job)
+
     from .native_trading import PUBLICATION_BATCH
 
     with db.transaction():

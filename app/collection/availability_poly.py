@@ -8,7 +8,8 @@ https://docs.polymarket.us/api-reference/events/get-events
 https://docs.polymarket.us/fees
 """
 
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from fractions import Fraction as F
 from hashlib import sha256
@@ -219,7 +220,27 @@ def _failure(exc, proofs):
     return dict(reason="native_book_invalid", receipts=proofs)
 
 
+@dataclass(frozen=True)
+class PendingListing:
+    """A checked book is unusable until its own subsequent listing validates."""
+
+    url: str
+    receipt: dict
+    kind: str
+    proof: dict
+    expires: datetime
+    book: dict
+    levels: list
+
+
 async def read_book(receipt, *, get, trigger_at, request_id=None):
+    pending = await prepare_book(receipt, get=get, trigger_at=trigger_at, request_id=request_id)
+    if isinstance(pending, PendingListing):
+        return corroborate(pending, await get(pending.url))
+    return pending
+
+
+async def prepare_book(receipt, *, get, trigger_at, request_id):
     """Verify the exact frozen side. The worker supplies a fresh, bounded GET per call."""
     try:
         slug = receipt["route"]
@@ -286,9 +307,16 @@ async def read_book(receipt, *, get, trigger_at, request_id=None):
         )
     )
     listing_url = f"{pmus.GATEWAY}/v1/events?{query}"
-    listing = await get(listing_url)
+    return PendingListing(listing_url, receipt, kind, proof, expires, book, levels)
+
+
+def corroborate(pending, listing):
+    """Validate the raw listing anew for this exact book, even on a shared GET."""
+    proof, expires, book = pending.proof, pending.expires, pending.book
+    receipt, kind = pending.receipt, pending.kind
+    proofs = [proof]
     try:
-        identity = _proof(listing, listing_url, received, proofs)
+        identity = _proof(listing, pending.url, stamp(proof["received_at"]), proofs)
         if stamp(identity["received_at"]) >= expires:
             raise ValueError("stale")
         market = _confirm_listing(pmus.decode(listing.content)["events"], receipt, kind)
@@ -315,14 +343,14 @@ async def read_book(receipt, *, get, trigger_at, request_id=None):
         ]
     result = dict(
         receipt,
-        source_at=source,
+        source_at=book["transactTime"],
         received_at=proof["received_at"],
         valid_until=expires.isoformat(),
         terms_valid_until=expires.isoformat(),
         receipts=proofs,
         market_status=book["state"],
         native_book=native,
-        levels=levels,
+        levels=pending.levels,
         complete=False,
         truncated=True,
         reason=None,
