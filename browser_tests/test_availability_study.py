@@ -1136,6 +1136,15 @@ class VerifiedPaperStudy(LatestBoardFixture):
                     oid = seed_paper(db, data["run"]["id"])
                 data = await (await page.request.get(api)).json()
                 self.assertEqual(data["selected_combined"]["total"], 2)
+                diagnostic = data["paper"]["diagnostics"]
+                self.assertEqual(diagnostic["total"]["verified"], 2)
+                self.assertEqual(diagnostic["total"]["execution_failed"], 1)
+                self.assertEqual(
+                    diagnostic["failures"]["execution"], {"price_moved": 1}
+                )
+                self.assertEqual(
+                    (await page.request.get(api + "?paper_outcome=unknown")).status, 422
+                )
                 self.assertEqual(data["breakdowns"]["venue"]["kalshi"]["total"], 1)
                 skipped = await (
                     await page.request.get(api + "?paper_status=skipped")
@@ -1194,6 +1203,30 @@ class VerifiedPaperStudy(LatestBoardFixture):
                     ).to_be_visible()
                     await expect(page.get_by_text("-$27.00").first).to_be_visible()
                     await check_layout(page, "paper-results-" + str(width))
+                    await page.get_by_role("link", name="Breakdowns").click()
+                    await expect(
+                        page.get_by_text("Partial day", exact=False)
+                    ).to_be_visible()
+                    await page.get_by_label("Group by").select_option("game")
+                    await expect(page.get_by_role("table").first).to_contain_text(
+                        "Toronto at Washington"
+                    )
+                    await check_layout(page, "paper-groups-" + str(width))
+                    await page.get_by_role("link", name="Execution", exact=True).click()
+                    await page.get_by_role(
+                        "link", name="Execution failed after verification"
+                    ).press("Enter")
+                    await expect(page.get_by_label("Diagnostic result")).to_have_value(
+                        "execution_failed"
+                    )
+                    async with page.expect_download() as export:
+                        await page.get_by_role("link", name="Export CSV").click()
+                    with (await (await export.value).path()).open() as file:
+                        (failed,) = list(csv.DictReader(file))
+                    self.assertEqual(failed["paper_reason"], "price_moved")
+                    self.assertEqual(failed["paper_outcome"], "execution_failed")
+                    await page.get_by_role("link", name="Clear filters").click()
+                    await page.get_by_role("link", name="Diagnostics").click()
                     if width in (540, 820):
                         continue
                     await page.get_by_role("link", name="Inspect observations").click()

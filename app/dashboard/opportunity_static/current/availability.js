@@ -1,14 +1,16 @@
 import {count,details,link,node,pairs,pct,readJSON,stack,table,money} from './workspace-ui.js';
 import {number,readable,selection,venue} from './workspace-format.js';
 
-import {paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
+import {paperBreakdowns,paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
 
 import {watchPaper} from './paper-live.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
 const api='/api/research/workspace/availability';
 const missing='Unavailable';
-const labels={paper_duplicate:'Already attempted on this exchange',paper_partial:'Partial size at detection',
+const labels={economic_rejection:'Ruled out on price, size or EV',incomplete_verification:'Incomplete verification',
+  execution_failed:'Execution failed after verification',verification_pending:'Verification pending',execution_pending:'Execution pending',
+  paper_duplicate:'Already attempted on this exchange',paper_partial:'Full size unconfirmed at detection',
   paper_identity_unverified:'Selection identity unverified',missing:'Missing attempt record',filled:'Simulated fill',
   unfilled:'Unfilled',abstained:'Abstained',skipped:'Skipped',waiting:'Awaiting verification',
   confirmed:'Confirmed',price_moved:'Price moved',insufficient_depth:'Insufficient depth',
@@ -183,7 +185,10 @@ function headline(data) {
 function results(data,scope) {
   if (!data.run) return [];
   const states=data.states;
-  const inspect=link('Inspect observations',url({...scope,panel:'observations'}),'research-button');
+  const target={...scope,panel:'observations'};
+  if (data.paper&&data.through) target.through=data.through;
+  const inspect=link('Inspect observations',url(target),'research-button');
+  const attemptLink=(label,paper_outcome)=>link(label,url({...target,paper_outcome}));
   const location=node('div');
   if (data.selected&&!data.paper) {
     location.append(measures([['Selections',data.unique_selections],['Contract sides',data.selections],['Episodes',data.episodes],['Games',data.games],
@@ -196,15 +201,15 @@ function results(data,scope) {
       'Run stopped before any qualifying quotes.'));
   }
   const sections=data.paper&&data.selected?
-    paperResults(data.paper,{block,title,grid,quantity,inspect}):[block('Study population',location)];
+    paperResults(data,{block,title,grid,quantity,inspect,attemptLink}):[block('Study population',location)];
   if (!data.selected) return sections;
   const fresh=data.selected_combined;
-  if (fresh.total) {
+  if (fresh.total&&!data.paper) {
     const checked=[['Exchange price and size',fresh.exchange],['Fresh sportsbook pairs',fresh.sportsbook],['Overall, including EV',fresh.confirmed]];
     sections.push(block('Combined checks',grid(['Confirmed on time','Count','Total','Share'],
       checked.map(([label,n])=>[label,count(n),count(fresh.total),rate(n,fresh.total)])),
-      node('p',(data.paper?'First attempts only. ':'')+'Both checks can pass with EV below 3%.','experiment-note'),
-      node('p',quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,data.paper?'known verification credit':'known credit')+
+      node('p','Both checks can pass with EV below 3%.','experiment-note'),
+      node('p',quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,'known credit')+
         (fresh.unknown_charges?' · '+quantity(fresh.unknown_charges,'unknown charge'):'')+'. Shared requests count once in this selection.','experiment-note')));
   }
   const traffic=Object.entries(data.exchange_traffic||{});
@@ -256,14 +261,14 @@ function coverage(data) {
 
 function breakdowns(data) {
   if (!data.selected) return [node('p','No observations in this selection.')];
-  if (data.paper&&!data.paper.results.overall.attempts) return [node('p','No first attempts match these filters.')];
   const dimensions={verification:'Verification rule',venue:'Exchange',sport:'Sport',league:'League',family:'Market',line_role:'Exchange line',
     sportsbook_line_role:'Selected sportsbook line',
     odds:'Posted American odds',ev:'Original after-fee EV',kickoff:'Time to kickoff',latency:'Time to result'};
+  if (data.paper) return paperBreakdowns(data,dimensions,{block,title,choose,when});
   const panels=Object.entries(dimensions).map(([key,name])=>block(name,grid(['Group','Confirmed','Total','Rate'],
     Object.entries(data.breakdowns[key]).map(([label,value])=>[title(label),count(value.confirmed),
       count(value.total),rate(value.confirmed,value.total)]))));
-  panels.unshift(node('p',data.paper?'Confirmation rates use the first full-size attempt per exchange and selection. A combined pass can still go unfilled.':'Rates use each observation’s recorded rule. Line types are source-specific and require both sportsbook sides to agree. Unknowns count.','experiment-note'));
+  panels.unshift(node('p','Rates use each observation’s recorded rule. Line types are source-specific and require both sportsbook sides to agree. Unknowns count.','experiment-note'));
   return panels;
 }
 
@@ -484,16 +489,20 @@ function filters(data,params,navigate) {
   const state=choose(data.paper?'Verification outcome':'Outcome',[['','All outcomes'],...data.dispositions.map(k=>[k,title(k)])],params.disposition);
   const rule=choose('Verification',[['','All rules'],['combined',title('combined')],['exchange_only',title('exchange_only')]],params.verification);
   const execution=choose('Paper outcome',[['','All paper outcomes'],...data.paper_statuses.map(k=>[k,title(k)])],params.paper_status);
+  const outcome=choose('Diagnostic result',[['','All results'],...(data.paper_outcomes||[]).map(k=>[k,title(k)])],params.paper_outcome);
   const apply=node('button','Apply','control-primary');
-  form.append(field,source.label,state.label,data.paper?execution.label:rule.label,apply,link('Reset',url({run:data.run.id,panel:'observations'})));
+  const reset={run:data.run.id,panel:'observations'};
+  if (data.paper&&params.through) reset.through=params.through;
+  form.append(field,source.label,state.label,...(data.paper?[execution.label,outcome.label]:[rule.label]),apply,link('Reset',url(reset)));
   form.onsubmit=event=>{
     event.preventDefault();
-    const target={view:'availability',run:data.run.id,panel:'observations'};
+    const target={view:'availability',...reset};
     if (search.value.trim()) target.search=search.value.trim();
     if (source.select.value) target.venue=source.select.value;
     if (state.select.value) target.disposition=state.select.value;
     if (!data.paper&&rule.select.value) target.verification=rule.select.value;
     if (data.paper&&execution.select.value) target.paper_status=execution.select.value;
+    if (data.paper&&outcome.select.value) target.paper_outcome=outcome.select.value;
     navigate(target);
   };
   return form;
@@ -652,7 +661,7 @@ function observations(data,params,navigate,signal) {
 export async function showAvailability(root,query,{heading,signal,navigationSignal,navigate,setStatus}) {
   const params={};
   const requested=query.get('panel');
-  for (const key of ['run','venue','search','disposition','verification','paper_status','page','through']) {
+  for (const key of ['run','venue','search','disposition','verification','paper_status','paper_outcome','page','through']) {
     if (query.get(key)) params[key]=query.get(key);
   }
   if (!['observations','active','settled'].includes(requested)) delete params.page;
@@ -707,12 +716,13 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
       url({...params,panel:'coverage'}),'study-warning'));
   }
   if (pinned) body.append(node('p','Showing observations through #'+pinned+'. Refresh for the latest quotes.'));
-  if (data.run&&(params.search||params.venue||params.disposition||params.verification||params.paper_status)) {
+  if (data.run&&(params.search||params.venue||params.disposition||params.verification||params.paper_status||params.paper_outcome)) {
     const subset=node('p',data.paper?'Filtered results · '+quantity(data.selected,'observation')+' · '+
       quantity(data.paper.results.overall.attempts,'first attempt')+' · '+quantity(data.paper.results.overall.filled,'simulated fill')+'. ':
       'Filtered results · '+data.selected_confirmed+' confirmed / '+data.selected+' matching observations · '+
       (params.verification?title(params.verification):'All rules as recorded')+'. ');
-    subset.append(link('Show full run',url({run:data.run.id,panel:active})));
+    if (params.paper_outcome) subset.append(node('span',title(params.paper_outcome)+'. '));
+    subset.append(link('Clear filters',url({run:data.run.id,panel:active,...(params.through?{through:params.through}:{})})));
     body.append(subset);
   }
   if (!data.paper&&active==='results') body.append(headline(data));
@@ -725,7 +735,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
       links.append(tab);
     }
     body.append(links);
-    if (active==='results') body.append(paperHeadline(data.paper,quantity));
+    if (active==='results') body.append(paperHeadline(data.paper,quantity,pinned));
   }
   switch (active) {
     case 'active':

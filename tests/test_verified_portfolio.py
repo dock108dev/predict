@@ -174,3 +174,160 @@ def test_missing_start_and_rejected_grade_stay_inspectable():
     assert first["id"] == "2" and last["kickoff"] is None
     assert last["source_grade_state"] == "win"
     assert last["grade_state"] == "unresolved"
+
+
+def diagnostic_row(i, status="abstained", **fields):
+    from app.research import paper_diagnostics
+
+    row = purchase(i, status=status)
+    row.update(
+        exchange_disposition="confirmed",
+        exchange_timely=True,
+        sportsbook_status="confirmed",
+        sportsbook_timely=True,
+        original_size_status="full_size",
+        checked_receipt="checked",
+        checked_size_status="full_size",
+    )
+    row.update(fields)
+    paper_diagnostics.project(row)
+    return row
+
+
+def test_paper_diagnostics_overlap_filters_and_whole_population_across_pages():
+    rows = []
+    for venue, n in (("kalshi", 14), ("polymarket_us", 16)):
+        for i in range(n):
+            status = "filled" if i < (2 if venue == "kalshi" else 3) else "abstained"
+            fields = dict(venue=venue)
+            if venue == "kalshi" and 2 <= i < 10:
+                fields.update(
+                    disposition="edge_below_threshold",
+                    edge_survives=False,
+                    reason="edge_below_threshold",
+                )
+            if venue == "polymarket_us" and i >= 4:
+                if i < 6:
+                    fields.update(
+                        disposition="price_moved",
+                        exchange_disposition="price_moved",
+                        price_available=False,
+                        sufficient_depth=False,
+                        checked_size_status="above_limit",
+                        exchange_reason="price_moved",
+                    )
+                else:
+                    fields.update(
+                        disposition="inconclusive",
+                        exchange_disposition="inconclusive",
+                        price_available=None,
+                        sufficient_depth=None,
+                        exchange_reason="capacity_unavailable",
+                    )
+            if (venue == "kalshi" and i >= 10) or (
+                venue == "polymarket_us" and i in (3, 14, 15)
+            ):
+                fields.update(
+                    sportsbook_status="unverified",
+                    disposition="inconclusive",
+                    sportsbook_reason="sgo_ordinary_busy",
+                    paper_reason="sgo_ordinary_busy",
+                )
+            rows.append(diagnostic_row(len(rows) + 1, status, **fields))
+    for i in range(61):
+        reason = "paper_partial" if i < 15 else "paper_duplicate"
+        rows.append(
+            diagnostic_row(
+                len(rows) + 1,
+                "skipped",
+                paper_reason=reason,
+                original_size_status="partial_size" if i < 15 else "full_size",
+                disposition="inconclusive",
+            )
+        )
+    for cutoff in (90, 91):
+        data = report.summarize(rows[:cutoff], page=2, paper=True)
+        paper = data["paper"]
+        d = paper["diagnostics"]
+        t = d["total"]
+        assert (paper["run_filled"], paper["run_attempts"]) == (5, 30)
+        assert (t["paper_partial"], t["paper_duplicate"]) == (15, cutoff - 45)
+        assert (t["exchange"], t["sportsbook"], t["both"], t["verified"]) == (
+            18,
+            23,
+            13,
+            5,
+        )
+        assert (
+            t["conclusive"],
+            t["economic_rejection"],
+            t["incomplete_verification"],
+            t["both_unconfirmed"],
+        ) == (15, 10, 15, 2)
+        assert d["failures"]["sportsbook"] == {"sgo_ordinary_busy": 7}
+        assert d["failures"]["exchange"] == {
+            "capacity_unavailable": 10,
+            "price_moved": 2,
+        }
+        assert d["groups"]["venue"]["kalshi"]["both"] == 10
+        assert d["groups"]["venue"]["polymarket_us"]["both"] == 3
+    filters = {"paper_outcome": "incomplete_verification", "venue": "polymarket_us"}
+    filtered = report.summarize(rows, paper=True, filters=filters)
+    assert filtered["paper"]["run_attempts"] == 30
+    assert filtered["selected"] == 11
+    with TextIOWrapper(report._export(rows, filters, paper=True)) as src:
+        matched = list(csv.DictReader(src))
+    assert [r["id"] for r in matched] == [r["id"] for r in filtered["rows"]]
+    assert all(r["paper_outcome"] == "incomplete_verification" for r in matched)
+    assert not report.summarize([], paper=True)["paper"]["diagnostics"]["total"]
+
+
+def test_timing_depth_failure_after_a_pass_and_missing_records_stay_separate():
+    declined = dict(
+        disposition="inconclusive",
+        sportsbook_status="unverified",
+        sportsbook_reason="sgo_ordinary_busy",
+        exchange_disposition="insufficient_depth",
+        sufficient_depth=False,
+        checked_size_status="partial_size",
+    )
+    rows = [
+        diagnostic_row(1, **declined),
+        diagnostic_row(2, **declined, exchange_timely=False),
+        diagnostic_row(3, **dict(declined, checked_size_status="unknown")),
+        diagnostic_row(4, **dict(declined, checked_receipt=None)),
+        diagnostic_row(5, "unfilled", paper_reason="price_moved"),
+        diagnostic_row(6, "checking"),
+        diagnostic_row(7, "waiting", disposition="pending"),
+        diagnostic_row(8, "missing"),
+    ]
+    data = report.summarize(rows, paper=True)["paper"]
+    assert data["run_attempts"] == 7
+    d = data["diagnostics"]
+    t = d["total"]
+    assert (t["missing"], t["verification_pending"], t["execution_pending"]) == (
+        1,
+        1,
+        1,
+    )
+    assert (t["economic_rejection"], t["incomplete_verification"]) == (1, 3)
+    assert (t["verified"], t["execution_failed"], t["conclusive"]) == (2, 1, 3)
+    assert d["failures"]["execution"] == {"price_moved": 1}
+
+
+def test_operating_date_preserves_attempt_cohort_and_actual_fill_day():
+    row = diagnostic_row(
+        1,
+        "filled",
+        committed_at="2026-12-22T04:59:59Z",
+        paper_finished_at="2026-12-22T05:00:01Z",
+    )
+    gap = dict(started_at="2026-12-22T04:59:58Z", ended_at="2026-12-22T05:00:10Z")
+    window = ("2026-12-22T04:00:00Z", "2026-12-23T06:00:00Z", None, [gap])
+    days = report.summarize([row], paper=True, window=window)["paper"]["diagnostics"][
+        "groups"
+    ]["date"]
+    assert days["2026-12-21"]["filled"] == days["2026-12-22"]["purchases"] == 1
+    assert days["2026-12-21"]["gaps"] == days["2026-12-22"]["gaps"] == 1
+    assert days["2026-12-21"]["partial"] and not days["2026-12-22"]["partial"]
+    assert days["2026-12-23"]["partial"] and not days["2026-12-23"]["observed"]

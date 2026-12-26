@@ -133,9 +133,29 @@ or correction can change the trade's status before download.
 **Settled trades** shows the matching score, outcome and modeled return.
 **Performance** compares realized and expected profit in fill order on the
 same wins and losses. **Opportunities** retains observation history, failed
-attempts and CSV. **Diagnostics** includes execution counts, breakdowns and
-source coverage. Reproduce the workflow with the disposable SQL harness
-and these modules.
+attempts and CSV. **Diagnostics** shows one result per first attempt. Select
+an outcome to inspect its observations and export all matching rows. The
+headline keeps every first attempt through the selected observation cutoff,
+including open and incomplete attempts. Skips and missing attempt records
+stay separate.
+
+The CSV keeps the original paper status, primary reason and both independent
+checks. The additional `paper_outcome` explains what the evidence establishes.
+A timely, definitive exchange price or size rejection rules out a purchase
+even if the sportsbook check failed. Truncated depth alone cannot establish a
+shortage. Both checks can pass before EV falls below 3%. Conclusive verification
+includes economic rejections and verified opportunities. The execution rate
+uses all verified opportunities, including any still waiting for a new book.
+Reasons for failed checks can overlap.
+
+**Breakdowns** groups the same filtered population by exchange, game, date,
+line type and other factors. `paper_date` is the Eastern date when Predict
+saved the quote. A purchase after midnight stays with the original attempt
+for conversion rates and counts on the new date for daily purchase volume.
+Boundary days may be partial. Check Coverage for interruptions before
+interpreting a zero.
+
+Reproduce the workflow with the disposable SQL harness and these modules.
 
 - `integration_tests/test_verified_paper.py`
 - `integration_tests/test_verified_settlement.py`

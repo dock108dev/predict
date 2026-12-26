@@ -5,7 +5,7 @@ from fractions import Fraction
 
 from app.comparison.net_win import rounded_ev
 from app.comparison.pregame_valuation import decimal_display
-from . import verified_portfolio
+from . import paper_diagnostics, verified_portfolio
 
 STATUSES = (
     "waiting",
@@ -30,6 +30,8 @@ GRADE_FIELDS = (
     "pnl_usd",
 )
 COLUMNS = (
+    "paper_outcome",
+    "paper_date",
     "paper_status",
     "paper_reason",
     "paper_pick",
@@ -86,6 +88,7 @@ def fields(row, measures, ms):
         if attempt.get("updating"):
             row["grade_reason"] = "result_update_pending"
     verified_portfolio.project(row)
+    paper_diagnostics.project(row)
 
 
 def previous_final(db, original, grade):
@@ -122,6 +125,7 @@ class PaperReport:
     def __init__(self):
         from .verified_grades import Totals
 
+        self.diagnostics = paper_diagnostics.Diagnostics()
         self.totals = Totals()
         self.fills = []
         self.population = Counter()
@@ -130,7 +134,8 @@ class PaperReport:
         self.games = Counter()
         self.confirmations = Counter()
 
-    def observe(self, row, selected):
+    def observe(self, row, selected, bands):
+        self.diagnostics.observe(row, selected, bands)
         status = row["paper_status"]
         self.population[status] += 1
         if not selected:
@@ -155,8 +160,9 @@ class PaperReport:
                 )
             )
 
-    def summary(self, *, start, size, sort):
+    def summary(self, *, start, size, sort, window):
         return dict(
+            diagnostics=self.diagnostics.summary(window),
             run_attempts=sum(
                 n for k, n in self.population.items() if k not in ("skipped", "missing")
             ),
