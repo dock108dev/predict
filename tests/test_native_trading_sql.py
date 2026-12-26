@@ -2495,6 +2495,15 @@ class NativeTradingSQL(PregameFixture):
         from app.research import records
         from app.storage import receipt_audit
 
+        def shared_allocations(db):
+            # Database size includes transient PostgreSQL files. Check every
+            # shared table separately so space released elsewhere cannot mask
+            # growth in a heap, index or TOAST relation during publication.
+            return {r['relname']: r['bytes'] for r in db.execute("""
+                SELECT relname, pg_total_relation_size(oid) AS bytes FROM pg_class
+                WHERE relnamespace='public'::regnamespace AND relkind='r'
+                  AND NOT (relname=ANY(%s))""", (list(storage.BOARD_TABLES),))}
+
         at = stamp(AT)
         due = at
         owner = SimpleNamespace(
@@ -2521,6 +2530,7 @@ class NativeTradingSQL(PregameFixture):
                            WHERE source='novig' AND boundary='publication' AND reason='storage_capacity'"""
             receipt_audit.gap(db, 'novig', 'publication', 'storage_capacity', 1)
             gaps = db.execute(gap_query).fetchone()['occurrences']
+            allocations = shared_allocations(db)
             shared_before = storage.sql_usage(db)
             board_before = storage.board_sql_usage(db)
             with db.transaction():
@@ -2536,7 +2546,10 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(task, dict(state="pending", target_at=due, result_id=None))
             self.assertEqual(db.execute("SELECT count(*) AS n FROM public.native_trading_offer").fetchone()["n"], 1)
             self.assertGreater(storage.board_sql_usage(db), board_before)
-            self.assertEqual(storage.sql_usage(db), shared_before)
+            self.assertLessEqual(storage.sql_usage(db), shared_before)
+            self.assertEqual(shared_allocations(db), allocations)
+            self.assertIsNone(db.execute("""SELECT 1 FROM public.receipt_audit_use a
+                JOIN public.native_trading_offer o ON o.snapshot_id=a.revision""").fetchone())
             self.assertEqual(db.execute(gap_query).fetchone()['occurrences'], gaps + 1)
 
     async def test_storage_pressure_rotates_only_aged_superseded_evidence(self):
