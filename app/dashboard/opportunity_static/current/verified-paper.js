@@ -1,4 +1,4 @@
-import {count,node,pairs,pct,money} from './workspace-ui.js';
+import {count,node,pairs,pct,money,stack,table} from './workspace-ui.js';
 
 const note=text=>node('p',text,'experiment-note');
 const first='Each exchange gets one attempt per game, period, market, side and exact line. The first quote with enough contracts to win $25 after fees uses that attempt, even if verification fails.';
@@ -7,7 +7,7 @@ const limits='The new book must still offer the original price or better, $25 ne
 const credits='Verification uses sportsbook credits. Fills in the same game share up to five postgame score requests within the existing limits. Stop ends new requests for this run. Scores from ordinary collection can still settle fills.';
 export const paperRules=[first,after,limits,credits,
   'Expected profit uses verified probability and simulated fill terms for a $25 net win. Weighted EV divides total expected profit by stake including fees. Difference is actual minus expected on the same wins and losses.',
-  'Abstained means verification or execution lacked a valid decision. Unfilled means a later price, quantity or EV failed the test. Skipped quotes do not consume an attempt.',
+  'Abstained means the attempt stopped before a fill. Diagnostics separates economic rejections from incomplete checks and failures after verification. Unfilled means a later price, quantity or EV failed the test. Skipped quotes do not consume an attempt.',
   'Partial and repeat quotes stay in Opportunities without new verification requests. A missing attempt record indicates an evidence gap.',
   'A simulated fill uses visible depth and modeled fees. Execution, queue position and settlement payouts are not guaranteed. Results use matching recorded outcomes.'];
 
@@ -37,31 +37,57 @@ export function reviewPaper(start) {
   cancel.focus();
 }
 
-export function paperHeadline(paper,quantity) {
+export function paperHeadline(paper,quantity,pinned) {
   const panel=node('div',undefined,'study-headline');
   const result=node('div'), text=node('div');
   result.append(node('strong',paper.run_attempts?pct(paper.run_filled/paper.run_attempts):'No attempts'),
     node('p',quantity(paper.run_filled,'simulated fill')+' / '+quantity(paper.run_attempts,'first attempt')));
-  text.append(note('Full run · First full-size attempt per selection and exchange. Fills require a fresh order book after both checks.'));
+  text.append(note((pinned?'All observations through #'+pinned:'Full run')+' · First full-size attempt per selection and exchange. Fills require a fresh order book after both checks.'));
   panel.append(result,text);
   return panel;
 }
 
-export function paperResults(paper,{block,title,grid,quantity,inspect}) {
-  const {statuses:s,results,most_attempts_one_game:peak,games}=paper;
+const ratio=(n=0,d=0)=>d?stack(count(n)+' / '+count(d),pct(n/d)):'Unavailable';
+
+export function paperResults(data,{block,title,grid,quantity,inspect,attemptLink}) {
+  const {paper,selected_combined:fresh}=data;
+  const {statuses:s,results,most_attempts_one_game:peak,games,diagnostics}=paper;
   const {overall:all,kalshi,polymarket_us:poly}=results;
+  const {total:t,groups,failures,filled_games}=diagnostics;
   const byVenue=(label,fn)=>[label,...[all,kalshi,poly].map(fn)];
   const comparison=rows=>grid(['Measure','All','Kalshi','Polymarket US'],rows);
-  const statusRows=Object.entries(s).map(([key,n])=>[title(key),count(n)]);
-  const reasons=Object.entries(paper.reasons).map(([key,n])=>[title(key),count(n)]);
-  const sections=[block('Simulated execution',comparison([
-    byVenue('First attempts',v=>count(v.attempts)),
-    ['Combined passes',count((paper.confirmations.kalshi||0)+(paper.confirmations.polymarket_us||0)),
-      count(paper.confirmations.kalshi||0),count(paper.confirmations.polymarket_us||0)],
-    byVenue('Simulated fills',v=>count(v.filled)),
-    byVenue('Fill rate',v=>v.attempts?pct(v.filled/v.attempts):'Unavailable'),
-  ]),note(quantity(games,'game')+' with attempts'+(peak>1?' · Peak of '+count(peak)+' attempts in one game · Shared risk within games':'')),inspect)];
+  const outcomes=data.paper_outcomes.filter(key=>!['missing','skipped'].includes(key)).map(key=>[
+    t[key]?attemptLink(title(key),key):title(key),count(t[key]||0),all.attempts?pct((t[key]||0)/all.attempts):'Unavailable'
+  ]);
+  const sections=[block('First attempt outcomes',
+    note(quantity(data.selected,'observation')+' · '+quantity(s.skipped||0,'skip')+' · '+quantity(all.attempts,'first attempt')),
+    note(count(t.full_size||0)+' full size · '+count(t.paper_duplicate||0)+' repeats · '+count(t.paper_partial||0)+' partial size'+
+      (t.unknown_size?' · '+count(t.unknown_size)+' with unknown size':'')),
+    grid(['One per attempt','Count','Share'],outcomes),
+    note(quantity(games,'game')+' with attempts · '+quantity(filled_games,'game')+' with fills'+
+      (peak>1?' · Peak of '+count(peak)+' attempts in one game · Shared risk within games':'')),inspect)];
   if (s.missing) sections.push(node('p',count(s.missing)+' observations have a missing attempt record. Check the evidence before interpreting results.','study-warning'));
+  const stage=(name,key,base='attempts')=>[name,...[t,groups.venue.kalshi||{},groups.venue.polymarket_us||{}].map(g=>ratio(g[key],g[base]))];
+  sections.push(block('Verification and execution',comparison([
+    stage('First attempts / observations','attempts','observed'),
+    stage('Conclusive verification','conclusive'),
+    stage('Exchange price held or improved','price'),
+    stage('Exchange price and size','exchange'),
+    stage('Fresh sportsbook pairs','sportsbook'),
+    stage('Both checks passed','both'),
+    stage('Verified at ≥3% EV / both passed','verified','both'),
+    stage('Execution request / verified','execution_sent','verified'),
+    stage('Fills / verified','verified_fills','verified'),
+    stage('Fill rate','filled'),
+  ]),note('Rates use first attempts unless labeled otherwise. Conclusive means verified at ≥3% after fees or ruled out. A timely exchange rejection on price or size can rule out a purchase even if sportsbook verification was incomplete.'),
+  note(quantity(fresh.requests,'sportsbook request ID')+' · '+quantity(fresh.known_credits,'known verification credit')+
+    (fresh.unknown_charges?' · '+quantity(fresh.unknown_charges,'unknown charge'):'')+'. Shared requests count once in this selection.')));
+  if ((t.filled||0)>(t.verified_fills||0)) sections.push(note('Some recorded fills lack complete verification evidence. They count toward fill rate and are excluded from fills per verified attempt.'));
+  const stops=Object.entries(failures).flatMap(([step,values])=>Object.entries(values).map(([reason,n])=>[
+    stack(title(reason),title(step)),count(n),pct(n/all.attempts)
+  ]));
+  if (stops.length) sections.push(block('Where checks stopped',grid(['Reason and stage','Count','Share of attempts'],stops),
+    note(quantity(t.both_unconfirmed||0,'attempt')+' with neither check confirmed on time. Reasons can overlap. Each attempt counts once above.')));
   if (all.filled) {
     sections.push(block('Paper performance',comparison([
       byVenue('Wins / losses',v=>count(v.wins)+' / '+count(v.losses)),
@@ -76,9 +102,41 @@ export function paperResults(paper,{block,title,grid,quantity,inspect}) {
       byVenue('Pushes / voids',v=>count(v.pushes)+' / '+count(v.voids)),
     ]),note('Wins and losses only · Returns use the same after-fee stake · Difference = actual − expected')));
   }
-  if (statusRows.length) sections.push(block('Observed quotes',grid(['Paper outcome','Count'],statusRows),
-    ...(reasons.length?[grid(['Reason without a fill','Count'],reasons)]:[])));
+  const recorded=node('details',undefined,'experiment-section');
+  recorded.append(node('summary','Recorded statuses and primary reasons'),
+    grid(['Paper status','Count'],Object.entries(s).map(([key,n])=>[title(key),count(n)])));
+  if (Object.keys(paper.reasons).length) recorded.append(grid(['Reason without a fill','Count'],
+    Object.entries(paper.reasons).map(([key,n])=>[title(key),count(n)])));
+  sections.push(recorded);
   return sections;
+}
+
+export function paperBreakdowns(data,dimensions,{block,title,choose,when}) {
+  const {groups,games}=data.paper.diagnostics;
+  const names={date:'Operating date',game:'Game',...dimensions};
+  const selector=choose('Group by',Object.entries(names),'date');
+  const results=node('div');
+  const render=()=>{
+    const key=selector.select.value;
+    const dated=key==='date';
+    const entries=Object.entries(groups[key]||{});
+    if (dated) entries.sort(([a],[b])=>b.localeCompare(a));
+    if (key==='game') entries.sort(([,a],[,b])=>(b.attempts||0)-(a.attempts||0));
+    const rows=entries.map(([label,g])=>{
+      let group=title(label);
+      if (key==='game') group=stack(games[label].game||'Unknown game',when(games[label].kickoff));
+      if (dated) group=stack(label,[g.partial?'Partial day':'',g.gaps?count(g.gaps)+' run gaps':''].filter(Boolean).join(' · '));
+      return [group,count(g.observed||0),count(g.attempts||0),ratio(g.conclusive,g.attempts),
+        ratio(g.incomplete_verification,g.attempts),ratio(g.verified,g.attempts),ratio(g.filled,g.attempts),
+        ...(dated?[count(g.purchases||0)]:[])];
+    });
+    results.replaceChildren(table([names[key],'Observed','Attempts','Conclusive','Incomplete','Verified','Filled',...(dated?['Purchases']:[])],rows));
+    if (dated) results.append(note('Eastern time · Rates follow the day each attempt was saved. Purchases count on the day of the fill. Boundary days may be partial. Run gaps include all sources. Missed volume can be unknown.'));
+  };
+  selector.select.onchange=render;
+  render();
+  return [block('First attempts and fills',selector.label,
+    note('All rates use first attempts. Conclusive includes economic rejections. Verified requires both checks and at least 3% after fees.'),results)];
 }
 
 export function paperLabel(row,title) {
@@ -88,7 +146,7 @@ export function paperLabel(row,title) {
 
 export function paperFacts(row,{block,title,when,latency}) {
   if (!row.paper_status) return [];
-  const facts={'Paper outcome':paperLabel(row,title)};
+  const facts={'Paper outcome':paperLabel(row,title),'Diagnostic result':title(row.paper_outcome)};
   if (row.paper_claimed_at) Object.assign(facts,{
     'Combined result saved':when(row.persisted_at),
     'New request':when(row.execution_requested_at),

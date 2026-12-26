@@ -17,7 +17,7 @@ from app.comparison.pregame_valuation import decimal_display
 from app.storage.availability import SETTINGS
 from app.storage.store import hashed, stamp
 from app.storage.verified_paper import POLICY
-from . import exchange_checks, verified_portfolio, verified_report
+from . import exchange_checks, paper_diagnostics, verified_portfolio, verified_report
 from .workspace import UnknownSelection
 
 PAGE_SIZE = 25
@@ -346,7 +346,7 @@ def _selection_text(row):
 def _matches(row, filters):
     if filters.get("portfolio") and verified_portfolio.section(row) != filters["portfolio"]:
         return False
-    for field in ("venue", "disposition", "verification", "paper_status"):
+    for field in ("venue", "disposition", "verification", "paper_status", "paper_outcome"):
         if filters.get(field) and row.get(field) != filters[field]:
             return False
     text = filters.get("search", "").strip().casefold().replace("−", "-")
@@ -390,6 +390,7 @@ def _matches(row, filters):
             "paper_reason",
             "grade_reason",
             "grade_state",
+            "paper_date",
             "sportsbook_event_id",
             "sportsbook_request_id",
             "stage",
@@ -588,7 +589,7 @@ def _count_result(bucket, confirmed):
     bucket["confirmed"] += confirmed
 
 
-def summarize(records, *, page=1, filters=None, paper=False, fills=None):
+def summarize(records, *, page=1, filters=None, paper=False, fills=None, window=None):
     """One denominator for each view, including outstanding and inconclusive checks."""
     filters = filters or {}
     attempts = verified_report.PaperReport() if paper else None
@@ -616,8 +617,9 @@ def summarize(records, *, page=1, filters=None, paper=False, fills=None):
         all_confirmed += confirmed
         _count_result(rules[row["verification"]], confirmed)
         matched = _matches(row, filters)
+        bands = _bands(row) if matched else None
         if attempts:
-            attempts.observe(row, matched)
+            attempts.observe(row, matched, bands)
         if not matched:
             continue
         traffic.observe(row)
@@ -665,12 +667,12 @@ def summarize(records, *, page=1, filters=None, paper=False, fills=None):
         for key, values in times.items():
             if row[key] is not None:
                 values.append(row[key])
-        for dimension, label in _bands(row).items():
+        for dimension, label in bands.items():
             _count_result(groups[dimension][label], confirmed)
     if attempts and fills is not None:
         fills.extend(attempts.fills)
     return dict(
-        paper=attempts.summary(start=start, size=PAGE_SIZE, sort=filters.get("sort", "newest"))
+        paper=attempts.summary(start=start, size=PAGE_SIZE, sort=filters.get("sort", "newest"), window=window)
         if attempts else None,
         exchange_traffic=traffic.stats,
         total=all_count,
@@ -809,7 +811,8 @@ def read(
         > timedelta(seconds=HEARTBEAT_SECONDS)
     )
     fills = []
-    report = summarize(records, page=page, filters=filters, paper=paper, fills=fills)
+    window = (run["started_at"], run["stopped_at"] or at, through, gaps) if paper else None
+    report = summarize(records, page=page, filters=filters, paper=paper, fills=fills, window=window)
     if paper:
         from psycopg import Error as DatabaseError
         from app.diagnostics import failure
@@ -836,6 +839,7 @@ def read(
         verifier_overdue=overdue,
         dispositions=DISPOSITIONS,
         paper_statuses=verified_report.STATUSES if paper else (),
+        paper_outcomes=paper_diagnostics.OUTCOMES if paper else (),
         health=health,
     )
 
