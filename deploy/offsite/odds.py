@@ -109,6 +109,12 @@ def _canonical_shard(root, day, feed, identity):
             continue
     else:
         raise FileNotFoundError("odds archive shard unavailable")
+    validate_shard(raw, day, feed, identity)
+    return zstd.compress(raw, level=6)
+
+
+def validate_shard(raw, day, feed, identity):
+    """Validate decoded v1 rows whether or not a new R2 encoding is needed."""
     ids = set()
     for index, line in enumerate(BytesIO(raw)):
         if index >= SHARD_ROWS:
@@ -123,7 +129,6 @@ def _canonical_shard(root, day, feed, identity):
         ids.add(row[0])
     if not ids or _digest([feed, day, sorted(ids)]) != identity:
         raise ValueError("odds archive shard identity mismatch")
-    return zstd.compress(raw, level=6)
 
 
 def _save_cursor(db, cursor):

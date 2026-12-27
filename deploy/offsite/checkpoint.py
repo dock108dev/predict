@@ -14,6 +14,7 @@ import signal
 import sqlite3
 import stat
 import subprocess
+from time import monotonic, sleep
 import zipfile
 
 if __package__:
@@ -47,6 +48,19 @@ class CapacityError(ValueError):
     """No coordinated transfer is allowed under the current allocation."""
 
 
+class SnapshotChanged(ValueError):
+    """A writer changed a checkpoint input while it was being inventoried."""
+
+
+@contextmanager
+def timed(seconds, phase):
+    start = monotonic()
+    try:
+        yield
+    finally:
+        seconds[phase] = round(monotonic() - start, 3)
+
+
 def check_budget(root, storage, key, size, *, objects=None, limit=None):
     """Operator allocates a peak limit after reserving other usage and projected growth."""
     if limit is None:
@@ -78,7 +92,7 @@ def inventory(root):
         name = path.relative_to(root).as_posix()
         details = identity(path.lstat())
         if name.endswith(("-wal", "-journal")) and details[2]:
-            raise ValueError("Active SQLite journal")
+            raise SnapshotChanged("Active SQLite journal")
         if not name.endswith(("-shm", "-wal", "-journal", ".lock")):
             files[name] = details
 
@@ -109,10 +123,10 @@ def member(path, expected):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as source:
         if identity(os.fstat(descriptor)) != expected:
-            raise ValueError("Checkpoint member changed before read")
+            raise SnapshotChanged("Checkpoint member changed before read")
         yield source
         if identity(os.fstat(descriptor)) != expected:
-            raise ValueError("Checkpoint member changed during read")
+            raise SnapshotChanged("Checkpoint member changed during read")
 
 
 def check_originals(blobs, files):
@@ -141,8 +155,43 @@ def check_originals(blobs, files):
                     raise ValueError("Missing retained original")
 
 
+def stable_inputs(root, day, query):
+    # Retry only before writing any members. Each attempt must bracket a new
+    # PostgreSQL snapshot with two identical inventories and fresh controls.
+    delays = (0, 1, 2)
+    for attempt, delay in enumerate(delays, 1):
+        if delay:
+            sleep(delay)
+            if database.protected_capture_pending():
+                raise ValueError("Protected capture due during checkpoint retry")
+        transaction = False
+        blobs = {}
+        try:
+            before = inventory(root)
+            for name in before:
+                if name in REQUIRED or name.endswith("/pmus-cooldown.json"):
+                    with member(root / name, before[name]) as source:
+                        blobs[name] = source.read()
+            token, cutoff = query(
+                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot(),statement_timestamp()"
+            ).split("|")
+            transaction = True
+            stamp = datetime.fromisoformat(cutoff)
+            if (not re.fullmatch("[A-F0-9-]+", token) or stamp.utcoffset() is None
+                    or stamp.astimezone(timezone.utc).date() != day):
+                raise ValueError("Mismatched checkpoint snapshot")
+            if before != inventory(root):
+                raise SnapshotChanged("Unstable checkpoint inventory")
+            return token, stamp, before, blobs
+        except (SnapshotChanged, FileNotFoundError) as error:
+            if transaction:
+                query("ROLLBACK; SELECT 1")
+            if attempt == len(delays):
+                raise ValueError("Checkpoint inputs did not stabilize") from error
+
+
 @contextmanager
-def snapshot(root, day):
+def snapshot(root, day, seconds):
     command = database.database_command("psql", "-qXAt", "-v", "ON_ERROR_STOP=1", interactive=True)
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as session:
         def query(sql):
@@ -156,20 +205,10 @@ def snapshot(root, day):
         try:
             query("SET statement_timeout='10s'; SET lock_timeout='1s'; "
                   "SET idle_in_transaction_session_timeout='600s'; SET timezone='UTC'; SELECT 1")
-            before = inventory(root)
-            blobs = {}
-            for name in before:
-                if name in REQUIRED or name.endswith("/pmus-cooldown.json"):
-                    with member(root / name, before[name]) as source:
-                        blobs[name] = source.read()
-            token, cutoff = query(
-                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot(),statement_timestamp()"
-            ).split("|")
-            stamp = datetime.fromisoformat(cutoff)
-            if (not re.fullmatch("[A-F0-9-]+", token) or stamp.utcoffset() is None
-                    or stamp.astimezone(timezone.utc).date() != day or before != inventory(root)):
-                raise ValueError("Unstable or mismatched checkpoint")
-            check_originals(blobs, before)
+            with timed(seconds, "inventory"):
+                token, stamp, before, blobs = stable_inputs(root, day, query)
+            with timed(seconds, "originals"):
+                check_originals(blobs, before)
             latest = json.loads(query("""
                 SELECT coalesce(json_agg(last_verified_file),'[]') FROM odds_archive_feed_status WHERE verified>0
             """))
@@ -179,11 +218,15 @@ def snapshot(root, day):
                 ):
                     raise ValueError("Missing last verified archive shard")
             fingerprints = {}
+            # Full-table JSON conversion and hashing can exceed the short
+            # control-query limit. The lock and overall capture limits remain.
+            query("SET LOCAL statement_timeout='45s'; SELECT 1")
             for table in TABLES:
-                count, digest = query(f"""
-                    SELECT count(*), encode(sha256(coalesce(string_agg(h,''::bytea ORDER BY h),''::bytea)),'hex')
-                    FROM (SELECT sha256(convert_to(to_jsonb(t)::text,'UTF8')) h FROM public.{table} t) s
-                """).split("|")
+                with timed(seconds, f"hash_{table}"):
+                    count, digest = query(f"""
+                        SELECT count(*), encode(sha256(coalesce(string_agg(h,''::bytea ORDER BY h),''::bytea)),'hex')
+                        FROM (SELECT sha256(convert_to(to_jsonb(t)::text,'UTF8')) h FROM public.{table} t) s
+                    """).split("|")
                 fingerprints[table] = [int(count), digest]
             metadata = dict(version=1, cutoff=stamp.isoformat(), fingerprints=fingerprints,
                             collection_enabled="collection-enabled" in before, members={}, remote={})
@@ -208,7 +251,7 @@ def add_member(archive, metadata, name, source):
     original_pack = name.startswith(ORIGINALS + "/") and name.endswith(".zip")
     if original_pack or not name.endswith((".dump", ".gz", ".zst", ".zip")):
         entry.compress_type = zipfile.ZIP_ZSTANDARD
-        entry.compress_level = 8 if original_pack else 4
+        entry.compress_level = 1
     with archive.open(entry, "w", force_zip64=True) as target:
         while chunk := source.read(1024**2):
             if not size and name == "database.dump" and not chunk.startswith(b"PGDMP"):
@@ -222,11 +265,12 @@ def add_member(archive, metadata, name, source):
     metadata["members"][name] = [size, digest.hexdigest()]
 
 
-def write_bundle(root, day, connection, stream, objects):
+def write_bundle(root, day, connection, stream, objects, seconds):
     receipts = {key: [size, digest] for key, size, digest in connection.execute(
         "SELECT key, bytes, sha256 FROM verified"
     )}
-    with snapshot(root, day) as (token, metadata, files, blobs), zipfile.ZipFile(stream, "w") as archive:
+    with snapshot(root, day, seconds) as (token, metadata, files, blobs), zipfile.ZipFile(stream, "w") as archive:
+        started = monotonic()
         for name, details in files.items():
             path = root / name
             if name.startswith("odds-archive/v1/"):
@@ -238,7 +282,11 @@ def write_bundle(root, day, connection, stream, objects):
                 if stamp < day.isoformat() and key in receipts and objects.get(key) == receipts[key][0]:
                     metadata["remote"][key] = receipts[key]
                     continue
-                odds._canonical_shard(root / "odds-archive", stamp, feed, match[1])
+                # The bundle keeps the original bytes. Validate this exact
+                # file without constructing a second compressed R2 payload.
+                odds.validate_shard(
+                    odds._read_shard(path, compressed_with_gzip=name.endswith(".gz")), stamp, feed, match[1],
+                )
             if name.startswith(ORIGINALS + "/") and name.endswith(".json.gz"):
                 with member(path, details) as source, gzip.GzipFile(fileobj=source) as original:
                     if hashlib.file_digest(original, "sha256").hexdigest() != path.name.removesuffix(".json.gz"):
@@ -253,10 +301,15 @@ def write_bundle(root, day, connection, stream, objects):
             else:
                 with member(path, details) as source:
                     add_member(archive, metadata, name, source)
+        seconds["members"] = round(monotonic() - started, 3)
+        remaining = int(signal.getitimer(signal.ITIMER_REAL)[0])
+        if remaining <= 1:
+            raise TimeoutError("No time left for checkpoint dump")
         command = database.database_command(
-            "pg_dump", "-Fc", "--compress=zstd:8", "--lock-wait-timeout=1s", "--snapshot=" + token,
+            "pg_dump", "-Fc", "--compress=zstd:1", "--lock-wait-timeout=1s", "--snapshot=" + token,
+            timeout_seconds=remaining,
         )
-        with subprocess.Popen(command, stdout=subprocess.PIPE) as dump:
+        with timed(seconds, "pg_dump"), subprocess.Popen(command, stdout=subprocess.PIPE) as dump:
             try:
                 add_member(archive, metadata, "database.dump", dump.stdout)
                 if dump.wait(timeout=15):
@@ -284,14 +337,15 @@ def capture_deadline():
         signal.signal(signal.SIGALRM, previous)
 
 
-def encrypt_checkpoint(root, day, connection, output, recipient, objects):
+def encrypt_checkpoint(root, day, connection, output, recipient, objects, seconds=None):
     # The non-seekable ZIP stream goes directly to CMS. No plaintext spool.
-    with capture_deadline(), subprocess.Popen(
+    seconds = {} if seconds is None else seconds
+    with timed(seconds, "capture"), capture_deadline(), subprocess.Popen(
         database.encrypt_command(recipient), stdin=subprocess.PIPE, stdout=output,
     ) as seal:
         try:
             with seal.stdin as stream:
-                references = write_bundle(root, day, connection, stream, objects)
+                references = write_bundle(root, day, connection, stream, objects, seconds)
             if seal.wait(timeout=15):
                 raise RuntimeError("Checkpoint encryption failed")
             return references
