@@ -18,7 +18,11 @@ const labels={contender:'Comparison candidate',main_first:'Main-first comparison
   combined:'Combined',exchange_only:'Exchange + stored odds',unchanged:'Odds unchanged',
   changed:'Odds changed',coverage_changed:'Eligible books changed',reference_line_missing:'Exact line missing',
   reference_period_unverified:'Game period unverified',sportsbook_pre_trigger:'Sportsbook request started too early',
-  sportsbook_invalid_receipt:'Sportsbook response could not be verified',sportsbook_late:'Sportsbook response late',
+  sportsbook_invalid_receipt:'Sportsbook response could not be verified',sportsbook_late:'Sportsbook check late',
+  expired_before_dispatch:'Expired before sportsbook request',
+  sportsbook_dispatch_late:'Sportsbook request sent late',
+  sportsbook_response_late:'Sportsbook reply arrived late',
+  sportsbook_saved_late:'Sportsbook reply on time, result saved late',
   sgo_verification_cycle_budget:'Verification credit limit for 15 minutes reached',
   sgo_verification_daily_budget:'Daily verification credit limit reached',
   sgo_request_headroom:'Request capacity reserved for collection',sgo_ordinary_busy:'Regular collection in progress',
@@ -69,9 +73,11 @@ const mainTabs=[['decisions','Game decisions'],...paperTabs];
 const sectionsFor=data=>data.measurements?mainTabs:data.paper?paperTabs:tabs;
 const diagnostics=[['results','Execution'],['breakdowns','Breakdowns'],['coverage','Coverage']];
 const conditions={price_available:'Same price or better',sufficient_depth:'Enough for $25 net',edge_survives:'EV ≥3% after fees',timely:'Result saved within 5 seconds'};
-const timingNames={queue_ms:'Queue to claim',dispatch_ms:'Commit to exchange request',upstream_ms:'Exchange response',
+const timingNames={receipt_age_ms:'Exchange receipt age at detection',evaluation_ms:'Game evaluation',
+  admission_ms:'Evaluation to commit',detection_to_commit_ms:'Detection to commit',queue_ms:'Queue to claim',dispatch_ms:'Commit to exchange request',upstream_ms:'Exchange response',
   exchange_result_ms:'Commit to exchange result',sportsbook_dispatch_ms:'Commit to sportsbook request',
-  sportsbook_upstream_ms:'Sportsbook response',sportsbook_result_ms:'Commit to sportsbook result',result_ms:'Commit to overall result'};
+  sportsbook_upstream_ms:'Sportsbook response',sportsbook_after_receipt_ms:'Sportsbook reply to saved result',
+  sportsbook_pricing_ms:'Sportsbook pricing',sportsbook_result_ms:'Commit to sportsbook result',result_ms:'Commit to overall result'};
 
 function action(label,call,style) {
   const button=node('button',label,style);
@@ -252,7 +258,7 @@ function results(data,scope) {
 
 function coverage(data) {
   const status=Object.entries(data.health).map(([key,value])=>[laneNames[key]||title(key),title(value)]);
-  const timing=Object.entries(timingNames).map(([key,label])=>{
+  const timing=Object.entries(timingNames).filter(([key])=>data.timings[key]).map(([key,label])=>{
     const t=data.timings[key];
     return [label,count(t.n),latency(t.p50),latency(t.p95)];
   });
@@ -387,6 +393,12 @@ function checkText(status,reason,timely,change) {
 function checks(row) {
   return {
     Exchange:checkText(row.exchange_disposition,row.exchange_reason,row.exchange_timely),
+    ...(row.main_classification?{
+      'Exchange receipt age at detection':latency(row.receipt_age_ms),
+      'Detection to commit':latency(row.detection_to_commit_ms),
+      'Sportsbook response':latency(row.sportsbook_upstream_ms),
+      'Reply to saved result':latency(row.sportsbook_after_receipt_ms),
+    }:{}),
     Sportsbooks:checkText(row.sportsbook_status,row.sportsbook_reason,row.sportsbook_timely,row.sportsbook_price_change),
   };
 }
@@ -423,10 +435,10 @@ async function inspect(button,row) {
   const evidenceLabels=[...new Set([row.disposition,row.reason,...(row.flags||[])].filter(Boolean))];
   const combined=row.verification==='combined';
   dialog.append(heading,node('h3',row.game),node('p',[title(row.venue),title(row.family),selection(row)].join(' · ')),
-    node('strong',(row.paper_status?'Verification · ':'Overall · ')+evidenceLabels.map(title).join(' · ')),
+    node('strong',(row.paper_status?'Verification · ':'Overall · ')+evidenceLabels.map(key=>title(key==='sportsbook_late'&&row.sportsbook_delay||key)).join(' · ')),
     combined?pairs(checks(row)):node('p','Earlier check · Exchange + stored odds. Sportsbook prices were not independently rechecked.'),
     ...paperFacts(row,{block,title,when,latency}),
-    ...(row.main_decision?[comparison(row.main_decision,{title,when})]:[]),
+    ...(row.main_decision?[comparison(row.main_decision,{title,when},{[row.id]:row.sportsbook_delay})]:[]),
     ...requestExplanation(row,'verification'),
     ...requestExplanation(row,'execution'),
     pairs(Object.fromEntries(Object.entries(conditions).map(([key,label])=>[row.main_classification&&key==='sufficient_depth'?'Full $10 model supported':label,verdict(row[key])]))),

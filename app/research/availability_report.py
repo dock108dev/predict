@@ -14,7 +14,7 @@ from app.collection.runtime_status import HEARTBEAT_SECONDS, read_quote_lanes
 from app.comparison.native_observation import PMUS_STREAM_LANE, REST_LANES
 from app.comparison.net_win import rounded_ev
 from app.comparison.pregame_valuation import decimal_display
-from app.storage.availability import SETTINGS
+from app.storage.availability import SETTINGS, WINDOW
 from app.storage.store import hashed, stamp
 from app.storage.verified_paper import POLICY
 from app.comparison.main_first import POLICY as MAIN_POLICY
@@ -52,6 +52,12 @@ TIMINGS = dict(
     result_ms=("committed_at", "persisted_at"),
 )
 CHECK_TIMINGS = dict(
+    receipt_age_ms=("original_received_at", "detected_at"),
+    evaluation_ms=("detected_at", "evaluated_at"),
+    admission_ms=("evaluated_at", "committed_at"),
+    detection_to_commit_ms=("detected_at", "committed_at"),
+    sportsbook_after_receipt_ms=("sportsbook_received_at", "sportsbook_persisted_at"),
+    sportsbook_pricing_ms=("sportsbook_pricing_started_at", "sportsbook_priced_at"),
     exchange_result_ms=("committed_at", "exchange_persisted_at"),
     sportsbook_dispatch_ms=("committed_at", "sportsbook_requested_at"),
     sportsbook_upstream_ms=("sportsbook_requested_at", "sportsbook_received_at"),
@@ -90,6 +96,11 @@ COLUMNS = (
     "offer_id",
     "main_classification",
     "main_decision",
+    "evaluated_at",
+    "quote_deadline",
+    "sportsbook_delay",
+    "sportsbook_pricing_started_at",
+    "sportsbook_priced_at",
     "sportsbook_start",
     "change_reason",
     "venue",
@@ -186,6 +197,9 @@ _ROWS = """
 SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.revision, o.change_reason,
        o.original#>>'{row,id}' AS offer_id, o.original#>>'{game_link,sgo_start}' AS sportsbook_start,
        o.original->'classification' AS main_classification, o.result->'decision' AS main_decision,
+       o.original->>'evaluated_at' AS evaluated_at, o.deadline AS quote_deadline,
+       c.sportsbook->>'pricing_started_at' AS sportsbook_pricing_started_at,
+       c.sportsbook->>'priced_at' AS sportsbook_priced_at,
        o.detected_at, o.committed_at, o.claimed_at, o.sent_at, o.response_at, o.persisted_at, o.disposition,
        CASE WHEN p.observation_id IS NOT NULL THEN jsonb_build_object(
             'status',p.status,'reason',p.reason,'pick',p.pick,'claimed_at',p.claimed_at,'finished_at',p.finished_at,
@@ -271,6 +285,28 @@ ORDER BY o.id DESC
 """
 
 
+def _sportsbook_delay(row):
+    """Explain a late main-first check without changing the saved decision."""
+    if not row.get("main_classification") or row.get("sportsbook_timely") is not False:
+        return None
+    cutoff = min(stamp(row["committed_at"]) + WINDOW, stamp(row["quote_deadline"]) - timedelta.resolution)
+    sent, received = row["sportsbook_requested_at"], row["sportsbook_received_at"]
+    if not sent:
+        if not row["sportsbook_request_id"] and not received and row["sportsbook_credits"] == 0:
+            return "expired_before_dispatch"
+        return None
+    if stamp(sent) > cutoff:
+        return "sportsbook_dispatch_late"
+    if not received:
+        return None
+    if stamp(received) > cutoff:
+        return "sportsbook_response_late"
+    saved = row["sportsbook_persisted_at"]
+    if saved and stamp(saved) > cutoff:
+        return "sportsbook_saved_late"
+    return None
+
+
 def _ms(start, end):
     if start is None or end is None:
         return None
@@ -314,7 +350,8 @@ def _records(db, run_id, through, *, export=False, paper=False):
                     record[key] = record[key] or absent
             for key, (start, end) in (TIMINGS | CHECK_TIMINGS).items():
                 record[key] = _ms(record[start], record[end])
-            for key in CLOCKS:
+            record["sportsbook_delay"] = _sportsbook_delay(record)
+            for key in (*CLOCKS, "quote_deadline"):
                 if record[key] is not None:
                     record[key] = record[key].isoformat()
             for prefix in ("original", "checked"):

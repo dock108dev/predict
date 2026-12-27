@@ -158,6 +158,8 @@ class PaperReport:
                 episode=row["episode"], game=row["canonical_game_id"], name=row["game"],
                 kickoff=row["kickoff"], cutoff=row["detected_at"], contenders=0,
                 states=Counter(), verified=0))
+            if row.get("sportsbook_delay"):
+                decision.setdefault("sportsbook_delays", {})[row["id"]] = row["sportsbook_delay"]
             decision["contenders"] += 1
             decision["verified"] += int(row["disposition"] == "confirmed")
             decision["states"][row["disposition"]] += 1

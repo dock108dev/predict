@@ -16,6 +16,31 @@ class MainFirst(LatestBoardFixture):
             db.execute("TRUNCATE availability_run, ev_experiment_game, native_trading_offer, native_trading_snapshot, current_event, sgo_quote_revision CASCADE")
             self.run = availability.control(db,'start_main',None)['run_id']
 
+    async def test_spawned_sampler_uses_the_same_database_and_preserves_both_roles(self):
+        from concurrent.futures import ProcessPoolExecutor
+        from multiprocessing import get_context
+        from tests.main_first_fixture import publish
+
+        with self.connect() as db, ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
+            publish(db)
+            cache = {}
+            main_sampler.sample(db, cache, pool=pool)
+            assert len(cache) == 1
+            with db.transaction():
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                with availability_report.read(db, run_id=self.run, export=True) as raw:
+                    rows = list(csv.DictReader(io.TextIOWrapper(raw)))
+            assert {r["sportsbook_line_role"] for r in rows} == {"main", "alternate"}
+            assert len(rows) == 2 and len({r["episode"] for r in rows}) == 1
+            for row in rows:
+                assert float(row["receipt_age_ms"]) >= 0
+                assert float(row["evaluation_ms"]) >= 0
+                assert abs(float(row["evaluation_ms"]) + float(row["admission_ms"])
+                           - float(row["detection_to_commit_ms"])) < .001
+            availability.control(db, "stop", self.run)
+            main_sampler.sample(db, cache, pool=pool)
+            assert not cache
+
     async def test_round_trip(self):
         with self.connect() as db:
             trade = await purchase(db)

@@ -12,7 +12,7 @@ from app.comparison.native_evidence import native_book
 from app.comparison.pregame_valuation import decimal_display
 from . import availability, main_decisions, native_trading, verified_paper
 from .native_trading_values import _reference_checked_at
-from .store import hashed, stamp
+from .store import connect, hashed, stamp
 
 
 def current_game(db, original, at, anchors=None):
@@ -121,14 +121,17 @@ def _read(db, run, game, kickoff, at, writes):
             originals.append(original)
     # The latest in-memory sampling clock is optional. Durable admissions and
     # Stop serialize here, after expensive reads, without any publication lock.
-    if not db.execute("""SELECT 1 FROM public.availability_run WHERE id=%s
-        AND stopped_at IS NULL AND NOT pressure FOR NO KEY UPDATE""", (run['id'],)).fetchone():
+    admission = db.execute("""SELECT statement_timestamp() AS evaluated_at
+        FROM public.availability_run WHERE id=%s
+        AND stopped_at IS NULL AND NOT pressure FOR NO KEY UPDATE""", (run['id'],)).fetchone()
+    if not admission:
         return
     refusal = None
     if originals:
         # Only economic changes (including a newly open member), never an
         # updated receipt id or clock, can start another comparison.
         for o in originals:
+            o['evaluated_at'] = admission['evaluated_at'].isoformat()
             o['economic_key'] = hashed([verified_paper.selection_key(o['row']),o['classification']['role'],
                                        o['classification']['anchor'],availability.terms(o)])
         opportunity = hashed(sorted({o['economic_key'] for o in originals}))
@@ -172,7 +175,13 @@ def _coverage(db, run, failures, writes):
                   AND (reason='measurement_capacity' OR left(reason,9)='sampling_')""", (run['id'],))
 
 
-def sample(db, cache, *, connector=None, maintain=None):
+def _connected(database, run, item):
+    # Never pass a live transaction or connection across process boundaries.
+    with connect(database) as db:
+        return _one(db, run, item)
+
+
+def sample(db, cache, *, connector=None, maintain=None, pool=None):
     """Process changed eligible games first and rotate earlier games across turns."""
     run = availability.active_run(db)
     if not run or run['paper_policy'] != main_first.POLICY or run['pressure']:
@@ -219,7 +228,24 @@ def sample(db, cache, *, connector=None, maintain=None):
             cache[row['game']] = key, row['at']
         writes.update(written)
 
-    if not connector or len(due) < 2:
+    if pool is not None:
+        # Only two snapshots at once. Drain both before maintenance can
+        # change the run generation, even when one child raises.
+        from concurrent.futures import wait
+        last = monotonic()
+        for i in range(0, len(due), 2):
+            if maintain and monotonic() - last >= 2:
+                maintain(db)
+                last = monotonic()
+            batch = []
+            try:
+                for item in due[i:i+2]:
+                    batch.append(pool.submit(_connected, db.info.dbname, run, item))
+            finally:
+                wait(batch)
+            for task in batch:
+                collect(task.result())
+    elif not connector or len(due) < 2:
         for item in due:
             collect(_one(db, run, item))
     else:
