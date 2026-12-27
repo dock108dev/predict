@@ -40,7 +40,7 @@ def _market_identity(binding):
     return event, market, long, short
 
 
-def subscriptions(bindings, *, at, references):
+def subscriptions(bindings, *, at, references, reference_mains=()):
     """Keep proven venue prices available independently of a fair reference."""
     markets = {}
     for cid, binding in bindings.items():
@@ -54,7 +54,7 @@ def subscriptions(bindings, *, at, references):
 
     ranked, distant = [], []
     for key, sides in markets.items():
-        main = any(_main(binding) for binding in sides.values())
+        main = any(cid in reference_mains or _main(binding) for cid, binding in sides.items())
         referenced = any(references.get(cid) and references[cid] > at for cid in sides)
         if key[0] <= at + PRIORITY_WINDOW:
             if referenced or main:

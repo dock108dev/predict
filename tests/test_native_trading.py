@@ -663,7 +663,7 @@ def test_restart_rechecks_retained_windows_before_scanning_empty_distant_blocks(
             nonlocal now
             if advance_hour:
                 now += timedelta(hours=1)
-            return [("NFL", at + timedelta(hours=n)) for n in (2, 18)] + [("NCAAF", at + timedelta(hours=12))]
+            return {("NFL", at + timedelta(hours=n)): set() for n in (2, 18)} | {("NCAAF", at + timedelta(hours=12)): set()}
 
         monkeypatch.setattr(trader, "_restart_hints", hints)
         monkeypatch.setattr(trader, "products", lambda: {})
@@ -702,7 +702,7 @@ def test_unavailable_schedule_cannot_block_normal_restart():
         raise OperationalError("disposable database unavailable")
 
     trader = NativeTrading(None, connector=unavailable)
-    assert trader._restart_hints(AT, ["kalshi"], ["NFL"], {"spread"}) == []
+    assert trader._restart_hints(AT, ["kalshi"], ["NFL"], {"spread"}) == {}
 
 
 @pytest.mark.parametrize("slow_stage", ["read", "write", "failed_write"])
@@ -757,7 +757,7 @@ def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, sl
 
         monkeypatch.setattr(collector, "novig_discover", novig_discover)
         monkeypatch.setattr(collector, "pmus", empty_discovery)
-        monkeypatch.setattr(trader, "_restart_hints", lambda *_: [])
+        monkeypatch.setattr(trader, "_restart_hints", lambda *_: {})
         monkeypatch.setattr(trader.catalog, "read", kalshi_discover)
         monkeypatch.setattr(trader, "products", lambda: {})
         monkeypatch.setattr(trader, "save", save)

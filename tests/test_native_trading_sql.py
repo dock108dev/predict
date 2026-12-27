@@ -113,14 +113,16 @@ class NativeTradingSQL(PregameFixture):
             kickoff = stamp(books["kalshi"]["_record"]["event"]["scheduled_start"])
             trader = NativeTrading(None, connector=self.connect)
             venues = list(books)
-            self.assertEqual(trader._restart_hints(at, venues, ["NBA"], {"spread"}), [("NBA", kickoff)])
+            self.assertEqual(trader._restart_hints(at, venues, ["NBA"], {"spread"}),
+                             {("NBA", kickoff): {(venue, book["event_id"]) for venue, book in books.items()}})
             self.assertFalse(trader._restart_hints(at, venues, ["NFL"], {"spread"}))
             self.assertFalse(trader._restart_hints(at, venues, ["NBA"], {"total"}))
             self.assertFalse(trader._restart_hints(kickoff, venues, ["NBA"], {"spread"}))
             self.assertFalse(trader._restart_hints(kickoff - timedelta(days=1), venues, ["NBA"], {"spread"}))
             db.execute("UPDATE native_trading_offer SET active=false WHERE venue='kalshi'")
             self.assertFalse(trader._restart_hints(at, ["kalshi"], ["NBA"], {"spread"}))
-            self.assertEqual(trader._restart_hints(at, venues, ["NBA"], {"spread"}), [("NBA", kickoff)])
+            self.assertEqual(trader._restart_hints(at, venues, ["NBA"], {"spread"}),
+                             {("NBA", kickoff): {("polymarket_us", books["polymarket_us"]["event_id"])}})
             self.assertFalse(trader.bindings or trader.attempted)
 
     async def test_wide_projection_reuses_only_reference_free_snapshots(self):

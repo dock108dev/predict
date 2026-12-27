@@ -83,7 +83,7 @@ def _covered(stream, binding, at, expiry):
     return stream.covers(binding)
 
 
-def _choose_books(due, limit, *, at=None):
+def _choose_books(due, limit, *, at=None, reference_mains=()):
     if at is not None and limit >= 2 and len(due) > limit:
         # Preserve the oldest due market. Rotate open games by strike
         # within the existing cohort. Kalshi can give one occurrence three
@@ -107,7 +107,7 @@ def _choose_books(due, limit, *, at=None):
             (
                 row
                 for row in due
-                if all(
+                if any(cid in reference_mains for cid in row[-1]) or all(
                     binding["_record"]
                     .get("comparison_source_metadata", {})
                     .get("alternate")
@@ -138,6 +138,8 @@ class NativeTrading:
         self.pmus_renewals = set()
         self.planned_books = {}
         self.discovered = {}
+        self.restart_events = {venue: {} for venue in REST_LANES}
+        self.last_recovery = {}
         self.references = {}
         self.reference_main_lines = {}
         self.priced_expiries = {}
@@ -1246,20 +1248,23 @@ class NativeTrading:
                 stream.gaps.pop(subscription, None)
 
     def _restart_hints(self, at, venues, leagues, families):
-        """Use saved schedules only to order the first scan. Rebind from live catalogs."""
+        """Read only the schedules and venue event IDs needed to request live catalogs."""
         from psycopg import Error
 
         try:
             with self.connector() as db, db.transaction():
                 db.execute("SELECT set_config('statement_timeout',%s,true)", (f"{TURN_PAUSE_SECONDS}s",))
-                return [(row["league"], row["starts_at"]) for row in db.execute("""
-                    SELECT DISTINCT league, starts_at FROM public.native_trading_offer
+                hints = defaultdict(set)
+                for row in db.execute("""
+                    SELECT DISTINCT league, starts_at, venue, native_event_id FROM public.native_trading_offer
                     WHERE active AND starts_at > %s AND starts_at < %s
                       AND venue = ANY(%s) AND league = ANY(%s) AND family = ANY(%s)
-                    """, (at, at + DASHBOARD_DISCOVERY_WINDOW, venues, leagues, sorted(families)))]
+                    """, (at, at + DASHBOARD_DISCOVERY_WINDOW, venues, leagues, sorted(families))):
+                    hints[row["league"], row["starts_at"]].add((row["venue"], row["native_event_id"]))
+                return dict(hints)
         except (Error, OSError) as error:
             failure(__name__, "native_restart_hints", error)
-            return []
+            return {}
 
     async def _publish_catalog(self, venue, scope, found):
         activity = self.progress["feed_activity"][venue]
@@ -1301,6 +1306,10 @@ class NativeTrading:
                 venues = [venue for venue in REST_LANES if self.enabled(venue)]
                 if venues:
                     hints = await asyncio.to_thread(self._restart_hints, at, venues, leagues, families)
+                    for scope, events in hints.items():
+                        if scope[1] <= at + IDENTITY_PRIORITY_WINDOW:
+                            for venue, event in events:
+                                self.restart_events[venue].setdefault(scope, set()).add(event)
                     continue  # Recheck controls and refresh the clock after the optional read.
             anchor = at.replace(minute=0, second=0, microsecond=0)
             # Keep near order and every oldest-first revisit. Recompute
@@ -1511,8 +1520,16 @@ class NativeTrading:
         venue = venue_filter
         self.planned_books[venue] = planned = {}
         groups = defaultdict(dict)
+        reference_mains = set()
         for cid, binding in self.bindings.items():
             if binding["venue"] == venue and not binding.get("reason"):
+                # Spreads and totals may lack a native line role. A current
+                # reference can prioritize a retry, never qualify the offer.
+                if (venue in ("kalshi", "polymarket_us") and self.reference_main_lines.get(cid)
+                        and self.references.get(cid) and self.references[cid] > at
+                        and (binding["_record"].get("comparison_source_metadata") or {}).get("alternate") is None
+                        and _purchase_window(stamp(binding["_record"]["event"]["scheduled_start"]), at)):
+                    reference_mains.add(cid)
                 groups[venue, binding["event_id"], binding["market_id"]][cid] = binding
         self.attempted = {
             key: value for key, value in self.attempted.items()
@@ -1522,7 +1539,7 @@ class NativeTrading:
         result, stream_pmus = {}, {}
         if venue == "polymarket_us":
             stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
-                at=at, references=self.references)
+                at=at, references=self.references, reference_mains=reference_mains)
             if stream is not None and stream.matches_scope(stream_pmus):
                 # A covered stream only yields the slot while its active
                 # book is usable for the approaching purchase decision.
@@ -1586,7 +1603,8 @@ class NativeTrading:
         near_count = min(len(near), limit - hot_count - distant_reserve)
         spread_at = at if venue in ("kalshi", "polymarket_us") else None
         selected = (
-            _choose_books(hot, hot_count, at=spread_at) + _choose_books(near, near_count, at=spread_at)
+            _choose_books(hot, hot_count, at=spread_at, reference_mains=reference_mains)
+            + _choose_books(near, near_count, at=spread_at)
             + _choose_books(distant, limit - hot_count - near_count)
         )
         if venue == "polymarket_us":
@@ -1611,7 +1629,11 @@ class NativeTrading:
         distant = {}
         urgent = set()
         subscribed = self.stream.wanted if venue == "polymarket_us" and self.stream is not None else ()
-        if not self.bindings:
+        recovery = self.restart_events[venue]
+        for key in list(recovery):
+            if key[1] - at <= main_first.CLOSE:
+                del recovery[key]
+        if not self.bindings and not recovery:
             return None
         recheck = at + IDENTITY_RECHECK_LEAD
         latest_start = at + DASHBOARD_DISCOVERY_WINDOW
@@ -1624,6 +1646,10 @@ class NativeTrading:
             event = binding["_record"]["event"]
             start = stamp(event["scheduled_start"])
             key = event["competition"], start
+            if key in recovery:
+                recovery[key].discard(binding["event_id"])
+                if not recovery[key]:
+                    del recovery[key]
             if not at < start <= latest_start:
                 continue
             deadline = binding.get("terms_valid_until")
@@ -1653,6 +1679,20 @@ class NativeTrading:
             # unpriced identity. This only reorders already-due scopes.
             priority = (not in_window, not priced, not exact, priced and expires <= at, expires)
             scopes[key] = min(priority, scopes.get(key, priority))
+        # An empty or partial first catalog leaves no binding to renew.
+        # Reuse this venue's identity turn after the ordinary retry delay.
+        # Rotate misses and leave the intervening turns for known markets.
+        if recovery and (venue not in self.last_recovery or at - self.last_recovery[venue] >= IDENTITY_RETRY_WAIT):
+            missing = []
+            for scope in recovery:
+                league, start = scope
+                scanned = self.discovered.get((league, 0))
+                if scanned and _purchase_window(start, at):
+                    previous = max(scanned, attempted.get(scope, scanned))
+                    if at - previous >= IDENTITY_RETRY_WAIT:
+                        missing.append((previous, start, scope))
+            if missing:
+                return min(missing)[-1]
         near = min(
             scopes,
             key=lambda key: (
@@ -1694,6 +1734,9 @@ class NativeTrading:
             attempted = {key: prior for key, prior in attempted.items() if key[1] > at}
             attempted[scope] = at
             league, start = scope
+            recovering = self.restart_events[venue].get(scope) if _purchase_window(start, at) else None
+            if recovering:
+                self.last_recovery[venue] = at
             window = start, start + timedelta(milliseconds=1)
             products = await asyncio.to_thread(self.products)
             if not self.enabled(venue):
@@ -1719,13 +1762,31 @@ class NativeTrading:
                     discover_window=window,
                 )
             if self.enabled(venue):
+                recovered = 0
+                received = self.now()
                 for cid, binding in found.items():
-                    if cid in self.bindings and binding.get("terms_valid_until"):
+                    if cid not in self.bindings:
+                        # A hint is never price evidence. Only a fresh catalog
+                        # for the exact missing event can seed the book worker.
+                        if (recovering and binding.get("event_id") in recovering and binding.get("venue") == venue
+                                and _purchase_window(start, received) and binding.get("terms_valid_until")
+                                and binding["_record"]["event"]["competition"] == league
+                                and binding["contract"]["family"] in native_markets(self.owner.service.config)
+                                and stamp(binding["scheduled_start"]) == start
+                                and stamp(binding["terms_valid_until"]) > received
+                                and len(self.bindings) < MAX_BINDINGS):
+                            self.bindings[cid] = binding
+                            recovered += 1
+                    elif binding.get("terms_valid_until"):
                         current = self.bindings[cid].get("terms_valid_until")
                         if not current or stamp(binding["terms_valid_until"]) > stamp(
                             current
                         ):
                             self.bindings[cid] = binding
+                if recovering:
+                    activity = self.progress["feed_activity"].setdefault(venue, {})
+                    activity.update(recovery_scope=[league, start.isoformat()], recovery_at=received.isoformat(),
+                                    recovery_expected_events=len(recovering), recovery_bindings=recovered)
             await asyncio.sleep(1)
 
     def synchronized(self, bindings, cutoff, *, dashboard_confirmation=False):
