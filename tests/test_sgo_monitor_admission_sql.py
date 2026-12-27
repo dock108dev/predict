@@ -1354,8 +1354,18 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             source_at=(at-timedelta(seconds=1)).isoformat(), valid_until=(at+timedelta(seconds=20)).isoformat())
                  for key, book in observations.items()}
 
+        from app.storage import odds_archive
+        prepare_archive = odds_archive.prepare_sgo
+        outside_gate = []
+
+        def encode(*args, **kwargs):
+            # A settled response needs authority for SQL, not for encoding.
+            outside_gate.append(idle.is_set())
+            return prepare_archive(*args, **kwargs)
+
         def before_sql(row, *args, **kwargs):
             if row.get('receipt_sha256') == digest:
+                self.assertEqual(outside_gate, [True])
                 self.assertFalse(idle.is_set())
                 result = trader.write(fresh)
                 self.assertEqual(result['reason'], SGO_MONITOR_ADMISSION_PENDING)
@@ -1378,7 +1388,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 stages.append('paid_receipt_and_reference_work_visible_before_native_projection')
             return project_committed(db, row, *args, **kwargs)
 
-        with patch.object(sink, 'prepare', before_sql), patch.object(sink, 'project_committed', after_sql):
+        with (patch.object(sink, 'prepare', before_sql), patch.object(sink, 'project_committed', after_sql),
+              patch.object(odds_archive, 'prepare_sgo', encode)):
             page = await dispatch()
         self.assertEqual(page.receipt_sha256, digest)
         self.assertEqual(stages, ['native_yielded', 'paid_receipt_and_reference_work_visible_before_native_projection'])

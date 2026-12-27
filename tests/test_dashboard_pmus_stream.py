@@ -585,3 +585,46 @@ def test_stream_receipt_burst_during_slow_transaction_retains_all_witnesses():
         trader.note_receipt(dict(source="polymarket_us", receipt_id=str(i)))
     assert len(trader.receipt_evidence["polymarket_us"]) == 1327
     assert not trader.receipt_gaps
+
+
+def test_waiting_stream_ticket_uses_the_new_frame_at_the_actual_writer_turn():
+    async def run():
+        now = AT
+        stream, socket = await market_stream(lambda: now)
+        trader = NativeTrading(None, now=lambda: now)
+        trader.stream = stream
+        trader.enabled = lambda *args: True
+        route = "aec-nba-mia-cle-2026-11-29"
+        trader.bindings = {"side": binding(route, hours=.25, terms=AT + timedelta(minutes=1))}
+        written = []
+
+        def write(batch, **kwargs):
+            written.append(batch["side"])
+            return dict(state="ready", published=1)
+
+        trader.write = write
+        try:
+            books = await stream.read(trader.bindings, AT + timedelta(seconds=6),
+                                      new_only=True, acknowledge=False)
+            first = books["side"]
+            async with trader._publication_slot(due=False):
+                pending = asyncio.create_task(trader.save(books))
+                await asyncio.sleep(0)
+                assert not written and trader.pending_publications
+                now += timedelta(seconds=8)
+                image = stream.images[route]
+                frame = dict(marketSlug=route, state="MARKET_STATE_OPEN", transactTime=now.isoformat(),
+                             bids=[], offers=[dict(px=dict(currency="USD", value=".49"), qty="43")])
+                stream._image(frame, json.dumps(frame).encode(), AT.isoformat(),
+                              subscription_id=socket.command["requestId"], market_identity=image["market_identity"])
+            assert await pending
+            assert written == [books["side"]]
+            assert written[0]["received_at"] == now.isoformat() != first["received_at"]
+            assert written[0]["source_at"] == now.isoformat()
+            assert written[0]["valid_until"] == (now + timedelta(seconds=30)).isoformat()
+            stream.acknowledge(books)
+            assert not stream.ready(trader.bindings, None, new_only=True)
+        finally:
+            await stream.close()
+
+    asyncio.run(asyncio.wait_for(run(), 4))

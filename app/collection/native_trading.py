@@ -13,7 +13,7 @@ from app.comparison import main_first
 from app.comparison.native_evidence import native_book
 from app.comparison.native_observation import (
     PMUS_STREAM, PMUS_STREAM_LANE, REST_LANES, STREAM_GAP, SYNCHRONIZED_STREAM, WITHDRAWALS,
-    adopt, confirmed_after_lane_interruption, quote_lane, stream_witness,
+    adopt, confirmed_after_lane_interruption, identity, quote_lane, stream_witness,
 )
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, native_dashboard_refresh_lead
 from app.diagnostics import failure, failure_details
@@ -884,7 +884,7 @@ class NativeTrading:
                 if timing is not None:
                     timing['disposition'] = 'superseded_before_calculation'
                 return True
-            saved = await self._save_pending(tickets, timing=timing, wait_for_sgo_turn=wait_for_sgo_turn, polls=polls)
+            saved = await self._save_pending(tickets, observations, timing=timing, wait_for_sgo_turn=wait_for_sgo_turn, polls=polls)
             reason = ('publication_outcome_unavailable' if saved else
                       self.progress.get('reason') if self.enabled() else 'stopped')
             return saved
@@ -957,7 +957,32 @@ class NativeTrading:
                     self.ordinary_publications.appendleft(self.maintenance_ticket)
                 turn.notify_all()
 
-    async def _save_pending(self, tickets, *, timing, wait_for_sgo_turn, polls):
+    def _refresh_queued_images(self, batch):
+        """Sample continuous books at the writer turn, never a bounded poll or checkpoint."""
+        if self.stream is None:
+            return {}
+        watched = {}
+        for cid, book in batch.items():
+            proofs = book.get("receipts")
+            if (book.get("reason") or not proofs or proofs[0].get("source") != PMUS_STREAM
+                    or not self.stream.accepts(book)):
+                continue
+            binding = self.bindings.get(cid)
+            if (binding and not binding.get("reason") and binding.get("contract") == book.get("contract")
+                    and binding.get("route") == book.get("route")
+                    and identity(binding) == identity(book)
+                    and stamp(binding["terms_valid_until"]) >= stamp(book["terms_valid_until"])):
+                watched[cid] = binding
+        if not watched:
+            return {}
+        updates = {}
+        for cid, latest in self.stream.ready(watched, None, new_only=True).items():
+            prior = batch[cid]
+            if stamp(latest["received_at"]) > stamp(prior["received_at"]):
+                updates[cid] = adopt(prior, latest, dashboard=True)
+        return updates
+
+    async def _save_pending(self, tickets, observations, *, timing, wait_for_sgo_turn, polls):
         from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
 
         from .bulk_checkpoint import owned_thread
@@ -1008,10 +1033,17 @@ class NativeTrading:
                         result = dict(state="deferred", reason=SGO_MONITOR_ADMISSION_PENDING)
                     else:
                         try:
+                            # The queue may span a paid page. Only a still-owned
+                            # stream ticket can advance, before the writer freezes it.
+                            updates = self._refresh_queued_images(batch)
+                            batch.update(updates)
                             result = await owned_thread(self.write, batch,
                                 **({"polls": polls} if polls.destinations else {}),
                                 **({"timing": sample} if sample is not None else {}),
                                 **({'exact_quote': True} if independent else {}))
+                            if updates and result.get("state") == "ready":
+                                # Acknowledge the actual image on success only.
+                                observations.update(updates)
                         except SerializationFailure:
                             result = dict(state='deferred', reason='native_publication_serialization_conflict')
                         except (LockNotAvailable, QueryCanceled) as error:
