@@ -807,8 +807,14 @@ def plan(root, paths, *, broad=False):
                 sys.executable,
                 "-m",
                 "pytest",
-                "-q",
+                # The job log interleaves multiple processes. Identify the
+                # current case and fail with thread stacks if it stalls.
+                "-v",
                 "--maxfail=1",
+                "-o",
+                "faulthandler_timeout=60",
+                "-o",
+                "faulthandler_exit_on_timeout=true",
                 *portable_exclusions(pure, policy),
                 *sorted(pure),
             ],
@@ -1181,6 +1187,10 @@ def validation_jobs(commands):
     return jobs
 
 
+# Pytest's case timer does not cover collection or interpreter shutdown.
+PORTABLE_PROCESS_SECONDS = 900
+
+
 def run_checks(commands, *, root=ROOT):
     """Pass lint, workflow and documentation checks, then join independent validation.
 
@@ -1195,7 +1205,18 @@ def run_checks(commands, *, root=ROOT):
         before = time.monotonic()
         error = None
         try:
-            code = subprocess.run(command, cwd=root).returncode
+            if name == "portable":
+                code = subprocess.run(
+                    command, cwd=root, timeout=PORTABLE_PROCESS_SECONDS
+                ).returncode
+            else:
+                code = subprocess.run(command, cwd=root).returncode
+        except subprocess.TimeoutExpired as exc:
+            code = 1
+            error = (
+                f"{name} exceeded {exc.timeout} seconds. Validation did not complete."
+            )
+            print(error, file=sys.stderr, flush=True)
         except (OSError, subprocess.SubprocessError) as exc:
             code = 1
             error = str(exc)

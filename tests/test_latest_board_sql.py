@@ -893,7 +893,16 @@ class LatestBoardSQL(LatestBoardFixture):
         self.assertEqual({k:r['calculated_at'] for k,r in self.rows().items()}, {k:r['calculated_at'] for k,r in before.items()})
 
     async def test_conservative_boundary_refresh_keeps_original_economics(self):
-        self.reconcile();before=self.rows();key=self.first['game_key']
+        # A busy runner can yield between units. Finish the fixture before
+        # testing reuse, or the refresh legitimately computes missing siblings.
+        with patch('app.storage.result_publication.MAX_TURN_SECONDS',float('inf')):
+            setup=self.reconcile()
+        self.assertFalse(setup['errors'])
+        before=self.rows();key=self.first['game_key']
+        self.assertEqual(set(before),{key,self.second['game_key']})
+        for row in before.values():
+            accounting=row['facts']['result_inventory_accounting']
+            self.assertTrue(accounting['complete_at_capture'],accounting)
         # Authored conservative deadline models a selected schedule boundary
         # whose passage does not change this row's economic applicability.
         with self.connect() as db:
@@ -902,8 +911,9 @@ class LatestBoardSQL(LatestBoardFixture):
         self.at+=timedelta(seconds=2);self.state.write(self.service)
         # A display assembly deadline cannot revoke independently sealed units.
         self.assertNotIn('calculation_authority_boundary',decoded_board(self.snapshot(),key,view='ev',filter='all')['background_reasons'])
-        with patch.object(latest,'calculate_current',side_effect=AssertionError('unchanged financial work forbidden')):
+        with patch.object(latest,'calculate_current',side_effect=AssertionError('unchanged financial work forbidden')) as calculate:
             result=self.reconcile()
+        calculate.assert_not_called()
         self.assertTrue(result['published']);self.assertEqual(result['computed'],0)
         after=self.rows()[key]
         self.assertEqual(after['economic_revision'],before[key]['economic_revision'])

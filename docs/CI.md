@@ -247,6 +247,12 @@ job verifies the portable, browser, system replay and SQL proofs selected for it
 workflow and publishable source checks before SSH handoff. Local focused
 validation runs SQL alongside portable checks.
 
+The focused portable run logs each case by name. If a case exceeds 60
+seconds, pytest dumps thread stacks to the job log and exits unsuccessfully.
+A separate 900-second process limit also covers collection and shutdown.
+The runner joins the other selected checks and records the failure in
+`metrics.json`. A list of collected cases alone cannot authorize release.
+
 The focused job checks the test reports before it emits its verified SHA.
 The planner, preflight and preparation recompute a common identifier over
 the comparison, commands and browser targets. A stale checkout, invalid

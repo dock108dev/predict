@@ -894,7 +894,7 @@ def test_source_only_authority_changes_select_exact_owning_contracts(
     module = load("fast_checks")
     result = selected(source)
     assert not result["browser"]
-    pure = set(command(result, "portable")[5:])
+    pure = {arg for arg in command(result, "portable") if arg.startswith("tests/")}
     postgres = set(command(result, "postgres")[6:])
     assert pure == module.CORE | module.DOMAINS[domain] | unit
     assert postgres == base_sql | sql
@@ -975,6 +975,37 @@ def test_personal_check_selection_rejects_paths_outside_checkout():
         selected("../credentials")
 
 
+def test_stalled_portable_case_exits_with_identity_and_thread_dump(tmp_path, capfd):
+    module = load("fast_checks")
+    args = command(module.plan(ROOT, ["README.md"]), "portable")
+    flags = args[: next(i for i, arg in enumerate(args) if arg.startswith("tests/"))]
+    # Accelerate only the real pytest watchdog. Keep an independent outer
+    # deadline so losing the watchdog cannot hang this regression itself.
+    flags[flags.index("faulthandler_timeout=60")] = "faulthandler_timeout=0.25"
+    case = tmp_path / "test_stall.py"
+    case.write_text("import time\ndef test_blocked(): time.sleep(20)\n")
+    result = subprocess.run([*flags, case.name], cwd=tmp_path, timeout=10)
+    out, err = capfd.readouterr()
+    assert result.returncode != 0
+    assert "test_stall.py::test_blocked" in out
+    assert "Timeout" in err and "in test_blocked" in err
+
+
+def test_portable_process_timeout_fails_and_preserves_sibling(tmp_path, monkeypatch):
+    module = load("fast_checks")
+    monkeypatch.setattr(module, "PORTABLE_PROCESS_SECONDS", 0.25)
+    checks, code = module.run_checks(
+        [
+            ("portable", [module.sys.executable, "-c", "import time; time.sleep(20)"]),
+            ("clients", [module.sys.executable, "-c", "pass"]),
+        ],
+        root=tmp_path,
+    )
+    assert code != 0
+    assert [check["status"] for check in checks] == ["FAIL", "PASS"]
+    assert "portable exceeded 0.25 seconds" in checks[0]["error"]
+
+
 def test_secret_and_fixture_checks_run_concurrently_after_lint_and_workflow(
     monkeypatch,
 ):
@@ -991,7 +1022,7 @@ def test_secret_and_fixture_checks_run_concurrently_after_lint_and_workflow(
         for name in ("lint", "workflow", "secrets", "portable", "postgres")
     ]
 
-    def run(args, *, cwd):
+    def run(args, *, cwd, timeout=None):
         (name,) = args
         with lock:
             events.append(name)
@@ -1458,7 +1489,7 @@ def test_candidate_preflight_requires_complete_executed_case_evidence(
         ],
     )
 
-    def run(args, *, cwd):
+    def run(args, *, cwd, timeout=None):
         if "--junitxml" in args:
             report = Path(args[-1])
             report.with_suffix(".nodes.json").write_text(
@@ -1616,7 +1647,7 @@ def test_subprocess_launch_failure_is_recorded_and_sibling_is_joined(monkeypatch
     module = load("fast_checks")
     ran = []
 
-    def run(args, *, cwd):
+    def run(args, *, cwd, timeout=None):
         ran.append(args[0])
         if args[0] == "portable":
             raise OSError("fixture could not start validation")
