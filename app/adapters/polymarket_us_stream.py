@@ -22,7 +22,10 @@ WS_PATH = '/v1/ws/markets'
 WS_URL = 'wss://api.polymarket.us' + WS_PATH
 
 
-def subscription(slugs, request_id, dialect='camel', *, maximum_markets=100, debounced=False):
+MARKETS_PER_SUBSCRIPTION = 100
+
+
+def subscription(slugs, request_id, dialect='camel', *, maximum_markets=MARKETS_PER_SUBSCRIPTION, debounced=False):
     if not slugs or (maximum_markets is not None and len(slugs)>maximum_markets) or len(set(slugs)) != len(slugs) or any(not isinstance(s, str) or not s for s in slugs):
         raise ValueError('requires 1-100 unique market slugs')
     if dialect == 'camel':

@@ -120,8 +120,9 @@ records still provide their own clocks and exact joins where available.
 
 ### Optional exchange receipt windows
 
-The receipt audit shares a 64 MiB physical limit across receipts, items and
-publication links, including indexes. New Kalshi HTTP batches rotate after
+The receipt audit shares a 192 MiB physical limit across receipts, items and
+publication links, including indexes. This accommodates concurrent subscriptions
+and 100-market batches within the existing database allocation. New Kalshi HTTP batches rotate after
 20 minutes because each batch fans out to many market items. New Polymarket
 US HTTP polls rotate after 90 minutes, allowing an hour of comparisons.
 The stored `book_expires_at` governs both a receipt and its items. HTTP

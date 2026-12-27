@@ -8,7 +8,8 @@ from hashlib import sha256
 from uuid import uuid4
 
 from app.adapters import polymarket_us as pmus
-from app.adapters.polymarket_us_stream import AuthenticatedTransport, WS_URL, subscription
+from app.adapters.polymarket_us_stream import AuthenticatedTransport, MARKETS_PER_SUBSCRIPTION, WS_URL, subscription
+from app.comparison import main_first
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
 from app.comparison.native_observation import PMUS_STREAM, confirmed_after_lane_interruption, terms_revision
 from app.storage.store import exact_time, stamp
@@ -17,7 +18,7 @@ from .native_receipt_audit import physical
 from .native_experiment_depth import ERRORS, polymarket_ladders
 from .venue_access import load_credentials
 
-MAX_SLUGS = 32
+MAX_SLUGS = MARKETS_PER_SUBSCRIPTION
 INITIAL_IMAGE_WAIT = .5
 INITIAL_SUBSCRIPTION_IMAGE_SECONDS = 16
 BOOK_AGE = timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
@@ -57,7 +58,9 @@ def subscriptions(bindings, *, at, references, reference_mains=()):
         main = any(cid in reference_mains or _main(binding) for cid, binding in sides.items())
         referenced = any(references.get(cid) and references[cid] > at for cid in sides)
         if key[0] <= at + PRIORITY_WINDOW:
-            if referenced or main:
+            # Keep the subscription stable when a reference expires.
+            # A new reference can then use a still-current native image.
+            if referenced or main or main_first.CLOSE < key[0] - at <= main_first.OPEN["main"]:
                 ranked.append((not referenced, not main, key))
         elif main:
             distant.append(key)
@@ -71,7 +74,15 @@ def subscriptions(bindings, *, at, references, reference_mains=()):
             position = positions.get(group, 0)
             positions[group] = position + 1
             ordered.append((cold, alternate, position, key))
-        selected = [key for *_, key in sorted(ordered)[:MAX_SLUGS]]
+        # The exchange limit is per subscription, not per socket. Keep
+        # the entire open slate and use spare space for upcoming games.
+        active, upcoming = [], []
+        for *_, key in sorted(ordered):
+            if main_first.CLOSE < key[0] - at <= main_first.OPEN["main"]:
+                active.append(key)
+            else:
+                upcoming.append(key)
+        selected = active + upcoming[:max(0, MAX_SLUGS - len(active))]
     elif distant:
         first = min(distant)[:2]
         selected = [key for key in sorted(distant) if key[:2] == first][:MAX_SLUGS]
@@ -200,7 +211,7 @@ class DashboardMarketStream:
         for binding in bindings.values():
             if identity := _market_identity(binding):
                 markets.setdefault(binding['route'], set()).add(identity)
-        slugs = frozenset(sorted(slug for slug, identities in markets.items() if len(identities) == 1)[:MAX_SLUGS])
+        slugs = frozenset(slug for slug, identities in markets.items() if len(identities) == 1)
         if not slugs:
             await self.close()
             self.progress.update(state="quiet", reason="no_stream_subscriptions", next_due_at=None)
@@ -239,7 +250,10 @@ class DashboardMarketStream:
             proof = image['receipt']
             if new_only and self.offered.get(cid) == self._cursor(proof, binding):
                 continue
-            if not stamp(image['received_at']) <= at <= cutoff or stamp(binding['scheduled_start']) <= at:
+            # A continuous publisher can sample the socket at the current
+            # instant. A bounded read must still respect its original cutoff.
+            if (cutoff is not None and at > cutoff or stamp(image['received_at']) > at
+                    or stamp(binding['scheduled_start']) <= at):
                 continue
             result[cid] = self._book(binding, image, dashboard=True)
         return result
@@ -321,46 +335,52 @@ class DashboardMarketStream:
             self.incoming.set()
 
     async def _read_connection(self, socket, credential):
-        subscribed, request = {}, None
+        subscribed, requests = {}, {}
         connection_id = uuid4().hex
         while self.wanted and self.allowed():
             if self.wanted_markets != subscribed:
                 self._lose_images()
-                if request:
+                for request in requests:
                     async with asyncio.timeout(2):
                         await socket.send(json.dumps({'unsubscribe': {'requestId': request}}))
                         while True:
                             _, data = await self._frame(socket, credential)
                             if data.get('requestId') == request and data.get('unsubscribed') is True:
                                 break
+                requests.clear()
                 subscribed = self.wanted_markets
-                if not subscribed or not self.allowed():
-                    break
-                request = str(uuid4())
-                requested_at = self.now().isoformat()
-                command = subscription(sorted(subscribed), request, debounced=True)
-                async with asyncio.timeout(2):
-                    await socket.send(json.dumps(command))
+                slugs = sorted(subscribed)
+                for start in range(0, len(slugs), MAX_SLUGS):
+                    if not self.allowed() or self.wanted_markets != subscribed:
+                        break
+                    group = slugs[start:start + MAX_SLUGS]
+                    request = str(uuid4())
+                    requested_at = self.now().isoformat()
+                    command = subscription(group, request, debounced=True)
+                    async with asyncio.timeout(2):
+                        await socket.send(json.dumps(command))
+                    requests[request] = (frozenset(group), requested_at)
+                if not requests:
+                    continue
                 initial_due = self.now() + timedelta(seconds=self.initial_image_seconds)
-                self.progress.update(next_due_at=initial_due.isoformat(), last_attempt_at=requested_at)
+                self.progress.update(next_due_at=initial_due.isoformat(), last_attempt_at=requested_at,
+                                     subscriptions=len(requests), subscribed_markets=len(slugs))
                 if self.progress.get("state") != "recovering":
                     self.progress.update(state="running", reason="awaiting_initial_stream_image")
-            if request is None:
-                break
-            # A debounced, already-imaged stream can legitimately stay silent.
-            # Reconnect only when the entire still-current subscription misses
-            # its initial image. Partially imaged markets retain REST fallback.
-            if (not self.images and subscribed == self.wanted_markets
-                    and self.now() >= initial_due):
+            # A busy sibling must not mask a completely silent subscription.
+            # Partially imaged groups keep their normal HTTP fallback.
+            if (requests and subscribed == self.wanted_markets and self.now() >= initial_due
+                    and any(group.isdisjoint(self.images) for group, _ in requests.values())):
                 raise TimeoutError("stream_initial_image_overdue")
             try:
                 async with asyncio.timeout(.25):
-                    raw, data = await self._frame(socket, credential, connection_id=connection_id,
-                                                  subscription_id=request, requested_at=requested_at)
+                    raw, data = await self._frame(socket, credential, connection_id=connection_id)
             except TimeoutError:
                 continue
-            if data.get('requestId') != request:
+            request = data.get('requestId')
+            if not isinstance(request, str) or request not in requests:
                 continue
+            group, requested_at = requests[request]
             self.progress["last_response_at"] = self.now().isoformat()
             if 'error' in data:
                 raise ValueError('polymarket_us_dashboard_subscription_failed')
@@ -368,7 +388,7 @@ class DashboardMarketStream:
                     or set(data) != {'requestId', 'subscriptionType', 'marketData'}):
                 continue
             book = data['marketData']
-            if not isinstance(book, dict) or book.get('marketSlug') not in subscribed:
+            if not isinstance(book, dict) or book.get('marketSlug') not in group:
                 continue
             slug = book['marketSlug']
             if subscribed[slug] == self.wanted_markets.get(slug):

@@ -16,10 +16,12 @@ from app.storage.store import encoded
 RETENTION = timedelta(hours=6)
 STREAM_RETENTION = timedelta(minutes=10)
 USE_RETENTION = timedelta(minutes=15)
-# A Kalshi batch routinely creates 16 item records. Polymarket polls
+# A Kalshi batch creates up to 100 item records. Polymarket polls
 # cover one market each and need a full hour for freshness comparisons.
 BOOK_MINUTES = {('kalshi', 'http_book_batch'): 20, ('polymarket_us', 'http_fallback'): 90}
-CAP = 64 * MIB
+# Allow simultaneous subscriptions and full Kalshi batches to share
+# existing SQL space. The global database runway still gates every write.
+CAP = 192 * MIB
 TABLES = ('receipt_audit_native', 'receipt_audit_item', 'receipt_audit_use')
 MAX_FACT_BYTES = 12 * 1024
 MAX_ITEMS = 256

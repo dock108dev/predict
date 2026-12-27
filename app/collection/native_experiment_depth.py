@@ -40,6 +40,7 @@ DEPTH = 32
 KALSHI_MARKETS = kalshi.REST_URL + '/markets/'
 KALSHI_BATCH_BOOK = KALSHI_MARKETS + 'orderbooks'
 MAX_MARKETS_PER_DECISION = 64
+KALSHI_BATCH_MARKETS = 100
 # Match the dashboard's six-market turn and current PMUS acquisition cadence.
 PMUS_CHECKPOINT_MARKET_LIMIT = 6
 PMUS_DASHBOARD_BOOKS = 6
@@ -1154,7 +1155,10 @@ class NativeExperimentDepth:
                 results[key] = binding
             else:
                 market = binding['venue'], binding['market_id']
-                limit = min(limits.get(binding['venue'], MAX_MARKETS_PER_DECISION), MAX_MARKETS_PER_DECISION)
+                # A bulk collector turn is distinct from a paper decision.
+                maximum = (KALSHI_BATCH_MARKETS if dashboard and batch and binding['venue'] == 'kalshi'
+                           else MAX_MARKETS_PER_DECISION)
+                limit = min(limits.get(binding['venue'], maximum), maximum)
                 if market not in queries and markets_by_venue[binding['venue']] >= limit:
                     results[key] = dict(binding, reason='native_book_capacity')
                 else:
@@ -1178,9 +1182,10 @@ class NativeExperimentDepth:
         async def batch_observation(markets):
             results.update(await self._kalshi_batch(markets, cutoff, dashboard=dashboard))
 
-        # Keep public response size and list length bounded independently of the external maximum.
+        # Preserve the small independent checks and the response byte guard.
         reads = [observation(venue, pairs) for (venue, _), pairs in queries.items() if venue != 'kalshi' or not batch]
         if batch:
-            reads += [batch_observation(kalshi_markets[i:i+16]) for i in range(0, len(kalshi_markets), 16)]
+            size = KALSHI_BATCH_MARKETS if dashboard else 16
+            reads += [batch_observation(kalshi_markets[i:i+size]) for i in range(0, len(kalshi_markets), size)]
         await asyncio.gather(*reads)
         return results

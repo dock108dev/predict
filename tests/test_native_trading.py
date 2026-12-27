@@ -492,7 +492,7 @@ def test_pmus_fallback_slots_serve_due_books_outside_covered_stream(monkeypatch,
         alternates = [f"rest-{i:02d}" for i in range(capacity + 1)]
         for route in streamed + alternates:
             for side in ("Long", "Short"):
-                trader.bindings[route, side] = pmus_binding(route, hours=1, main=route in streamed, side=side)
+                trader.bindings[route, side] = pmus_binding(route, hours=1.5, main=route in streamed, side=side)
                 trader.references[route, side] = cutoff
         for route in streamed:
             exact_market = ("27", route, "Long", "Short")
@@ -555,7 +555,7 @@ def test_pmus_stream_keeps_delivering_across_rest_rotation_with_six_fallback_slo
         service = SimpleNamespace(config=DEFAULT, dispatch=True, globally_stopped=False, paused_sources=[])
         owner = SimpleNamespace(service=service, _near_checkpoint=lambda: False)
         trader = NativeTrading(owner, now=lambda: at)
-        trader.bindings = {key: binding(key, hours=1, main=key in ('live', 'missing'),
+        trader.bindings = {key: binding(key, hours=1.5, main=key in ('live', 'missing'),
                                         terms=at+timedelta(minutes=3))
                            for key in ('live', 'missing', 'departing', *(f'alt-{x}' for x in range(venues+1)))}
         trader.references['departing'] = at+timedelta(minutes=2)

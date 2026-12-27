@@ -459,7 +459,7 @@ def test_due_book_turn_prioritizes_usable_references_and_keeps_cold_cohorts():
         cohort: sum(cid.startswith(cohort) for cid in plan)
         for cohort in ("hot", "near", "distant")
     }
-    assert actual == {"hot": 8, "near": 4, "distant": 4}
+    assert actual == {"hot": 20, "near": 20, "distant": 12}
 
 
 @pytest.mark.parametrize("venue,life", [("kalshi", 30), ("polymarket_us", 30), ("novig", 5)])
