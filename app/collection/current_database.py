@@ -26,6 +26,7 @@ class _SgoPreparation:
 
     def __init__(self):
         self.fingerprint = self.prepared = None
+        self.preflight = None
 
     def measure(self, row):
         from hashlib import sha256
@@ -280,6 +281,14 @@ class DatabaseIngressSink:
         yielded_current_rows = False
         retry_seconds = retry_backoff_seconds = 0.0
         retry_attempts = []
+        if monitor_receipt and row['type'] == 'current_aggregate_records':
+            # No SQL state is needed to validate and encode the immutable
+            # page. Native writers can still finish books during this work.
+            # Take priority before the first database read and keep it on retry.
+            if revoked.is_set():
+                raise asyncio.CancelledError()
+            await ingress_thread(self._prepare, row, states, revoked,
+                                 precomputed=precomputed, inputs_only=True)
         if monitor_receipt:
             # Keep the settled receipt's turn across rollbacks. Active native
             # transactions and protected Experiment work use their own locks.
@@ -422,12 +431,18 @@ class DatabaseIngressSink:
     def prepare(self,row,states,revoked=None,*,precomputed=None,yield_current_rows=False):
         return self._prepare(row,states,revoked,precomputed=precomputed,yield_current_rows=yield_current_rows)
 
-    def _prepare(self,row,states,revoked=None,*,precomputed=None,yield_current_rows=False):
+    def _prepare(self,row,states,revoked=None,*,precomputed=None,yield_current_rows=False,inputs_only=False):
         from app.storage.current_rows import CurrentRowStore, LOCK
         from app.dashboard.current_contract import packed_size
         now=utc()
         from time import monotonic
         started=monotonic();last=started;active='validation_and_reduction';timings={}
+        outside_gate = 0.0
+        if isinstance(precomputed, _SgoPreparation) and precomputed.preflight:
+            # Include the first pass once in the same receipt's timing.
+            started, timings = precomputed.preflight
+            outside_gate = last - started
+            precomputed.preflight = None
         def phase(name):
             nonlocal last,active
             tick=monotonic();timings[active]=timings.get(active,0)+tick-last
@@ -621,6 +636,12 @@ class DatabaseIngressSink:
                     routes = prepare_routes(row['sgo_reference_rows'])
                     if replay:
                         replay.prepared = reference_body, prepared_sgo, archive_inputs, routes
+            if inputs_only:
+                if not replay or replay.prepared is None:
+                    raise ValueError('sgo_reference_scope_invalid')
+                phase('sgo_inputs_ready')
+                replay.preflight = started, timings
+                return
             phase('sql_connection')
             with connect() as db:
                 require_disk_space(Path(__file__).resolve().parents[2]/'.local/postgres')
@@ -910,7 +931,7 @@ class DatabaseIngressSink:
                 confirmation = next((dict(quote_id=change['input_id'], event_id=change['event_id'],
                                           revision=change['revision']) for change, facts in quote_changes
                                      if change['kind'] in ('changed','confirmed') and facts.get('available')), None)
-                sample = dict(prepared, received_at=row['received_at'],
+                sample = dict(prepared, preparation_outside_gate_seconds=outside_gate, received_at=row['received_at'],
                               attempt_id=(receipt or {}).get('attempt_id'), pull_id=(receipt or {}).get('pull_id'),
                               receipt_sha256=row['receipt_sha256'], receipt_audit=audit_state, dashboard_offers=dashboard_publication['affected'],
                               dashboard_queued_events=dashboard_publication['queued'],

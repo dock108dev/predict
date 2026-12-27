@@ -183,3 +183,18 @@ def test_kalshi_prices_reviewed_schedule_on_whole_claims_and_reuses_cashflows():
     expected_fee = scanner_kalshi.entry_fee(terms, [(F(50), F("0.48"))])
     assert F(disposition["modeled_fee_usd"]) == expected_fee == F("0.875")
     assert F(calculation["fee"]["cashflows"]["win"]["net_profit_usd"]) == F("25.125")
+
+
+@pytest.mark.parametrize('band', [('0', '1', '.01'), ('.01', '.99', '.001'), ('.025', '.92', '.05')])
+def test_uniform_depth_checks_every_tick_against_exact_limit(band):
+    from app.comparison.experiment_depth_execution import _book, native_limit
+
+    bands = [list(band)]
+    for i in range(1, 1000):
+        value = F(i, 1000)
+        receipt = dict(venue='kalshi', levels=[dict(price=str(value), quantity='2')], complete=True)
+        if value == native_limit(value, bands):
+            assert _book(receipt, value, bands=bands)[1] == [(value, F(2), None)]
+        else:
+            with pytest.raises(ValueError, match='depth_book_invalid'):
+                _book(receipt, value, bands=bands)

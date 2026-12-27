@@ -146,6 +146,11 @@ def _book(receipt, quote_price, *, bands):
         prices = None
         best_limit = native_limit(quote_price, bands)
     polymarket_max = native_limit(F(1), bands) if receipt['venue'] == 'polymarket_us' else None
+    # native_limit validated every band above. For a uniform ladder test
+    # membership directly rather than rounding each exact price down again.
+    uniform = prices is None and isinstance(bands, (list, tuple)) and len(bands) == 1
+    if uniform:
+        start, end, tick = map(F, bands[0])
     levels = []
     previous = F(0)
     for level in receipt["levels"]:
@@ -160,7 +165,10 @@ def _book(receipt, quote_price, *, bands):
         # in this model. A book without an admitted best price still fails closed.
         if polymarket_max is not None and levels and price > polymarket_max:
             continue
-        on_grid = price in prices if prices is not None else price == native_limit(price, bands)
+        if uniform:
+            on_grid = start <= price <= end and (price - start) % tick == 0
+        else:
+            on_grid = price in prices if prices is not None else price == native_limit(price, bands)
         if not on_grid:
             raise ValueError("depth_book_invalid")
         levels.append((price, quantity, orders))
