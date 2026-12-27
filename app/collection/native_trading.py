@@ -83,7 +83,23 @@ def _covered(stream, binding, at, expiry):
     return stream.covers(binding)
 
 
-def _choose_books(due, limit):
+def _choose_books(due, limit, *, at=None):
+    if at is not None and limit >= 2 and len(due) > limit:
+        # Preserve the oldest due market. Rotate open games by strike
+        # within the existing cohort. Kalshi can give one occurrence three
+        # event IDs (winner, spread and total), all sharing one turn.
+        positions = Counter()
+        ranked = []
+        for index, row in enumerate(due):
+            if _purchase_window(row[1], at):
+                event = next(iter(row[-1].values()))["_record"]["event"]
+                game = event.get("occurrence_id") or row[2][1]
+                ranked.append((positions[game], index, row))
+                positions[game] += 1
+        first = [due[0]] + [row for _, index, row in sorted(ranked) if index][:limit - 1]
+        reserved = {row[2] for row in first}
+        due = first + [row for row in due if row[2] not in reserved]
+
     # Use at most half this cohort's existing slots for verified main lines.
     # Remaining slots preserve the oldest-due rotation and its broad discovery.
     mains = list(
@@ -147,6 +163,8 @@ class NativeTrading:
         self.exact_publication_turn = asyncio.Lock()
         self.publication_active = False
         self.last_slot_maintenance = False
+        self.promoted_book = None
+        self.repay_ordinary = False
         self.reference_backlog = False
         self.due_publications = deque()
         self.ordinary_publications = deque()
@@ -874,7 +892,7 @@ class NativeTrading:
                 self.note_receipt(row)
 
     @asynccontextmanager
-    async def _publication_slot(self, *, due, independent=False, maintenance=False):
+    async def _publication_slot(self, *, due, independent=False, maintenance=False, window_book=False):
         if independent:
             async with self.exact_publication_turn:
                 yield
@@ -893,6 +911,12 @@ class NativeTrading:
                     or not self.reference_rotation.get('resume') and (
                         self.changed_reference_events or self.reference_rotation.get('changed_events')))):
                 waiters.appendleft(ticket)
+            elif (window_book and not due and waiters and self.promoted_book is None
+                  and not self.repay_ordinary and self.maintenance_ticket is None):
+                # One fresh book can pass queued catalog chunks. Repay the
+                # oldest ordinary writer before granting another promotion.
+                self.promoted_book = ticket
+                waiters.appendleft(ticket)
             else:
                 waiters.append(ticket)
             try:
@@ -903,8 +927,12 @@ class NativeTrading:
                 self.publication_active = True
                 if not due:
                     self.last_slot_maintenance = maintenance
+                    if not maintenance:
+                        self.repay_ordinary = ticket is self.promoted_book
             finally:
                 waiters.remove(ticket)
+                if ticket is self.promoted_book:
+                    self.promoted_book = None
                 if maintenance:
                     self.maintenance_ticket = None
                 turn.notify_all()
@@ -953,7 +981,14 @@ class NativeTrading:
                 # A due exact book can pass queued catalog writes at a
                 # transaction boundary. A settled SGO page keeps its turn.
                 due = bool(timing and timing.get('pregame_main'))
-                async with self._publication_slot(due=due, independent=independent):
+                now = self.now()
+                window_book = any(
+                    book["venue"] in ("kalshi", "polymarket_us") and book.get("received_at")
+                    and book.get("scheduled_start") and _purchase_window(stamp(book["scheduled_start"]), now)
+                    and (book.get("reason") or book.get("valid_until") and stamp(book["valid_until"]) > now)
+                    for _, book in entries
+                )
+                async with self._publication_slot(due=due, independent=independent, window_book=window_book):
                     publication_turn_wait += monotonic() - waiting_for_turn
                     # Once selected, the batch stays fixed through commit.
                     # A newer receipt can only replace a waiting ticket.
@@ -1226,13 +1261,33 @@ class NativeTrading:
             failure(__name__, "native_restart_hints", error)
             return []
 
+    async def _publish_catalog(self, venue, scope, found):
+        activity = self.progress["feed_activity"][venue]
+        started = monotonic()
+        try:
+            if self.enabled(venue):
+                await self.save(self._novig_discovery_order(found) if venue == "novig" else found)
+        except Exception as exc:
+            failure(__name__, "native_discovery_" + venue, exc)
+            activity.update(discovery_error=type(exc).__name__, discovery_error_stage="publication")
+        finally:
+            activity.update(catalog_save_scope=scope, catalog_save_rows=len(found),
+                            catalog_save_ms=round((monotonic() - started) * 1000, 3))
+
     async def discovery(self, novig, native):
+        # Keep large writes owned by discovery, including cancellation on Stop.
+        async with asyncio.TaskGroup() as publications:
+            await self._discover(novig, native, publications)
+
+    async def _discover(self, novig, native, publications):
+        pending = {}
         leagues = aggregate_scope(self.owner.service.config)
         families = set(native_markets(self.owner.service.config))
         # Two-hour windows bound the larger college slate. The first window
         # is revisited before remote windows; native inventory never depends
         # on a represented trading quote in the aggregate feed.
         index = 0
+        priority_scans = 0
         hints = []
         check_restart = not self.discovered
         while True:
@@ -1255,11 +1310,17 @@ class NativeTrading:
                 (league, (start - anchor) // block_width)
                 for league, start in hints if anchor + block_width <= start < at + DASHBOARD_DISCOVERY_WINDOW
             } - self.discovered.keys()
-            if not preferred:
+            # Saved starts only order the first live scan of each league.
+            # A slow distant catalog must not precede an open purchase window.
+            urgent = sorted((start, league) for league, start in hints
+                            if (league, 0) not in self.discovered and _purchase_window(start, at))
+            if not preferred and not urgent:
                 hints = []
             windows = [(league, block) for block in range(13) for league in leagues]
-            pool = [key for key in windows if (key[1] == 0) == (index % 2 == 0)]
-            scope = min(
+            pool = [key for key in windows if (key[1] == 0) == ((index - priority_scans) % 2 == 0)]
+            if urgent:
+                priority_scans += 1
+            scope = (urgent[0][1], 0) if urgent else min(
                 pool,
                 key=lambda k: (
                     self.discovered.get(k, at - timedelta(days=1)),
@@ -1337,7 +1398,6 @@ class NativeTrading:
                     return
                 activity = self.progress["feed_activity"].setdefault(venue, {})
                 gaps = {}
-                stage = "catalog"
                 activity["discovery_scope"] = [league, block]
                 try:
                     found = {cid: book for cid, book in (await find(venue, gaps)).items()
@@ -1351,15 +1411,26 @@ class NativeTrading:
                         for cid, binding in found.items():
                             if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
                                 self.bindings[cid] = binding
-                        stage = "publication"
-                        await self.save(self._novig_discovery_order(found) if venue == "novig" else found)
                 except Exception as exc:
                     failure(__name__, "native_discovery_" + venue, exc)
-                    activity["discovery_error"] = type(exc).__name__
-                    activity["discovery_error_stage"] = stage
+                    activity.update(discovery_error=type(exc).__name__, discovery_error_stage="catalog")
                     return
-                activity.pop("discovery_error", None)
-                activity.pop("discovery_error_stage", None)
+                # One scan of lookahead per venue. Bind the next live catalog
+                # for the book worker before waiting for the previous write.
+                # Never queue unbounded inventories or write them out of order.
+                if previous := pending.pop(venue, None):
+                    await previous
+                if not self.enabled(venue):
+                    return
+                if found or activity.get("discovery_error_stage") == "catalog":
+                    activity.pop("discovery_error", None)
+                    activity.pop("discovery_error_stage", None)
+                if found:
+                    save = self._publish_catalog(venue, [league, block], found)
+                    if venue in ("kalshi", "polymarket_us") and len(found) > WRITE_BATCH:
+                        pending[venue] = publications.create_task(save)
+                    else:
+                        await save
 
             # Each venue submits its next bounded batch through the same
             # writer lock without waiting for another venue's entire catalog.
@@ -1513,8 +1584,9 @@ class NativeTrading:
         distant_reserve = sum(not row[4] for row in reserved)
         hot_count = min(len(hot), limit - sum(not row[3] for row in reserved))
         near_count = min(len(near), limit - hot_count - distant_reserve)
+        spread_at = at if venue in ("kalshi", "polymarket_us") else None
         selected = (
-            _choose_books(hot, hot_count) + _choose_books(near, near_count)
+            _choose_books(hot, hot_count, at=spread_at) + _choose_books(near, near_count, at=spread_at)
             + _choose_books(distant, limit - hot_count - near_count)
         )
         if venue == "polymarket_us":

@@ -62,7 +62,16 @@ def subscriptions(bindings, *, at, references):
         elif main:
             distant.append(key)
     if ranked:
-        selected = [key for _, _, key in sorted(ranked)[:MAX_SLUGS]]
+        # Stable round-robin within each priority tier. Both sides of a
+        # market stay together and a wide event cannot crowd out its peers.
+        positions = {}
+        ordered = []
+        for cold, alternate, key in sorted(ranked):
+            group = cold, alternate, key[:2]
+            position = positions.get(group, 0)
+            positions[group] = position + 1
+            ordered.append((cold, alternate, position, key))
+        selected = [key for *_, key in sorted(ordered)[:MAX_SLUGS]]
     elif distant:
         first = min(distant)[:2]
         selected = [key for key in sorted(distant) if key[:2] == first][:MAX_SLUGS]

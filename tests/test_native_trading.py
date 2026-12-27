@@ -657,8 +657,8 @@ def test_restart_rechecks_retained_windows_before_scanning_empty_distant_blocks(
         now = at
         trader = collector.NativeTrading(SimpleNamespace(service=service), now=lambda: now)
         calls = []
-        # Re-anchoring moves the NFL game into the near window. Hints
-        # never reorder that scan or supply a binding or a price.
+        # Re-anchoring moves NFL into the purchase window. Its live scan
+        # comes first. Hints never supply a binding or a price.
         def hints(*_):
             nonlocal now
             if advance_hour:
@@ -685,8 +685,8 @@ def test_restart_rechecks_retained_windows_before_scanning_empty_distant_blocks(
         monkeypatch.setattr(asyncio, "sleep", advance)
         with pytest.raises(asyncio.CancelledError):
             await trader.discovery(None, SimpleNamespace(requests={}))
-        # After an hour, the first near scan is due again by the fifth call.
-        assert calls == ([("NCAAF", 23), ("NCAAF", 10), ("NFL", 0), ("NFL", 16), ("NCAAF", 0), ("NCAAF", 2)]
+        # Resume the distant turn immediately after the priority scan.
+        assert calls == ([("NCAAF", 23), ("NFL", 0), ("NCAAF", 10), ("NCAAF", 0), ("NFL", 16), ("NCAAF", 2)]
                          if advance_hour else
                          [("NCAAF", 23), ("NFL", 1), ("NFL", 23), ("NCAAF", 11), ("NFL", 17), ("NCAAF", 1)])
         assert trader.progress["feed_activity"]["kalshi"]["first_discovery_attempt_at"] == at.isoformat()
