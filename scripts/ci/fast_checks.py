@@ -903,6 +903,12 @@ def known_release_shape(jobs):
         "Offline checks",
         "Combined application coverage",
     }
+    # Combined main runs cannot execute the PR-only supplemental job.
+    extra = f"{COMBINED} / Supplemental PR SQL"
+    if parallel and extra in names:
+        if jobs[extra]["conclusion"] != "skipped" or jobs[extra].get("steps") != []:
+            return False
+        common.add("Supplemental PR SQL")
     # The pre-diagnostics split placed these optional jobs in Full.
     old_options = {
         "Optional disposable deployment rehearsal",

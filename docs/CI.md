@@ -29,7 +29,13 @@ The production environment still needs a separate main-only policy decision.
 Full validation replaces the separate PR discovery workflow. New commits cancel
 superseded PR runs. The quality artifact includes the default collection and
 `affected.json`, a preview of local commands for the verified PR base and
-test merge. The preview and supplemental SQL have separate step outcomes.
+test merge. The quality job publishes the preview. When it selects additional
+SQL, the **Supplemental PR SQL** job starts alongside the four storage jobs,
+browser and offline suites after quality passes. It reads the exact quality
+artifact, re-creates the plan from the merge and writes its own
+`ci-sql-<run>-<attempt>` artifact. Coverage (when requested) and readiness
+both wait for this job. A partial rerun may reuse independently verified
+successful job attempts. A failed or incomplete retry cannot use older results.
 Readiness independently derives the expected targets and checks the report.
 A successful empty plan differs from a missing report or a non-PR run.
 To request coverage on the next PR event, include `[measure-coverage]` in

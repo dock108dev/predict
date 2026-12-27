@@ -1799,6 +1799,15 @@ def test_expanded_combined_inventory_requires_complete_unique_identity(
     listing = dict(total_count=len(jobs), jobs=jobs)
     monkeypatch.setattr(tool, "github", lambda _: json.dumps(listing))
     assert tool.stopped_before_release("repos/test/actions", run)
+    if parallel:
+        extra = jobs[-1] | dict(
+            id=len(jobs) + 1, name="Validate combined main / Supplemental PR SQL"
+        )
+        listing.update(jobs=[*jobs, extra], total_count=len(jobs) + 1)
+        assert tool.stopped_before_release("repos/test/actions", run)
+        extra["conclusion"] = "success"
+        assert not tool.stopped_before_release("repos/test/actions", run)
+        listing.update(jobs=jobs, total_count=len(jobs))
     for defect in [
         dict(id=1),
         dict(name=names[1]),

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -52,8 +53,16 @@ def main():
     if args.plan:
         preview = local_plan(ROOT, expected["paths"]) | expected
         (quality / "affected.json").write_text(json.dumps(preview, indent=2) + "\n")
+        if expected["supplemental_sql"] and "GITHUB_OUTPUT" in os.environ:
+            # A partial rerun can retain an earlier successful quality attempt.
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+                print(
+                    f"sql_preview=ci-quality-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}",
+                    file=out,
+                )
         return
     targets = verify_preview(quality, expected)
+    output = ROOT / "test-results/supplemental/extra-sql"
     print("Extra PR SQL targets:", targets, flush=True)
     if targets:
         subprocess.run(
@@ -61,13 +70,13 @@ def main():
                 sys.executable,
                 "scripts/ci/postgres.py",
                 "--report-dir",
-                str(quality / "extra-sql"),
+                str(output),
                 "--tests",
                 *targets,
             ],
             check=True,
         )
-    verify_supplemental(quality, targets)
+    verify_supplemental(output, targets, quality / "collected.txt")
 
 
 if __name__ == "__main__":

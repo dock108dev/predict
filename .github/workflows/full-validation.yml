@@ -134,6 +134,7 @@ jobs:
     name: Source, security and package
     outputs:
       measure: ${{ steps.scope.outputs.measure }}
+      sql_preview: ${{ steps.affected.outputs.sql_preview }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -193,12 +194,6 @@ jobs:
         id: affected
         if: github.event_name == 'pull_request'
         run: python scripts/ci/pr_sql.py --plan
-      - name: Run focused SQL obligations outside the four shards
-        id: supplemental_sql
-        if: github.event_name == 'pull_request'
-        env:
-          PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
-        run: python scripts/ci/pr_sql.py
       - name: Audit locked dependencies
         id: audit
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -224,6 +219,45 @@ jobs:
           path: |
             test-results/quality/
             test-results/package/metrics.json
+          if-no-files-found: error
+          retention-days: 14
+  supplemental:
+    name: Supplemental PR SQL
+    needs: quality
+    if: github.event_name == 'pull_request' && needs.quality.outputs.sql_preview != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ./.github/actions/setup
+        id: setup
+        with:
+          python: '3.14'
+          browser: 'true'
+      - name: Read the successful quality job's preview and collection
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.quality.outputs.sql_preview }}
+          path: test-results
+      - name: Run focused SQL obligations outside the four shards
+        id: supplemental_sql
+        env:
+          PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
+        run: python scripts/ci/pr_sql.py
+      - name: Verify and summarize supplemental SQL
+        if: always()
+        env:
+          CHECK_OUTCOMES: ${{ toJSON(steps) }}
+        run: python scripts/ci/quality_report.py --supplemental
+      - name: Retain supplemental SQL evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-sql-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/supplemental/
           if-no-files-found: error
           retention-days: 14
   postgres:
@@ -283,7 +317,7 @@ jobs:
           retention-days: 14
   readiness:
     name: ${{ github.event_name == 'pull_request' && 'CI readiness' || 'Validation result' }}
-    needs: [offline, quality, postgres, browser, measurement]
+    needs: [offline, quality, postgres, browser, supplemental, measurement]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -333,8 +367,14 @@ jobs:
 
   measurement:
     name: Combined application coverage
-    if: needs.quality.outputs.measure == 'true'
-    needs: [offline, quality, postgres, browser]
+    # A verified empty PR plan (or a non-PR event) skips only supplemental SQL.
+    if: >-
+      !cancelled() && needs.quality.outputs.measure == 'true' &&
+      needs.quality.result == 'success' && needs.offline.result == 'success' &&
+      needs.postgres.result == 'success' && needs.browser.result == 'success' &&
+      ((needs.quality.outputs.sql_preview != '' && needs.supplemental.result == 'success') ||
+       (needs.quality.outputs.sql_preview == '' && needs.supplemental.result == 'skipped'))
+    needs: [offline, quality, postgres, browser, supplemental]
     timeout-minutes: 10
     runs-on: ubuntu-24.04
     permissions:

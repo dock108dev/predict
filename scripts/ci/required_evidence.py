@@ -229,8 +229,7 @@ def verify_sql_selection(output, nodes):
         raise ValueError("SQL selection differs from the default collection")
 
 
-def verify_supplemental(quality, targets):
-    output = quality / "extra-sql"
+def verify_supplemental(output, targets, collected):
     if not targets:
         if output.exists():
             raise ValueError("Unexpected supplemental SQL evidence")
@@ -249,7 +248,7 @@ def verify_supplemental(quality, targets):
     verify_primary_sql(tooling)
     nodes = [
         node
-        for node in collected_nodes(quality / "collected.txt")
+        for node in collected_nodes(collected)
         if any(node == t or node.startswith((t + "::", t + "[")) for t in targets)
     ]
     policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
@@ -263,7 +262,9 @@ def verify_supplemental(quality, targets):
     return dict(disposition="EXECUTED", targets=targets, **counts)
 
 
-def validate(artifact, lane, shard, collection, *, event=None, pr_selection=None):
+def validate(
+    artifact, lane, shard, collection, *, event=None, pr_selection=None, collected=None
+):
     policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
     optional_skips = policy["preflight_optional_skips"]
 
@@ -309,20 +310,35 @@ def validate(artifact, lane, shard, collection, *, event=None, pr_selection=None
         pr = event == "pull_request"
         if report.get("event", event) != event or (pr and "event" not in report):
             raise ValueError("Quality report event differs from the workflow")
-        inventory = QUALITY_CHECKS | ({"affected", "supplemental_sql"} if pr else set())
+        inventory = QUALITY_CHECKS | ({"affected"} if pr else set())
         if set(names) != inventory:
             raise ValueError("Quality check inventory changed or incomplete")
         if pr:
             if pr_selection is None:
                 raise ValueError("Missing verified PR comparison")
             targets = verify_preview(path / "quality", pr_selection)
-            result = verify_supplemental(path / "quality", targets)
-            supplemental = next(c for c in checks if c["name"] == "supplemental_sql")
-            if supplemental.get("measurements") != result:
-                raise ValueError(
-                    "Reported supplemental SQL result differs from execution"
-                )
+            preview = next(c for c in checks if c["name"] == "affected")
+            if preview.get("measurements") != dict(supplemental_sql=targets):
+                raise ValueError("Quality summary differs from the PR preview")
+            if (path / "quality/extra-sql").exists():
+                raise ValueError("Unexpected inline SQL evidence")
         verify(path / "quality/junit.xml", policy["quality"])
+    elif lane == "ci-sql":
+        if (
+            event != "pull_request"
+            or report.get("event") != event
+            or not pr_selection
+            or not pr_selection["supplemental_sql"]
+            or names != ["supplemental_sql"]
+        ):
+            raise ValueError("Unexpected supplemental SQL report")
+        # Always use the independently accepted quality collection, including
+        # when the two jobs were retained from different successful attempts.
+        result = verify_supplemental(
+            path / "extra-sql", pr_selection["supplemental_sql"], collected
+        )
+        if checks[0].get("measurements") != result:
+            raise ValueError("Reported supplemental SQL result differs from execution")
     elif lane in {"ci-browser", "storage"}:
         if names != ["browser" if lane == "ci-browser" else "postgres"]:
             raise ValueError("Behavior report check inventory is incomplete")
@@ -413,10 +429,13 @@ def evaluate(
         re.fullmatch(r"[1-9][0-9]*", str(value or "")) for value in (run, attempt)
     ):
         return ["Required evidence candidate/run identity is unavailable"], {}
+    expected = EXPECTED.copy()
+    if event == "pull_request" and pr_selection and pr_selection["supplemental_sql"]:
+        expected[("ci-sql", None)] = "postgres"
     current = artifacts(root, sha, run, attempt, {})
     reuse = {}
     # Complete current-attempt evidence needs no API access, even on a full rerun.
-    if set(current) != set(EXPECTED) and str(attempt) != "1":
+    if set(current) != set(expected) and str(attempt) != "1":
         try:
             reuse = fetch_inherited(repo, run, str(attempt))
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
@@ -434,12 +453,13 @@ def evaluate(
         ):
             reuse.pop((lane, shard), None)
     selected = artifacts(root, sha, run, attempt, reuse)
-    if set(selected) != set(EXPECTED):
+    if set(selected) != set(expected):
         errors.append("Required artifact/shard inventory is missing or unexpected")
     collection = defaultdict(list)
     try:
         quality = selected[("ci-quality", None)]["path"]
-        for node in collected_nodes(quality / "quality/collected.txt"):
+        collected = quality / "quality/collected.txt"
+        for node in collected_nodes(collected):
             module, *parts = node.partition("[")[0].split("::")
             collection[module.partition("/")[0]].append(node)
             collection[module].append(node)
@@ -454,7 +474,14 @@ def evaluate(
     for key, artifact in selected.items():
         validity[key] = "PASS"
         try:
-            validate(artifact, *key, collection, event=event, pr_selection=pr_selection)
+            validate(
+                artifact,
+                *key,
+                collection,
+                event=event,
+                pr_selection=pr_selection,
+                collected=collected,
+            )
         except (OSError, ValueError, KeyError, TypeError, ParseError) as error:
             validity[key] = "FAIL"
             errors.append(f"{artifact['path'].name}: {error}")
@@ -462,7 +489,7 @@ def evaluate(
         key[0] + ("-" + key[1] if key[1] else ""): dict(
             artifact=value["path"].name,
             attempt=value["attempt"],
-            lane=EXPECTED.get(key),
+            lane=expected.get(key),
             status=validity[key],
         )
         for key, value in selected.items()
