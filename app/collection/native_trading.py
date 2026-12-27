@@ -1568,8 +1568,12 @@ class NativeTrading:
                 continue
             priced_until = self.priced_expiries.get(cid)
             in_window = _purchase_window(start, at)
-            if ((in_window and deadline and not binding.get("reason")) or binding.get("route") in subscribed
-                    or (deadline and priced_until and priced_until > price_floor and deadline <= read_until)):
+            # Advance renewal for priced games, but leave the reserved
+            # distant turn intact when a near scope has no usable book.
+            if binding.get("route") in subscribed or (
+                deadline and priced_until and priced_until > price_floor
+                and (in_window or deadline <= read_until)
+            ):
                 urgent.add(key)
             priced = bool(venue == "kalshi" and priced_until and priced_until > price_floor)
             expires = deadline if priced and deadline else at
