@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from fractions import Fraction as F
 
-from app.comparison import current_pregame as fair, net_win
+from app.comparison import current_pregame as fair, main_risk, net_win
 from app.comparison.pregame_valuation import decimal_display
 from app.storage.current_rows import contract_id
 from app.storage.store import stamp
@@ -61,7 +61,10 @@ def _matches(row, proof):
         and stamp(proof["cutoff"])
         == min(stamp(proof["starts_at"]), stamp(c["starts_at"]))
         and proof["policy"] == fair.REFERENCE_POLICY
-        and proof["calculation"] == net_win.VERSION
+        and (
+            proof["calculation"] == net_win.VERSION
+            or main_risk.valid_terms(row, "execution_")
+        )
         and all(
             F(proof[key]) == F(row["execution_modeled_" + col])
             for key, col in (

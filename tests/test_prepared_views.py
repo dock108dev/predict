@@ -268,7 +268,7 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
             id=identity, league='NCAAB', family='spread', venue='novig', game='Away at Home',
             kickoff=(NOW + timedelta(minutes=8)).isoformat(), book_status='fresh',
             posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'),
-            display=dict(fair_odds='+105'),
+            display=dict(fair_odds='+105'), liquidity=dict(best_level_purchase_usd='1'),
             quote_authority=dict(
                 environment='production', eligible=reason is None, reason=reason,
                 book_valid_until=(NOW + timedelta(seconds=book_seconds)).isoformat(),
@@ -843,7 +843,8 @@ def test_commit_during_narrow_read_fences_only_the_replaced_offers(tmp_path):
                          venue='novig', league='NBA', family='spread', game='Away at Home',
                          kickoff=(NOW + timedelta(hours=1)).isoformat(), book_status='fresh',
                          posted=dict(native_price_probability='1/2'), display=dict(posted_odds='+100'),
-                         calculation=dict(net_ev_ratio='1/10'), liquidity={}) for i, identity in enumerate(ids)]
+                         calculation=dict(net_ev_ratio='1/10'), liquidity=dict(best_level_purchase_usd='1'))
+                    for i, identity in enumerate(ids)]
             return DashboardSnapshot(dict(rows=rows, read_at=(NOW + timedelta(seconds=seconds)).isoformat(),
                                           novig_refresh_ids=ids))
 
@@ -982,6 +983,7 @@ def test_markets_reschedule_replaces_both_sides_but_quote_expiry_only_removes_au
                     eligibility_reason='native_market_withdrawn' if withdrawn else None,
                     posted=dict(native_price_probability=None if withdrawn else '1/2'),
                     calculation=dict(net_ev_ratio=None if withdrawn else '1/10'),
+                    liquidity=dict(best_level_purchase_usd=None if withdrawn else '1'),
                     quote_authority=dict(environment='production', eligible=not withdrawn,
                                          book_valid_until=clock(deadline)))
 
@@ -1050,7 +1052,8 @@ def test_markets_http_validator_expires_at_each_membership_boundary(tmp_path, of
         return NOW + timedelta(seconds=seconds)
 
     rows = [dict(id=name, venue='kalshi', kickoff=clock(start).isoformat(), book_status='fresh',
-                 posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'))
+                 posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'),
+                 liquidity=dict(best_level_purchase_usd='1'))
             for name, start in offers]
     games = [dict(event_id=name, league='NBA', kickoff=clock(start).isoformat())
              for name, start in schedule]
@@ -1155,7 +1158,8 @@ def test_cold_markets_landing_never_claims_a_cropped_page_is_empty_at_kickoff(tm
     later = NOW + timedelta(seconds=10)
     rows = [dict(id=str(i), venue='kalshi', book_status='fresh',
                  kickoff=(later if i == count - 1 else kickoff).isoformat(),
-                 posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'))
+                 posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'),
+                 liquidity=dict(best_level_purchase_usd='1'))
             for i in range(count)]
     games = [dict(event_id='schedule-only', league='NBA', kickoff=kickoff.isoformat())]
     published = DashboardSnapshot(dict(rows=rows, read_at=NOW.isoformat(), scheduled_games=games))
@@ -1305,3 +1309,16 @@ def test_published_board_distinguishes_one_rejected_game_from_a_shared_pause():
     assert select() == dict(affected=None, healthy=None)
     assert select(rejected_events=barrier) == dict(affected='reference_update_rejected', healthy=None)
     assert set(select(reference_interrupted_through=NOW.isoformat()).values()) == {'reference_source_interrupted'}
+
+
+def test_restart_waits_for_default_depth_instead_of_serving_the_old_ranked_population(tmp_path):
+    prepared = PreparedViews(tmp_path)
+    worktable = DashboardWorktable(prepared, None)
+    with prepared.producer_lock('dashboard'):
+        prepared.publish('dashboard', dict(
+            rows=[], read_at=NOW.isoformat(), snapshot_built_at=NOW.isoformat(),
+            worktable=True, snapshot_version='a'*32, filters=dict(min_depth_usd='25'),
+        ), at=NOW)
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
+        response = worktable.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
+    assert json.loads(response.body)['snapshot_state'] == 'preparing'

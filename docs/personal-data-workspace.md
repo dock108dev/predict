@@ -11,8 +11,20 @@ Dashboard opens **Upcoming markets** for the next 24 hours. Exact bets that meet
 the applied size, price and evidence requirements lead in EV order, including
 negative EV. Remaining markets show their current venue price and any current
 exact fair odds when available. An expired captured price is marked **Saved price**,
-and unranked rows show **EV unavailable**. A separate list includes known
+and missing valuations show **EV unavailable**. A separate list includes known
 scheduled games without venue offers. Sport and Game time filters also apply to this list.
+
+**Minimum size** defaults to $1 at the best ask before fees. Four $1-payout
+contracts at 25¢ meet that threshold. A smaller amount such as $0.9975 falls
+below it even if the next level has ample size. Upcoming keeps those prices
+visible with the exclusion. Ranked EV requires a known amount that meets the
+minimum, eligible odds and a current valuation. These screens work with no
+experiment running. Changing the minimum leaves paper rules unchanged.
+
+For stake-based comparisons such as Novig, the default calculation still
+requires $25 at the ask. When $15 is available, Upcoming distinguishes the
+shortage from a missing price. A custom minimum such as $10 also selects
+that stake for these comparisons.
 
 For Kalshi and Polymarket US, **Net EV** uses the smallest legal number
 of contracts that would win at least $25 after fees at the posted price.

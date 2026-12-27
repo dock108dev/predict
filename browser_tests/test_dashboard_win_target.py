@@ -35,6 +35,164 @@ from tests.test_paper_first_decision_wave_sql import (
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardWinTarget(PregameFixture):
+    async def test_exact_ask_membership_across_publications_with_and_without_paper(
+        self,
+    ):
+        from os import environ
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from time import monotonic
+
+        from app.dashboard.prepared_views import PreparedViews
+        from app.storage.availability import control
+        from tests.test_native_trading_sql import exchange_book
+
+        self.ingest_current_schedule(datetime.now(timezone.utc))
+        with self.connect() as db:
+            assert not db.execute("SELECT 1 FROM availability_run").fetchone()
+
+        def publish(quantity, sequence):
+            at = datetime.now(timezone.utc)
+            with self.connect() as db:
+                book = exchange_book(db, at, "kalshi", size=quantity)
+                book["sequence"] = sequence
+                book["levels"].append(dict(price=".26", quantity="1000"))
+                assert (
+                    native_trading.publish(db, {"fixture": book}, at=at)["published"]
+                    == 1
+                )
+                return db.execute(
+                    "SELECT id,snapshot_id FROM native_trading_offer"
+                ).fetchone()
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        first = publish("4", 10)
+        report = environ.get("PREDICT_CI_REPORT_ROOT")
+        changes = []
+        with (
+            TemporaryDirectory() as root,
+            patch("app.dashboard.research_api.connect", self.connect),
+        ):
+            app = create_app(provider, owner(), prepared=PreparedViews(root))
+            async with TestServer(app) as server, async_playwright() as runtime:
+                async with await runtime.chromium.launch() as browser:
+                    tabs = []
+                    for width in (390, 1360):
+                        tab = await browser.new_page(
+                            viewport={"width": width, "height": 844}
+                        )
+                        tabs.append(tab)
+                        await tab.goto(str(server.make_url("/?board_venue=kalshi")))
+                        row = tab.locator("#dashboard-rows tr[data-offer-revision]")
+                        await expect(row).to_have_attribute(
+                            "data-offer-revision", first["snapshot_id"]
+                        )
+                        await expect(row).to_contain_text("Thin at ask")
+                        await expect(row).to_contain_text("$1.00")
+                        await expect(tab.locator("#dashboard-applied")).to_contain_text(
+                            "$1 minimum"
+                        )
+                        await tab.locator(".dashboard-more-filters > summary").click()
+                        await expect(tab.locator("#dashboard-min-depth")).to_have_value(
+                            "1"
+                        )
+                        await tab.locator("#dashboard-view").select_option("ranked")
+                        await expect(
+                            tab.locator("#dashboard-opportunities")
+                        ).to_have_text("Ranked EV")
+                        await expect(row).to_have_attribute(
+                            "data-offer-revision", first["snapshot_id"]
+                        )
+                        assert await tab.evaluate(
+                            "document.documentElement.scrollWidth === innerWidth"
+                        )
+
+                    async def inspect(tab, head):
+                        row = tab.locator("#dashboard-rows tr[data-offer-revision]")
+                        await expect(row).to_have_attribute(
+                            "data-offer-revision", head["snapshot_id"]
+                        )
+                        async with tab.expect_response(
+                            "**/api/research/dashboard-liquidity"
+                        ) as checked:
+                            await row.locator(
+                                f'button[data-quote$=":{head["id"]}"]'
+                            ).first.click()
+                        response = await checked.value
+                        packet = await response.json()
+                        assert (
+                            packet["provider_requests"]
+                            == packet["scheduled_calculations"]
+                            == 0
+                        )
+                        assert (
+                            packet["result"]["preview_offer"]["revision"]
+                            == head["snapshot_id"]
+                        )
+                        assert not packet["result"]["preview_offer"].get(
+                            "eligibility_reason"
+                        )
+                        model = packet["result"]["liquidity"]
+                        assert (
+                            model["target_profit_usd"] == "25"
+                            and not model["full_size_supported"]
+                        )
+                        dialog = tab.get_by_role("dialog")
+                        await expect(dialog).to_contain_text(
+                            "Thin at ask. The modeled size exceeds displayed liquidity."
+                        )
+                        if report:
+                            await tab.screenshot(
+                                path=Path(
+                                    report,
+                                    f"ask-{tab.viewport_size['width']}-{model['best_level_quantity']}.png",
+                                )
+                            )
+                        await tab.keyboard.press("Escape")
+                        await expect(dialog).not_to_be_visible()
+
+                    for tab in tabs:
+                        await inspect(tab, first)
+                    with self.connect() as db:
+                        run = control(db, "start_main", None)["run_id"]
+                    for quantity, sequence in (("3.99", 11), ("4.04", 12)):
+                        started = monotonic()
+                        latest = publish(quantity, sequence)
+                        assert latest["id"] == first["id"]
+                        for tab in tabs:
+                            row = tab.locator("#dashboard-rows tr[data-offer-revision]")
+                            # Allow two ordinary five-second updates with no manual refresh.
+                            if sequence == 11:
+                                await expect(row).to_have_count(0, timeout=12000)
+                            else:
+                                await expect(row).to_have_attribute(
+                                    "data-offer-revision",
+                                    latest["snapshot_id"],
+                                    timeout=12000,
+                                )
+                                await expect(row).to_contain_text("$1.01")
+                            changes.append(
+                                dict(
+                                    width=tab.viewport_size["width"],
+                                    quantity=quantity,
+                                    head=latest,
+                                    observed_ms=round((monotonic() - started) * 1000),
+                                )
+                            )
+                    for tab in tabs:
+                        await inspect(tab, latest)
+                        await tab.close()
+                    with self.connect() as db:
+                        control(db, "stop", run)
+                        assert not db.execute(
+                            "SELECT 1 FROM availability_observation"
+                        ).fetchone()
+                    if report:
+                        Path(report, "ask-changes.json").write_text(
+                            json.dumps(changes, indent=2)
+                        )
+
     async def test_kalshi_win_target_includes_direct_entry_fee(self):
         at = datetime.now(timezone.utc)
         self.ingest_current_schedule(at)

@@ -94,6 +94,49 @@ clusters.
 
 ## Verified paper trading
 
+### Main-first paper experiment
+
+With migration 169 installed, choose **Experiments → Review main-first**.
+During another run this is a read-only preview. **Start main-first experiment**
+requires a separate owner decision. Deployment leaves every run in place.
+This policy never submits orders. **Stop paper experiment** prevents new
+purchases. Existing fills can still receive grades and corrections.
+
+- The Dashboard discovers exact displayed dollars at the best ask from $1.
+  A four-contract ask at 25 cents qualifies. A 3.99-contract ask does not.
+  The separate $25 model, explicit previews and historical calculations keep
+  their own sizing. Upcoming can show inventory with unavailable pricing.
+- The [sampler](../app/storage/main_sampler.py) reads the current game
+  across venues in a single database snapshot. Ordinary exchange and
+  sportsbook inputs must still be valid when time windows open. At the
+  earlier known start, count back 60 minutes for mains, 30 for alternates
+  and 5 for the exclusive purchase cutoff. Observe the final 24 hours.
+- Model the largest legal position costing at most $10 after fees. Require
+  all of it at the ask, then at that price or better on the independent
+  checks. Enforce win divided by risk from 1/3 through 3 before display
+  rounding. Use the existing rounded 3.00% threshold. There is no extra
+  daily or concurrent paper cap. Collection and credit controls still apply.
+- Freeze the selected book's reciprocal main and normalized exact line.
+  Verify contenders within the original five-second limit. Choose highest
+  verified net EV among mains. Otherwise choose nearest to main per market,
+  then higher EV. Across market winners prefer fair probability closest to
+  half, then higher EV and stable offer ID. Missing checks that could change
+  the winner prevent execution. A separate book check has at most five
+  seconds, subject to earlier expiry and the same game cutoff.
+- The [decision ledger](../app/storage/main_decisions.py) protects one fill
+  per run and game. A resolved failure requires new economics and a ten-second
+  cooldown spanning both five-second checks. Skip unchanged failed terms.
+  The [storage limits](main-storage.md) also bound attempts and comparisons.
+
+Use **Game decisions** to distinguish sampled opportunities from checks and
+fills. **Export study ZIP** saves one unfiltered CSV and its matching context
+in a single read. Follow [offline replay](sportsbook-close.md) on the extracted
+pair. Use the same decisive grades for actual and expected dollars. Peak risk
+uses retained grade clocks, so corrections can change its reconstruction.
+Partial windows and unverified alternatives cannot establish missed profits.
+
+### Legacy first-full policy
+
 Experiments offers **Review paper trading** when no availability run is active.
 Starting requires owner confirmation. Deployment creates an empty ledger and
 never starts a run. The Dashboard works without either experiment.

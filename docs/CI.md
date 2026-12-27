@@ -18,8 +18,8 @@ multiple users, onboarding, marketing or an enterprise release process.
 | [Optional diagnostics](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Select health, audits, PostgreSQL, Compose, benchmarks or all. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
 
 On December 26, 2026 UTC the [main ruleset](https://github.com/dock108dev/predict/rules/27599510)
-required one approving review and dismissed stale approvals. GitHub did not
-require a status check at merge. Check `gh api repos/dock108dev/predict/rules/branches/main`
+required one approving review, dismissed stale approvals and required
+`CI readiness` at merge. Check `gh api repos/dock108dev/predict/rules/branches/main`
 for current rules. Release qualification is enforced in the workflow.
 The current PR workflow requests read-only permissions and no deployment credentials.
 The production environment still needs a separate main-only policy decision.

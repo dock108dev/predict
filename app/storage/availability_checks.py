@@ -3,10 +3,12 @@
 The exchange owns disposition pending -> checking. Sportsbook claims have
 a separate marker. A short row lock joins their results, never network I/O.
 """
+from datetime import timedelta
 
 from psycopg.types.json import Jsonb
 
-from app.comparison import availability_result, availability_sportsbook
+from app.comparison import availability_result, availability_sportsbook, main_first
+from .store import encoded
 from . import availability as ledger
 
 
@@ -77,14 +79,20 @@ def save(db, job, leg, value):
     from .availability_jobs import allowed
 
     with db.transaction():
-        row = db.execute("""SELECT disposition, result FROM public.availability_observation
+        row = db.execute("""SELECT disposition, result, deadline FROM public.availability_observation
             WHERE id=%s FOR UPDATE""", (job['id'],)).fetchone()
         evidence = row['result'] or {}
         if leg in evidence:
             return
         terminal = row['disposition'] not in ('pending', 'checking')
         at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
-        value = dict(value, persisted_at=at.isoformat(), timely=at <= job['committed_at'] + ledger.WINDOW)
+        main = job['original'].get('paper_policy') == main_first.POLICY
+        cutoff = job['committed_at'] + ledger.WINDOW
+        if main:
+            # The verifier's five seconds are inclusive. Quote expiry and
+            # the five-minute close are exclusive, including during pricing.
+            cutoff = min(cutoff, row['deadline'] - timedelta.resolution)
+        value = dict(value, persisted_at=at.isoformat(), timely=at <= cutoff)
         if leg == 'exchange':
             evidence.update(requests=value['requests'])
         if not terminal:
@@ -107,6 +115,16 @@ def save(db, job, leg, value):
             for field in ('stage', 'cooldown'):
                 if field in evidence['exchange']:
                     evidence[field] = evidence['exchange'][field]
+        if main:
+            from .main_measurements import RESULT_LIMIT
+            # Leave room for clocks and the decision. An oversized response
+            # can never authorize a fill, including after restart.
+            if len(encoded(evidence)) > RESULT_LIMIT - 16 * 1024:
+                if terminal:
+                    return
+                evidence = dict(availability_result.unknown('verification_capacity'),
+                                **{leg: dict(reason='verification_capacity')})
+                disposition = 'inconclusive'
         # Sample after pricing, inside the write itself. Keep both leg
         # verdicts but make the stored overall verdict agree with the row.
         db.execute("""WITH sample AS MATERIALIZED (
@@ -128,4 +146,7 @@ def save(db, job, leg, value):
                         'timely',false,'disposition','late','reason',leg || '_late','edge_survives',NULL)
                     ELSE saved || jsonb_build_object('timely',true) END
             FROM marked m WHERE o.id=%s""",
-            (job['committed_at'] + ledger.WINDOW, leg, disposition, Jsonb(evidence), job['id']))
+            (cutoff, leg, disposition, Jsonb(evidence), job['id']))
+    if main and disposition:
+        from .main_decisions import resolve
+        resolve(db)

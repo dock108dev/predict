@@ -48,7 +48,7 @@ class ComparisonLineage(PregameFixture):
             self.assertNotEqual(confirmed["times"]["received_at"], excluded["times"]["received_at"])
             self.assertNotEqual(confirmed["revision"], excluded["revision"])
             thin = replace(2, sequence=11, levels=[dict(price="0.48", quantity="2500")])
-            self.assertEqual(thin["eligibility_reason"], "below_minimum_size")
+            self.assertEqual(thin["eligibility_reason"], "insufficient_model_depth")
             self.assertEqual(thin["saved_price"]["observed_quantity"], "2500")
             self.assertNotIn("fee_basis", thin["saved_price"])
             self.assertIsNone(thin["display"]["net_ev"])

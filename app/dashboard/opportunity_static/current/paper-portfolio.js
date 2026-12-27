@@ -1,14 +1,15 @@
 // All amounts, rankings and comparable populations come from the same frozen report.
 import {count,link,node,pct,stack,table,money} from './workspace-ui.js';
-import {number,readable,selection,venue} from './workspace-format.js';
+import {fairOdds,number,readable,selection,venue} from './workspace-format.js';
 import {closingDetail,closingLabel,closingReport} from './sportsbook-close.js';
+import {comparison as decisionComparison} from './main-first.js';
 import {performanceFigure} from './experiment-analysis.js';
 
 const missing='Unavailable';
 const positive=value=>number(value)>0?'+':'';
 const profit=value=>positive(value)+money(value);
 const rate=value=>positive(value)+pct(value);
-const cents=value=>number(value)==null?missing:(number(value)*100).toLocaleString('en-US',{maximumFractionDigits:5})+'¢';
+const odds=value=>fairOdds(value)??missing;
 const contracts=value=>number(value)?.toLocaleString('en-US',{maximumFractionDigits:6})??missing;
 const note=text=>node('p',text,'experiment-note');
 const date=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
@@ -44,12 +45,12 @@ function path(row,{when,title,inspect},close) {
   };
   const book=row.checked_reference_book?venue(row.checked_reference_book):missing;
   const available=(row.execution_availability_is_lower_bound?'≥ ':'')+contracts(row.execution_available_native_quantity);
-  step('Detected',row.detected_at,ev(row,'original')+' EV · '+cents(row.original_best_price)+' ask');
-  step('Verified',row.persisted_at,ev(row,'checked')+' EV · '+cents(row.checked_best_price)+' ask',
-    book+' · '+pct(row.checked_fair_probability)+' fair chance');
-  step('Execution check',row.execution_received_at,cents(row.execution_best_price)+' ask · '+available+' eligible contracts',
+  step('Detected',row.detected_at,ev(row,'original')+' EV · '+odds(row.original_best_price)+' ask');
+  step('Verified',row.persisted_at,ev(row,'checked')+' EV · '+odds(row.checked_best_price)+' ask',
+    book+' · Fair odds '+odds(row.checked_fair_probability));
+  step('Execution check',row.execution_received_at,odds(row.execution_best_price)+' ask · '+available+' eligible contracts',
     'New request · '+when(row.execution_requested_at));
-  step('Simulated fill',row.paper_finished_at,ev(row,'execution')+' EV · '+cents(row.execution_modeled_average_price)+' average',
+  step('Simulated fill',row.paper_finished_at,ev(row,'execution')+' EV · '+odds(row.execution_modeled_average_price)+' average',
     contracts(row.execution_modeled_native_quantity)+' contracts');
   const reason=row.grade_reason?title(row.grade_reason):row.grade_state==='pending'?'Awaiting a matching result':missing;
   const observed=row.grade_state==='pending'&&!row.grade_observed_at?undefined:row.grade_observed_at;
@@ -57,6 +58,7 @@ function path(row,{when,title,inspect},close) {
   const inspectButton=node('button','Inspect evidence #'+row.id);
   inspectButton.type='button';
   inspectButton.onclick=()=>inspect(inspectButton,row);
+  if (row.main_decision) panel.append(decisionComparison(row.main_decision,{title,when}));
   panel.append(steps,figures([
     ['Posted odds',row.execution_posted_odds??missing],['After-fee odds',row.execution_effective_odds??missing],
     ['Modeled fees',money(row.execution_modeled_fee_usd)],['Profit if won',profit(row.execution_modeled_win_profit_usd)],
@@ -84,7 +86,9 @@ function trade(row,settled,tools,close) {
   const entry=node('span',undefined,'portfolio-entry');
   entry.append(node('strong',tools.title(row.venue)),node('small','Filled '+at(row.paper_finished_at)),
     node('small',status(row)+(settled?' · '+score(row):''),row.grade_state==='unresolved'?'study-warning':''));
-  summary.append(heading,entry,measure('Avg. entry',cents(row.execution_modeled_average_price)),
+  const price=measure('Avg. odds',odds(row.execution_modeled_average_price));
+  if (row.execution_effective_odds) price.append(node('small',row.execution_effective_odds+' after fees'));
+  summary.append(heading,entry,price,
     measure('Stake',row.missing_terms?missing:money(row.execution_modeled_stake_usd)),measure('EV at fill',ev(row,'execution')),
     measure('Expected',row.missing_terms?missing:profit(row.execution_modeled_expected_profit_usd)));
   if (settled) {
@@ -128,7 +132,7 @@ function toolsBar(data,scope,panel,sort,{url,api,choose,navigate,title}) {
     navigate(next);
   };
   filters.append(node('summary','Filter & sort'),form);
-  bar.append(filters,node('small','After-fee EV · Eastern time'));
+  bar.append(filters,node('small','American odds · After-fee EV · Eastern time'));
   const page=data.page;
   const pinned={...target,through:data.through};
   if (page>1) bar.append(link('Previous',url({...pinned,page:page-1})));

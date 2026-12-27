@@ -1,0 +1,77 @@
+"""Exact time boundaries and selection ordering independent of receipt order."""
+from copy import deepcopy
+from datetime import timedelta
+from itertools import permutations
+
+import pytest
+
+from app.comparison import main_first as policy
+from app.comparison.current_pregame import ReferenceInputs, reference
+from app.storage.sportsgameodds_reference import prepare_page
+from tests.test_availability_sportsbook import AT, detection, fresh_page
+
+
+def candidate(identity, ev, distance, probability='.4', family='spread'):
+    return dict(id=identity, ev=ev, distance=distance, probability=probability, family=family,
+                role='main' if distance == 0 else 'alternate')
+
+
+def test_ranking():
+    high = candidate('a','.065',1)
+    main = candidate('b','.04',0)
+    near = candidate('c','.033','.5','.45')
+    far = candidate('d','.1',2,'1/3')
+    total = candidate('e','.03',7,'0.499999999999999999999999999999999999','total')
+    for rows, expected in [
+        ([main,high],main), ([dict(main,ev='.015'),high],high), ([near,high,far],near),
+        ([main,high,near,total],main), ([near,high,far,total],total),
+        ([dict(high,distance='.5'),near],dict(high,distance='.5')),
+        ([dict(high,id='z'),high],high), ([dict(total,reason='expired'),near],near),
+        ([dict(main,id='third',ev='.039'),main],main),
+    ]:
+        for order in permutations(rows):
+            assert policy.choose(order)[0] == expected
+
+
+@pytest.mark.parametrize('role,opens',[('main',60),('alternate',30)])
+def test_boundaries(role, opens):
+    for seconds in (opens*60+1,opens*60,opens*60-1,301,300,299):
+        assert (policy.window(timedelta(seconds=seconds),role) is None) == (300 < seconds <= opens*60)
+
+
+def test_selected_book_missing_and_conflicting_anchors():
+    original = detection()
+    record = original['record']
+    raw = prepare_page(fresh_page())
+    for kind in ('complete','missing','contradictory','multiple'):
+        rows = deepcopy(raw)
+        if kind == 'missing':
+            rows = [r for r in rows if r['facts']['venue'] != 'fanduel' or r['facts']['alternate']]
+        elif kind == 'contradictory':
+            next(r['facts'] for r in rows if r['facts']['venue']=='fanduel' and r['facts']['alternate'])['alternate'] = False
+        elif kind == 'multiple':
+            rows += [dict(r, facts=dict(r['facts'],line='10.5')) for r in rows if not r['facts']['alternate']]
+        inputs = ReferenceInputs({'game':rows})
+        ref = reference(record, inputs, at=AT)
+        if kind == 'complete':
+            role = policy.classify(record, ref, inputs, AT)
+            assert (role['role'],role['anchor'],role['distance']) == ('alternate','17/2','1')
+        else:
+            with pytest.raises(ValueError, match='anchor|classification'):
+                policy.classify(record, ref, inputs, AT)
+
+
+@pytest.mark.parametrize('side,signed',[('away','+7.5'),('home','-7.5')])
+def test_equivalent_spreads(side,signed):
+    record = detection()['record']
+    record['market_identity']['family'] = 'spread'
+    record['selection'].update(predicate='cover',participant=record['event'][side],signed_line=signed)
+    rows = prepare_page(fresh_page())
+    for r in rows:
+        q = r['facts']
+        home = q['side'] == 'over'
+        q.update(market='spread', side='home' if home else 'away', line=('-' if home else '')+q['line'])
+    inputs = ReferenceInputs({'game':rows})
+    ref = reference(record, inputs, at=AT)
+    role = policy.classify(record,ref,inputs,AT)
+    assert (role['strike'],role['anchor'],role['distance']) == ('-15/2','-17/2','1')

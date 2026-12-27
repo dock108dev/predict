@@ -36,7 +36,7 @@ def test_coverage_precedes_grouping_and_paging_and_counts_each_exclusion_once():
     snapshot = board([
         first,
         side("empty", "confirmed_empty", price=None),
-        side("thin", "below_minimum_size", ev=".04", size="4"),
+        side("thin", "below_minimum_size", ev=".04", size=".99"),
         side("both", "below_minimum_size", price=".01", size="3"),
         side("one", "reference_two_trusted_books_required"),
         side("terms", "depth_equality_probability_unverified"),
@@ -86,3 +86,28 @@ def test_ask_priority_changes_on_the_same_snapshot_across_blocks():
         assert (page["total"], page["live_total"]) == (131, 0)
         assert page["rows"][0]["id"] == expected
         assert page["valuation_coverage"]["rank_exclusions"] == {"no_price": 130, "unknown": 1}
+
+
+def test_snapshot_requires_exact_ask_size_for_rank_and_arrivals():
+    snapshot = board([
+        side('unknown', ev='.04', size=None),
+        side('rounds_up', ev='.04', size='399/400'),
+        side('boundary', ev='.04', size='1', saved_price={'revision': 'old'}),
+        side('above', ev='.04', size='1.01'),
+    ])
+    for view in ('upcoming', 'ranked'):
+        packet = snapshot.select(None, None, None, **dict(DEFAULT_VIEW, view=view))
+        assert packet['live_total'] == packet['valuation_coverage']['at_price_minimum'] == 2
+        assert packet['valuation_coverage']['rank_exclusions'] == dict(quantity=1, size_unknown=1)
+        arrivals = packet['positive_offers']
+        assert {r['id'] for r in arrivals} == {'boundary', 'above'}
+        assert all('liquidity' in r and 'dashboard_depth' not in r and 'saved_price' not in r for r in arrivals)
+        assert {r['id'] for r in packet['rows'] if 'dashboard_depth' in r} == {'boundary', 'above'}
+
+
+def test_novig_arrivals_preserve_the_current_depth_witness():
+    witness = dict(revision='committed', observed_quantity='16000')
+    quote = side('novig-book', ev='.04', revision='committed', size='56', saved_price=witness)
+    quote['venue'] = 'novig'
+    packet = board([quote]).select(None, None, None, **DEFAULT_VIEW)
+    assert packet['positive_offers'][0]['saved_price'] == packet['rows'][0]['saved_price'] == witness

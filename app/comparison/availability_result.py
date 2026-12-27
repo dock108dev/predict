@@ -2,7 +2,7 @@
 from fractions import Fraction
 
 from app.storage.store import stamp
-from . import execution_contract, net_win
+from . import execution_contract, main_risk, net_win
 
 
 def unknown(reason):
@@ -30,8 +30,10 @@ def assess(original, book, reference, *, at, trigger_at, reference_reason=None, 
     before = Fraction(original['reference']['probability'])
     latest = Fraction(reference['probability']) if reference else None
     terms = dict(at=at, expected=expected, price_limit=limit)
-    execution = net_win.evaluate(book, probability=latest, **terms)
-    unchanged = execution if latest == before else net_win.evaluate(book, probability=before, **terms)
+    main = original.get('paper_policy') == main_risk.POLICY
+    price_book = main_risk.evaluate if main else net_win.evaluate
+    execution = price_book(book, probability=latest, **terms)
+    unchanged = execution if latest == before else price_book(book, probability=before, **terms)
     ev = execution.get('modeled_net_ev')
     status = execution['size_status']
     price = size = None
@@ -41,8 +43,9 @@ def assess(original, book, reference, *, at, trigger_at, reference_reason=None, 
         price = Fraction(execution['best_price']) <= limit
         if status in ('full_size', 'partial_size'):
             size = status == 'full_size'
-    decision = net_win.rounded_ev if round_ev else Fraction
+    decision = net_win.rounded_ev if round_ev or main else Fraction
     survives = None if ev is None else decision(ev) >= net_win.MINIMUM_EV
+    odds_failed = main and ev is not None and not execution['effective_odds_in_range']
     flags = []
     if price is False:
         flags.append('price_moved')
@@ -50,22 +53,31 @@ def assess(original, book, reference, *, at, trigger_at, reference_reason=None, 
         flags.append('insufficient_depth')
     if survives is False:
         flags.append('edge_below_threshold')
+    if odds_failed:
+        flags.append(main_risk.ODDS_REASON)
+        survives = False
     if latest is not None and latest != before:
         flags.append('sportsbook_moved')
     if book['levels'] and Fraction(book['levels'][0]['price']) < limit:
         flags.append('price_improved')
     if not reference:
         flags.append(reference_reason or 'reference_missing')
-    if execution.get('reason'):
+    if execution.get('reason') and execution['reason'] not in flags:
         flags.append(execution['reason'])
     if price and size and survives:
         disposition = 'confirmed'
+    elif price and size and odds_failed:
+        disposition = 'edge_below_threshold'
     elif False in (price, size, survives):
         disposition = flags[0]
     else:
         disposition = 'inconclusive'
+    reason = disposition
+    if disposition == 'inconclusive':
+        reason = reference_reason or execution.get('reason') or 'missing_terms'
+    elif odds_failed:
+        reason = main_risk.ODDS_REASON
     return dict(price_available=price, sufficient_depth=size, edge_survives=survives,
                 disposition=disposition, flags=flags, book=book, reference=reference,
                 original_fair_ev=unchanged.get('modeled_net_ev'), liquidity=execution,
-                reason=(reference_reason or execution.get('reason') or 'missing_terms')
-                if disposition == 'inconclusive' else disposition)
+                reason=reason)

@@ -84,10 +84,22 @@ def mount(app):
         if request.method == 'POST':
             body = await read_json(request)
             if (query or not isinstance(body, dict) or set(body) != {'action','expected_run'}
-                    or body['action'] not in ('start','stop','start_paper')):
+                    or body['action'] not in ('start','stop','start_paper','start_main')):
                 raise PublicRequestError('Choose Start or Stop for this study.')
             return _response(await work(availability.control, body['action'], study_run(body['expected_run']),
                                         read_only=False, lane=study_controls))
+        if 'measured_game' in query:
+            game = query['measured_game']
+            if len(query) != 2 or not query.get('run') or not 0 < len(game) <= 512 or game == '*':
+                raise PublicRequestError('Choose a game in a saved study.')
+            value = await work(availability_report.measured_game, study_run(query['run']), game, lane=study_reads)
+            return _response(value)
+        if 'snapshot' in query:
+            if len(query) != 2 or query['snapshot'] != '1' or not query.get('run'):
+                raise PublicRequestError('Choose a complete study to export.')
+            result = await work(availability_report.snapshot, study_run(query['run']), lane=study_reads)
+            return web.Response(body=result, content_type='application/zip', headers={**HEADERS,
+                'Content-Disposition':'attachment; filename="predict-paper.zip"'})
         filters = {key:query[key] for key in ('venue','disposition','verification','search','paper_status','paper_outcome','sort','portfolio') if key in query}
         page = query.get('page','1')
         through = query.get('through')

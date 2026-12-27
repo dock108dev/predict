@@ -524,3 +524,18 @@ dialog.study-detail {
   .closing-report .portfolio-figures { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .closing-grid { grid-template-columns:1fr; gap:12px; }
 }
+
+.main-comparison { margin-block:12px; }
+.main-contender {
+  display:grid;
+  grid-template-columns:minmax(0,2.8fr) repeat(5,minmax(0,1fr));
+  align-items:center;
+  gap:8px;
+  padding-block:12px;
+  border-top:1px solid var(--line);
+}
+@media(max-width:900px) {
+  .main-contender { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .main-contender > div:first-child { grid-column:1/-1; }
+  .main-contender .study-metric { grid-column:auto; text-align:start; }
+}

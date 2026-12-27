@@ -1,6 +1,6 @@
 // Rates arrive in percentage units. Preserve nulls and the server's full-precision verdicts.
 import {node,table,usd,pct} from './workspace-ui.js';
-import {venue,selection,percent,number,dateTime} from './workspace-format.js';
+import {fairOdds,venue,selection,percent,number,dateTime} from './workspace-format.js';
 
 const labels={
   awaiting:'Awaiting kickoff',missing_line:'Missing exact sportsbook line',
@@ -15,24 +15,30 @@ const change=value=>rate(value).replaceAll('%',' pp');
 const share=(n,d)=>d?pct(n/d):'Unavailable';
 const age=s=>s==null?'Unavailable':Math.floor(s/60)+'m '+Math.floor(s%60)+'s';
 const note=text=>node('p',text,'experiment-note');
-const fair=p=>number(p)==null?'Unavailable':number(p).toFixed(2)+'%';
-const books=map=>Object.entries(map).map(([book,p])=>venue(book)+' '+fair(p)).join(' · ')||'Unavailable';
+const percentage=p=>number(p)==null?'Unavailable':number(p).toFixed(2)+'%';
+// Book maps use percentage units. The selected close also has an exact fraction.
+const bookOdds=p=>fairOdds(p,100n)??'Unavailable';
+const closeOdds=t=>fairOdds(t.probability_exact)??bookOdds(t.probability_pct);
+const books=map=>Object.entries(map).map(([book,p])=>venue(book)+' '+bookOdds(p)).join(' · ')||'Unavailable';
 
 export function closingLabel(t) {
-  return 'Sportsbook close · '+(t?.status==='available'?rate(t.close_pct)+' ('+change(t.change_pp)+')':reason(t?.status));
+  return 'Sportsbook close · '+(t?.status==='available'?closeOdds(t)+' fair · EV '+rate(t.close_pct)+' ('+change(t.change_pp)+')':reason(t?.status));
 }
 
 export function closingDetail(t) {
   const body=node('div',undefined,'trade-benchmark');
   body.append(node('strong',closingLabel(t)));
+  if (t?.status!=='available'&&Object.keys(t?.entry_books||{}).length) {
+    body.append(note('Fair odds at entry · '+books(t.entry_books)));
+  }
   if (t?.status==='available') {
     body.append(note((t.positive?'Beat the close':'Did not beat the close')+' · '+
       (t.improved?'Improved':number(t.change_pp)<0?'Deteriorated':'Unchanged')+' · '+
       (t.threshold?'Met the 3% rule':'Below the 3% rule')),
-      note(venue(t.book)+' · '+fair(t.probability_pct)+' fair chance · Oldest contributing price '+age(t.age_seconds)+' before kickoff'),
-      note('Entry · '+books(t.entry_books)),note('Close · '+books(t.books)),
+      note(venue(t.book)+' · Fair odds '+closeOdds(t)+' · Oldest contributing price '+age(t.age_seconds)+' before kickoff'),
+      note('Fair odds at entry · '+books(t.entry_books)),note('Fair odds at close · '+books(t.books)),
       note((t.books_changed?'Contributing books changed':'Same contributing books')+
-        (t.common_book_change_pp==null?'':' · Fair chance change across common books '+change(t.common_book_change_pp))),
+        (t.common_book_change_pp==null?'':' · Change in lowest fair probability across shared books '+change(t.common_book_change_pp))),
       note('Oldest source '+dateTime(t.source_at)+' · Received '+dateTime(t.received_at)+' · Cutoff '+dateTime(t.cutoff)));
   } else if (t?.status==='stale') {
     body.append(note('Fewer than two complete pairs passed the 15-minute source age check at kickoff.'));
@@ -99,7 +105,7 @@ export function closingReport(c) {
   if (c.matched) box.append(stats);
   const grid=node('div',undefined,'closing-grid');
   const text=node('div');
-  text.append(node('strong',c.elapsed?c.matched+' of '+c.elapsed+' past kickoff matched · '+fair(c.coverage_pct):'Closing EV unavailable'),
+  text.append(node('strong',c.elapsed?c.matched+' of '+c.elapsed+' past kickoff matched · '+percentage(c.coverage_pct):'Closing EV unavailable'),
     note(c.total+(c.total===1?' purchase':' purchases')+' · '+c.awaiting+' awaiting kickoff'));
   for (const [key,n] of Object.entries(c.missing)) text.append(note(n+' · '+reason(key)));
   if (c.matched) {
@@ -109,15 +115,15 @@ export function closingReport(c) {
         .map(([name,n])=>[name,n+' / '+c.matched,share(n,c.matched)])));
     const s=c.settled;
     if (s.n) text.append(note(s.n+' matched wins and losses · '+usd(s.stake_usd)+' staked · Expected '+usd(s.entry_usd)+
-      ' at entry and '+usd(s.close_usd)+' at close · Actual '+usd(s.actual_usd)+' ('+fair(s.roi_pct)+' ROI).'));
+      ' at entry and '+usd(s.close_usd)+' at close · Actual '+usd(s.actual_usd)+' ('+percentage(s.roi_pct)+' ROI).'));
     grid.append(scatter(points));
   }
   grid.prepend(text);
   box.append(grid);
   if (c.matched) box.append(note('Fixed fill, fees and stake · Missing closes can bias the sample. Trades in one game share risk.'));
   if (points.length) {
-    box.append(disclosure('Matched purchases and source ages',table(['Trade','Exchange','Entry EV','Closing EV','Change','Book','Age'],
-      points.map(([id,t])=>['#'+id+' · '+t.game+' · '+selection({...t,selection_label:t.selection}),exchange(t.venue),rate(t.entry_pct),rate(t.close_pct),change(t.change_pp),venue(t.book),age(t.age_seconds)]))));
+    box.append(disclosure('Matched purchases and source ages',table(['Trade','Exchange','Entry EV','Closing EV','Change','Fair close','Book','Age'],
+      points.map(([id,t])=>['#'+id+' · '+t.game+' · '+selection({...t,selection_label:t.selection}),exchange(t.venue),rate(t.entry_pct),rate(t.close_pct),change(t.change_pp),closeOdds(t),venue(t.book),age(t.age_seconds)]))));
     const names={venue:'Exchange',league:'League',family:'Market',age:'Source age',lead:'Time to start',books:'Books at close',entry_ev:'Entry EV'};
     box.append(disclosure('Closing coverage by group',table(['Group','Matched / elapsed','Entry EV','Closing EV','Change'],
       Object.entries(c.breakdowns).flatMap(([key,groups])=>Object.entries(groups).map(([label,v])=>[

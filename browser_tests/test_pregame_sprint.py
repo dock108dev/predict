@@ -176,7 +176,9 @@ def test_touch_back_to_game_preserves_context_and_unavailable_ev(
             row.update(id=f"quote-{i}", bet_id=f"line-{i}", main=i == 0)
             row["selection"]["signed_line"] = str(-i - 0.5)
             rows.append(row)
-        unavailable = rows[-1]
+        # The most negative spread sorts directly below the main. Use a
+        # middle alternate so returning at scrollTop 0 can never pass.
+        unavailable = rows[10]
         unavailable.update(
             reference=None, ev_unavailable_reason="exact_reference_pair_missing"
         )
@@ -323,16 +325,22 @@ def test_touch_back_to_game_preserves_context_and_unavailable_ev(
             )
             assert abs((await close.bounding_box())["y"] - close_y) < 1
             # Inspect the retained price lacking a usable reference probability.
-            line = page.locator('#game-content .line-open[data-quote-id="quote-19"]')
+            line = page.locator(
+                f'#game-content .line-open[data-quote-id="{unavailable["id"]}"]'
+            )
             await line.scroll_into_view_if_needed()
-            parent_scroll = await page.locator("#game-content").evaluate(
-                "e=>e.scrollTop"
-            )
-            await line.evaluate(
-                "button=>button.addEventListener('pointerdown',event=>event.preventDefault())"
-            )
+            # Momentum and tap positioning can still move the list. Observe
+            # the visible position as the tap activates the comparison.
+            await line.evaluate("""button => {
+                button.addEventListener('pointerdown', event => event.preventDefault());
+                button.addEventListener('click', () => {
+                    window.gameScrollAtOpen = button.closest('#game-content').scrollTop;
+                }, {capture: true, once: true});
+            }""")
             await line.tap()
             await expect(page.locator("#comparison")).to_be_visible()
+            parent_scroll = await page.evaluate("window.gameScrollAtOpen")
+            assert parent_scroll > 0
             await expect(page.locator("#comparison-content")).to_contain_text(
                 "EV unavailable"
             )

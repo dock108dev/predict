@@ -10,9 +10,11 @@ import json
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from app.comparison import main_first, main_risk
 from app.comparison.net_win import qualifies
-from app.research import sportsbook_close, verified_portfolio as portfolio
-from app.storage.store import stamp
+from app.research import main_report, sportsbook_close, verified_portfolio as portfolio
+from app.research.verified_report import american_price
+from app.storage.store import hashed, stamp
 from app.storage.verified_paper import POLICY, selection_key
 
 ZONE = ZoneInfo("America/New_York")
@@ -34,8 +36,8 @@ def group(rows, by):
 
 def validate(rows, meta):
     run = meta["run"]
-    if run["settings"]["paper_policy"] != POLICY or not run["id"]:
-        raise ValueError("requires a verified first-full paper run")
+    if run["settings"]["paper_policy"] not in (POLICY, main_first.POLICY) or not run["id"]:
+        raise ValueError("requires a verified paper run")
     if len(rows) != meta["total"] or len(rows) != meta.get("selected", len(rows)):
         raise ValueError("need the full unfiltered export and matching report")
     ids = [int(r["id"]) for r in rows]
@@ -91,6 +93,116 @@ def coverage(rows):
     return counts, attempts
 
 
+def _priced(row, prefix):
+    if not main_risk.valid_terms(row, prefix):
+        return False
+    p = F(row[prefix + "fair_probability"])
+    stake = F(row[prefix + "modeled_stake_usd"])
+    quantity = F(row[prefix + "modeled_native_quantity"])
+    return 0 < p < 1 and p * quantity - stake == F(row[prefix + "modeled_expected_profit_usd"])
+
+
+def _replay_choice(candidates):
+    """Rebuild priorities independently from the CSV, after checking economic terms."""
+    passed = (c for c in candidates if not c.get("reason"))
+    ordered = sorted(passed, key=lambda c: (-F(c["ev"]), c["id"]))
+    nearest = {}
+    for c in ordered:
+        if c["role"] == "main":
+            return c, "highest_main_ev"
+        if c["role"] != "alternate" or c["anchor"] is None or F(c["distance"]) < 0:
+            raise ValueError("missing alternate classification")
+        peer = nearest.get(c["family"])
+        if peer is None or F(c["distance"]) < F(peer["distance"]):
+            nearest[c["family"]] = c
+    if not nearest:
+        return None, "no_verified_choice"
+    winner = min(nearest.values(), key=lambda c: (
+        abs(2 * F(c["probability"]) - 1), -F(c["ev"]), c["id"]))
+    return winner, "nearest_then_even"
+
+
+def _decision(attempt, cohort):
+    """Match the frozen comparison to the actual CSV verification receipts."""
+    decision = json.loads(attempt["main_decision"])
+    if decision["reason"] == "decision_capacity" and attempt["paper_status"] == "abstained":
+        return decision
+    candidates = decision["candidates"]
+    saved = {str(c["observation_id"]): c for c in candidates}
+    if len(saved) != len(candidates) or set(saved) != {r["id"] for r in cohort}:
+        raise ValueError("incomplete main-first decision membership")
+    for row in cohort:
+        c = saved[row["id"]]
+        if any((c[k] or None) != (row[k] or None) for k in ("revision", "venue", "family", "side")):
+            raise ValueError("inconsistent main-first contender")
+        role = json.loads(row["main_classification"])
+        if (any(c[k] != role[k] for k in ("role", "anchor", "distance"))
+                or stamp(decision["cutoff"]) != stamp(row["detected_at"])
+                or bool(c.get("reason")) != (row["disposition"] != "confirmed")):
+            raise ValueError("inconsistent main-first evidence")
+        if (not row.get("offer_id") or c["id"] != row["offer_id"]
+                or "line" not in c or (c["line"] or None) != (row["line"] or None)):
+            raise ValueError("inconsistent main-first offer")
+        if c.get("reason"):
+            continue
+        if (row["disposition"] != "confirmed" or not _priced(row, "checked_")
+                or F(c["ev"]) != F(row["checked_modeled_net_ev"])
+                or F(c["probability"]) != F(row["checked_fair_probability"])
+                or c.get("risk") != row["checked_modeled_stake_usd"]
+                or c.get("expected") != row["checked_modeled_expected_profit_usd"]
+                or c.get("effective_odds") != row["checked_effective_odds"]
+                or c.get("effective_odds") != american_price(
+                    F(row["checked_modeled_stake_usd"]) / F(row["checked_modeled_native_quantity"]))):
+            raise ValueError("inconsistent main-first verification")
+    winner, reason = _replay_choice(candidates)
+    if any(
+        row["disposition"] not in ("confirmed", "price_moved", "insufficient_depth", "edge_below_threshold")
+        and not (winner and winner["role"] == "main" and saved[row["id"]]["role"] == "alternate")
+        for row in cohort
+    ):
+        winner, reason = None, "comparison_incomplete"
+    if decision["reason"] != reason:
+        raise ValueError("inconsistent main-first decision")
+    if decision["winner"] is not None:
+        if (not winner or decision["winner"] != winner["id"]
+                or str(winner["observation_id"]) != attempt["id"]):
+            raise ValueError("inconsistent main-first ranking")
+    elif winner or attempt["paper_status"] == "filled":
+        raise ValueError("purchase without a verified winner")
+    return decision
+
+
+def main_coverage(rows):
+    """One comparison per episode, at most one purchase per game across retries."""
+    groups = group(rows, "episode")
+    counts = Counter({"Decision cohorts": len(groups), "Contenders": len(rows)})
+    attempts, decisions, filled = [], [], set()
+    for episode, cohort in groups.items():
+        game = cohort[0]["canonical_game_id"]
+        if (not game or episode == "unknown"
+                or any(r["canonical_game_id"] != game or not _priced(r, "original_") for r in cohort)):
+            raise ValueError("invalid main-first cohort")
+        picked = [r for r in cohort if r["paper_pick"]]
+        if len(picked) > 1 or any(r["paper_status"] == "filled" and not r["paper_pick"] for r in cohort):
+            raise ValueError("invalid main-first attempts")
+        if not picked:
+            counts["No decision recorded"] += 1
+            continue
+        row = picked[0]
+        if row["paper_pick"] != hashed([game, episode]):
+            raise ValueError("invalid main-first attempt identity")
+        decision = _decision(row, cohort)
+        decisions.append(dict(decision, game=row.get("game"), game_id=game, status=row["paper_status"], outcome=row.get("paper_reason")))
+        if row["paper_status"] == "filled":
+            if (game in filled or not _priced(row, "execution_")
+                    or F(row["execution_fair_probability"]) != F(row["checked_fair_probability"])):
+                raise ValueError("duplicate or inconsistent main-first purchase")
+            filled.add(game)
+        counts["Decision attempts"] += 1
+        attempts.append(row)
+    return counts, attempts, decisions
+
+
 def project(row):
     """CSV maps NULL to empty string. Restore the app's evidence checks."""
     row = {k: v or None for k, v in row.items()}
@@ -139,6 +251,9 @@ def decorate(row):
     row["price_band"] = band(
         row["price"] * 100, [20, 30, 50], ["<20¢", "20–<30¢", "30–<50¢", "50¢+"]
     )
+    if row.get("execution_version") == main_risk.VERSION:
+        row["price_band"] = main_report.price_band(row)
+        row["lead"] = main_report.timing(row)
     row["ev_band"] = band(
         row["ev"] * 100, [3, 5, 10], ["<3%", "3–<5%", "5–<10%", "10%+"]
     )
@@ -307,7 +422,18 @@ def grade_drawdown(matched):
 
 def evaluate(rows, meta, prior=None):
     start, end = validate(rows, meta)
-    counts, attempts = coverage(rows)
+    policy = meta["run"]["settings"]["paper_policy"]
+    if policy == main_first.POLICY:
+        counts, attempts, decisions = main_coverage(rows)
+        saved = (meta.get("paper") or {}).get("decisions")
+        if saved is not None:
+            csv_decisions = {r["episode"]: json.loads(r["main_decision"]) for r in attempts}
+            comparison = {d["episode"]: d["comparison"] for d in saved if d.get("comparison")}
+            if comparison != csv_decisions:
+                raise ValueError("export differs from the supplied decisions")
+    else:
+        counts, attempts = coverage(rows)
+        decisions = []
     projected = [project(r) for r in attempts if r["paper_status"] == "filled"]
     projected.sort(key=lambda r: (stamp(r["paper_finished_at"]), int(r["id"])))
     app = portfolio.summarize(projected, start=0, size=0, sort="newest")
@@ -324,6 +450,14 @@ def evaluate(rows, meta, prior=None):
                 raise ValueError(
                     "export differs from the supplied Performance snapshot"
                 )
+    main_data = {}
+    if policy == main_first.POLICY:
+        main_data.update(exposure=main_report.exposure(projected),
+                         purchase_groups=main_report.grouped(projected))
+        for key, value in main_data.items():
+            if key in meta and meta[key] != value:
+                raise ValueError("export differs from the supplied " + key)
+        main_data["measurements"] = meta.get("measurements")
     closing = meta.get("closing")
     if closing is not None:
         # Replay saved physical prices and original cashflows. A modified
@@ -367,11 +501,12 @@ def evaluate(rows, meta, prior=None):
         dict(game=part[0]["game"], **performance(part))
         for part in group(fills, "canonical_game_id").values()
     ]
+    checks = rows if policy == main_first.POLICY else attempts
     dispatch = Counter(
         ("Both" if r["sportsbook_requested_at"] else "Exchange only")
         if r["exchange_sent_at"]
         else ("Sportsbook only" if r["sportsbook_requested_at"] else "Neither")
-        for r in attempts
+        for r in checks
     )
     columns = (
         "id",
@@ -384,6 +519,7 @@ def evaluate(rows, meta, prior=None):
         "venue",
         "paper_finished_at",
         "hours",
+        "execution_best_price",
         "execution_modeled_native_quantity",
         "execution_modeled_fee_usd",
         "price",
@@ -412,13 +548,16 @@ def evaluate(rows, meta, prior=None):
         end=end.isoformat(),
         run=meta["run"]["id"],
         observations=len(rows),
+        policy=policy,
+        decisions=decisions,
+        **main_data,
         closing=closing,
         coverage=counts,
         dispatch=dispatch,
         dispositions=Counter(r["paper_reason"] or r["paper_status"] for r in attempts),
         neither=[
             r["id"]
-            for r in attempts
+            for r in checks
             if not (r["exchange_sent_at"] or r["sportsbook_requested_at"])
         ],
         gaps=meta["gaps"],

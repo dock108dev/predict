@@ -91,7 +91,7 @@ const activationOffers = new WeakMap();
 const recentQuotes = new Map();
 const recentQuoteLimit = 12;
 const filterNames = ['sport', 'horizon_hours', 'family', 'venue', 'view', 'sort'];
-const liveDefaults = Object.freeze({min_depth_usd: '25', odds_min: '-500', odds_max: '500'});
+const liveDefaults = Object.freeze({min_depth_usd: '1', odds_min: '-500', odds_max: '500'});
 const thresholdNames = Object.keys(liveDefaults);
 const defaultPageSize = '50';
 const initialUpdatesDelay = 2000;
@@ -673,8 +673,8 @@ function quoteAge(row) {
 function bookCue(row) {
   const model = row.liquidity;
   if (model?.price_model && !row.savedSnapshot && !row.price_is_saved && row.book_status === 'fresh' &&
-      !interruptedPrice(row) && model.best_level_quantity != null) {
-    const cue = node('span', cash.format(number(model.best_level_purchase_usd)), 'dashboard-book-cue');
+      !interruptedPrice(row) && model.best_level_quantity != null && model.best_level_purchase_usd != null) {
+    const cue = node('span', pricingCash.format(number(model.best_level_purchase_usd)), 'dashboard-book-cue');
     cue.append(node('small', model.best_level_quantity + ' contracts'));
     if (model.modeled_native_quantity && !model.full_size_supported)
       cue.append(node('small', model.size_status === 'partial_size' ? 'Thin at ask' : 'More depth unknown'));
@@ -724,7 +724,7 @@ function bookCue(row) {
     const cue = node('span', state, 'dashboard-book-cue');
     const size = number(liquidity?.best_level_purchase_usd);
     if (row.book_status === 'fresh' && size !== null &&
-        ['below_minimum_size', 'odds_outside_range'].includes(row.eligibility_reason)) {
+        ['below_minimum_size', 'odds_outside_range', 'insufficient_model_depth'].includes(row.eligibility_reason)) {
       cue.append(node('small', `${cash.format(size)} available`));
     }
     if (row.eligible_until_reason) cue.title = `Validity limited by ${readable(row.eligible_until_reason)}`;
@@ -774,8 +774,9 @@ function evidenceButton(row, label) {
 function comparisonStake(row) {
   // Capture the selected cash budget before opening details. Worktable
   // filters can serialize fractional dollars as ratios (e.g. 41/4).
-  const applied = row.dashboard_depth?.intended_stake_usd ?? snapshot?.filters?.min_depth_usd;
-  return String(number(applied) ?? liveDefaults.min_depth_usd);
+  const minimum = number(snapshot?.filters?.min_depth_usd);
+  const custom = minimum !== Number(liveDefaults.min_depth_usd) ? minimum : null;
+  return String(number(row.dashboard_depth?.intended_stake_usd) ?? custom ?? 25);
 }
 
 function verificationSelection(row, budget = comparisonStake(row)) {
@@ -1011,7 +1012,7 @@ function offerRow(row, expanded, sharedBasis) {
   cell(tr, row.savedSnapshot ? 'Saved EV' : row.observed_board ? 'Recorded EV' : 'EV', history || quoted,
     ...(valuationNote ? [node('small', valuationNote)] : []),
     ...(belowSize ? [node('small', 'Below rank minimum')] :
-      row.observed_board && !historical && ['odds_outside_range', 'below_minimum_size'].includes(row.eligibility_reason)
+      row.observed_board && !historical && ['odds_outside_range', 'below_minimum_size', 'insufficient_model_depth', 'displayed_size_unknown'].includes(row.eligibility_reason)
         ? [node('small', eligibilityLabel(row.eligibility_reason))] : []), ...fee);
   cell(tr, row.savedSnapshot ? 'Book status' : row.observed_board || productionAuthority(row) ? 'Observed size' : 'Executable size', bookCue(row));
   cell(tr, 'Quote age', ...(showQuoteAge(row) ? [quoteAge(row)] : []));
@@ -1726,7 +1727,7 @@ function dashboardState(packet, hasRows) {
     if (!counts.priced && counts.execution_recheck) return 'No offers have current venue confirmation.';
     if (!counts.priced) return 'No fresh priced books match these filters.';
     if (!counts.in_odds_range) return 'Posted prices fall outside the applied odds range.';
-    if (!counts.at_price_minimum) return 'Observed books do not show the required amount at posted odds or better.';
+    if (!counts.at_price_minimum) return 'Observed books do not show the required amount at the posted price.';
     if (!counts.current_reference) return 'Offers at the required size lack a current sportsbook reference for the exact line.';
     return 'No offers qualify for EV ranking. Open an offer to see its pricing and EV details.';
   }

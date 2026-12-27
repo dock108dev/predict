@@ -1,7 +1,8 @@
 """One prospective paper decision per economic selection and venue."""
 from fractions import Fraction
 
-from .store import hashed
+from app.comparison import main_first, main_risk
+from .store import encoded, hashed
 
 POLICY = 'first-full-v1'
 
@@ -71,7 +72,7 @@ def claim(db, venue):
             JOIN public.availability_observation o ON o.id=p.observation_id AND o.run_id=p.run_id
             JOIN public.availability_run r ON r.id=p.run_id
             WHERE p.status='waiting' AND o.venue=%s AND o.disposition='confirmed'
-              AND r.stopped_at IS NULL AND r.settings->>'paper_policy'=%s
+              AND r.stopped_at IS NULL AND r.settings->>'paper_policy'=ANY(%s)
               AND o.deadline>statement_timestamp() AND o.persisted_at+%s>statement_timestamp()
             ORDER BY o.persisted_at,o.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED
         )
@@ -80,7 +81,7 @@ def claim(db, venue):
         WHERE p.observation_id=f.observation_id AND o.id=f.observation_id
         RETURNING o.id,o.run_id,o.venue,o.original,o.result,o.detected_at,o.committed_at AS observed_at,
             o.persisted_at AS committed_at,o.deadline,p.claimed_at,TRUE AS paper_execution""",
-            (venue, POLICY, WINDOW)).fetchone()
+            (venue, [POLICY, main_first.POLICY], WINDOW)).fetchone()
 
 
 def allowed(db, job, *, saving=False):
@@ -111,6 +112,9 @@ def allowed(db, job, *, saving=False):
     mode = fee_mode.read(db)
     if not mode['enabled'] or mode['revision'] != job['original']['fee_mode']['revision']:
         return 'fee_mode_changed'
+    if job['original'].get('paper_policy') == main_first.POLICY:
+        from .main_sampler import can_execute
+        return can_execute(db, job['original'], at)
     return None
 
 
@@ -133,6 +137,10 @@ def decision_book(job):
             or not trigger < stamp(sports['requested_at']) <= stamp(sports['received_at']) <= saved
             or not trigger < stamp(exchange['sent_at']) <= stamp(exchange['response_at']) <= saved):
         return None
+    if original.get('paper_policy') == main_first.POLICY:
+        if (result.get('decision', {}).get('winner') != original['row']['id']
+                or not main_risk.valid_terms(result['liquidity'])):
+            return None
     return exchange['book']
 
 
@@ -144,6 +152,15 @@ def finish(db, job, result, requests):
 
     with db.transaction():
         blocked = allowed(db, job, saving=True)
+        main = job['original'].get('paper_policy') == main_first.POLICY
+        if main:
+            from .main_measurements import EXECUTION_LIMIT
+            if len(encoded(dict(result, requests=requests))) > EXECUTION_LIMIT:
+                result, requests = dict(disposition='inconclusive',reason='execution_capacity'), []
+            if not blocked and result['disposition'] == 'confirmed' and (
+                    not main_risk.valid_terms(result['liquidity'])
+                    or result['reference'] != job['result']['reference'] or not decision_book(job)):
+                blocked = 'execution_terms_invalid'
         evidence = Jsonb(dict(result, requests=requests))
         if blocked == 'stopped':
             # Preserve transport evidence if Stop or expiry won the race.

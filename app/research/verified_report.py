@@ -4,7 +4,7 @@ from collections import Counter
 from fractions import Fraction
 
 from app.comparison.net_win import rounded_ev
-from app.comparison.pregame_valuation import decimal_display
+from app.comparison.pregame_valuation import american, decimal_display
 from . import paper_diagnostics, verified_portfolio
 
 STATUSES = (
@@ -15,6 +15,7 @@ STATUSES = (
     "abstained",
     "skipped",
     "missing",
+    "contender",
 )
 SKIPS = ("paper_partial", "paper_duplicate", "paper_identity_unverified")
 GRADE_FIELDS = (
@@ -49,13 +50,24 @@ COLUMNS = (
 )
 
 
+def american_price(value):
+    """Display a probability or dollar price per $1 payout without rounding the input."""
+    try:
+        price = Fraction(value)
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    return american(1 / price) if 0 < price < 1 else None
+
+
 def fields(row, measures, ms):
     attempt = row.pop("paper") or {}
     grade = attempt.get("grade") or {}
     status = attempt.get("status")
     # Distinguish a deliberate skip from a missing ledger entry. Neither can
     # substitute for an attempt or a simulated fill.
-    if not status:
+    if not status and row.get("main_classification"):
+        status = "contender"
+    elif not status:
         status = "skipped" if row["reason"] in SKIPS else "missing"
     terms = attempt.get("liquidity") or {}
     try:
@@ -133,19 +145,37 @@ class PaperReport:
         self.reasons = Counter()
         self.games = Counter()
         self.confirmations = Counter()
+        self.decisions = {}
 
     def observe(self, row, selected, bands):
         self.diagnostics.observe(row, selected, bands)
         status = row["paper_status"]
         self.population[status] += 1
+        if row.get("main_classification"):
+            # The game overview is always run-wide. A venue filter must
+            # never turn a cross-venue comparison into a single contender.
+            decision = self.decisions.setdefault(row["episode"], dict(
+                episode=row["episode"], game=row["canonical_game_id"], name=row["game"],
+                kickoff=row["kickoff"], cutoff=row["detected_at"], contenders=0,
+                states=Counter(), verified=0))
+            decision["contenders"] += 1
+            decision["verified"] += int(row["disposition"] == "confirmed")
+            decision["states"][row["disposition"]] += 1
+            if row.get("main_decision"):
+                decision.update(comparison=row["main_decision"], id=row["id"], status=status,
+                                reason=row["paper_reason"], grade=row["grade_state"],
+                                risk=row["execution_modeled_stake_usd"], venue=row["venue"],
+                                expected=row["execution_modeled_expected_profit_usd"],
+                                effective_odds=row["execution_effective_odds"],
+                                finished_at=row["paper_finished_at"])
         if not selected:
             return
         self.statuses[status] += 1
         if status == "filled":
             self.fills.append(row)
-        if status != "filled" and row["paper_reason"]:
+        if status not in ("filled", "contender") and row["paper_reason"]:
             self.reasons[row["paper_reason"]] += 1
-        if status not in ("skipped", "missing"):
+        if status not in ("skipped", "missing", "contender"):
             if row["disposition"] == "confirmed":
                 self.confirmations[row["venue"]] += 1
             if row.get("canonical_game_id"):
@@ -163,8 +193,9 @@ class PaperReport:
     def summary(self, *, start, size, sort, window):
         return dict(
             diagnostics=self.diagnostics.summary(window),
+            decisions=list(self.decisions.values()),
             run_attempts=sum(
-                n for k, n in self.population.items() if k not in ("skipped", "missing")
+                n for k, n in self.population.items() if k not in ("skipped", "missing", "contender")
             ),
             run_filled=self.population["filled"],
             statuses=self.statuses,
