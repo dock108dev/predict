@@ -18,7 +18,7 @@ def offer(venue, event, market, start, main=True):
     kickoff = start.isoformat()
     return dict(venue=venue, event_id=event, market_id=market, route=market, reason=None,
                 scheduled_start=kickoff, contract=dict(family="moneyline"),
-                _record=dict(event=dict(scheduled_start=kickoff),
+                _record=dict(event=dict(scheduled_start=kickoff, competition="NFL"),
                              comparison_source_metadata=dict(alternate=not main)))
 
 
@@ -55,7 +55,7 @@ def test_restart_discovers_another_near_league_while_publication_waits(monkeypat
         async def empty(*args, **kwargs):
             return {}
 
-        monkeypatch.setattr(worker, "_restart_hints", lambda *_: hints)
+        monkeypatch.setattr(worker, "_restart_hints", lambda *_: dict.fromkeys(hints, set()))
         monkeypatch.setattr(worker, "products", lambda: {})
         monkeypatch.setattr(worker.catalog, "read", catalog)
         monkeypatch.setattr(worker, "save", save)
@@ -153,3 +153,88 @@ def test_cancelled_book_does_not_reserve_the_next_promotion():
         assert order == ["maintenance", "replacement", "catalog"]
 
     asyncio.run(asyncio.wait_for(exercise(), 2))
+
+
+def test_failed_first_scan_retries_missing_game_independently_of_catalog_writes(monkeypatch):
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources={"novig"},
+                                  config=dict(sports=["NFL"], families=["moneyline"]))
+        now = AT
+        kickoff = AT + timedelta(minutes=40)
+        worker = collector.NativeTrading(SimpleNamespace(service=service), now=lambda: now)
+        scope = "NFL", kickoff
+        worker.discovered["NFL", 0] = AT
+        worker.restart_events["kalshi"][scope] = {"missing", "present"}
+        worker.bindings["present"] = offer("kalshi", "present", "main", kickoff)
+        worker.bindings["present"]["terms_valid_until"] = kickoff.isoformat()
+        # Ordinary discovery gets its read before the recovery turn.
+        assert worker._identity_scope("kalshi", {}) is None
+        now += collector.IDENTITY_RETRY_WAIT
+        assert worker._identity_scope("kalshi", {}) == scope
+        assert worker._identity_scope("polymarket_us", {}) is None
+        assert worker._identity_scope("kalshi", {scope: now}) is None
+        assert set(worker.bindings) == {"present"}
+        returned = asyncio.Event()
+
+        async def exact_read(self, native, league, events, *, discover_window, **kwargs):
+            assert league == "NFL" and discover_window == (kickoff, kickoff + timedelta(milliseconds=1))
+            returned.set()
+            return {
+                key: dict(offer("kalshi", event, key, kickoff), terms_valid_until=kickoff.isoformat())
+                for key, event in (("recovered", "missing"), ("other", "unrelated"))
+            }
+
+        monkeypatch.setattr(collector.Catalog, "read", exact_read)
+        monkeypatch.setattr(worker, "products", lambda: {})
+        task = asyncio.create_task(worker.refresh_identity(None, None, "kalshi"))
+        try:
+            await asyncio.wait_for(returned.wait(), 2)
+            assert set(worker.bindings) == {"present", "recovered"}
+            assert "recovered" in worker._book_plan("kalshi")[0]
+            assert not worker.priced_expiries
+            now += collector.IDENTITY_RETRY_WAIT
+            assert worker._identity_scope("kalshi", {}) is None
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("case", ["stop", "pause", "expired", "closed", "wrong_start"])
+def test_recovery_cannot_admit_unusable_or_stopped_catalog(monkeypatch, case):
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(),
+                                  config=dict(sports=["NFL"], families=["moneyline"]))
+        now = AT
+        kickoff = AT + timedelta(minutes=6)
+        worker = collector.NativeTrading(SimpleNamespace(service=service), now=lambda: now)
+        worker.discovered["NFL", 0] = now - collector.IDENTITY_RETRY_WAIT
+        worker.restart_events["polymarket_us"]["NFL", kickoff] = {"missing"}
+        returned = asyncio.Event()
+
+        async def read(*args, **kwargs):
+            nonlocal now
+            service.globally_stopped = case == "stop"
+            if case == "pause":
+                service.paused_sources.add("polymarket_us")
+            if case == "closed":
+                now += timedelta(minutes=1)
+            start = kickoff if case != "wrong_start" else kickoff + timedelta(minutes=1)
+            book = offer("polymarket_us", "missing", "main", start)
+            book["terms_valid_until"] = (AT if case == "expired" else kickoff).isoformat()
+            returned.set()
+            return {"main": book}
+
+        monkeypatch.setattr(worker, "products", lambda: {})
+        monkeypatch.setattr(collector, "pmus", read)
+        task = asyncio.create_task(worker.refresh_identity(None, None, "polymarket_us"))
+        try:
+            await asyncio.wait_for(returned.wait(), 2)
+            assert not task.done()
+            assert not worker.bindings
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
