@@ -85,16 +85,20 @@ def _covered(stream, binding, at, expiry):
 
 def _choose_books(due, limit, *, at=None):
     if at is not None and limit >= 2 and len(due) > limit:
-        # Keep the oldest market, then favor a different open event before
-        # taking more from a wide ladder. Retain ordinary main-line quotas.
-        first = {due[0][2][1]: due[0]}
-        for row in due:
-            if len(first) >= limit:
-                break
+        # Preserve the oldest due market. Rotate open games by strike
+        # within the existing cohort. Kalshi can give one occurrence three
+        # event IDs (winner, spread and total), all sharing one turn.
+        positions = Counter()
+        ranked = []
+        for index, row in enumerate(due):
             if _purchase_window(row[1], at):
-                first.setdefault(row[2][1], row)
-        reserved = {row[2] for row in first.values()}
-        due = list(first.values()) + [row for row in due if row[2] not in reserved]
+                event = next(iter(row[-1].values()))["_record"]["event"]
+                game = event.get("occurrence_id") or row[2][1]
+                ranked.append((positions[game], index, row))
+                positions[game] += 1
+        first = [due[0]] + [row for _, index, row in sorted(ranked) if index][:limit - 1]
+        reserved = {row[2] for row in first}
+        due = first + [row for row in due if row[2] not in reserved]
 
     # Use at most half this cohort's existing slots for verified main lines.
     # Remaining slots preserve the oldest-due rotation and its broad discovery.

@@ -89,10 +89,13 @@ def test_wide_game_cannot_take_every_open_game_slot(venue):
         for i in range(MAX_SLUGS + 4):
             key = f"{game}-{i:02}"
             worker.bindings[key] = offer(venue, game, key, AT + timedelta(minutes=minutes), main=False)
+            if venue == "kalshi":
+                worker.bindings[key]["event_id"] = f"{game}-family-{i % 3 if game == 'first' else 0}"
+                worker.bindings[key]["_record"]["event"]["occurrence_id"] = game
             worker.references[key] = AT + timedelta(seconds=25)
     plan, stream = worker._book_plan(venue)
     assert len(plan) == collector.BOOKS_PER_TURN[venue]
-    assert {book["event_id"] for book in plan.values()} == {"first", "second"}
+    assert sum(key.startswith("second-") for key in plan) == len(plan) // 2
     if venue == "polymarket_us":
         assert stream == subscriptions(worker.bindings, at=AT, references=worker.references)
         assert len(stream) == MAX_SLUGS
