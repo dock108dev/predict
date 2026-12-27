@@ -257,15 +257,38 @@ def test_proof_only_workflow_never_decodes_an_absent_plan():
     assert "fromJSON(" not in candidate
     assert "RELEASE_PR_PROOF: ${{ needs.candidate.outputs.proof }}" in prepare
     assert "RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}" in prepare
-    assert "RELEASE_SELECTION: ${{ steps.plan.outputs.selection }}" in candidate
+    planner, rest = candidate.split("\n  focused:", 1)
+    focused, combined = rest.split("\n  combined:", 1)
+    assert "RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}" in focused
     for lane in ("portable", "postgres", "browser", "system_replay"):
-        output = f"steps.plan.outputs.{lane}"
-        assert lane.upper() + "_PREFLIGHT: ${{ " + output + " }}" in candidate
+        assert lane + ": ${{ steps.plan.outputs." + lane + " }}" in planner
+        output = f"needs.candidate.outputs.{lane}"
+        assert lane.upper() + "_PREFLIGHT: ${{ " + output + " }}" in focused
         if lane in ("browser", "system_replay"):
-            assert (
-                "if: steps.validation.outputs.proof == '' && " + output + " == 'true'"
-                in candidate
-            )
+            assert "if: " + output + " == 'true'" in focused
+        receipt = "verified_sha" if lane == "postgres" else lane + "_verified_sha"
+        assert f"needs.focused.outputs.{receipt}" in prepare
+    # Neither execution waits for its sibling. Publication waits for both,
+    # with an explicit skip only on the proof or narrow selection paths.
+    for branch in (focused, combined):
+        assert "\n    needs: candidate\n" in branch
+    assert "needs: [candidate, focused, combined]" in prepare
+    assert (
+        "needs.candidate.outputs.proof == '' && needs.candidate.outputs.selection != '' && needs.focused.result == 'success'"
+        in prepare
+    )
+    assert (
+        "needs.candidate.outputs.proof != '' && needs.candidate.outputs.selection == '' && needs.focused.result == 'skipped'"
+        in prepare
+    )
+    assert (
+        "needs.candidate.outputs.combined == 'true' && needs.combined.result == 'success'"
+        in prepare
+    )
+    assert (
+        "needs.candidate.outputs.combined == '' && needs.combined.result == 'skipped'"
+        in prepare
+    )
 
 
 @pytest.mark.parametrize("broad", [False, True])

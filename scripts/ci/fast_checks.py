@@ -868,6 +868,8 @@ HANDOFF = "Personal beta checks and deploy"
 COMBINED = "Validate combined main"
 OLD_CANDIDATE = "Select release checks and run affected browser tests"
 CANDIDATE = "Verify PR validation or run focused release checks"
+PLANNER = "Verify PR validation or plan release checks"
+FOCUSED = "Run focused release checks"
 SPLIT_RELEASE = {
     HANDOFF,
     "Prepare checked personal release",
@@ -882,7 +884,8 @@ def known_release_shape(jobs):
         return jobs[OLD_CANDIDATE]["conclusion"] in {"failure", "cancelled"}
     if names in (SPLIT_RELEASE | {OLD_CANDIDATE}, SPLIT_RELEASE | {CANDIDATE}):
         return True
-    caller = SPLIT_RELEASE | {CANDIDATE}
+    parallel = PLANNER in names
+    caller = SPLIT_RELEASE | ({PLANNER, FOCUSED} if parallel else {CANDIDATE})
     if names == caller | {COMBINED}:
         return (
             jobs[COMBINED]["conclusion"] == "skipped"
@@ -904,7 +907,7 @@ def known_release_shape(jobs):
         *(f"PostgreSQL storage / SQL migrations and boards ({i})" for i in range(1, 5)),
         "PostgreSQL storage / Storage result",
     }
-    for options in (old_options, set()):
+    for options in [set()] if parallel else [old_options, set()]:
         expected = (
             common | options | {"CI readiness" if options else "Validation result"}
         )

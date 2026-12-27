@@ -28,6 +28,14 @@ SCHEMA_MAINTENANCE_REQUIRED = (
     "Schema maintenance required; current services unchanged. "
     "Use the full maintenance release for backup and migration."
 )
+# Only early exits from release.sh, before any service change. A late
+# schema change, rollback, disconnect or conflicting response needs readback.
+FAST_REFUSALS = {
+    SCHEMA_MAINTENANCE_REQUIRED: "schema_pending",
+    "Fast release could not verify the existing schema; current services unchanged.": "schema_unverified",
+    "Collection continuity unavailable. No services changed. Keep the running owner and review the handoff or maintenance plan.": "collection_continuity",
+    "Collection continuity unavailable. Reconcile running collector with collection-enabled.": "collection_continuity",
+}
 
 
 def remaining(started, *, now=None):
@@ -162,22 +170,28 @@ class Release:
 
     def failed(self, name, returncode):
         log = self.directory / (name + ".log")
-        details = log.read_text(errors="replace")[-12000:]
+        output = log.read_text(errors="replace")
+        details = output[-12000:]
         if name == "registry-login":
             self.result["registry_login"] = registry_failure(details, "")
             raise RuntimeError("Registry login failed: " + self.result["registry_login"])
         if name.endswith(("-identity", "-restore-cache", "-build")):
             raise RuntimeError(name + " failed: " + registry_failure(details, ""))
-        if (
-            name == "server-release"
-            and not self.schema_maintenance
-            and SCHEMA_MAINTENANCE_REQUIRED in details.splitlines()
-        ):
-            self.result["maintenance_required"] = True
-            raise RuntimeError(
-                SCHEMA_MAINTENANCE_REQUIRED
-                + " Run `gh workflow run ci.yml --ref main -f mode=maintenance`."
-            )
+        if name == "server-release" and not self.schema_maintenance and returncode == 1:
+            lines = output.splitlines()
+            if (
+                lines and lines[-1] in FAST_REFUSALS
+                and not any(
+                    line.startswith(("PREDICT_", "Maintenance warning:"))
+                    or line in FAST_REFUSALS
+                    for line in lines[:-1]
+                )
+            ):
+                self.result.update(
+                    refusal=FAST_REFUSALS[lines[-1]],
+                    handoff_uncertain=False,
+                    maintenance_required=lines[-1] == SCHEMA_MAINTENANCE_REQUIRED,
+                )
         raise RuntimeError(name + " failed with exit " + str(returncode))
 
     def phase(self, name, fn):
@@ -671,7 +685,7 @@ class Release:
             if (
                 response.returncode != 1
                 or lines[-2:] != [receipt, refusal]
-                or any(line.startswith("PREDICT_") for line in lines[:-2])
+                or any(line.startswith("PREDICT_") or line in FAST_REFUSALS for line in lines[:-2])
             ):
                 self.failed("server-release", response.returncode)
             log.rename(self.directory / "server-guard.log")
@@ -695,7 +709,7 @@ class Release:
         log = (self.directory / "server-release.log").read_text(errors="replace").splitlines()
         receipts = [
             line for line in log
-            if line.startswith(("PREDICT_RELEASE_", "PREDICT_DATABASE_GUARD_"))
+            if line.startswith(("PREDICT_RELEASE_", "PREDICT_DATABASE_GUARD_")) or line in FAST_REFUSALS
         ]
         if receipts == [f"PREDICT_RELEASE_SUPERSEDED {self.sha}"]:
             self.result.update(
@@ -754,18 +768,24 @@ class Release:
                         f"Preparation and checks took {self.result['preparation_seconds']} seconds "
                         "before server handoff.\n\n"
                     )
-                if self.result.get("maintenance_required"):
-                    summary.write("Maintenance required. Keep services running and schedule guarded backup and migration.\n\n")
+                if self.result.get("handoff_uncertain"):
+                    summary.write("Handoff uncertain. Reconcile the host log, lock and running digests before retrying.\n\n")
+                elif self.result.get("maintenance_required"):
+                    summary.write("Maintenance required. The host refused deployment before rollout because migrations are pending. Obtain separate approval for guarded backup and migration.\n\n")
+                elif self.result.get("refusal") == "schema_unverified":
+                    summary.write("Schema unverified. The host refused deployment before rollout. Check database access and migration checksums before deciding whether maintenance is needed.\n\n")
+                elif self.result.get("refusal") == "collection_continuity":
+                    summary.write("Collection continuity unavailable. The host refused deployment before rollout. Reconcile collector identity, configuration and ownership.\n\n")
                 elif self.result["status"] == "SKIPPED":
                     summary.write("Superseded. Follow the newest main run.\n\n")
                 elif self.result["deployed"]:
                     summary.write("Installed. Verify service health and source progress.\n\n")
                     for warning in self.result["maintenance_warnings"]:
                         summary.write(f"**Maintenance warning** `{warning}`. Check the protected host log.\n\n")
-                elif self.result.get("handoff_uncertain"):
-                    summary.write("Handoff uncertain. Reconcile the host log, lock and running digests before retrying.\n\n")
+                elif self.result.get("failed_stage") in ("checks", "proxy"):
+                    summary.write("Validation failed. Check the focused tests and proxy results. No server handoff.\n\n")
                 elif self.result["status"] == "FAIL":
-                    summary.write("Release failed. Verify installed digests and rollback state before retrying.\n\n")
+                    summary.write("Release failed before server handoff. Check the candidate, prepared manifest and failed step.\n\n")
                 if stage := self.result.get("failed_stage"):
                     summary.write(f"Failed stage `{stage}`.\n\n")
                 if self.result.get("publication") == "partial_or_unconfirmed":

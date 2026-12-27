@@ -75,9 +75,15 @@ publication. A manual Full run alone cannot supply release proof.
 | Superseded | Follow the newest main run. The runner checks main before validation, build and handoff. The host checks again under its deployment lock before replacement. |
 | Validation failed | Inspect the latest readiness and test reports. Missing, failed, cancelled, expired, unrelated or inconsistent PR evidence cannot start a handoff. Correct the failure first. |
 | Maintenance required | Schedule the [guarded maintenance procedure](hetzner.md#releases) with backup and migration. Never rerun ordinary deployment to force a schema change. |
+| Schema unverified | Check database access and the installed ledger against the migration checksums. A failed read cannot establish a pending migration. |
 | Collection continuity unavailable | Leave the collector running. Check applied Compose, role settings and the collector digest. Hold releases requiring replacement until a safe transfer is proven or a disruptive window is explicitly authorized. |
 | Installed | Read back the exact digests, migration checksums, worker heartbeat and source progress. A passing workflow alone cannot establish installation. |
 | Handoff uncertain | Reconcile the host marker, rollback logs and running digests before any retry. |
+
+A terminal pre-rollout refusal from the fast host handler with SSH exit 1
+remains a failure. A lost connection, conflicting markers or late schema
+change requires reconciliation even when an earlier line mentioned maintenance.
+Only the exact deployment receipt confirms installation.
 
 Do not cancel an active handoff. A push arriving after the last locked
 freshness check can require a second installation. With collection enabled,
@@ -205,8 +211,15 @@ for hosted proof. Keep private receipts outside Git.
 
 ## Focused qualification for direct pushes and manual recovery
 
-A required candidate job selects tests and runs the affected Playwright,
-PostgreSQL and portable checks against the exact candidate revision. The
+The candidate job verifies the PR or selects tests. After selection, focused
+checks and any required Full validation run in parallel on the exact SHA.
+Preparation requires either a PR proof with focused execution skipped or
+a selection with successful focused execution. It also checks the required
+Full result independently. Keep the focused suite intact. The December 27
+maintenance selection included 96 SQL cases outside the four standard shards
+and a separate system replay. Parallel execution trades one checkout and job
+start for a shorter path when both suites pass. Both can consume time on a
+failure. Narrow recovery only runs the selected suite. The
 preparation job has 110 seconds for setup, source validation, image verification
 and publication on the fast release path. GitHub queue time, candidate
 validation and host rollout are measured separately. Failure in either job
@@ -221,7 +234,7 @@ emits the checked SHA, exact role digests and role input fingerprints. After
 handoff, the deployment job waits for the
 host's health checks and any rollback under the host's existing Compose wait limits.
 
-The candidate job runs browser, SQL and portable checks concurrently. Larger
+The focused job runs browser, SQL and portable checks concurrently. Larger
 SQL selections are split by estimated module cost. Each batch uses its own
 disposable cluster, 900-second process limit and report directory. At most
 two SQL batches run at once alongside the other lanes. The planner aims for
@@ -234,7 +247,7 @@ job verifies the portable, browser, system replay and SQL proofs selected for it
 workflow and publishable source checks before SSH handoff. Local focused
 validation runs SQL alongside portable checks.
 
-The candidate job checks the test reports before it emits its verified SHA.
+The focused job checks the test reports before it emits its verified SHA.
 The planner, preflight and preparation recompute a common identifier over
 the comparison, commands and browser targets. A stale checkout, invalid
 comparison, inconsistent lane flags or missing mandatory baseline fails.
@@ -280,8 +293,8 @@ attempts unresolved. After an out-of-band host image
 rollback, manually dispatch CI with `broaden_validation=true` to qualify the
 candidate without relying on an older deployment receipt.
 
-The candidate job records the comparison and passes the same selection and
-successful selected preflight revisions to the release job. Changed Python tests run in their owning portable, disposable
+The planner passes the same selection to focused checks and preparation.
+The focused job passes verified revisions to preparation. Changed Python tests run in their owning portable, disposable
 PostgreSQL or Playwright lane. Browser fixtures that need PostgreSQL use a
 disposable cluster in the browser job. Selected checks must pass before release.
 The run summary and `test-results/fast` retain the paths, commands and durations.

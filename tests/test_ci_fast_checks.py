@@ -1715,9 +1715,11 @@ def test_unknown_history_preserves_client_consumers_and_supplemental_sql():
     )
 
 
-@pytest.mark.parametrize("historical", [True, False])
+@pytest.mark.parametrize(
+    "historical,parallel", [(True, False), (False, False), (False, True)]
+)
 def test_expanded_combined_inventory_requires_complete_unique_identity(
-    monkeypatch, historical
+    monkeypatch, historical, parallel
 ):
     tool = load("fast_checks")
     run = dict(id=100, run_attempt=1, head_sha="a" * 40, conclusion="success")
@@ -1745,6 +1747,11 @@ def test_expanded_combined_inventory_requires_complete_unique_identity(
         *(f"Validate combined main / {child}" for child in children),
         "Personal beta checks and deploy",
     ]
+    if parallel:
+        names[:1] = [
+            "Verify PR validation or plan release checks",
+            "Run focused release checks",
+        ]
     jobs = [
         dict(
             id=i,
@@ -1772,7 +1779,7 @@ def test_expanded_combined_inventory_requires_complete_unique_identity(
     ]:
         listing["jobs"] = [*jobs[:4], jobs[4] | defect, *jobs[5:]]
         assert not tool.stopped_before_release("repos/test/actions", run)
-    for missing in [1, 4, -1]:
+    for missing in [0, 1, 4, -1]:
         listing["jobs"] = jobs.copy()
         listing["jobs"].pop(missing)
         listing["total_count"] = len(jobs) - 1

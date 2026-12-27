@@ -149,31 +149,87 @@ def test_current_checked_revision_hands_only_pinned_manifest_to_server(release):
     assert release.requests[0].startswith("predict-images-fast-v2\n" + SHA + "\n")
 
 
+PENDING = "Schema maintenance required; current services unchanged. Use the full maintenance release for backup and migration."
+UNVERIFIED = (
+    "Fast release could not verify the existing schema; current services unchanged."
+)
+
+
 @pytest.mark.parametrize(
-    ("host_message", "expected"),
+    "exit_code, response, refusal, headline",
     [
+        (1, PENDING, "schema_pending", "Maintenance required"),
+        (1, UNVERIFIED, "schema_unverified", "Schema unverified"),
         (
-            "Schema maintenance required; current services unchanged. "
-            "Use the full maintenance release for backup and migration.",
-            "mode=maintenance",
+            1,
+            "Collection continuity unavailable. Reconcile running collector with collection-enabled.",
+            "collection_continuity",
+            "Collection continuity unavailable",
         ),
+        (255, PENDING, None, "Handoff uncertain"),
+        (1, PENDING + "\nconnection lost", None, "Handoff uncertain"),
+        (1, UNVERIFIED + "\n" + PENDING, None, "Handoff uncertain"),
         (
-            "Fast release could not verify the existing schema; current services unchanged.",
-            "server-release failed with exit 1",
+            1,
+            "PREDICT_RELEASE_DEPLOYED stale\n" + "x" * 13000 + "\n" + PENDING,
+            None,
+            "Handoff uncertain",
+        ),
+        (0, PENDING, None, "Handoff uncertain"),
+        (
+            1,
+            "Schema changed during fast release. Refusing automatic maintenance.",
+            None,
+            "Handoff uncertain",
         ),
     ],
+    ids=[
+        "pending",
+        "unverified",
+        "continuity",
+        "disconnect",
+        "trailing",
+        "conflict",
+        "earlier-receipt",
+        "missing-receipt",
+        "late-change",
+    ],
 )
-def test_fast_release_reports_confirmed_pending_schema(
-    release, monkeypatch, host_message, expected
+def test_refusal_stays_failed_and_only_a_clear_response_guides_recovery(
+    release, monkeypatch, tmp_path, exit_code, response, refusal, headline
 ):
-    def run(command, *, stderr, **_):
-        assert command == ["ssh"]
-        stderr.write((host_message + "\n").encode())
-        return SimpleNamespace(returncode=1, stdout="")
+    monkeypatch.chdir(tmp_path)
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    release.execute()
+    receiver = type(release)()
+    original = receiver.run
 
-    monkeypatch.setattr("subprocess.run", run)
-    with pytest.raises(RuntimeError, match=expected):
-        module["Release"].run(release, ["ssh"], name="server-release")
+    def run(command, **kwargs):
+        result = original(command, **kwargs)
+        if command[0] == "ssh":
+            log = receiver.directory / "server-release.log"
+            log.write_text("private-sentinel\n" + response + "\n")
+            result.returncode = exit_code
+        return result
+
+    receiver.run = run
+    with pytest.raises(RuntimeError):
+        receiver.handoff(release.result)
+    receiver.report(handoff=True)
+    assert len(receiver.requests) == 1
+    report = Path("test-results/handoff/release/metrics.json").read_text()
+    metrics = json.loads(report)
+    assert metrics["status"] == "FAIL" and not metrics["deployed"]
+    assert "receipt" not in metrics
+    assert metrics.get("refusal") == refusal
+    assert metrics.get("maintenance_required", False) == (refusal == "schema_pending")
+    assert metrics["handoff_uncertain"] == (refusal is None)
+    assert headline in summary.read_text()
+    assert "private-sentinel" not in summary.read_text() + report
+    assert ("Maintenance required" in summary.read_text()) == (
+        refusal == "schema_pending"
+    )
 
 
 def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(
@@ -916,6 +972,9 @@ def test_actual_intent_guard_before_checkout(tmp_path, mode, event, ref, tip, al
     assert (result.returncode == 0) == allowed
     if allowed:
         assert output.read_text() == "mode=" + mode + "\n"
+    elif tip != SHA:
+        assert output.read_text() == "superseded=true\n"
+        assert "Main advanced" in (tmp_path / "summary").read_text()
     else:
         assert not output.exists()
 
@@ -964,6 +1023,8 @@ def test_failed_validation_retains_failure_without_tag_or_cache_write(
     assert marker not in report + summary.read_text() + capsys.readouterr().out
     assert json.loads(report)["status"] == "FAIL"
     assert json.loads(report)["failed_stage"] == stage
+    assert "Validation failed" in summary.read_text()
+    assert "No server handoff" in summary.read_text()
     assert all(role + "-build" in registry.calls for role in module["ROLES"])
     assert (
         not registry.remote and "publish" not in release.phases and not release.requests
@@ -1025,7 +1086,9 @@ def test_foreign_stale_or_unqualified_manifest_cannot_reach_ssh(release, changes
     assert not release.requests
 
 
-@pytest.mark.parametrize("outcome", ["disconnect", "duplicate", "mixed", "installed"])
+@pytest.mark.parametrize(
+    "outcome", ["disconnect", "duplicate", "mixed", "refusal", "installed"]
+)
 def test_only_sanitized_verified_receipt_and_warnings_leave_runner(
     release, monkeypatch, capsys, tmp_path, outcome
 ):
@@ -1044,12 +1107,20 @@ def test_only_sanitized_verified_receipt_and_warnings_leave_runner(
         if command[0] == "ssh":
             log = receiver.directory / "server-release.log"
             installed = log.read_text()
+            # release.sh logs its database check and may log authorized
+            # collector replacement before the terminal release receipt.
+            log.write_text(
+                "PREDICT_DATABASE_VERIFIED postgres:16 sha256:abc\n"
+                "PREDICT_COLLECTOR_MAINTENANCE_STARTED\n" + installed
+            )
             with log.open("a") as stream:
                 print(marker, file=stream)
                 if outcome == "duplicate":
                     stream.write(installed)
                 if outcome == "mixed":
                     print("PREDICT_RELEASE_SUPERSEDED " + SHA, file=stream)
+                if outcome == "refusal":
+                    print(PENDING, file=stream)
                 for warning in module["MAINTENANCE_WARNINGS"]:
                     print(warning, file=stream)
                 print("Maintenance warning: " + marker, file=stream)
