@@ -1322,3 +1322,77 @@ def test_restart_waits_for_default_depth_instead_of_serving_the_old_ranked_popul
     with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
         response = worktable.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
     assert json.loads(response.body)['snapshot_state'] == 'preparing'
+
+
+def test_sportsbook_commit_rechecks_interruption_even_if_the_board_finishes_first():
+    from app.dashboard.dashboard_updates import DashboardUpdates
+
+    async def scenario():
+        # A status read during admission can have a later clock than the
+        # provider receipt. Re-reading the exact revision alone cannot clear it.
+        sampled = NOW + timedelta(milliseconds=30)
+        committed = NOW + timedelta(milliseconds=86)
+        deadline = (NOW + timedelta(hours=1)).isoformat()
+        row = dict(id='offer', revision='same', venue='novig', league='NBA', family='spread',
+                   kickoff=deadline, book_status='fresh', posted=dict(native_price_probability='.30'),
+                   calculation=dict(status='positive', net_ev_ratio='5487/10000'),
+                   display=dict(fair_odds='+120', net_ev='+54.87%'),
+                   quote_authority=dict(environment='production', eligible=True,
+                                        reference_checked_at=NOW.isoformat(),
+                                        reference_valid_until=deadline, book_valid_until=deadline),
+                   liquidity=dict(best_level_purchase_usd='600', modeled_net_ev='5487/10000'))
+        interrupted = dict(reference_interrupted=True, reference_interrupted_through=sampled.isoformat())
+        reads, results = asyncio.Queue(), asyncio.Queue()
+
+        async def availability():
+            reads.put_nowait(True)
+            return await results.get()
+
+        board = DashboardWorktable(None, None, availability, build_novig=availability)
+        board.default.snapshot = DashboardSnapshot(dict(rows=[row], read_at=committed.isoformat(),
+            snapshot_built_at=committed.isoformat(), snapshot_version='same', worktable=True))
+        updates = DashboardUpdates(None, board.invalidate_default, board.invalidate_availability,
+                                   board.invalidate_novig)
+
+        def read(etag=None):
+            response = board.response(None, None, etag, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
+            assert response.status == 200
+            quote, = json.loads(response.body)['rows']
+            assert quote['revision'] == 'same'
+            return quote, response.headers['ETag']
+
+        task = asyncio.create_task(board.refresh_availability())
+        try:
+            await reads.get()
+            updates.publish([dict(sport='NBA', family='spread', venue='kalshi', revision='b'*64)])
+            assert not board.availability_signal.is_set()
+            # The commit arrives during the first read. The wake must survive.
+            updates.publish([dict(sport='NBA', family=None, venue=None, revision='a'*64)])
+            assert board.availability_signal.is_set()
+            results.put_nowait(interrupted)
+            await reads.get()
+            saved, etag = read()
+            assert saved['eligibility_reason'] == 'reference_source_interrupted'
+            assert saved['display']['net_ev'] is None
+            # The narrow publisher already drained the original notice.
+            board.novig_wake.clear()
+            results.put_nowait({})
+            await board.novig_wake.wait()
+            current, etag = read(etag)
+            assert current['display']['net_ev'] == '+54.87%' and not current['upcoming_unranked']
+            updates.publish([dict(sport='NBA', family=None, venue=None, revision='c'*64)])
+            await reads.get()
+            board.novig_wake.clear()
+            results.put_nowait(interrupted)
+            await board.novig_wake.wait()
+            assert read(etag)[0]['eligibility_reason'] == 'reference_source_interrupted'
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def run():
+        with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW + timedelta(seconds=1)):
+            async with asyncio.timeout(2):
+                await scenario()
+
+    asyncio.run(run())

@@ -214,6 +214,10 @@ class DashboardWorktable:
             if latest != self.novig:
                 self.novig = latest
                 self.invalidate_default()
+                # The first narrow read may already have notified tabs
+                # while the old interruption still masked this revision.
+                if self.build_novig:
+                    self.invalidate_novig()
             try:
                 await asyncio.wait_for(self.availability_signal.wait(), timeout=REFRESH_SECONDS)
             except TimeoutError:

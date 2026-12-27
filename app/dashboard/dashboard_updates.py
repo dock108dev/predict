@@ -139,8 +139,11 @@ class DashboardUpdates:
     def publish(self, notices):
         if self.stopping.is_set():
             return
-        if self.on_change and any(notice['venue'] is None for notice in notices):
-            self.on_change()
+        # A sportsbook commit can clear an interruption sampled between
+        # receipt and commit. Refresh that evidence along with the wide page.
+        refresh = self.on_availability or self.on_change
+        if refresh and any(notice['venue'] is None for notice in notices):
+            refresh()
         if self.on_novig:
             notice = next((item for item in reversed(notices) if item['venue'] in (None, 'novig')), None)
             if notice:
