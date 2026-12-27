@@ -35,14 +35,21 @@ CHECKS = {
 }
 
 
-def evaluate(needs):
-    if not isinstance(needs, dict) or set(needs) != {*REQUIRED, "measurement"}:
+def evaluate(needs, *, supplemental=False):
+    if not isinstance(needs, dict) or set(needs) != {
+        *REQUIRED,
+        "measurement",
+        "supplemental",
+    }:
         return False, ["Required job set is missing or unexpected"]
     errors = []
     for name in REQUIRED:
         status = step_status(needs, name, "result")
         if status != "PASS":
             errors.append(f"{name} · {status}")
+    sql = step_status(needs, "supplemental", "result")
+    if sql != ("PASS" if supplemental else "SKIPPED"):
+        errors.append(f"Supplemental PR SQL plan or execution mismatch · {sql}")
     quality = needs["quality"]
     outputs = quality.get("outputs") if isinstance(quality, dict) else None
     measure = outputs.get("measure") if isinstance(outputs, dict) else None
@@ -55,13 +62,15 @@ def evaluate(needs):
 
 
 def main():
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    selection = pr_plan() if event == "pull_request" else None
+    supplemental = bool(selection and selection["supplemental_sql"])
     try:
         needs = json.loads(os.environ.get("NEEDS_JSON", "{}"))
-        passed, errors = evaluate(needs)
+        passed, errors = evaluate(needs, supplemental=supplemental)
     except ValueError:
         needs = None
         passed, errors = False, ["Required job results are malformed JSON"]
-    event = os.environ.get("GITHUB_EVENT_NAME")
     evidence_errors, evidence = evaluate_evidence(
         Path("test-results/signals-inputs/current"),
         os.environ.get("GITHUB_SHA"),
@@ -69,17 +78,20 @@ def main():
         os.environ.get("GITHUB_RUN_ATTEMPT"),
         os.environ.get("GITHUB_REPOSITORY", ""),
         event=event,
-        pr_selection=pr_plan() if event == "pull_request" else None,
+        pr_selection=selection,
     )
     errors.extend(evidence_errors)
     passed = passed and not evidence_errors
     output = Path("test-results/readiness")
     output.mkdir(parents=True, exist_ok=True)
     statuses = {name: step_status(needs, name, "result") for name in REQUIRED}
+    sql_status = step_status(needs, "supplemental", "result")
+    if supplemental and sql_status != "PASS":
+        statuses["postgres"] = "FAIL"
     evidence_statuses = {
         name: "PASS"
         if len(rows := [row for row in evidence.values() if row["lane"] == name])
-        == (4 if name == "postgres" else 1)
+        == (4 + int(supplemental) if name == "postgres" else 1)
         and all(row["status"] == "PASS" for row in rows)
         else "FAIL"
         for name in REQUIRED
@@ -108,6 +120,7 @@ def main():
             else "NOT RUN"
             for name in REQUIRED
         },
+        supplemental_sql=sql_status,
         measurement=step_status(needs, "measurement", "result"),
         check_status=statuses,
         evidence_status=evidence_statuses,
@@ -137,6 +150,7 @@ def main():
         f"Event {safe(value['event'])}, "
         f"ref `{safe(value['ref'])}`, attempt {safe(value['run_attempt'])}. {run_reference()}.\n"
     )
+    text += f"\nSupplemental PR SQL · {sql_status} (required when the merge selects extra targets).\n"
     text += f"\nCombined application coverage · {value['measurement']} (required when requested).\n"
     text += "\n### Why these tests ran\n\n"
     text += (

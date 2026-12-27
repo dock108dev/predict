@@ -915,10 +915,12 @@ class LatestBoardSQL(LatestBoardFixture):
             result=self.reconcile()
         calculate.assert_not_called()
         self.assertTrue(result['published']);self.assertEqual(result['computed'],0)
-        after=self.rows()[key]
-        self.assertEqual(after['economic_revision'],before[key]['economic_revision'])
-        self.assertEqual(after['calculated_at'],before[key]['calculated_at'])
-        self.assertGreater(stamp(after['facts']['valid_until']),self.at)
+        refreshed=self.rows()
+        self.assertEqual(set(refreshed),set(before))
+        for game,original in before.items():
+            self.assertEqual(refreshed[game]['economic_revision'],original['economic_revision'])
+            self.assertEqual(refreshed[game]['calculated_at'],original['calculated_at'])
+        self.assertGreater(stamp(refreshed[key]['facts']['valid_until']),self.at)
         self.assertNotIn('calculation_authority_boundary',decoded_board(self.snapshot(),key,view='ev',filter='all')['background_reasons'])
 
     async def test_superseded_and_stopped_work_cannot_publish(self):

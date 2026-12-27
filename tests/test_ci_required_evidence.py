@@ -411,6 +411,7 @@ class RequiredEvidenceTests(unittest.TestCase):
                         {key: dict(result="success") for key in gate.REQUIRED}
                         | dict(
                             measurement=dict(result="skipped"),
+                            supplemental=dict(result="skipped"),
                             quality=dict(
                                 result="success", outputs={"measure": "false"}
                             ),
@@ -699,12 +700,20 @@ def test_supplemental_sql_summary_and_readiness_recheck_the_same_obligations(
     plan = quality / "affected.json"
     metrics = quality / "metrics.json"
 
-    def render(expected):
-        text, checks, failed = reporter.render(outcomes, root, expanded=True)
+    separate = tmp_path / "ci-sql-10-1"
+
+    def render(expected, *, sql_run=False):
+        text, checks, failed = reporter.render(
+            outcomes, root, expanded=not sql_run, supplemental=sql_run
+        )
         assert failed == expected, text
         report = json.loads(metrics.read_text())
         report.update(event="pull_request", checks=checks)
-        metrics.write_text(json.dumps(report))
+        if sql_run:
+            separate.mkdir(exist_ok=True)
+            (separate / "metrics.json").write_text(json.dumps(report))
+        else:
+            metrics.write_text(json.dumps(report))
         return html.unescape(text)
 
     def errors():
@@ -726,9 +735,11 @@ def test_supplemental_sql_summary_and_readiness_recheck_the_same_obligations(
     preview.update(paths=[target], supplemental_sql=[target])
     assert errors()  # A passing empty plan copied from another comparison.
     plan.write_text(json.dumps(preview))
-    assert "targets.json" in render(True)
-    sql = quality / "extra-sql"
-    sql.mkdir()
+    assert "Supplemental PR SQL" in render(False)
+    assert errors()  # A successful source job cannot satisfy missing SQL.
+    assert "targets.json" in render(True, sql_run=True)
+    sql = root / "supplemental/extra-sql"
+    sql.mkdir(parents=True)
     (sql / "targets.json").write_text(json.dumps([target]))
     (sql / "toolchain.json").write_text(
         json.dumps(
@@ -763,16 +774,52 @@ def test_supplemental_sql_summary_and_readiness_recheck_the_same_obligations(
         )
     )
     outcomes["supplemental_sql"]["outcome"] = "failure"
-    text = render(True)
-    assert "Quality results · FAIL" in text and name in text
-    assert "ci-quality-10-1" in text and f"--tests {target}" in text
+    text = render(True, sql_run=True)
+    assert "Supplemental SQL results · FAIL" in text and name in text
+    assert "ci-sql-10-1" in text and f"--tests {target}" in text
     xml.write_text(report)
     for status in ("failure", "cancelled", "skipped", None):
         outcomes["supplemental_sql"]["outcome"] = status
-        render(True)
+        render(True, sql_run=True)
         assert errors()
     outcomes["supplemental_sql"]["outcome"] = "success"
-    render(False)
+    render(False, sql_run=True)
+    sql.rename(separate / "extra-sql")
+    xml = separate / "extra-sql/junit.xml"
+    assert not errors()
+    retained = load("signals_context").inherited_artifact_attempts
+    job = dict(
+        name="Supplemental PR SQL",
+        status="completed",
+        conclusion="success",
+        run_id=10,
+        run_attempt=1,
+    )
+    assert retained({"jobs": [job]}, "10", "2") == {("ci-sql", None): 1}
+    assert not retained({"jobs": [job | dict(conclusion="failure")]}, "10", "2")
+
+    def retry():
+        return evidence.evaluate(
+            tmp_path,
+            "a" * 40,
+            "10",
+            "2",
+            "owner/repo",
+            lambda *_: dict.fromkeys([*evidence.EXPECTED, ("ci-sql", None)], 1),
+            event="pull_request",
+            pr_selection=preview,
+        )[0]
+
+    assert not retry()
+    (tmp_path / "ci-sql-10-2").mkdir()
+    assert retry()  # A partial current report must override an older success.
+    collected.write_text(
+        "\n".join([*nodes[:-1], "", f"{len(nodes) - 1} tests collected in 0.1s"])
+    )
+    assert errors()
+    collected.write_text(
+        "\n".join([*nodes, "", f"{len(nodes)} tests collected in 0.1s"])
+    )
     assert not errors()
     xml.write_text(report.replace(name, "test_wrong_case"))
     assert errors()
@@ -794,3 +841,26 @@ def test_duplicate_attempt_alias_cannot_shadow_required_report(tmp_path):
         tmp_path, "a" * 40, "10", "1", "owner/repo"
     )
     assert errors
+
+
+def test_pr_sql_download_uses_planning_attempt_only_when_targets_exist(
+    tmp_path, monkeypatch
+):
+    tool = load("pr_sql")
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    monkeypatch.setattr(tool.sys, "argv", ["pr_sql.py", "--plan"])
+    monkeypatch.setattr(tool, "local_plan", lambda *_: {})
+    targets = []
+    monkeypatch.setattr(
+        tool, "pr_plan", lambda: dict(paths=[], supplemental_sql=targets)
+    )
+    (tmp_path / "test-results/quality").mkdir(parents=True)
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_RUN_ID", "101")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    tool.main()
+    assert not output.exists()
+    targets.append("tests/test_latest_board_sql.py")
+    tool.main()
+    assert output.read_text().splitlines() == ["sql_preview=ci-quality-101-2"]

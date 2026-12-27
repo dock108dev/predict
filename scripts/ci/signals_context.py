@@ -166,6 +166,7 @@ def inherited_artifact_attempts(data, run, attempt):
     """An older report qualifies only when GitHub kept that successful job."""
     lanes = {
         "Offline checks": ("ci-offline", None),
+        "Supplemental PR SQL": ("ci-sql", None),
         "Source, security and package": ("ci-quality", None),
         "Ordinary browser journey": ("ci-browser", None),
     }

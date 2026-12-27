@@ -97,6 +97,7 @@ class RequiredGateTests(unittest.TestCase):
         gate = load("gate")
         passing = {name: {"result": "success"} for name in gate.REQUIRED}
         passing["quality"]["outputs"] = {"measure": "false"}
+        passing["supplemental"] = {"result": "skipped"}
         passing["measurement"] = {"result": "skipped"}
         self.assertTrue(gate.evaluate(passing)[0])
         for status in ("failure", "skipped", "cancelled", "NOT RUN"):
@@ -106,6 +107,20 @@ class RequiredGateTests(unittest.TestCase):
                 )
         self.assertFalse(gate.evaluate({})[0])
         self.assertFalse(gate.evaluate(dict(passing, browser=None))[0])
+
+    def test_supplemental_job_must_agree_with_independently_derived_plan(self):
+        gate = load("gate")
+        needs = {key: dict(result="success") for key in gate.REQUIRED}
+        needs["quality"]["outputs"] = {"measure": "false"}
+        needs["measurement"] = dict(result="skipped")
+        for required in (True, False):
+            self.assertFalse(gate.evaluate(needs, supplemental=required)[0])
+            for result in ("skipped", "success", "failure", "cancelled", None):
+                jobs = needs | dict(supplemental=dict(result=result))
+                self.assertEqual(
+                    gate.evaluate(jobs, supplemental=required)[0],
+                    result == ("success" if required else "skipped"),
+                )
 
     def test_browser_report_failure_and_missing_cannot_pass(self):
         report = load("quality_report")
@@ -556,6 +571,7 @@ class ReadinessArtifactTests(unittest.TestCase):
         gate = load("gate")
         passing = {name: {"result": "success"} for name in gate.REQUIRED}
         passing["quality"]["outputs"] = {"measure": "false"}
+        passing["supplemental"] = {"result": "skipped"}
         passing["measurement"] = {"result": "skipped"}
         for raw, expected in (
             (json.dumps(passing), "PASS"),
@@ -643,7 +659,8 @@ class QualityFirstWorkflowTests(unittest.TestCase):
         )
         readiness = candidate.split("  readiness:\n", 1)[1]
         self.assertIn(
-            "    needs: [offline, quality, postgres, browser, measurement]", readiness
+            "    needs: [offline, quality, postgres, browser, supplemental, measurement]",
+            readiness,
         )
         self.assertIn("    if: always()", readiness)
         dispatch = candidate.split("  workflow_dispatch:", 1)[1].split("\nenv:", 1)[0]
@@ -656,7 +673,18 @@ class QualityFirstWorkflowTests(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/storage.yml", candidate)
         self.assertIn("  pull_request:\n    branches: [main]", candidate)
         self.assertIn("id: affected", candidate)
-        self.assertIn("id: supplemental_sql", candidate)
+        quality = candidate.split("  quality:\n", 1)[1].split("  supplemental:\n", 1)[0]
+        sql = candidate.split("  supplemental:\n", 1)[1].split("  postgres:\n", 1)[0]
+        self.assertNotIn("id: supplemental_sql", quality)
+        self.assertIn("id: supplemental_sql", sql)
+        self.assertIn("    needs: quality", sql)
+        self.assertIn("needs.quality.outputs.sql_preview != ''", sql)
+        self.assertIn("name: ${{ needs.quality.outputs.sql_preview }}", sql)
+        self.assertIn("python scripts/ci/quality_report.py --supplemental", sql)
+        self.assertIn(
+            "needs: [offline, quality, postgres, browser, supplemental]",
+            candidate.split("  measurement:\n", 1)[1],
+        )
         self.assertIn("run: python scripts/ci/pr_sql.py --plan", candidate)
         self.assertIn("run: python scripts/ci/pr_sql.py\n", candidate)
         self.assertEqual(candidate.count("[measure-coverage]"), 1)
@@ -689,6 +717,7 @@ class QualityFirstWorkflowTests(unittest.TestCase):
                     for name in load("gate").REQUIRED
                 }
                 needs["quality"]["outputs"] = {"measure": "false"}
+                needs["supplemental"] = {"result": "skipped"}
                 needs["measurement"] = {"result": "skipped"}
                 with (
                     contextlib.chdir(folder),
@@ -975,6 +1004,7 @@ def test_requested_coverage_must_finish_and_unrequested_coverage_must_skip():
         for result in ("success", "failure", "cancelled", "skipped", None):
             needs = {k: dict(result="success") for k in gate.REQUIRED}
             needs["quality"]["outputs"] = {"measure": flag}
+            needs["supplemental"] = {"result": "skipped"}
             needs["measurement"] = dict(result=result)
             assert gate.evaluate(needs)[0] == (
                 (flag, result) in {("true", "success"), ("false", "skipped")}

@@ -196,6 +196,7 @@ def render(
     expanded=False,
     audit=False,
     browser=False,
+    supplemental=False,
 ):
     required = (
         {"browser": root / "browser/junit.xml"}
@@ -217,10 +218,9 @@ def render(
     pr = expanded and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
     targets = None
     if pr:
-        required.update(
-            affected=root / "quality/affected.json",
-            supplemental_sql=root / "quality/extra-sql/junit.xml",
-        )
+        required["affected"] = root / "quality/affected.json"
+    if supplemental:
+        required = {"supplemental_sql": root / "supplemental/extra-sql/junit.xml"}
     if expanded:
         required.update(
             lint=None,
@@ -244,8 +244,11 @@ def render(
                 targets = verify_preview(path.parent, pr_plan())
                 record["measurements"] = dict(supplemental_sql=targets)
             elif name == "supplemental_sql":
-                if targets is None:
-                    raise ValueError("PR preview unavailable")
+                targets = verify_preview(root / "quality", pr_plan())
+                if not targets:
+                    raise ValueError(
+                        "Unexpected supplemental SQL job for an empty plan"
+                    )
                 if path.exists():
                     sql_cases, _, _ = junit(path)
                     first = next(
@@ -254,7 +257,9 @@ def render(
                     )
                     if first:
                         raise ValueError(f"First failing case: {first}")
-                record["measurements"] = verify_supplemental(root / "quality", targets)
+                record["measurements"] = verify_supplemental(
+                    path.parent, targets, root / "quality/collected.txt"
+                )
             elif path is None:
                 pass  # Exit status is the evidence for source/static checks.
             elif path.suffix == ".xml":
@@ -360,7 +365,7 @@ def render(
             "inventory": "full package artifact metrics.json",
         }
 
-    text = f"## {'Package' if package else 'Storage' if postgres else 'Browser' if browser else 'Quality'} results · {'FAIL' if errors else 'PASS'}\n\n"
+    text = f"## {'Package' if package else 'Storage' if postgres else 'Browser' if browser else 'Supplemental SQL' if supplemental else 'Quality'} results · {'FAIL' if errors else 'PASS'}\n\n"
     if browser or postgres:
         report_name = "browser/junit.xml" if browser else "postgres/junit.xml"
         measurements = records[0]["measurements"] or {}
@@ -441,13 +446,16 @@ def render(
             None,
         )
         text += f"\nNext action: inspect the {safe(earlier or blocker['name'])} step and its artifact. {safe(blocker.get('reason'))}.\n"
-    if pr:
-        artifact = f"ci-quality-{os.environ.get('GITHUB_RUN_ID', 'local')}-{os.environ.get('GITHUB_RUN_ATTEMPT', 'local')}"
-        text += (
-            f"\nPR evidence in `{safe(artifact)}` includes `quality/affected.json`. "
-        )
+    if pr or supplemental:
+        prefix = "ci-sql" if supplemental else "ci-quality"
+        artifact = f"{prefix}-{os.environ.get('GITHUB_RUN_ID', 'local')}-{os.environ.get('GITHUB_RUN_ATTEMPT', 'local')}"
+        text += f"\nPR evidence in `{safe(artifact)}`. "
         if targets:
-            text += "Check `quality/extra-sql/junit.xml`. "
+            text += (
+                "Check `extra-sql/junit.xml`. "
+                if supplemental
+                else "See `quality/affected.json` and the separate Supplemental PR SQL job. "
+            )
             if all(re.fullmatch(r"[a-zA-Z0-9_./:-]+", target) for target in targets):
                 text += "Reproduce from the tested merge with PostgreSQL 16 and a fresh report directory.\n\n"
                 text += (
@@ -485,6 +493,7 @@ def main():
         "--expanded" in sys.argv,
         "--audit" in sys.argv,
         "--browser" in sys.argv,
+        "--supplemental" in sys.argv,
     )
     name = (
         "browser"
@@ -493,6 +502,8 @@ def main():
         if "--package" in sys.argv
         else "postgres"
         if "--postgres" in sys.argv
+        else "supplemental"
+        if "--supplemental" in sys.argv
         else "quality"
     )
 

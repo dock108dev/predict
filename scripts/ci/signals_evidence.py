@@ -83,7 +83,7 @@ def artifacts(root, sha, run, attempt, inherited_attempts):
         return selected
     for path in root.glob("*"):
         match = re.fullmatch(
-            r"(ci-offline|ci-quality|ci-browser|storage)-(\d+)-(\d+)(?:-(\d+))?",
+            r"(ci-offline|ci-quality|ci-browser|ci-sql|storage)-(\d+)-(\d+)(?:-(\d+))?",
             path.name,
         )
         if not match:
