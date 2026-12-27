@@ -269,6 +269,23 @@
         "shootout": "official_final_score"
       },
       "evidence": {
+        "path": "app/fixtures/native-scoring-scope/nhl-moneyline-20261227.pdf",
+        "sha256": "4165c117d4d6274ae3133266c09040f4c85213925f84e4438adfa75ab2798121",
+        "contract_terms_url": "https://assets.kalshi.com/contract_terms/NHLWINNINGINPERIOD.pdf",
+        "reviewed_at": "2026-12-27T19:03:13+00:00",
+        "clause": "Full-game moneyline uses regulation, overtime and the official shootout result. The winning club receives one goal under NHL Rule 84.4. Period exceptions and exceptional settlement remain separate.",
+        "series_response": {
+          "path": "app/fixtures/native-scoring-scope/nhl-series-20261227.json",
+          "sha256": "99b033b260410af4591bf8208891bae00b2b93601e0b7c1aac0aba5dc165e815"
+        },
+        "supporting_evidence": [
+          {
+            "path": "app/fixtures/native-scoring-scope/nhl-2026-27-rule84.txt",
+            "sha256": "fda7f36117388e28115255336f0ea4429894f3496fcbaa6f337a6dc3013c5765"
+          }
+        ]
+      },
+      "prior_evidence": {
         "path": "app/fixtures/native-scoring-scope/hockey-winner-review-20261112.pdf",
         "sha256": "adf31742fa165efa8d0fd0fb6126520b07b283a26b4375dde125a5b06e641da5",
         "contract_terms_url": "https://assets.kalshi.com/contract_terms/HOCKEYWINNINGINPERIOD.pdf",
@@ -297,6 +314,28 @@
         "shootout": "official_final_score"
       },
       "evidence": {
+        "path": "app/fixtures/native-scoring-scope/nhl-spread-20261227.pdf",
+        "sha256": "1f787684172972fb04acda3305831afaa39aad4ab948955fa573761e7842cc8c",
+        "contract_terms_url": "https://assets.kalshi.com/contract_terms/NHLSPREADS.pdf",
+        "reviewed_at": "2026-12-27T19:03:13+00:00",
+        "clause": "Full-game spread uses regulation, overtime and the official shootout result. The winning club receives one goal under NHL Rule 84.4. Period exceptions and exceptional settlement remain separate.",
+        "series_response": {
+          "path": "app/fixtures/native-scoring-scope/nhl-series-20261227.json",
+          "sha256": "99b033b260410af4591bf8208891bae00b2b93601e0b7c1aac0aba5dc165e815"
+        },
+        "supporting_evidence": [
+          {
+            "path": "app/fixtures/native-scoring-scope/nhl-2026-27-rule84.txt",
+            "sha256": "fda7f36117388e28115255336f0ea4429894f3496fcbaa6f337a6dc3013c5765",
+            "source_url": "https://media.d3.nhle.com/image/private/t_document/prd/i9yumvyaojps5kixzaxz.pdf",
+            "source_sha256": "3c7a8cc932144565a798b57926e11f61d2686d8c9538d2a3f06c51c8380003f0",
+            "page": "131",
+            "section": "84.4",
+            "representation": "pdftotext complete page from official 2026-2027 NHL rulebook"
+          }
+        ]
+      },
+      "prior_evidence": {
         "path": "app/fixtures/native-scoring-scope/hockey-spreads-review-20261028.pdf",
         "sha256": "24b77416c335a21f9d25d399eaea45ab5c5e9d7fdc311055952d6321a87d74df",
         "contract_terms_url": "https://assets.kalshi.com/contract_terms/HOCKEYSPREADS.pdf",
@@ -326,6 +365,28 @@
         "shootout": "official_final_score"
       },
       "evidence": {
+        "path": "app/fixtures/native-scoring-scope/nhl-total-20261227.pdf",
+        "sha256": "ce1279af4edeb44a64eaeb679833aebd825e9c1c0bf148e0400105446d0e82a6",
+        "contract_terms_url": "https://assets.kalshi.com/contract_terms/NHLTOTALS.pdf",
+        "reviewed_at": "2026-12-27T19:03:13+00:00",
+        "clause": "Full-game total uses regulation, overtime and the official shootout result. The winning club receives one goal under NHL Rule 84.4. Period exceptions and exceptional settlement remain separate.",
+        "series_response": {
+          "path": "app/fixtures/native-scoring-scope/nhl-series-20261227.json",
+          "sha256": "99b033b260410af4591bf8208891bae00b2b93601e0b7c1aac0aba5dc165e815"
+        },
+        "supporting_evidence": [
+          {
+            "path": "app/fixtures/native-scoring-scope/nhl-2026-27-rule84.txt",
+            "sha256": "fda7f36117388e28115255336f0ea4429894f3496fcbaa6f337a6dc3013c5765",
+            "source_url": "https://media.d3.nhle.com/image/private/t_document/prd/i9yumvyaojps5kixzaxz.pdf",
+            "source_sha256": "3c7a8cc932144565a798b57926e11f61d2686d8c9538d2a3f06c51c8380003f0",
+            "page": "131",
+            "section": "84.4",
+            "representation": "pdftotext complete page from official 2026-2027 NHL rulebook"
+          }
+        ]
+      },
+      "prior_evidence": {
         "path": "app/fixtures/native-scoring-scope/hockey-totals-review-20261028.pdf",
         "sha256": "9a71570c1da7cc6e76fe5ead43fecfe191e7371aef3de05979bbc661c541bb6b",
         "contract_terms_url": "https://assets.kalshi.com/contract_terms/HOCKEYTOTALS.pdf",
