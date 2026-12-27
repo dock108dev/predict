@@ -25,7 +25,7 @@ from . import native_trading_pmus_priority as priority
 from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
 from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
-from .native_experiment_depth import PMUS_DASHBOARD_BOOKS, ordinary_book_turn
+from .native_experiment_depth import KALSHI_BATCH_MARKETS, PMUS_DASHBOARD_BOOKS, ordinary_book_turn
 from .native_receipt_audit import PollResults, observation_receipts, physical
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
@@ -35,12 +35,13 @@ from .shutdown import cancel_and_join
 
 DISCOVERY_SECONDS = 45
 READ_SECONDS = 6
-BOOKS_PER_TURN = {"novig": 3, "kalshi": 16, "polymarket_us": PMUS_DASHBOARD_BOOKS, "prophetx": 12}
+BOOKS_PER_TURN = {"novig": 3, "kalshi": KALSHI_BATCH_MARKETS, "polymarket_us": PMUS_DASHBOARD_BOOKS, "prophetx": 12}
 # Keep market retries within the former half-second lock wait. No SQL
 # session or local publication slot is held between attempts.
 NOVIG_MARKET_BACKOFF = (.025, .05, .1, .125, .2)
 MAX_BINDINGS = 32768
 WRITE_BATCH = 24
+RECEIPT_BUFFER = 1024
 IDENTITY_RECHECK_LEAD = timedelta(seconds=18)
 IDENTITY_RETRY_WAIT = timedelta(seconds=15)
 DISTANT_IDENTITY_INTERVAL = timedelta(seconds=30)
@@ -779,7 +780,7 @@ class NativeTrading:
     def note_receipt(self, row):
         if row:
             lane = self.receipt_evidence[row['source']]
-            if len(lane) >= 1024 and row['receipt_id'] not in lane:
+            if len(lane) >= RECEIPT_BUFFER and row['receipt_id'] not in lane:
                 self.receipt_gaps[row['source']] += 1
             else:
                 lane[row['receipt_id']] = row
@@ -1581,11 +1582,31 @@ class NativeTrading:
                 lane["next_due_at"] = max(at, next_due).isoformat()
                 if next_due > at and lane.get("state") not in ("deferred", "stalled", "recovering", "backoff", "failed"):
                     lane.update(state="quiet", reason="waiting_for_scheduled_book_turn")
+        active = []
+        live_renewals = set()
+        if venue == "kalshi":
+            # The GET can cover a whole open slate. Rotate games and main
+            # lines within that slate before considering future games, whose
+            # mains would otherwise claim half the batch. Keep one turn for
+            # each waiting background cohort even on a packed slate.
+            live = [row for row in ready if _purchase_window(row[1], at)]
+            ready = [row for row in ready if not _purchase_window(row[1], at)]
+            cohorts = {(row[3], row[4]) for row in ready}
+            urgent = [row for outside, *_, row in sorted(renewal) if not outside]
+            renewal = [item for item in renewal if item[0]]
+            slots = limit - len(cohorts)
+            active = urgent[:slots // 4]
+            live_renewals = {row[2] for row in active}
+            active += _choose_books(sorted(row for row in live if row[2] not in live_renewals),
+                                    slots - len(active), at=at, reference_mains=reference_mains)
+            # Do not queue hundreds of unrelated projections ahead of the
+            # next live turn. One writer batch fits two sides per market.
+            limit = min(limit - len(active), WRITE_BATCH // 2)
         share = min(limit, max(1, limit // 4))
         # Keep a share of the existing turn for previously priced books
         # nearing expiry, even if the sportsbook reference is missing.
         renewals = [item[-1] for item in sorted(renewal)[:share]]
-        renewing = {row[2] for row in renewals}
+        renewing = live_renewals | {row[2] for row in renewals}
         if venue == "polymarket_us":
             self.pmus_renewals = {market for _, _, market in renewing}
         due = sorted(row for row in ready if row[2] not in renewing)
@@ -1611,7 +1632,7 @@ class NativeTrading:
             if monotonic() >= self.pmus_priority_until:
                 self.pmus_overdue = []
             priority.prioritize(self, due, selected, at)
-        for due_at, starts, key, hot, near, bindings in renewals + selected:
+        for due_at, starts, key, hot, near, bindings in active + renewals + selected:
             # A first observation or a renewal picked by expiry has no
             # elapsed interval from an ordinary scheduled due time.
             ordinary_due = due_at if key in self.attempted and key not in renewing else None
@@ -1863,11 +1884,29 @@ class NativeTrading:
 
     async def publish_exchange_books(self, native, stream, plan, stream_pmus, cutoff):
         async def publish_ready(observations):
-            if observations and await self.save(observations):
-                if stream is not None:
-                    stream.acknowledge(observations)
-                return True
-            return False
+            if not observations:
+                return False
+            if stream is None:
+                return await self.save(observations)
+            # A wide stream can take several transactions to publish. At
+            # each boundary pick up any newer image for the same binding.
+            # Keep HTTP and synchronized evidence on their original paths.
+            pending = iter(observations)
+            while keys := list(islice(pending, WRITE_BATCH)):
+                batch = {cid: observations[cid] for cid in keys}
+                watched = {cid: stream_pmus[cid] for cid, book in batch.items()
+                           if cid in stream_pmus and book.get("receipts")
+                           and book["receipts"][0].get("source") == PMUS_STREAM}
+                if watched:
+                    for cid, latest in stream.ready(watched, None, new_only=True).items():
+                        batch[cid] = adopt(batch[cid], latest, dashboard=True)
+                if not await self.save(batch):
+                    return False
+                stream.acknowledge(batch)
+                # Frames keep arriving while the writer drains the slate.
+                if len(self.receipt_evidence["polymarket_us"]) >= RECEIPT_BUFFER // 2:
+                    await self.flush_receipts("polymarket_us")
+            return True
 
         # Preserve completed polls if a sibling read or stream publication
         # interrupts this bounded turn before it can reach save().
@@ -2334,7 +2373,7 @@ class NativeTrading:
                 await self.flush_receipts(venue)
             worker["last_completed_at"] = self.now().isoformat()
             pause = TURN_PAUSE_SECONDS
-            if venue == 'novig' and plan:
+            if (venue == 'novig' or venue in REST_LANES) and (plan or stream_pmus):
                 # Pace active turns from dispatch, independent of game time.
                 pause = max(0, pause - (self.now() - checked).total_seconds())
             await asyncio.sleep(pause)

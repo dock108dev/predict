@@ -116,10 +116,10 @@ def test_priority_stream_and_one_off_hours_matched_main_event_fit_existing_limit
         AT + timedelta(hours=1),
     )
 
-    for i in range(60):
+    for i in range(MAX_SLUGS + 4):
         collector.bindings[str(i)] = binding(f"other-priority-{i}", hours=1)
     _, streamed = collector._book_plan("polymarket_us")
-    assert len({book["route"] for book in streamed.values()}) == MAX_SLUGS
+    assert len({book["route"] for book in streamed.values()}) == MAX_SLUGS + 7
     assert "near-alternate" in streamed
 
 
@@ -417,3 +417,66 @@ def test_expired_poll_keeps_transport_cost_without_refreshing_either_side():
     for status in (200, 429):
         for cancel in (False, True):
             asyncio.run(exercise(status, cancel))
+
+
+def test_every_referenced_open_strike_gets_its_own_subscription_witness():
+    async def run():
+        stream, socket = await market_stream(lambda: AT)
+        offers = {i: binding(f"line-{i}", event=str(i % 3), hours=.25, main=False)
+                  for i in range(207)}
+        trader = NativeTrading(None, now=lambda: AT)
+        trader.bindings = offers
+        trader.references = dict.fromkeys(offers, AT + timedelta(minutes=1))
+        _, desired = trader._book_plan("polymarket_us")
+        assert desired == offers
+        try:
+            books = await stream.read(desired, AT + timedelta(seconds=6))
+            assert books.keys() == offers.keys()
+            groups = {}
+            for key, book in books.items():
+                proof = book["receipts"][0]
+                assert proof["market_slug"] == offers[key]["route"]
+                groups.setdefault(proof["subscription_id"], set()).add(key)
+            assert sorted(map(len, groups.values())) == [7, 100, 100]
+            assert len({b["receipts"][0]["connection_id"] for b in books.values()}) == 1
+        finally:
+            await stream.close()
+        assert not stream.images and set(groups) == stream.pending_gaps
+    asyncio.run(run())
+
+
+def test_later_writer_batch_uses_new_image_without_moving_source_or_terms_clocks():
+    from app.collection.native_trading import WRITE_BATCH
+
+    async def run():
+        now = AT
+        stream, socket = await market_stream(lambda: now)
+        trader = NativeTrading(None, now=lambda: now)
+        watched = {i: binding(f"line-{i}", hours=.25) for i in range(WRITE_BATCH + 1)}
+        writes = []
+
+        async def save(books):
+            nonlocal now
+            writes.append(books)
+            if len(writes) == 1:
+                now += timedelta(seconds=8)
+                slug = watched[WRITE_BATCH]["route"]
+                image = stream.images[slug]
+                frame = dict(marketSlug=slug, state="MARKET_STATE_OPEN", transactTime=now.isoformat(),
+                             bids=[], offers=[dict(px=dict(currency="USD", value=".49"), qty="43")])
+                stream._image(frame, json.dumps(frame).encode(), AT.isoformat(),
+                              subscription_id=socket.command["requestId"],
+                              market_identity=image["market_identity"])
+            return True
+
+        trader.save = save
+        try:
+            await trader.publish_exchange_books(None, stream, {}, watched, AT + timedelta(seconds=6))
+            assert list(map(len, writes)) == [WRITE_BATCH, 1]
+            latest = writes[-1][WRITE_BATCH]
+            assert latest["source_at"] == latest["received_at"] == now.isoformat()
+            assert latest["valid_until"] == watched[WRITE_BATCH]["terms_valid_until"]
+            assert not stream.ready(watched, now, new_only=True)
+        finally:
+            await stream.close()
+    asyncio.run(run())

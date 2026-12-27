@@ -149,11 +149,12 @@ def physical(source, proof, *, observations=(), reason=None, event=None, market=
         ('sequence', proof.get('sequence')),
     ) if (value := identifier(raw))}
     if batch:
-        scope['requested_markets'] = sorted(selected)[:64]
-        scope['missing_markets'] = sorted(set(selected).difference(members))[:64]
+        scope['requested_markets'] = sorted(selected)[:256]
+        scope['missing_markets'] = sorted(set(selected).difference(members))[:256]
     details = {}
-    if lane == 'http_fallback':
+    if batch or lane == 'http_fallback':
         details['requested_at'] = _timestamp(proof.get('requested_at'))
+    if lane == 'http_fallback':
         headers = proof.get('headers') or {}
         if headers.get('date'):
             try:

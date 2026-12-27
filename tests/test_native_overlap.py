@@ -98,7 +98,7 @@ def test_wide_game_cannot_take_every_open_game_slot(venue):
     assert sum(key.startswith("second-") for key in plan) == len(plan) // 2
     if venue == "polymarket_us":
         assert stream == subscriptions(worker.bindings, at=AT, references=worker.references)
-        assert len(stream) == MAX_SLUGS
+        assert stream.keys() == worker.bindings.keys()
         assert {book["event_id"] for book in stream.values()} == {"first", "second"}
 
 
@@ -259,5 +259,6 @@ def test_missing_native_role_retries_current_reference_main_inside_existing_turn
     assert len(plan) == collector.BOOKS_PER_TURN[venue]
     assert "z-current" in plan and "z-explicit-alternate" not in plan
     if venue == "polymarket_us":
-        assert len(stream) == MAX_SLUGS
-        assert set(stream).intersection(worker.reference_main_lines) == {"z-current"}
+        assert "z-current" in list(stream)[:MAX_SLUGS]
+        assert "z-expired" in list(stream)[MAX_SLUGS:]
+        assert "z-explicit-alternate" not in list(stream)[:MAX_SLUGS]

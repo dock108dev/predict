@@ -1260,3 +1260,28 @@ def test_repeated_book_refusal_spreads_the_first_five_start_windows():
     assert queue.next_book(AT) == pytest.approx(101.01)
     queue.cooldown.update(level=2, shared=True)
     assert queue.next_book(transition) == float('-inf')
+
+
+def test_dashboard_can_read_a_full_kalshi_batch_without_truncating_evidence():
+    calls = []
+
+    def serve(request):
+        tickers = request.url.params.get_list('tickers')
+        calls.append(tickers)
+        return httpx.Response(200, headers={'Date': format_datetime(AT)}, json={'orderbooks': [
+            {'ticker': t, 'orderbook_fp': {'yes_dollars': [['0.47', '250']], 'no_dollars': [['0.50', '300']]}}
+            for t in tickers
+        ]})
+
+    async def read():
+        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)), now=lambda: AT) as venue:
+            return await venue.read_native({str(i): binding('kalshi', str(i), 'yes', 'no') for i in range(100)},
+                                           AT + timedelta(seconds=6), batch=True, dashboard=True)
+
+    books = asyncio.run(read())
+    assert calls == [[str(i) for i in range(100)]]
+    assert all(not b.get('reason') and b['levels'] for b in books.values())
+    from app.collection.native_receipt_audit import observation_receipts
+    receipt, = observation_receipts(books)
+    assert set(receipt['scope']['requested_markets']) == set(books)
+    assert stamp(receipt['requested_at']) == AT
