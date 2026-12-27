@@ -69,6 +69,29 @@ export function comparison(decision,{title,when}) {
   return body;
 }
 
+function screening(games,decisions) {
+  const windows=games.flatMap(game=>[game.windows.main,game.windows.both]).filter(Boolean);
+  const sum=key=>windows.length&&windows.every(w=>w.screening?.[key]!=null)
+    ?windows.reduce((total,w)=>total+w.screening[key],0):null;
+  const body=node('div',undefined,'study-history');
+  const seen=sum('seen'),evaluated=sum('evaluated'),qualified=sum('qualified');
+  body.append(node('h4','Purchase window coverage'));
+  if (seen==null) body.append(note('No screening totals available for the purchase windows yet.'));
+  else {
+    const missing=seen-evaluated;
+    body.append(table(['Readings','Stale','Evaluated','Rejected','Qualified'],
+      [[seen,sum('stale'),evaluated,sum('rejected'),qualified].map(count)]));
+    body.append(note(count(missing)+' readings lacked usable evidence, including stale quotes. '+
+      'Repeated readings can describe the same offer. Rejections include timing, size, odds and expected value.'));
+    if (qualified===0&&missing>0) body.append(note('No observed qualifier. Gaps leave other opportunities unknown.'));
+  }
+  const compared=decisions.reduce((n,d)=>n+d.contenders,0);
+  body.append(note('Contenders '+count(compared)+' · Comparison groups '+count(decisions.length)+
+    ' · Paper purchases '+count(decisions.filter(d=>d.status==='filled').length)+'. '+
+    'Only qualifying offers enter independent checks. Unchanged offers can appear in several samples.'));
+  return body;
+}
+
 function history(data,game,decisions,tools) {
   const {api,url,when,title}=tools;
   const body=node('div',undefined,'study-history');
@@ -89,6 +112,7 @@ function history(data,game,decisions,tools) {
     bar.append(link('Inspect contenders',url({run:data.run.id,panel:'observations',search:d.episode}),'research-button'));
     body.append(bar);
   }
+  body.append(screening([game],decisions));
   body.append(node('h4','Observed windows'),note('Last sample '+when(game.last_at)+'. A missing window can be pending or unavailable. Counts describe samples only.'));
   body.append(table(['Before start','Covered / sampled','Gaps','Peak choices','First qualifying','Last qualifying'],
     Object.entries(phases).map(([key,name])=>{
@@ -172,6 +196,7 @@ export function gameDecisions(data,tools) {
   const preferredFills=preference.filter(d=>d.status==='filled');
   const missed=m.games.filter(g=>g.max_qualifying>0&&!g.attempts).length;
   return [meta,note('Full run at the latest read · ZIP includes unfiltered CSV and report JSON together. Filters and row cutoffs apply to the ledger only.'),
+    screening(m.games,data.paper.decisions),
     block('Simultaneous qualifying offers',table(['None observed','One','Multiple','Unknown'],[[m.zero,m.one,m.multiple,m.unknown]]),
       note('Peak per game before independent checks. Unknown means the samples could not establish even one complete count. '+missed+' of '+(m.one+m.multiple)+' games with qualifying samples had no saved comparison group. Actual missed fills are unknown.'),
       note(comparisons.length+' of '+attempts.length+' decisions had multiple verified candidates. '+mixed.length+' included both a main and an alternate. '+

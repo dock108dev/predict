@@ -1,5 +1,7 @@
 """Sample ordinary working heads from the existing maintenance turn. No provider calls."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from time import monotonic
 from fractions import Fraction as F
 
 import psycopg
@@ -92,7 +94,8 @@ def price(head, inputs, at, mode, controls, unavailable=None):
 def _read(db, run, game, kickoff, at, writes):
     from . import main_measurements
 
-    heads = db.execute("""SELECT o.active,o.book,o.record,o.game_link,s.payload->'row' AS view
+    heads = db.execute("""SELECT o.active,o.book,o.record,o.game_link,
+            (s.payload->'row') - ARRAY['other_quotes','liquidity','display','calculation'] AS view
         FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON o.snapshot_id=s.id
         WHERE o.canonical_game_id=%s AND o.venue=ANY(%s) ORDER BY o.id""",
         (game,list(availability.VENUES))).fetchall()
@@ -169,7 +172,7 @@ def _coverage(db, run, failures, writes):
                   AND (reason='measurement_capacity' OR left(reason,9)='sampling_')""", (run['id'],))
 
 
-def sample(db, cache):
+def sample(db, cache, *, connector=None, maintain=None):
     """Process changed eligible games first and rotate earlier games across turns."""
     run = availability.active_run(db)
     if not run or run['paper_policy'] != main_first.POLICY or run['pressure']:
@@ -207,16 +210,46 @@ def sample(db, cache):
         _, r, key = min(early,key=lambda item:item[0])
         due.append((r,key))
     writes, failures = set(), set()
-    for r, key in due:
+
+    def collect(result):
+        row, key, reason, written = result
+        if reason:
+            failures.add(reason)
+        else:
+            cache[row['game']] = key, row['at']
+        writes.update(written)
+
+    if not connector or len(due) < 2:
+        for item in due:
+            collect(_one(db, run, item))
+    else:
+        # Each game owns its snapshot. Join both transactions before
+        # maintenance updates the run row or it can invalidate both reads.
+        # Stop and the shared admission budget still serialize in SQL.
+        last = monotonic()
+        with connector() as peer, ThreadPoolExecutor(max_workers=1) as pool:
+            for i in range(0, len(due), 2):
+                if maintain and monotonic() - last >= 2:
+                    maintain(db)
+                    last = monotonic()
+                other = pool.submit(_one, peer, run, due[i+1]) if i+1 < len(due) else None
+                collect(_one(db, run, due[i]))
+                if other:
+                    collect(other.result())
+    _coverage(db,run,failures,writes)
+
+
+def _one(db, run, item):
+    row, key = item
+    for attempt in range(2):
         try:
             written = set()
-            if reason := sample_game(db, run, r['game'], r['kickoff'], writes=written):
-                failures.add(reason)
-            writes.update(written)
-            cache[r['game']] = key,r['at']
+            reason = sample_game(db, run, row['game'], row['kickoff'], writes=written)
+            return row, key, reason, written
         except psycopg.errors.SerializationFailure:
-            # A Stop or concurrent sampler committed first. Re-read next turn.
-            continue
+            # Two eligible games can race for the same budget generation.
+            # Reprice from a new snapshot, never reuse the rejected cohort.
+            if attempt:
+                return row, key, 'sampling_SerializationFailure', set()
         except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError, psycopg.Error) as error:
-            failures.add('sampling_'+type(error).__name__)
-    _coverage(db,run,failures,writes)
+            return row, key, 'sampling_'+type(error).__name__, set()

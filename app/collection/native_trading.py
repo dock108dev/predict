@@ -9,6 +9,7 @@ from threading import Event
 from time import monotonic
 from uuid import uuid4
 
+from app.comparison import main_first
 from app.comparison.native_evidence import native_book
 from app.comparison.native_observation import (
     PMUS_STREAM, PMUS_STREAM_LANE, REST_LANES, STREAM_GAP, SYNCHRONIZED_STREAM, WITHDRAWALS,
@@ -67,6 +68,19 @@ def _worker_failure(error):
     while isinstance(error, BaseExceptionGroup):
         error = error.exceptions[0]
     return failure_details(error)
+
+
+def _purchase_window(start, at):
+    return main_first.CLOSE < start - at <= main_first.OPEN['main']
+
+
+def _covered(stream, binding, at, expiry):
+    # Continuity suffices for display. A quiet subscription must yield a
+    # normal refresh slot before its executable evidence runs out.
+    through = at + timedelta(seconds=READ_SECONDS)
+    if expiry and expiry <= through and _purchase_window(stamp(binding['scheduled_start']), at):
+        return stream.covers(binding, through=through)
+    return stream.covers(binding)
 
 
 def _choose_books(due, limit):
@@ -1368,11 +1382,16 @@ class NativeTrading:
             self.reference_main_lines = {
                 cid: value for cid, value in self.reference_main_lines.items() if cid in self.references
             }
+            # Keep overdue stream deadlines until a genuine new receipt
+            # supersedes them, including across discovery sweeps.
+            subscribed = self.stream.wanted if self.stream is not None else ()
             renewal_floor = self.now() - COLD_BOOK_INTERVAL
             self.priced_expiries = {
                 cid: value
                 for cid, value in self.priced_expiries.items()
-                if cid in self.bindings and value and value > renewal_floor
+                if cid in self.bindings and value and (
+                    value > renewal_floor or self.bindings[cid].get('route') in subscribed
+                )
             }
             index += 1
             self.progress.update(
@@ -1434,10 +1453,10 @@ class NativeTrading:
             stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
                 at=at, references=self.references)
             if stream is not None and stream.matches_scope(stream_pmus):
-                # Quiet synchronized images need no fallback slot. An
-                # incomplete image or a subscription change can need REST.
+                # A covered stream only yields the slot while its active
+                # book is usable for the approaching purchase decision.
                 groups = {key: sides for key, sides in groups.items() if not all(
-                    cid in stream_pmus and stream.covers(b) for cid, b in sides.items()
+                    cid in stream_pmus and _covered(stream, b, at, self.priced_expiries.get(cid)) for cid, b in sides.items()
                 )}
 
         limit = BOOKS_PER_TURN[venue]
@@ -1463,9 +1482,9 @@ class NativeTrading:
             if due_at <= at:
                 ready.append(row)
             if lead and attempted <= last_attempt:
-                expiry = max((value for cid in sides if (value := self.priced_expiries.get(cid))), default=None)
+                expiry = min((value for cid in sides if (value := self.priced_expiries.get(cid))), default=None)
                 if expiry and oldest < expiry <= at + lead:
-                    renewal.append((expiry <= at, not near, expiry, row))
+                    renewal.append((not _purchase_window(starts, at), expiry <= at, not near, expiry, row))
         if venue in REST_LANES:
             lane = self.progress["quote_lanes"][REST_LANES[venue]]
             if next_due is None:
@@ -1477,7 +1496,7 @@ class NativeTrading:
         share = min(limit, max(1, limit // 4))
         # Keep a share of the existing turn for previously priced books
         # nearing expiry, even if the sportsbook reference is missing.
-        renewals = [row for _, _, _, row in sorted(renewal)[:share]]
+        renewals = [item[-1] for item in sorted(renewal)[:share]]
         renewing = {row[2] for row in renewals}
         if venue == "polymarket_us":
             self.pmus_renewals = {market for _, _, market in renewing}
@@ -1548,16 +1567,15 @@ class NativeTrading:
                     distant[key] = min(distant.get(key, not exact), not exact)
                 continue
             priced_until = self.priced_expiries.get(cid)
-            if binding.get("route") in subscribed or (
-                deadline and priced_until and priced_until > price_floor
-                and deadline <= read_until
-            ):
+            in_window = _purchase_window(start, at)
+            if ((in_window and deadline and not binding.get("reason")) or binding.get("route") in subscribed
+                    or (deadline and priced_until and priced_until > price_floor and deadline <= read_until)):
                 urgent.add(key)
             priced = bool(venue == "kalshi" and priced_until and priced_until > price_floor)
             expires = deadline if priced and deadline else at
             # Preserve an in-window priced book before refreshing an
             # unpriced identity. This only reorders already-due scopes.
-            priority = (not priced, not exact, priced and expires <= at, expires)
+            priority = (not in_window, not priced, not exact, priced and expires <= at, expires)
             scopes[key] = min(priority, scopes.get(key, priority))
         near = min(
             scopes,
@@ -1658,8 +1676,22 @@ class NativeTrading:
         )
         for cid, book in streamed.items():
             results[cid] = adopt(results.get(cid), book, dashboard=True)
-        pending = {cid: b for cid, b in bindings.items() if cid not in results
-                   and (stream is None or cid not in stream_pmus or not stream.covers(b))}
+        at = self.now()
+        # An active but expiring synchronized image cannot consume the
+        # scheduled read. Explicit withdrawals still take precedence.
+        pending = {}
+        for cid, binding in bindings.items():
+            book = results.get(cid)
+            if book and (book.get("reason") or not book.get("valid_until")
+                         or not _purchase_window(stamp(binding["scheduled_start"]), at)
+                         or stamp(book["valid_until"]) > cutoff):
+                continue
+            if stream is not None and cid in stream_pmus and _covered(
+                    stream, binding, at, self.priced_expiries.get(cid)):
+                continue
+            if cid not in streamed:
+                results.pop(cid, None)
+            pending[cid] = binding
         # Only a fully covered market can yield its slot without an HTTP
         # request. A synchronized side alone cannot defer its missing peer.
         def pmus_markets(rows):
