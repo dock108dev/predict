@@ -327,6 +327,9 @@ jobs:
           path: test-results/readiness/
           if-no-files-found: error
           retention-days: 90
+      - name: Explain failed combined validation
+        if: failure() && inputs.combined
+        run: echo 'Full validation failed. Inspect the failed jobs and readiness evidence. No handoff.' >> "$GITHUB_STEP_SUMMARY"
 
   measurement:
     name: Combined application coverage

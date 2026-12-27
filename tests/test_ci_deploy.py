@@ -780,11 +780,27 @@ def test_managed_bundle_rejects_writable_web_owner_state(release_host, fault):
     assert installed.read_text() == image_env(previous)
 
 
-def test_fast_release_refuses_pending_schema_before_touching_services(release_host):
+@pytest.mark.parametrize(
+    "pending, message",
+    [
+        (
+            1,
+            "Schema maintenance required; current services unchanged. Use the full maintenance release for backup and migration.",
+        ),
+        (
+            "unknown",
+            "Fast release could not verify the existing schema; current services unchanged.",
+        ),
+    ],
+    ids=["pending", "unverified"],
+)
+def test_fast_release_refuses_pending_schema_before_touching_services(
+    release_host, pending, message
+):
     previous, _, installed, image_env, run = release_host
-    result, commands = run(changed={"web"}, pending=1, fast=True)
-    assert result.returncode != 0
-    assert "Schema maintenance required; current services unchanged" in result.stderr
+    result, commands = run(changed={"web"}, pending=pending, fast=True)
+    assert result.returncode == 1
+    assert result.stderr.splitlines()[-1] == message
     assert not any(
         " up " in line or " stop " in line or " pg_dump " in line for line in commands
     )

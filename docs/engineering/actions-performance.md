@@ -16,6 +16,23 @@ python scripts/ci/postgres.py --shard-index 1 --shard-count 4 --report-dir "$rep
 python -m pytest -q tests/test_ci_environment.py tests/test_ci_required_evidence.py
 ```
 
+## December 27 placement refresh
+
+The 60-game consistency module took a median 142 seconds against its old 100-second weight. Integration took 147 against 133. Both landed on shard 4, which finished last on the five calibration runs. The new weights use the same whole-target median method below and the same 87 targets. The four estimated loads are 493, 493, 492 and 492 seconds. No fixture, assertion or process deadline changed.
+
+Compare the last SQL shard finish in seconds after quality, before the storage reducer. The replay holds each slot's start and non-case time fixed, verifies the original targets, selected nodes and JUnit against that run's quality collection, and moves the same case seconds to the new slots. Total modeled SQL runner time is unchanged. The first four rows are PRs, the fifth is the successful Full stage of a failed main release. The final PR supplied no weights.
+
+| First attempt | Hosted | Replay with new weights |
+|---|---:|---:|
+| [51873571869](https://github.com/dock108dev/predict/actions/runs/51873571869) | 648 | 547 |
+| [51880763112](https://github.com/dock108dev/predict/actions/runs/51880763112) | 617 | 518 |
+| [51885140390](https://github.com/dock108dev/predict/actions/runs/51885140390) | 609 | 570 |
+| [51885969595](https://github.com/dock108dev/predict/actions/runs/51885969595) | 573 | 540 |
+| [51889047128](https://github.com/dock108dev/predict/actions/runs/51889047128) | 630 | 528 |
+| [52011988858, held out](https://github.com/dock108dev/predict/actions/runs/52011988858) | 667 | 615 |
+
+Retain four SQL jobs. Three take 740 seconds in the held-out replay. Two exceed the 900-second process limit on case time alone in all six runs. Eight offline parts save 68–121 runner-seconds over twelve in these fixed-slot replays. The held-out offline finish including reduction moves from 270 to 323 seconds, ahead of SQL in either case. These runs do not resolve the [congested queue risk](https://github.com/dock108dev/predict/issues/151#issuecomment-8081585939). Retain twelve parts for now. Recheck actual queue delays and shard times after placement changes because process order and runner contention can change case costs.
+
 ## Observed baseline
 
 The December 19–25, 2026 UTC window contained 664 Actions runs across workflows, totaling 13,544 runner-minutes. The comparable population is Full on PRs. Among 191 validations, 59 passed, 22 failed and 110 were cancelled. Cancelled validations consumed 3,716.83 runner-minutes. Keep supersession on PRs and batch meaningful updates. Do not apply this cancellation policy to a handoff.

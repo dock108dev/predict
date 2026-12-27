@@ -25,7 +25,7 @@ env:
 
 jobs:
   candidate:
-    name: Verify PR validation or run focused release checks
+    name: Verify PR validation or plan release checks
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -38,10 +38,10 @@ jobs:
       superseded: ${{ steps.validation.outputs.superseded }}
       proof: ${{ steps.validation.outputs.proof }}
       selection: ${{ steps.plan.outputs.selection }}
-      verified_sha: ${{ steps.preflight.outputs.verified_sha }}
-      browser_verified_sha: ${{ steps.preflight.outputs.browser_verified_sha }}
-      portable_verified_sha: ${{ steps.preflight.outputs.portable_verified_sha }}
-      system_replay_verified_sha: ${{ steps.preflight.outputs.system_replay_verified_sha }}
+      postgres: ${{ steps.plan.outputs.postgres }}
+      portable: ${{ steps.plan.outputs.portable }}
+      browser: ${{ steps.plan.outputs.browser }}
+      system_replay: ${{ steps.plan.outputs.system_replay }}
     steps:
       - name: Require an explicit release intent on main
         id: intent
@@ -54,7 +54,11 @@ jobs:
             push/deploy) ;;
             workflow_dispatch/validate-only|workflow_dispatch/publish-only|workflow_dispatch/deploy|workflow_dispatch/maintenance)
               tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-              [[ "$tip" == "$GITHUB_SHA" ]] || { echo 'Dispatch is no longer current main' >&2; exit 1; }
+              if [[ "$tip" != "$GITHUB_SHA" ]]; then
+                echo "superseded=true" >> "$GITHUB_OUTPUT"
+                echo 'Main advanced. Review the new revision before requesting another release.' >> "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
               ;;
             *) echo 'Invalid release mode or event' >&2; exit 1 ;;
           esac
@@ -91,33 +95,49 @@ jobs:
           fi
           printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
           printf 'Release selection (execution pending)\n\n    %s\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
+      - name: Explain failed validation
+        if: failure() && steps.intent.outputs.superseded != 'true'
+        run: echo "Validation failed. Inspect checks and missing evidence before recovery. No handoff." >> "$GITHUB_STEP_SUMMARY"
+  focused:
+    name: Run focused release checks
+    needs: candidate
+    if: needs.candidate.outputs.superseded != 'true' && needs.candidate.outputs.proof == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      verified_sha: ${{ steps.preflight.outputs.verified_sha }}
+      browser_verified_sha: ${{ steps.preflight.outputs.browser_verified_sha }}
+      portable_verified_sha: ${{ steps.preflight.outputs.portable_verified_sha }}
+      system_replay_verified_sha: ${{ steps.preflight.outputs.system_replay_verified_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
-        if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
         with:
           python: '3.14'
-          browser: ${{ steps.plan.outputs.browser }}
+          browser: ${{ needs.candidate.outputs.browser }}
       - name: Install the focused browser engine
-        if: steps.validation.outputs.proof == '' && steps.plan.outputs.browser == 'true' && steps.validation.outputs.superseded != 'true'
+        if: needs.candidate.outputs.browser == 'true'
         run: python -m playwright install --with-deps chromium
       - uses: ./.github/actions/replay-proxy
         id: proxy
-        if: steps.validation.outputs.proof == '' && steps.plan.outputs.system_replay == 'true' && steps.validation.outputs.superseded != 'true' || steps.intent.outputs.mode == 'validate-only'
+        if: needs.candidate.outputs.system_replay == 'true' || needs.candidate.outputs.mode == 'validate-only'
       - name: Verify the disposable proxy without publication
-        if: steps.intent.outputs.mode == 'validate-only'
+        if: needs.candidate.outputs.mode == 'validate-only'
         env:
           CADDY_BIN: ${{ steps.proxy.outputs.binary }}
         run: bash deploy/smoke-proxy.sh
       - name: Run selected browser, PostgreSQL and portable tests
         id: preflight
-        if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
         env:
           CADDY_BIN: ${{ steps.proxy.outputs.binary }}
           PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
-          RELEASE_SELECTION: ${{ steps.plan.outputs.selection }}
-          POSTGRES_PREFLIGHT: ${{ steps.plan.outputs.postgres }}
-          BROWSER_PREFLIGHT: ${{ steps.plan.outputs.browser }}
-          PORTABLE_PREFLIGHT: ${{ steps.plan.outputs.portable }}
-          SYSTEM_REPLAY_PREFLIGHT: ${{ steps.plan.outputs.system_replay }}
+          RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
+          POSTGRES_PREFLIGHT: ${{ needs.candidate.outputs.postgres }}
+          BROWSER_PREFLIGHT: ${{ needs.candidate.outputs.browser }}
+          PORTABLE_PREFLIGHT: ${{ needs.candidate.outputs.portable }}
+          SYSTEM_REPLAY_PREFLIGHT: ${{ needs.candidate.outputs.system_replay }}
         run: |
           python scripts/ci/fast_checks.py --preflight
           if [[ "$POSTGRES_PREFLIGHT" == 'true' ]]; then
@@ -133,7 +153,7 @@ jobs:
             printf 'system_replay_verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           fi
       - name: Keep focused preflight evidence
-        if: always() && steps.plan.outcome == 'success'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: personal-browser-${{ github.run_id }}-${{ github.run_attempt }}
@@ -146,7 +166,7 @@ jobs:
   combined:
     name: Validate combined main
     needs: candidate
-    if: needs.candidate.outputs.combined == 'true'
+    if: needs.candidate.outputs.combined == 'true' || needs.candidate.outputs.mode == 'validate-only'
     permissions:
       contents: read
       actions: read
@@ -155,12 +175,14 @@ jobs:
       combined: true
   prepare:
     name: Prepare checked personal release
-    needs: [candidate, combined]
+    needs: [candidate, focused, combined]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' &&
       needs.candidate.result == 'success' && needs.candidate.outputs.superseded != 'true' &&
       (needs.candidate.outputs.mode == 'publish-only' || needs.candidate.outputs.mode == 'deploy' ||
        needs.candidate.outputs.mode == 'maintenance') &&
+      ((needs.candidate.outputs.proof != '' && needs.candidate.outputs.selection == '' && needs.focused.result == 'skipped') ||
+       (needs.candidate.outputs.proof == '' && needs.candidate.outputs.selection != '' && needs.focused.result == 'success')) &&
       ((needs.candidate.outputs.combined == 'true' && needs.combined.result == 'success') ||
        (needs.candidate.outputs.combined == '' && needs.combined.result == 'skipped'))
     runs-on: ubuntu-24.04
@@ -196,10 +218,10 @@ jobs:
           HETZNER_DEPLOY_ENABLED: ${{ vars.HETZNER_DEPLOY_ENABLED }}
           RELEASE_PR_PROOF: ${{ needs.candidate.outputs.proof }}
           RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
-          RELEASE_POSTGRES_VERIFIED_SHA: ${{ needs.candidate.outputs.verified_sha }}
-          RELEASE_BROWSER_VERIFIED_SHA: ${{ needs.candidate.outputs.browser_verified_sha }}
-          RELEASE_PORTABLE_VERIFIED_SHA: ${{ needs.candidate.outputs.portable_verified_sha }}
-          RELEASE_SYSTEM_REPLAY_VERIFIED_SHA: ${{ needs.candidate.outputs.system_replay_verified_sha }}
+          RELEASE_POSTGRES_VERIFIED_SHA: ${{ needs.focused.outputs.verified_sha }}
+          RELEASE_BROWSER_VERIFIED_SHA: ${{ needs.focused.outputs.browser_verified_sha }}
+          RELEASE_PORTABLE_VERIFIED_SHA: ${{ needs.focused.outputs.portable_verified_sha }}
+          RELEASE_SYSTEM_REPLAY_VERIFIED_SHA: ${{ needs.focused.outputs.system_replay_verified_sha }}
           GH_TOKEN: ${{ github.token }}
       - name: Keep focused validation and prepared image evidence
         if: always()
