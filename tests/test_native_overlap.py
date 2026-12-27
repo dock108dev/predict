@@ -238,3 +238,26 @@ def test_recovery_cannot_admit_unusable_or_stopped_catalog(monkeypatch, case):
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("venue", ["kalshi", "polymarket_us"])
+def test_missing_native_role_retries_current_reference_main_inside_existing_turn(venue):
+    worker = collector.NativeTrading(None, now=lambda: AT)
+    for i in range(MAX_SLUGS + 4):
+        key = f"alternate-{i:02}"
+        worker.bindings[key] = offer(venue, "first", key, AT + timedelta(minutes=35), main=False)
+        worker.references[key] = AT + timedelta(seconds=25)
+    for key in ("z-current", "z-expired", "z-explicit-alternate"):
+        binding = offer(venue, "first", key, AT + timedelta(minutes=35), main=False)
+        if key != "z-explicit-alternate":
+            binding["_record"]["comparison_source_metadata"]["alternate"] = None
+        worker.bindings[key] = binding
+        worker.reference_main_lines[key] = True
+        worker.references[key] = AT if key == "z-expired" else AT + timedelta(seconds=25)
+    # Ordinary rotation alone will not reach this late strike on the first turn.
+    plan, stream = worker._book_plan(venue)
+    assert len(plan) == collector.BOOKS_PER_TURN[venue]
+    assert "z-current" in plan and "z-explicit-alternate" not in plan
+    if venue == "polymarket_us":
+        assert len(stream) == MAX_SLUGS
+        assert set(stream).intersection(worker.reference_main_lines) == {"z-current"}

@@ -83,7 +83,7 @@ def _covered(stream, binding, at, expiry):
     return stream.covers(binding)
 
 
-def _choose_books(due, limit, *, at=None):
+def _choose_books(due, limit, *, at=None, reference_mains=()):
     if at is not None and limit >= 2 and len(due) > limit:
         # Preserve the oldest due market. Rotate open games by strike
         # within the existing cohort. Kalshi can give one occurrence three
@@ -107,7 +107,7 @@ def _choose_books(due, limit, *, at=None):
             (
                 row
                 for row in due
-                if all(
+                if any(cid in reference_mains for cid in row[-1]) or all(
                     binding["_record"]
                     .get("comparison_source_metadata", {})
                     .get("alternate")
@@ -1520,8 +1520,16 @@ class NativeTrading:
         venue = venue_filter
         self.planned_books[venue] = planned = {}
         groups = defaultdict(dict)
+        reference_mains = set()
         for cid, binding in self.bindings.items():
             if binding["venue"] == venue and not binding.get("reason"):
+                # Spreads and totals may lack a native line role. A current
+                # reference can prioritize a retry, never qualify the offer.
+                if (venue in ("kalshi", "polymarket_us") and self.reference_main_lines.get(cid)
+                        and self.references.get(cid) and self.references[cid] > at
+                        and (binding["_record"].get("comparison_source_metadata") or {}).get("alternate") is None
+                        and _purchase_window(stamp(binding["_record"]["event"]["scheduled_start"]), at)):
+                    reference_mains.add(cid)
                 groups[venue, binding["event_id"], binding["market_id"]][cid] = binding
         self.attempted = {
             key: value for key, value in self.attempted.items()
@@ -1531,7 +1539,7 @@ class NativeTrading:
         result, stream_pmus = {}, {}
         if venue == "polymarket_us":
             stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
-                at=at, references=self.references)
+                at=at, references=self.references, reference_mains=reference_mains)
             if stream is not None and stream.matches_scope(stream_pmus):
                 # A covered stream only yields the slot while its active
                 # book is usable for the approaching purchase decision.
@@ -1595,7 +1603,8 @@ class NativeTrading:
         near_count = min(len(near), limit - hot_count - distant_reserve)
         spread_at = at if venue in ("kalshi", "polymarket_us") else None
         selected = (
-            _choose_books(hot, hot_count, at=spread_at) + _choose_books(near, near_count, at=spread_at)
+            _choose_books(hot, hot_count, at=spread_at, reference_mains=reference_mains)
+            + _choose_books(near, near_count, at=spread_at)
             + _choose_books(distant, limit - hot_count - near_count)
         )
         if venue == "polymarket_us":
