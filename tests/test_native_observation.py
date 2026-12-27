@@ -631,3 +631,18 @@ def test_cache_clock_is_independent_of_receive_time_and_age():
     incoming["receipts"][0]["headers"]["age"] = "4"
     assert clock(previous) == clock(incoming)
     assert adopt(previous, incoming) is previous
+
+
+@pytest.mark.parametrize("venue", ["kalshi", "polymarket_us"])
+def test_open_terms_have_time_to_retry_before_the_next_book_expires(venue):
+    at = stamp("2026-11-27T23:50:00Z")
+    trader = NativeTrading(None, now=lambda: at)
+    for key, minutes in (("live", 30), ("upcoming", 75)):
+        start = at + timedelta(minutes=minutes)
+        trader.bindings[key] = dict(venue=venue,
+            _record=dict(event=dict(competition="NBA", scheduled_start=start.isoformat())),
+            terms_valid_until=(at + timedelta(seconds=27)).isoformat())
+        trader.priced_expiries[key] = at + timedelta(seconds=5)
+    scope = ("NBA", at + timedelta(minutes=30))
+    assert trader._identity_scope(venue, {}) == scope
+    assert trader._identity_scope(venue, {scope: at}) is None

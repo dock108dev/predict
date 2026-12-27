@@ -15,7 +15,7 @@ from app.comparison.native_observation import (
     PMUS_STREAM, PMUS_STREAM_LANE, REST_LANES, STREAM_GAP, SYNCHRONIZED_STREAM, WITHDRAWALS,
     adopt, confirmed_after_lane_interruption, quote_lane, stream_witness,
 )
-from app.comparison.source_clock import native_dashboard_refresh_lead
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, native_dashboard_refresh_lead
 from app.diagnostics import failure, failure_details
 from app.storage.native_trading_views import RANKED_PREFIX, RANKED_TTL
 from app.storage.native_trading_views import VIEW_CHANNEL, merge_view_deadlines, valid_view_ids
@@ -41,7 +41,10 @@ BOOKS_PER_TURN = {"novig": 3, "kalshi": KALSHI_BATCH_MARKETS, "polymarket_us": P
 NOVIG_MARKET_BACKOFF = (.025, .05, .1, .125, .2)
 MAX_BINDINGS = 32768
 WRITE_BATCH = 24
-RECEIPT_BUFFER = 1024
+# One busy writer transaction saw 1,327 audit receipts across four
+# subscriptions. Keep flushes small and allow a burst during the write.
+RECEIPT_FLUSH = 512
+RECEIPT_BUFFER = 4096
 IDENTITY_RECHECK_LEAD = timedelta(seconds=18)
 IDENTITY_RETRY_WAIT = timedelta(seconds=15)
 DISTANT_IDENTITY_INTERVAL = timedelta(seconds=30)
@@ -1540,7 +1543,8 @@ class NativeTrading:
         result, stream_pmus = {}, {}
         if venue == "polymarket_us":
             stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
-                at=at, references=self.references, reference_mains=reference_mains)
+                at=at, references=self.references, reference_mains=reference_mains,
+                subscribed=getattr(stream, "wanted", ()))
             if stream is not None and stream.matches_scope(stream_pmus):
                 # A covered stream only yields the slot while its active
                 # book is usable for the approaching purchase decision.
@@ -1594,6 +1598,16 @@ class NativeTrading:
             cohorts = {(row[3], row[4]) for row in ready}
             urgent = [row for outside, *_, row in sorted(renewal) if not outside]
             renewal = [item for item in renewal if item[0]]
+            # A single HTTP response gives every market the same clock.
+            # Use recent productive transaction times (including queueing)
+            # to dispatch only what can reach the writer before renewal.
+            # Fast writers recover the full exchange batch automatically.
+            recent = self.progress["feed_activity"][venue].get("recent_publications", ())
+            costs = [s["save_batch_ms"] for s in recent if s.get("published_rows") and s.get("save_batch_ms")]
+            if costs and (live or urgent):
+                usable_ms = 1000 * (NATIVE_BOOK_MAX_AGE_SECONDS - READ_SECONDS - lead.total_seconds())
+                batches = max(1, int(usable_ms * len(costs) / sum(costs)))
+                limit = min(limit, batches * WRITE_BATCH // 2)
             slots = limit - len(cohorts)
             active = urgent[:slots // 4]
             live_renewals = {row[2] for row in active}
@@ -1675,7 +1689,15 @@ class NativeTrading:
                 continue
             deadline = binding.get("terms_valid_until")
             deadline = stamp(deadline) if deadline else None
-            if deadline and deadline > recheck:
+            # The catalog and the subsequent depth read have independent
+            # deadlines. Leave room for one catalog retry and both reads
+            # while a priced game is open. Never extend its terms.
+            in_window = _purchase_window(start, at)
+            priced_until = self.priced_expiries.get(cid)
+            renew_by = recheck
+            if in_window and priced_until and priced_until > price_floor:
+                renew_by = max(recheck, at + IDENTITY_RETRY_WAIT + timedelta(seconds=2 * READ_SECONDS))
+            if deadline and deadline > renew_by:
                 continue
             if key in attempted and at - attempted[key] < IDENTITY_RETRY_WAIT:
                 continue
@@ -1685,8 +1707,6 @@ class NativeTrading:
                 if deadline and not binding.get("reason") and (exact or main):
                     distant[key] = min(distant.get(key, not exact), not exact)
                 continue
-            priced_until = self.priced_expiries.get(cid)
-            in_window = _purchase_window(start, at)
             # Advance renewal for priced games, but leave the reserved
             # distant turn intact when a near scope has no usable book.
             if binding.get("route") in subscribed or (
@@ -1864,7 +1884,18 @@ class NativeTrading:
             # Start the fallback once. Drain newly arriving images in bounded
             # batches under the same publisher while the book allowance is
             # busy. If both paths return a book, SQL orders the two receipts.
-            fallback = asyncio.create_task(self._read_ordinary_rest(native, pending, cutoff, completed_polls=completed_polls))
+            async def poll():
+                books = await self._read_ordinary_rest(native, pending, cutoff, completed_polls=completed_polls)
+                if len(results) <= WRITE_BATCH:
+                    return books
+                # A wide stream can span many transactions. Queue the HTTP
+                # reply on the same serialized writer as soon as it arrives.
+                if completed_polls is not None:
+                    completed_polls.clear()  # save() now owns the receipts.
+                await publish_ready(books)
+                return {}
+
+            fallback = asyncio.create_task(poll())
             try:
                 if results and not await publish_ready(results):
                     return await fallback
@@ -1882,30 +1913,79 @@ class NativeTrading:
             results.update(await self._read_ordinary_rest(native, pending, cutoff, completed_polls=completed_polls))
         return results
 
+    def _stream_bindings(self, scope, keys):
+        # A catalog renewal can finish while an earlier transaction waits.
+        # Validate the current binding and image together, never splice a
+        # later deadline onto an earlier book.
+        watched = {}
+        for cid in keys:
+            binding = scope[cid]
+            current = self.bindings.get(cid)
+            if (current and not current.get("reason") and current.get("terms_valid_until")
+                    and current.get("contract") == binding.get("contract")
+                    and stamp(current["terms_valid_until"]) > stamp(binding["terms_valid_until"])):
+                binding = current
+            watched[cid] = binding
+        return watched
+
+    def _expiring_images(self, stream, scope, written):
+        at = self.now()
+        through = at + native_dashboard_refresh_lead("polymarket_us")
+        due = [cid for cid, expiry in written.items() if expiry <= through
+               and _purchase_window(stamp(scope[cid]["scheduled_start"]), at)]
+        if not due:
+            return {}
+        changed = stream.ready(self._stream_bindings(scope, due), None, new_only=True)
+        # Rotate the oldest due mains first. A new halt always takes
+        # precedence. An old or unchanged image cannot renew a price.
+        def priority(cid):
+            metadata = scope[cid]["_record"].get("comparison_source_metadata") or {}
+            main = metadata.get("alternate") is False or (
+                metadata.get("alternate") is None and self.reference_main_lines.get(cid)
+                and self.references.get(cid) and self.references[cid] > at)
+            return not changed[cid].get("reason"), not main, written[cid]
+
+        ready = [cid for cid, book in changed.items()
+                 if book.get("reason") or stamp(book["valid_until"]) > max(at, written[cid])]
+        return {cid: changed[cid] for cid in sorted(ready, key=priority)[:WRITE_BATCH]}
+
     async def publish_exchange_books(self, native, stream, plan, stream_pmus, cutoff):
         async def publish_ready(observations):
             if not observations:
                 return False
             if stream is None:
                 return await self.save(observations)
-            # A wide stream can take several transactions to publish. At
-            # each boundary pick up any newer image for the same binding.
-            # Keep HTTP and synchronized evidence on their original paths.
-            pending = iter(observations)
-            while keys := list(islice(pending, WRITE_BATCH)):
-                batch = {cid: observations[cid] for cid in keys}
-                watched = {cid: stream_pmus[cid] for cid, book in batch.items()
-                           if cid in stream_pmus and book.get("receipts")
-                           and book["receipts"][0].get("source") == PMUS_STREAM}
-                if watched:
-                    for cid, latest in stream.ready(watched, None, new_only=True).items():
-                        batch[cid] = adopt(batch[cid], latest, dashboard=True)
+
+            written = {}
+
+            async def commit(batch):
                 if not await self.save(batch):
                     return False
                 stream.acknowledge(batch)
-                # Frames keep arriving while the writer drains the slate.
-                if len(self.receipt_evidence["polymarket_us"]) >= RECEIPT_BUFFER // 2:
+                for cid, book in batch.items():
+                    if (cid in stream_pmus and book.get("receipts")
+                            and book["receipts"][0].get("source") == PMUS_STREAM and not book.get("reason")):
+                        written[cid] = stamp(book["valid_until"])
+                if len(self.receipt_evidence["polymarket_us"]) >= RECEIPT_FLUSH:
                     await self.flush_receipts("polymarket_us")
+                return True
+
+            pending = iter(observations)
+            while keys := list(islice(pending, WRITE_BATCH)):
+                # Between ordinary transactions, give expiring live prices
+                # one writer turn. Each pass still advances the full slate.
+                updates = self._expiring_images(stream, stream_pmus, written)
+                if updates and not await commit(updates):
+                    return False
+                batch = {cid: observations[cid] for cid in keys}
+                watched = self._stream_bindings(stream_pmus, (
+                    cid for cid, book in batch.items() if cid in stream_pmus and book.get("receipts")
+                    and book["receipts"][0].get("source") == PMUS_STREAM))
+                if watched:
+                    for cid, latest in stream.ready(watched, None, new_only=True).items():
+                        batch[cid] = adopt(batch[cid], latest, dashboard=True)
+                if not await commit(batch):
+                    return False
             return True
 
         # Preserve completed polls if a sibling read or stream publication

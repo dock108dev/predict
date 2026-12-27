@@ -41,7 +41,7 @@ def _market_identity(binding):
     return event, market, long, short
 
 
-def subscriptions(bindings, *, at, references, reference_mains=()):
+def subscriptions(bindings, *, at, references, reference_mains=(), subscribed=()):
     """Keep proven venue prices available independently of a fair reference."""
     markets = {}
     for cid, binding in bindings.items():
@@ -82,6 +82,15 @@ def subscriptions(bindings, *, at, references, reference_mains=()):
                 active.append(key)
             else:
                 upcoming.append(key)
+        # A sportsbook reference can expire or move without changing the
+        # exchange contract. Replacing even one future market would revoke
+        # the entire live stream. Retain still-matched future subscriptions
+        # while all open strikes are covered. New active markets always join.
+        if active and subscribed:
+            retained = [key for key in markets if key[2] in subscribed
+                        and main_first.OPEN["main"] < key[0] - at <= PRIORITY_WINDOW]
+            if len(active) + len(retained) == len(subscribed) and all(key[2] in subscribed for key in active):
+                upcoming = sorted(retained)
         selected = active + upcoming[:max(0, MAX_SLUGS - len(active))]
     elif distant:
         first = min(distant)[:2]

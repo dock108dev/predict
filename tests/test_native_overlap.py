@@ -262,3 +262,29 @@ def test_missing_native_role_retries_current_reference_main_inside_existing_turn
         assert "z-current" in list(stream)[:MAX_SLUGS]
         assert "z-expired" in list(stream)[MAX_SLUGS:]
         assert "z-explicit-alternate" not in list(stream)[:MAX_SLUGS]
+
+
+def test_kalshi_uses_measured_writer_time_to_avoid_queueing_expired_books():
+    now = AT
+    worker = collector.NativeTrading(None, now=lambda: now)
+    for game in range(6):
+        for strike in range(30):
+            key = f"{game}-{strike:02}"
+            worker.bindings[key] = offer("kalshi", str(game), key, AT + timedelta(minutes=25),
+                                         main=strike == 0)
+            worker.references[key] = AT + timedelta(minutes=10)
+    activity = worker.progress["feed_activity"].setdefault("kalshi", {})
+    activity["recent_publications"] = [dict(save_batch_ms=9500, published_rows=24)]
+    first, _ = worker._book_plan("kalshi")
+    # At 9.5 s per transaction, attempting 9 transactions under a single
+    # 30 s clock guarantees some are stale before they can be used.
+    assert len(first) == collector.WRITE_BATCH // 2
+    assert {b["event_id"] for b in first.values()} == set("012345")
+    assert all(f"{g}-00" in first for g in range(6))
+    now += timedelta(seconds=10)
+    second, _ = worker._book_plan("kalshi")
+    assert set(second) - set(first)
+    assert all(f"{g}-00" in second for g in range(6))
+    activity["recent_publications"] = [dict(save_batch_ms=500, published_rows=24)]
+    now += timedelta(seconds=10)
+    assert len(worker._book_plan("kalshi")[0]) == collector.KALSHI_BATCH_MARKETS
