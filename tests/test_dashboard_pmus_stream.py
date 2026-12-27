@@ -448,7 +448,7 @@ def test_every_referenced_open_strike_gets_its_own_subscription_witness():
 def test_later_writer_batch_uses_new_image_without_moving_source_or_terms_clocks():
     from app.collection.native_trading import WRITE_BATCH
 
-    async def run():
+    async def run(renew):
         now = AT
         stream, socket = await market_stream(lambda: now)
         trader = NativeTrading(None, now=lambda: now)
@@ -461,6 +461,8 @@ def test_later_writer_batch_uses_new_image_without_moving_source_or_terms_clocks
             if len(writes) == 1:
                 now += timedelta(seconds=8)
                 slug = watched[WRITE_BATCH]["route"]
+                if renew:
+                    trader.bindings[WRITE_BATCH] = binding(slug, hours=.25, terms=now + timedelta(seconds=50))
                 image = stream.images[slug]
                 frame = dict(marketSlug=slug, state="MARKET_STATE_OPEN", transactTime=now.isoformat(),
                              bids=[], offers=[dict(px=dict(currency="USD", value=".49"), qty="43")])
@@ -475,8 +477,111 @@ def test_later_writer_batch_uses_new_image_without_moving_source_or_terms_clocks
             assert list(map(len, writes)) == [WRITE_BATCH, 1]
             latest = writes[-1][WRITE_BATCH]
             assert latest["source_at"] == latest["received_at"] == now.isoformat()
-            assert latest["valid_until"] == watched[WRITE_BATCH]["terms_valid_until"]
+            if renew:
+                assert stamp(latest["valid_until"]) == now + timedelta(seconds=30)
+            else:
+                assert latest["valid_until"] == watched[WRITE_BATCH]["terms_valid_until"]
             assert not stream.ready(watched, now, new_only=True)
         finally:
             await stream.close()
+    asyncio.run(run(False))
+    asyncio.run(run(True))
+
+
+def test_upcoming_reference_change_keeps_active_subscription_but_new_open_lines_join():
+    collector = NativeTrading(None, now=lambda: AT)
+    collector.bindings = {"open": binding("open", hours=.25)}
+    for i in range(MAX_SLUGS):
+        route = f"later-{i:03}"
+        collector.bindings[route] = binding(route, event="later", hours=1.5, main=False)
+        collector.references[route] = AT + timedelta(seconds=15)
+    _, scope = collector._book_plan("polymarket_us")
+    stream = DashboardMarketStream(now=lambda: AT, allowed=lambda: True)
+    stream.wanted = frozenset(scope)
+    collector.references.pop("later-000")
+    _, still = collector._book_plan("polymarket_us", stream)
+    assert set(still) == set(scope)
+    collector.bindings["new"] = binding("new", hours=.3, main=False)
+    _, expanded = collector._book_plan("polymarket_us", stream)
+    assert {"open", "new"} <= expanded.keys()
+    collector.bindings["later-000"]["reason"] = "native_market_halted"
+    _, changed = collector._book_plan("polymarket_us", stream)
+    assert "later-000" not in changed and {"open", "new"} <= changed.keys()
+
+
+def test_busy_writer_renews_expiring_live_prices_between_background_batches():
+    from app.collection.native_trading import WRITE_BATCH
+
+    async def run():
+        now = AT
+        stream, socket = await market_stream(lambda: now)
+        trader = NativeTrading(None, now=lambda: now)
+        watched = {i: binding(f"line-{i}", hours=.25 if i == 0 else 1.5,
+                              terms=AT + timedelta(seconds=60)) for i in range(WRITE_BATCH * 2 + 1)}
+        trader.bindings.update(watched)
+        writes = []
+
+        async def save(books):
+            nonlocal now
+            writes.append(books)
+            if len(writes) == 1:
+                now += timedelta(seconds=23)
+                for slug in ("line-0", "line-1"):
+                    frame = dict(marketSlug=slug, state="MARKET_STATE_OPEN", transactTime=now.isoformat(),
+                                 bids=[], offers=[dict(px=dict(currency="USD", value=".49"), qty="43")])
+                    stream._image(frame, json.dumps(frame).encode(), AT.isoformat(),
+                                  subscription_id=socket.command["requestId"],
+                                  market_identity=stream.images[slug]["market_identity"])
+            return True
+
+        trader.save = save
+        try:
+            await trader.publish_exchange_books(None, stream, {}, watched, AT + timedelta(seconds=6))
+            assert list(map(len, writes)) == [WRITE_BATCH, 1, WRITE_BATCH, 1]
+            assert writes[1][0]["source_at"] == now.isoformat()
+            assert set().union(*writes) == watched.keys()
+            assert set(stream.ready(watched, now, new_only=True)) == {1}
+        finally:
+            await stream.close()
     asyncio.run(run())
+
+
+def test_due_http_reply_enters_writer_before_entire_stream_finishes():
+    from app.collection.native_trading import WRITE_BATCH
+
+    async def run():
+        stream, _ = await market_stream(lambda: AT)
+        trader = NativeTrading(None, now=lambda: AT)
+        watched = {i: binding(f"line-{i}", hours=.25) for i in range(WRITE_BATCH + 1)}
+        trader.synchronized = lambda *a, **kw: {}
+        fallback = {"quiet": binding("quiet", hours=.25)}
+        entered = asyncio.Event()
+        writes = []
+
+        async def poll(*args, **kwargs):
+            return fallback
+
+        async def save(books):
+            writes.append(set(books))
+            if "quiet" in books:
+                entered.set()
+            elif 0 in books:
+                await asyncio.wait_for(entered.wait(), timeout=2)
+            return True
+
+        trader.save = save
+        trader._read_ordinary_rest = poll
+        try:
+            await trader.publish_exchange_books(None, stream, fallback, watched, AT + timedelta(seconds=6))
+            assert writes == [set(range(WRITE_BATCH)), {"quiet"}, {WRITE_BATCH}]
+        finally:
+            await stream.close()
+    asyncio.run(run())
+
+
+def test_stream_receipt_burst_during_slow_transaction_retains_all_witnesses():
+    trader = NativeTrading(None, now=lambda: AT)
+    for i in range(1327):
+        trader.note_receipt(dict(source="polymarket_us", receipt_id=str(i)))
+    assert len(trader.receipt_evidence["polymarket_us"]) == 1327
+    assert not trader.receipt_gaps
