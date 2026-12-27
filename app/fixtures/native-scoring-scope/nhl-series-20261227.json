@@ -1,0 +1,148 @@
+{
+  "series": {
+    "KXNHLGAME": {
+      "league": "NHL",
+      "family": "moneyline",
+      "period": "full_game",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNHLGAME",
+      "response": {
+        "series": {
+          "additional_prohibitions": [
+            "Any player, coach, or hockey operations, medical, athletic training, equipment, or front-office personnel of either club participating in <NHL game>.",
+            "Any referee or linesman assigned to <NHL game>, any off-ice official assigned to <NHL game> (e.g., official scorers, statisticians, timekeepers, and video goal judges), and any NHL Situation Room or hockey operations personnel involved in video review, scoring, or statistical correction for <NHL game>.",
+            "Any employee, officer, contractor, or agent of the National Hockey League or the National Hockey League Players' Association with access to material nonpublic information relating to <NHL game> or its participants (e.g., lineup, injury, or officiating information).",
+            "Any agent or representative of a player participating in <NHL game> who has material nonpublic information regarding that player's availability or condition.",
+            "Any employee, officer, contractor, or agent of a Source Agency listed in Appendix A with access to material nonpublic information relating to the Underlying.",
+            "Any person who otherwise has the ability to influence, or has advance knowledge of, the goals recorded <time period> of <NHL game>.",
+            "The immediate family members and members of the same household of any person described above"
+          ],
+          "categories": [
+            "Sports"
+          ],
+          "category": "Sports",
+          "contract_terms_url": "https://assets.kalshi.com/contract_terms/NHLWINNINGINPERIOD.pdf",
+          "contract_url": "https://assets.kalshi.com/regulatory/product-certifications/NHLWINNINGINPERIOD.pdf",
+          "exchange_index": 0,
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "frequency": "custom",
+          "last_updated_ts": "2026-12-15T17:43:06.515792Z",
+          "product_metadata": {
+            "scope": "Game"
+          },
+          "settlement_sources": [
+            {
+              "name": "NHL",
+              "url": "https://www.nhl.com"
+            },
+            {
+              "name": "ESPN",
+              "url": "https://espn.com"
+            }
+          ],
+          "tags": [
+            "Hockey"
+          ],
+          "ticker": "KXNHLGAME",
+          "title": "NHL Game"
+        }
+      }
+    },
+    "KXNHLSPREAD": {
+      "league": "NHL",
+      "family": "spread",
+      "period": "full_game",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNHLSPREAD",
+      "response": {
+        "series": {
+          "additional_prohibitions": [
+            "Any player, coach, or hockey operations, medical, athletic training, equipment, or front-office personnel of either club participating in <NHL game>.",
+            "Any referee or linesman assigned to <NHL game>, any off-ice official assigned to <NHL game> (e.g., official scorers, statisticians, timekeepers, and video goal judges), and any NHL Situation Room or hockey operations personnel involved in video review, scoring, or statistical correction for <NHL game>.",
+            "Any employee, officer, contractor, or agent of the National Hockey League or the National Hockey League Players' Association with access to material nonpublic information relating to <NHL game> or its participants (e.g., lineup, injury, or officiating information).",
+            "Any agent or representative of a player participating in <NHL game> who has material nonpublic information regarding that player's availability or condition.",
+            "Any employee, officer, contractor, or agent of a Source Agency listed in Appendix A with access to material nonpublic information relating to the Underlying.",
+            "Any person who otherwise has the ability to influence, or has advance knowledge of, the goals recorded <time period> of <NHL game>.",
+            "The immediate family members and members of the same household of any person described above"
+          ],
+          "categories": [
+            "Sports"
+          ],
+          "category": "Sports",
+          "contract_terms_url": "https://assets.kalshi.com/contract_terms/NHLSPREADS.pdf",
+          "contract_url": "https://assets.kalshi.com/regulatory/product-certifications/NHLSPREADS.pdf",
+          "exchange_index": 0,
+          "fee_multiplier": 1,
+          "fee_type": "quadratic",
+          "frequency": "custom",
+          "last_updated_ts": "2026-12-17T21:04:53.260346Z",
+          "product_metadata": {
+            "scope": "Spread"
+          },
+          "settlement_sources": [
+            {
+              "name": "ESPN",
+              "url": "https://www.espn.com"
+            },
+            {
+              "name": "NHL",
+              "url": "https://www.nhl.com"
+            }
+          ],
+          "tags": [
+            "Hockey"
+          ],
+          "ticker": "KXNHLSPREAD",
+          "title": "NHL Spread"
+        }
+      }
+    },
+    "KXNHLTOTAL": {
+      "league": "NHL",
+      "family": "total",
+      "period": "full_game",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNHLTOTAL",
+      "response": {
+        "series": {
+          "additional_prohibitions": [
+            "Any player, coach, or hockey operations, medical, athletic training, equipment, or front-office personnel of either club participating in <NHL game>.",
+            "Any referee or linesman assigned to <NHL game>, any off-ice official assigned to <NHL game> (e.g., official scorers, statisticians, timekeepers, and video goal judges), and any NHL Situation Room or hockey operations personnel involved in video review, scoring, or statistical correction for <NHL game>.",
+            "Any employee, officer, contractor, or agent of the National Hockey League or the National Hockey League Players' Association with access to material nonpublic information relating to <NHL game> or its participants (e.g., lineup, injury, or officiating information).",
+            "Any agent or representative of a player participating in <NHL game> who has material nonpublic information regarding that player's availability or condition.",
+            "Any employee, officer, contractor, or agent of a Source Agency listed in Appendix A with access to material nonpublic information relating to the Underlying.",
+            "Any person who otherwise has the ability to influence, or has advance knowledge of, the <goals> recorded <time period> of <NHL game>.",
+            "The immediate family members and members of the same household of any person described above"
+          ],
+          "categories": [
+            "Sports"
+          ],
+          "category": "Sports",
+          "contract_terms_url": "https://assets.kalshi.com/contract_terms/NHLTOTALS.pdf",
+          "contract_url": "https://assets.kalshi.com/regulatory/product-certifications/NHLTOTALS.pdf",
+          "exchange_index": 0,
+          "fee_multiplier": 1,
+          "fee_type": "quadratic",
+          "frequency": "custom",
+          "last_updated_ts": "2026-12-17T21:04:53.324141Z",
+          "product_metadata": {
+            "scope": "Point Total"
+          },
+          "settlement_sources": [
+            {
+              "name": "ESPN",
+              "url": "https://www.espn.com"
+            },
+            {
+              "name": "NHL",
+              "url": "https://www.nhl.com"
+            }
+          ],
+          "tags": [
+            "Hockey"
+          ],
+          "ticker": "KXNHLTOTAL",
+          "title": "NHL Total Goals"
+        }
+      }
+    }
+  }
+}

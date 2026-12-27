@@ -153,12 +153,15 @@ class DashboardMarketStream:
             (binding['route'], _market_identity(binding)) for binding in bindings.values()
         }
 
-    def covers(self, binding):
+    def covers(self, binding, *, through=None):
         image = self.images.get(binding['route'])
         identity = _market_identity(binding)
         return (image is not None and identity is not None
                 and self.wanted_markets.get(binding['route']) == identity
-                and image['market_identity'] in (None, identity))
+                and image['market_identity'] in (None, identity)
+                and (through is None or bool(image.get('reason')) or
+                     min(stamp(image['source_at']) + BOOK_AGE, stamp(binding['terms_valid_until']),
+                         stamp(binding['scheduled_start'])) > through))
 
     def accepts(self, book):
         proof = book['receipts'][0]

@@ -246,6 +246,25 @@ def observe(db, run, game, kickoff, at, samples, *, exclusion=None, writes=None)
     return None
 
 
+def _screening(window):
+    """Reconstruct saved offer counts without rewriting compressed history.
+
+    Reasons include group-level refusals. Count actual samples including
+    omitted detail, never sum every reason as if each were a distinct offer.
+    """
+    seen = window['omitted'] + sum(line['observations'] for line in window['lines'])
+    evaluated = window['candidates']
+    reasons = window['reasons']
+    rejected = sum(reasons.get(key, 0) for key in (
+        'insufficient_displayed_size', 'effective_odds_out_of_range', 'edge_below_threshold',
+        'confirmed_empty', 'alternate_not_open', 'main_not_open', 'purchase_closed'))
+    # Once the bounded reason map overflowed, omitted causes are unknowable.
+    known = 'other' not in reasons
+    return dict(seen=seen, evaluated=evaluated, rejected=rejected if known else None,
+                qualified=evaluated-rejected if known else None,
+                stale=reasons.get('stale', 0 if known else None))
+
+
 def report(db, run, *, game=None):
     rid = run['id'] if isinstance(run, dict) else run
     games = {}
@@ -253,6 +272,8 @@ def report(db, run, *, game=None):
             FROM public.main_paper_window w LEFT JOIN public.main_paper_game g USING (run_id,game)
             WHERE w.run_id=%s ORDER BY w.kickoff,w.game,w.measured_at""", (rid,)):
         window = _unpack(row['summary'])
+        if row['phase'] in ('main','both'):
+            window['screening'] = _screening(window)
         if game not in ('*',row['game']):
             window.pop('lines')
         item = games.setdefault(row['game'], dict(game=row['game'], name=window.get('name'),

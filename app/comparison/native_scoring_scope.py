@@ -187,7 +187,7 @@ def publication_dependencies(keys, contexts=None):
 _SOURCE_RULE_CACHE = None
 
 
-def source_rules(*, detached=True):
+def source_rules(*, detached=True, prior=False):
     """Cache verified common evidence until one relevant file changes."""
     global _SOURCE_RULE_CACHE
     roots = [ROOT / 'app/fixtures/native-scope-bindings-v1.json',
@@ -204,10 +204,12 @@ def source_rules(*, detached=True):
         return tuple(values)
     current = signature(paths)
     if _SOURCE_RULE_CACHE is not None and _SOURCE_RULE_CACHE[0] == str(ROOT) and current == _SOURCE_RULE_CACHE[1]:
-        return deepcopy(_SOURCE_RULE_CACHE[3]) if detached else _SOURCE_RULE_CACHE[3]
+        result = _SOURCE_RULE_CACHE[4 if prior else 3]
+        return deepcopy(result) if detached else result
     result = _build_source_rules()
+    previous = _build_source_rules(prior=True)
     paths = list(roots)
-    for rule in result:
+    for rule in result + previous:
         evidence = rule.get('evidence') or {}
         for item in (evidence,evidence.get('pointer_evidence') or {},evidence.get('series_response') or {},
                      *evidence.get('supporting_evidence',[])):
@@ -215,11 +217,11 @@ def source_rules(*, detached=True):
                 path = ROOT / item['path']
                 if path not in paths:
                     paths.append(path)
-    _SOURCE_RULE_CACHE = (str(ROOT),signature(paths),paths,deepcopy(result))
-    return result
+    _SOURCE_RULE_CACHE = (str(ROOT),signature(paths),paths,deepcopy(result),deepcopy(previous))
+    return previous if prior else result
 
 
-def _build_source_rules():
+def _build_source_rules(*, prior=False):
     """Reusable exact venue/series/type contracts, independent of game identity.
 
     The retained source catalogs establish the supported class. Each observation
@@ -254,7 +256,8 @@ def _build_source_rules():
         selected = [r for r in authored['rules'] if all(r.get(k) == rule[k]
             for k in ('provider','native_type','league','family','period'))]
         if len(selected) == 1:
-            shared = selected[0];evidence = shared.get('evidence')
+            shared = selected[0]
+            evidence = shared.get('prior_evidence', shared.get('evidence')) if prior else shared.get('evidence')
             available = False
             if isinstance(evidence, dict):
                 try:
@@ -334,11 +337,11 @@ def _build_source_rules():
     return rules
 
 
-def _rule_for(record):
+def _rule_for(record, *, prior=False):
     q = record['quote'];e = record['event'];m = record['market_identity']
     meta = record.get('comparison_source_metadata', {})
     native_type = meta.get('series_id') if q['venue'] == 'kalshi' else meta.get('native_market_type')
-    candidates = [r for r in source_rules(detached=False) if r['provider'] == q['venue'] and
+    candidates = [r for r in source_rules(detached=False, prior=prior) if r['provider'] == q['venue'] and
         r['league'] == e.get('competition') and r['family'] == m.get('family') and r['period'] == m.get('period')]
     if native_type is not None:
         candidates = [r for r in candidates if r['native_type'] == native_type]
@@ -402,6 +405,15 @@ def resolve(record, *, at):
     if market.get('period') is None:
         missing.append('period')
     rule = _rule_for(record)
+    # Reproduce the old evidence digest before a replacement review.
+    # Never fall back to superseded terms for a current offer.
+    evidence = (rule or {}).get('evidence') or {}
+    if isinstance(evidence, dict) and evidence.get('series_response'):
+        try:
+            if moment < instant(evidence.get('reviewed_at')):
+                rule = _rule_for(record, prior=True)
+        except ValueError:
+            rule = None
     if rule and (rule.get('evidence') or {}).get('series_response') and rule.get('evidence_available'):
         # A newly reviewed official series pointer is prospective. A held
         # result may still retain its original classification and evidence.

@@ -1442,6 +1442,24 @@ class MainFirstStudy(LatestBoardFixture):
                     await page.goto(home)
                     panel = page.locator(".experiment-analytics")
                     await expect(panel).to_contain_text("4 games observed")
+                    await expect(panel).to_contain_text("Purchase window coverage")
+                    await expect(panel).to_contain_text(
+                        "Contenders 2 · Comparison groups 1 · Paper purchases 1"
+                    )
+                    await (
+                        panel.locator("summary").filter(has_text="Stale").press("Enter")
+                    )
+                    stale = (
+                        panel.locator(".study-pick")
+                        .filter(has_text="Stale")
+                        .filter(has_text="No observed qualifier")
+                    )
+                    await expect(stale).to_contain_text(
+                        "Gaps leave other opportunities unknown"
+                    )
+                    await expect(
+                        stale.locator("table").first.locator("tbody td")
+                    ).to_have_text(["1", "1", "0", "0", "0"])
                     await expect(panel).to_contain_text(
                         "1 of 1 decisions had multiple verified candidates"
                     )

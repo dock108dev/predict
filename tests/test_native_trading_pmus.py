@@ -436,3 +436,48 @@ def test_dashboard_response_margin_only_defers_without_a_live_second_reader(shar
                 assert a[1]["requested_at"] == now.isoformat()
 
     asyncio.run(exercise())
+
+
+def test_quiet_stream_yields_a_refresh_only_with_expiring_purchase_evidence():
+    trader = NativeTrading(None, now=lambda: AT)
+    stream = pmus.DashboardMarketStream(now=lambda: AT, allowed=lambda: True)
+    cutoff = AT + timedelta(seconds=6)
+    for key, age, seconds in [('quiet', 25, 5), ('current', 2, 28), ('renewed', 45, 24), ('halt', 40, -10)]:
+        for side in ('Long', 'Short'):
+            trader.bindings[key, side] = binding(key, hours=.5, side=side)
+            trader.priced_expiries[key, side] = AT + timedelta(seconds=seconds)
+        identity = '27', key, 'Long', 'Short'
+        stream.wanted_markets[key] = identity
+        stream.images[key] = dict(market_identity=identity, source_at=(AT-timedelta(seconds=age)).isoformat(),
+                                  reason='native_market_halted' if key == 'halt' else None)
+    plan, desired = trader._book_plan('polymarket_us', stream)
+    assert set(plan) == {('quiet', 'Long'), ('quiet', 'Short')}
+
+    async def no_update(*args, **kwargs):
+        return {}
+
+    async def read(books, *args, **kwargs):
+        assert books == plan
+        return books
+
+    stream.read = no_update
+    trader.synchronized = lambda *args, **kwargs: {}
+    assert asyncio.run(trader.read_exchanges(SimpleNamespace(read_native=read), stream, plan, desired, cutoff)) == plan
+
+
+def test_synchronized_kalshi_expiry_cannot_block_ordinary_refresh_or_override_halt():
+    trader = NativeTrading(None, now=lambda: AT)
+    cutoff = AT + timedelta(seconds=6)
+    plan = {key: dict(binding(key, hours=hours), venue='kalshi')
+            for key, hours in [('due', .5), ('halt', .5), ('later', 3), ('fresh', .5)]}
+    images = {key: dict(b, valid_until=(cutoff+timedelta(seconds=int(key == 'fresh'))).isoformat(),
+                        reason='native_market_halted' if key == 'halt' else None) for key, b in plan.items()}
+    trader.synchronized = lambda *args, **kwargs: dict(images)
+
+    async def read(books, *args, **kwargs):
+        assert set(books) == {'due'}
+        return {'due': dict(books['due'], refreshed=True)}
+
+    result = asyncio.run(trader.read_exchanges(SimpleNamespace(read_native=read), None, plan, {}, cutoff))
+    assert result.pop('due')['refreshed']
+    assert result == {key: images[key] for key in ('halt', 'later', 'fresh')}

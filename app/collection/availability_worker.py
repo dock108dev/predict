@@ -491,7 +491,8 @@ class AvailabilityWorker:
                                 await owned_thread(grade_batch, db)
                                 from app.storage.main_measurements import retain_close
                                 await owned_thread(retain_close, db)
-                            await owned_thread(main_sampler.sample, db, sampled)
+                            await owned_thread(main_sampler.sample, db, sampled,
+                                               connector=self.connector, maintain=jobs.maintain)
                             await asyncio.sleep(1)
                         elif venue == 'sportsgameodds':
                             if group := await owned_thread(checks.claim_event, db):

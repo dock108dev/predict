@@ -75,3 +75,43 @@ def test_equivalent_spreads(side,signed):
     ref = reference(record, inputs, at=AT)
     role = policy.classify(record,ref,inputs,AT)
     assert (role['strike'],role['anchor'],role['distance']) == ('-15/2','-17/2','1')
+
+
+def test_six_games_overlap_in_pairs_with_maintenance_between_transactions(monkeypatch):
+    from contextlib import nullcontext
+    from threading import Barrier
+    from unittest.mock import MagicMock
+    from app.storage import main_sampler as sampler
+
+    first, second = MagicMock(), MagicMock()
+    run = dict(id='running', started_at=AT, paper_policy=policy.POLICY, pressure=False)
+    first.execute.return_value.fetchall.return_value = [
+        dict(game=str(i), kickoff=AT+timedelta(minutes=20), at=AT, changed=AT, members=3, revision=1)
+        for i in range(6)]
+    monkeypatch.setattr(sampler.availability, 'active_run', lambda db: run)
+    monkeypatch.setattr(sampler.main_decisions, 'resolve', lambda db: None)
+    monkeypatch.setattr(sampler, 'monotonic', iter([0, 0, 3, 3, 6, 6]).__next__)
+    seen, turns, cache = {}, [], {}
+    pair = Barrier(2, timeout=3)
+
+    def sample(db, active, game, kickoff, *, writes):
+        assert active is run
+        assert db is (second if int(game) % 2 else first)
+        pair.wait()
+        seen[game] = db
+
+    monkeypatch.setattr(sampler, 'sample_game', sample)
+    sampler.sample(first, cache, connector=lambda: nullcontext(second), maintain=lambda db: turns.append(len(seen)))
+    assert turns == [2, 4]
+    assert set(seen) == set(cache) == set('012345')
+
+
+def test_screening_counts_include_omitted_lines_but_not_group_refusals():
+    from app.storage.main_measurements import _screening
+
+    window = dict(omitted=10, lines=[dict(observations=3)], candidates=5,
+                  reasons=dict(stale=7, reference_missing=1, edge_below_threshold=2,
+                               alternate_not_open=1, comparison_capacity=1))
+    assert _screening(window) == dict(seen=13, evaluated=5, rejected=3, qualified=2, stale=7)
+    window['reasons']['other'] = 1
+    assert _screening(window)['qualified'] is None

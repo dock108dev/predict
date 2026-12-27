@@ -93,7 +93,7 @@ def test_hockey_review_binds_official_score_without_overriding_exceptions():
         container['description']='Including overtime but excluding shootout.'
     result=scope.resolve(r,at=AT)
     assert result['scoring']['shootout']=='excluded'
-    winner=next(r for r in scope.source_rules() if r['native_type']=='KXNHLGAME')
+    winner=next(r for r in scope.source_rules(prior=True) if r['native_type']=='KXNHLGAME')
     assert winner['overtime']=='included' and winner['evidence_available']
     assert winner['contract_terms_url'].endswith('/HOCKEYWINNINGINPERIOD.pdf')
     original=deepcopy(next(r for r in winners() if r['quote']['venue']=='kalshi'))
@@ -154,3 +154,19 @@ def test_november_7_kalshi_review_retains_exact_public_terms_without_account_cla
         assert all(x['resolved_terms']['fee_multiplier']==str(row['response']['series']['fee_multiplier']) for x in scenarios)
     with patch('app.comparison.snapshot_fee_scope.ACCOUNT_PATH',ROOT/'.local/nonexistent-disposable-account-fact'):
         with pytest.raises(ValueError,match='kalshi_account_membership_unbound'):kalshi_account(start)
+
+
+def test_nhl_replacement_preserves_scoring_and_prior_witness():
+    from app.comparison.current_dependencies import digest
+
+    prior = {r['native_type']:r for r in scope.source_rules(prior=True)}
+    current = {r['native_type']:r for r in scope.source_rules()}
+    for ticker, name in [('KXNHLGAME','NHLWINNINGINPERIOD'), ('KXNHLTOTAL','NHLTOTALS'), ('KXNHLSPREAD','NHLSPREADS')]:
+        rule = current[ticker]
+        assert rule['contract_terms_url'] == 'https://assets.kalshi.com/contract_terms/'+name+'.pdf'
+        assert rule['evidence_available'] and rule['overtime']=='included' and rule['shootout']=='official_final_score'
+        assert prior[ticker]['evidence_available'] and prior[ticker]['contract_terms_url'] != rule['contract_terms_url']
+    at = instant(current['KXNHLTOTAL']['evidence']['reviewed_at'])
+    for decision, rules in [(at-timedelta(microseconds=1),prior), (at,current)]:
+        result = scope.resolve(hockey_record(),at=decision.isoformat())
+        assert any(e.get('rule_sha256') == digest(rules['KXNHLTOTAL']) for e in result['evidence'])
