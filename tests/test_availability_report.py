@@ -422,3 +422,27 @@ def test_saved_deadline_after_success_preserves_direct_refusals_and_sportsbook_o
     row = {"paper_reason": "execution_expired"}
     project(row, "execution", None, [], None, None)
     assert row["execution_cause"] == "deadline" and not row["execution_requests"]
+
+
+def test_main_sportsbook_delay_uses_the_original_cutoff_and_actual_request():
+    at = datetime(2026, 12, 27, 23, tzinfo=timezone.utc)
+    def after(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    row = dict(main_classification={"role": "alternate"}, committed_at=at, quote_deadline=after(-2),
+               sportsbook_timely=False, sportsbook_credits=0, sportsbook_request_id=None,
+               sportsbook_requested_at=None, sportsbook_received_at=None, sportsbook_persisted_at=after(.1))
+    delay = report._sportsbook_delay
+    assert delay(row) == "expired_before_dispatch"
+    assert delay(dict(row, sportsbook_credits=None)) is None
+    row.update(quote_deadline=after(30), sportsbook_request_id="one", sportsbook_credits=1,
+               sportsbook_requested_at=after(1.615), sportsbook_received_at=after(1.827),
+               sportsbook_persisted_at=after(5.754))
+    assert delay(row) == "sportsbook_saved_late"
+    assert delay(dict(row, sportsbook_received_at=after(5))) == "sportsbook_saved_late"
+    assert delay(dict(row, sportsbook_received_at=after(5.000001))) == "sportsbook_response_late"
+    assert delay(dict(row, quote_deadline=after(1.827))) == "sportsbook_response_late"
+    assert delay(dict(row, quote_deadline=after(1.615))) == "sportsbook_dispatch_late"
+    assert delay(dict(row, sportsbook_received_at=None)) is None
+    assert delay(dict(row, sportsbook_timely=True)) is None
+    assert delay(dict(row, main_classification=None)) is None

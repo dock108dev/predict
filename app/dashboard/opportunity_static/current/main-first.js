@@ -45,7 +45,7 @@ function metric(label,value) {
   return cell;
 }
 
-export function comparison(decision,{title,when}) {
+export function comparison(decision,{title,when},delays={}) {
   const body=node('div',undefined,'main-comparison');
   body.append(node('strong',mainLabel(decision.reason,title)),note('Decision cutoff · '+when(decision.cutoff)));
   if (decision.unchanged_failures?.length) {
@@ -58,7 +58,8 @@ export function comparison(decision,{title,when}) {
     const selected=c.id===decision.winner;
     const role=title(c.role)+(c.anchor==null||c.role==='main'?'':' · Main '+point(c.anchor)+' · Distance '+point(c.distance));
     const item=node('div',undefined,'main-contender');
-    const outcome=selected?'Selected':c.reason?mainLabel(c.reason,title):
+    const reason=c.reason==='sportsbook_late'?delays[c.observation_id]||c.reason:c.reason;
+    const outcome=selected?'Selected':reason?mainLabel(reason,title):
       c.role==='alternate'&&decision.reason==='highest_main_ev'?'Verified · Main takes priority':'Verified';
     item.append(stack('#'+c.observation_id+' · '+title(c.venue)+' · '+title(c.family)+' · '+selection(c),
       role+' · '+outcome),metric('After fees',c.effective_odds??'Unavailable'),metric('Fair',odds(c.probability)),
@@ -99,7 +100,7 @@ function history(data,game,decisions,tools) {
   body.append(note('Main opens '+time(60)+' · Alternates '+time(30)+' · Purchases close '+time(5)));
   for (const d of decisions) {
     const bar=node('div',undefined,'workspace-links');
-    if (d.comparison) body.append(comparison(d.comparison,tools));
+    if (d.comparison) body.append(comparison(d.comparison,tools,d.sportsbook_delays));
     else body.append(node('strong',d.states.stopped?'Stopped before selection':'Decision unavailable'),
       note(when(d.cutoff)+' · '+count(d.contenders)+' contenders · '+count(d.verified)+' verified'));
     if (d.status==='filled') {

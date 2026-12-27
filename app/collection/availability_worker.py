@@ -1,8 +1,10 @@
 """Collector-owned availability reads. Dedicated requests, shared venue guards."""
 import asyncio
+from concurrent.futures import ProcessPoolExecutor
 from datetime import timedelta
 from hashlib import sha256
 from math import ceil
+from multiprocessing import get_context
 from time import monotonic
 from uuid import uuid4
 
@@ -436,9 +438,12 @@ async def verify_event(db, native, service, group, watch=None):
                 service, event_id=event['sgo_event_id'], league=latest['original']['row']['league'],
                 starts_at=event['sgo_start'], deadline=deadline, allowed=allowed, watch=watch, freeze=freeze)
         for job in group:
+            started = native.now()
             result = await owned_thread(availability_sportsbook.verify, job['original'], page,
-                                        trigger_at=job['committed_at'], at=native.now(),
+                                        trigger_at=job['committed_at'], at=started,
                                         evidence=member_proof(job, proof))
+            if result.get('received_at'):
+                result.update(pricing_started_at=started.isoformat(), priced_at=native.now().isoformat())
             if gate := result.get('reader_gate'):
                 cutoff = min(job['deadline'], job['committed_at'] + WINDOW)
                 result['reader_gate'] = dict(gate, member_deadline=cutoff.isoformat(),
@@ -475,11 +480,16 @@ class AvailabilityWorker:
     async def run(self, venue):
         while True:
             try:
+                pool = None
                 db = await owned_thread(self.connector)
                 try:
                     from app.storage import main_sampler
                     last_grade = None
                     sampled = {}
+                    # Keep CPU-heavy game snapshots off the verifier's Python
+                    # runtime. Custom connectors own their own session setup.
+                    if venue == 'maintenance' and self.connector is connect:
+                        pool = ProcessPoolExecutor(max_workers=2, mp_context=get_context('spawn'))
                     if venue != 'maintenance':
                         await owned_thread(db.execute, 'LISTEN predict_availability')
                     while True:
@@ -492,7 +502,7 @@ class AvailabilityWorker:
                                 from app.storage.main_measurements import retain_close
                                 await owned_thread(retain_close, db)
                             await owned_thread(main_sampler.sample, db, sampled,
-                                               connector=self.connector, maintain=jobs.maintain)
+                                               connector=self.connector, maintain=jobs.maintain, pool=pool)
                             await asyncio.sleep(1)
                         elif venue == 'sportsgameodds':
                             if group := await owned_thread(checks.claim_event, db):
@@ -513,6 +523,8 @@ class AvailabilityWorker:
                             await owned_thread(_wait, db)
                 finally:
                     db.close()
+                    if pool is not None:
+                        await owned_thread(pool.shutdown)
             except Exception as error:
                 failure(__name__, 'availability_worker', error)
                 await asyncio.sleep(1)
