@@ -5,6 +5,7 @@ from math import ceil
 from app.collection.current_storage_policy import (
     BOARD_SNAPSHOT_BYTE_CAP, BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, board_sql_usage, disk_capacity, sql_usage,
 )
+from app.storage.native_trading import MAX_SNAPSHOT_BYTES, PUBLICATION_BATCH
 from app.storage.native_trading_values import DASHBOARD_EVIDENCE_AGE
 from app.storage.acquisition_snapshot import ORDINARY_PAGE_LEASE
 from app.storage.odds_archive_export import retention_status as odds_archive_status
@@ -33,11 +34,27 @@ def board_status(db, at, previous=None):
     used = value['logical_bytes']
     first = value.pop('earliest')
     cleanup = max(0, ceil((first + DASHBOARD_EVIDENCE_AGE - at).total_seconds())) if first else None
-    incoming = round(value.pop('incoming') / (elapsed if paired else 60))
-    retired = max(0, round(incoming - (used - previous[1]) / elapsed)) if paired else None
+    interval = elapsed if paired else 60
+    added = value.pop('incoming')
+    growth = used - previous[1] if paired else None
+    # Reconcile whole bytes before rounding either rate. An out-of-order
+    # publication can increase inventory without a creation time in this
+    # interval. Keep that growth visible without inferring negative cleanup.
+    retired = round(max(0, added - growth) / interval) if paired else None
     free = max(0, BOARD_SNAPSHOT_BYTE_CAP - used)
-    seconds = ceil(free / incoming) if incoming else None
+    seconds = ceil(free * interval / added) if added else None
     physical = board_sql_usage(db)
+    # Match the serialized writer's minimum for one full ordinary batch
+    # plus the independent exact pair. It uses half the physical headroom.
+    required = (PUBLICATION_BATCH + 2) * MAX_SNAPSHOT_BYTES
+    margin = free - required
+    until_cleanup = cleanup if first else DASHBOARD_EVIDENCE_AGE.total_seconds()
+    # Cleanup eligibility alone does not mean the collector can retire
+    # bytes fast enough. Use measured growth over one retention interval.
+    net_seconds = ceil(max(0, margin) * interval / growth) if paired and growth > 0 else None
+    pressure = (margin < 0 or (BOARD_SQL_BYTE_CAP - physical) // 2 < required
+                or added * until_cleanup > margin * interval
+                or (net_seconds is not None and net_seconds <= DASHBOARD_EVIDENCE_AGE.total_seconds()))
     runtime = db.execute("""SELECT heartbeat_at, state,
         status#>'{background_work,progress,dashboard_depth,feed_activity}' AS feeds
         FROM public.data_runtime WHERE singleton""").fetchone()
@@ -50,10 +67,9 @@ def board_status(db, at, previous=None):
                 lanes[venue] = dict(queue, deferred=counts.get('deferred', 0), rejected=counts.get('rejected', 0))
     return dict(value, physical_bytes=physical, physical_cap_bytes=BOARD_SQL_BYTE_CAP,
                 logical_cap_bytes=BOARD_SNAPSHOT_BYTE_CAP, protected_bytes=used - value['reclaimable_bytes'],
-                incoming_bytes_per_second=incoming, retired_bytes_per_second=retired,
+                incoming_bytes_per_second=round(added / interval), retired_bytes_per_second=retired,
                 seconds_without_cleanup=seconds, ordinary_cleanup_seconds=cleanup,
-                pressure=physical >= BOARD_SQL_BYTE_CAP or not free or (
-                    seconds is not None and seconds < (cleanup if first else DASHBOARD_EVIDENCE_AGE.total_seconds())),
+                seconds_to_admission_at_net_growth=net_seconds, pressure=pressure,
                 lanes=lanes, worker_state=runtime['state'] if runtime else None,
                 heartbeat=runtime['heartbeat_at'].isoformat() if runtime else None)
 

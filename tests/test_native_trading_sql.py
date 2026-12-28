@@ -2618,21 +2618,31 @@ class NativeTradingSQL(PregameFixture):
                 JOIN public.native_trading_offer o ON o.snapshot_id=a.revision""").fetchone())
             self.assertEqual(db.execute(gap_query).fetchone()['occurrences'], gaps + 1)
 
+    def _fill_snapshot_budget(self, db, at):
+        # The hosted 4 GiB logical pool exceeds int4. Each individual
+        # snapshot remains within the same 512 KiB limit as a real writer.
+        count, extra = divmod(native_trading.SNAPSHOT_BUDGET, native_trading.MAX_SNAPSHOT_BYTES)
+        self.assertEqual(extra, 0)
+        db.execute("""INSERT INTO native_trading_snapshot(id, offer_id, created_at, payload_bytes, payload)
+            SELECT 'filler-' || i, 'fixture-' || i, %s, %s, '{}'::jsonb
+            FROM generate_series(1, %s) i""", (at, native_trading.MAX_SNAPSHOT_BYTES, count))
+        return count
+
     async def test_storage_pressure_rotates_only_aged_superseded_evidence(self):
         at = stamp(AT)
         with self.connect() as db:
+            count = self._fill_snapshot_budget(db, at - timedelta(minutes=3))
             db.execute(
                 """INSERT INTO public.native_trading_snapshot
                 (id,offer_id,created_at,payload_bytes,payload) VALUES
-                ('expired','old',%s,%s,'{}'),('recent','current',%s,1024,'{}')""",
-                (at - timedelta(minutes=3), native_trading.SNAPSHOT_BUDGET, at),
+                ('recent','current',%s,1024,'{}')""",
+                (at,),
             )
             report = native_trading.publish(db, {"fixture": {}}, at=at)
             self.assertEqual(report["state"], "ready")
-            self.assertEqual(
-                db.execute("SELECT id FROM public.native_trading_snapshot").fetchall(),
-                [{"id": "recent"}],
-            )
+            remaining = db.execute("""SELECT count(*) FILTER (WHERE id='recent') AS recent,
+                count(*) FILTER (WHERE id<>'recent') AS old FROM native_trading_snapshot""").fetchone()
+            self.assertEqual(remaining, dict(recent=1, old=max(0, count - 1024)))
 
     async def test_storage_pressure_skips_heads_and_protected_prefix_before_batch_limit(self):
         at = stamp(AT)
@@ -2643,10 +2653,11 @@ class NativeTradingSQL(PregameFixture):
             head = db.execute("SELECT snapshot_id FROM native_trading_offer").fetchone()['snapshot_id']
             db.execute("UPDATE native_trading_snapshot SET created_at=%s WHERE id=%s",
                        (at-timedelta(minutes=6), head))
+            count = self._fill_snapshot_budget(db, at - timedelta(seconds=119))
             # One eligible historical image protects every later successor.
             db.execute("""INSERT INTO native_trading_snapshot VALUES
-                ('image','shown',%s,%s,%s),('recent','other',%s,1,'{}')""",
-                (at-timedelta(seconds=240),native_trading.SNAPSHOT_BUDGET,
+                ('image','shown',%s,1024,%s),('recent','other',%s,1,'{}')""",
+                (at-timedelta(seconds=240),
                  Jsonb(dict(reference={},book=dict(levels=[[1,1]],valid_until=at.isoformat()))),
                  at-timedelta(seconds=119)))
             db.execute("""INSERT INTO native_trading_snapshot
@@ -2656,6 +2667,7 @@ class NativeTradingSQL(PregameFixture):
             native_trading.publish(db, {"fixture": {}}, at=at)
             retained = {row['id'] for row in db.execute("SELECT id FROM native_trading_snapshot")}
             self.assertEqual(retained, {head,'image','recent','eligible-1025'} |
+                             {f'filler-{n}' for n in range(1, count+1)} |
                              {f'successor-{n}' for n in range(1,1026)})
 
     async def asyncSetUp(self):
