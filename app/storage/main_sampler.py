@@ -34,7 +34,9 @@ def retry_key(original, policy=ORIGINAL_RETRY):
     depth = row['liquidity']
     # Completeness is for the posted ask. Deeper levels beyond the
     # price limit cannot contribute to this order or certify its size.
-    if (depth.get('full_size_supported') is not True or depth.get('availability_is_lower_bound') is not False
+    lower_bound = depth.get('availability_is_lower_bound')
+    if (depth.get('full_size_supported') is not True or type(lower_bound) is not bool
+            or (lower_bound and original['book'].get('complete') is not False)
             or depth.get('price_limit_policy') != 'posted_ask' or depth.get('reason')
             or original['book'].get('reason') or terms['quantity'] is None):
         raise ValueError('retry_depth_unverified')
@@ -42,7 +44,13 @@ def retry_key(original, policy=ORIGINAL_RETRY):
     required = F(depth['modeled_native_quantity'])
     if not (available == F(depth['best_level_quantity']) and available >= required > 0):
         raise ValueError('retry_size_unverified')
-    terms['quantity'] = str(min(available, required))
+    if lower_bound:
+        # The full order fits in the visible size, but total supply at
+        # the ask is unproven. Keep its original quantity and distinguish
+        # a subsequent complete book, even if both show the same size.
+        terms['availability_is_lower_bound'] = True
+    else:
+        terms['quantity'] = str(min(available, required))
     return hashed([policy, original['fee_mode']['revision'], *identity])
 
 

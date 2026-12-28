@@ -36,6 +36,10 @@ const reasons={
   decision_capacity:'Required decision evidence exceeded capacity',
   measurement_missing:'Optional measurements unavailable',
   attempt_capacity:'Game comparison limit reached',
+  already_filled:'A purchase already filled in this game',
+  comparison_pending:'Another comparison or execution was still pending',
+  comparison_cooldown:'Within ten seconds of a failed attempt',
+  comparison_unchanged:'No new terms since previous comparisons',
   comparison_capacity:'Too many candidates to verify as one group',
 };
 export const mainLabel=(key,title)=>reasons[key]||title(key);

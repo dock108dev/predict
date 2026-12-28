@@ -1354,7 +1354,7 @@ class MainFirstStudy(LatestBoardFixture):
         from tests.main_first_fixture import purchase
         from scripts.weekly_paper import evaluate
         from scripts.weekly_paper_view import render
-        from app.storage import availability, main_measurements
+        from app.storage import availability, main_measurements, main_sampler
 
         with self.connect() as db:
             legacy = availability.control(db, "start_paper", None)["run_id"]
@@ -1409,6 +1409,7 @@ class MainFirstStudy(LatestBoardFixture):
                         and run["paper_policy"] == "main-first-v1"
                     )
                     trade = await purchase(db)
+                    main_sampler.sample(db, {})
                     at = datetime.now(timezone.utc)
                     # A retained earlier interval spans the upgrade. Its
                     # incomplete zero cannot become an eligible result.
@@ -1518,6 +1519,9 @@ class MainFirstStudy(LatestBoardFixture):
                     )
                     await expect(panel.locator(".main-contender")).to_have_count(2)
                     await expect(panel).to_contain_text("Main takes priority")
+                    await expect(panel).to_contain_text(
+                        "A purchase already filled in this game"
+                    )
                     await expect(panel).to_contain_text("Grade pending")
                     await expect(panel).to_contain_text("Awaiting kickoff")
                     await expect(panel).to_contain_text("Fair odds at entry")

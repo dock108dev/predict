@@ -142,6 +142,25 @@ class MainFirst(LatestBoardFixture):
                     else:
                         assert update('.48', '1850') == 2
 
+    async def test_surplus_retry_keeps_executable_lower_bound_and_complete_peer(self):
+        from app.storage import main_measurements
+        from tests.main_first_fixture import publish
+
+        with self.connect() as db:
+            db.execute("UPDATE availability_run SET settings=jsonb_set(settings,"
+                       "'{retry_policy}', to_jsonb(%s::text))", (main_sampler.SURPLUS_RETRY,))
+            run = availability.active_run(db)
+            kickoff = publish(db, qty='1700')
+            game = db.execute("""UPDATE native_trading_offer SET book=jsonb_set(book,'{complete}','false')
+                WHERE native_market_id LIKE '%-ALT' RETURNING canonical_game_id""").fetchone()['canonical_game_id']
+            main_sampler.sample_game(db, run, game, kickoff)
+            rows = db.execute("SELECT episode,original FROM availability_observation").fetchall()
+            assert len(rows) == 2 and len({r['episode'] for r in rows}) == 1
+            assert {r['original']['row']['liquidity']['availability_is_lower_bound'] for r in rows} == {True, False}
+            main_sampler.sample_game(db, run, game, kickoff)
+            report, = main_measurements.report(db, run)['games']
+            assert report['attempts'] == 1 and report['reasons']['comparison_pending'] == 1
+
     async def test_spawned_sampler_uses_the_same_database_and_preserves_both_roles(self):
         from concurrent.futures import ProcessPoolExecutor
         from multiprocessing import get_context
@@ -183,6 +202,8 @@ class MainFirst(LatestBoardFixture):
             result = weekly_paper.evaluate(rows,report)
             assert result['decisions'][0]['reason'] == 'highest_main_ev'
             assert report['measurements']['multiple'] == 1
+            game, = report['measurements']['games']
+            assert game['attempts'] == game['reasons']['already_filled'] == 1
 
     async def test_after_stop_correction_preserves_fill_and_replay(self):
         from datetime import timedelta

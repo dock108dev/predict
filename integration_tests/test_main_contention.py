@@ -161,6 +161,11 @@ class MainContention(LatestBoardFixture):
             main_sampler.sample(db,{})
             assert jobs.claim(db,P)
             assert not jobs.claim(db,K)
+            from app.storage.main_measurements import report
+            game, = report(db, self.run)['games']
+            assert game['attempts'] == count(db) == 2
+            for reason in ('comparison_pending', 'comparison_unchanged', 'comparison_cooldown'):
+                assert game['reasons'][reason] == 1
 
     async def test_stop_during_execution_and_no_revival_after_restart(self):
         with self.connect() as db:
