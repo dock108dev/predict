@@ -357,3 +357,33 @@ def test_discovery_never_displaces_confirmed_empty_halted_or_failed_book():
         assert not discovery_only(other)
         assert adopt(other, catalog, dashboard=True) is other
     assert adopt(catalog, dict(first, market_id='crossed'), dashboard=True) is catalog
+
+
+@pytest.mark.parametrize("venue,slots", [("polymarket_us", 6), ("kalshi", 12)])
+def test_open_games_survive_main_reservation_on_a_wide_slate(venue, slots):
+    worker = collector.NativeTrading(None, now=lambda: AT)
+    worker.progress["feed_activity"][venue] = dict(recent_publications=[
+        dict(save_batch_ms=9500, published_rows=24)])
+    for game in range(slots):
+        for strike in range(8):
+            market = f"{game:02}-{strike}"
+            worker.bindings[market] = offer(venue, str(game), market, AT + timedelta(minutes=15),
+                                            main=game == 0 and strike in (1, 2, 3))
+            worker.references[market] = AT + timedelta(seconds=20)
+    plan, _ = worker._book_plan(venue)
+    assert len(plan) == slots
+    # One oldest strike and one verified main from game zero are protected.
+    # Additional mains from that game must not crowd out an entire game.
+    assert "00-0" in plan and "00-1" in plan
+    assert len({b['event_id'] for b in plan.values()}) >= slots - 1
+
+
+def test_main_reservation_survives_when_a_single_game_has_three_late_mains():
+    worker = collector.NativeTrading(None, now=lambda: AT)
+    for strike in range(12):
+        market = f"{strike:02}"
+        worker.bindings[market] = offer("polymarket_us", "game", market, AT + timedelta(minutes=15),
+                                        main=strike >= 9)
+        worker.references[market] = AT + timedelta(seconds=20)
+    plan, _ = worker._book_plan("polymarket_us")
+    assert len(plan) == 6 and {"00", "09", "10", "11"} <= plan.keys()

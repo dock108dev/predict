@@ -160,6 +160,14 @@ def safe(snapshot, owners, target):
             and snapshot["logical"] < 384 * mib,
             "Main storage limits exceeded. Keep compatible images and reconcile before rollback",
         )
+    else:
+        gib = 1024**3
+        require(
+            snapshot["size"] - snapshot["board"] < 16 * gib
+            and snapshot["board"] < 8 * gib
+            and snapshot["logical"] < 4 * gib,
+            "Hosted storage limits exceeded",
+        )
 
 
 def inspect(config):
@@ -346,6 +354,16 @@ def transition(before, target, snapshot, managed):
         require(stopped["controls"] == snapshot["controls"], "Stop or pause changed")
         roles = start(target, snapshot["controls"], managed)
         publish(target, write)
+        if target.get("registry"):
+            inspect(target)
+            require(
+                Path("current-images.env").read_bytes() == manifest(target)
+                and Path("compose.yml").read_bytes()
+                == Path("applied-compose.yml").read_bytes()
+                == (JOB / target["file"]).read_bytes()
+                and roles == identity(target),
+                "Registry handoff readback failed",
+            )
         return roles
     except Exception:
         stamp("Replacement failed. Checking authority before restoring incumbent")
@@ -365,10 +383,61 @@ def transition(before, target, snapshot, managed):
         raise
 
 
+def pinned_target(request):
+    main = dict(file="main.yml", sha=MAIN, images={})
+    for role, pinned in zip(ROLES, PINNED, strict=True):
+        tag = "ghcr.io/dock108dev/predict@sha256:" + pinned
+        main["images"][role] = dict(
+            tag=tag,
+            id=docker("image", "inspect", "--format", "{{.Id}}", tag),
+            inputs=request["main_inputs"][role],
+        )
+    inspect(main)
+    return main
+
+
+def registry_target(request):
+    images = request["images"]
+    require(set(images) == set(ROLES), "Incomplete role set")
+    for role, item in images.items():
+        tag = item["tag"]
+        require(
+            re.fullmatch(r"ghcr[.]io/dock108dev/predict@sha256:[a-f0-9]{64}", tag)
+            and item["inputs"] == request["main_inputs"][role],
+            "Expected checked registry digest",
+        )
+        # A runner's config ID and the local engine's image ID may differ.
+        # Bind the local ID via a real pull by digest, never via a tag.
+        image = json.loads(docker("image", "inspect", tag))[0]
+        require(tag in image["RepoDigests"], "Missing local registry digest")
+        item["id"] = image["Id"]
+    return dict(file="main.yml", sha=request["main"], images=images, registry=True)
+
+
+def restore_authority(target, write):
+    require(
+        Path("release.sh").read_bytes() == BLOCK
+        and digest(BARRIER) == GUARD
+        and json.loads(ACTIVE.read_bytes()) == target,
+        "Guard or release changed",
+    )
+    # The release handler is the last write. On failure the verified main
+    # services can stay up behind the block until an operator reconciles.
+    ACTIVE.rename(JOB / "promoted.json")
+    write("release.sh", BARRIER.read_bytes(), 0o755)
+    require(digest("release.sh") == GUARD, "Main guard restoration uncertain")
+
+
 def execute(request, packet, channel):
     managed = runpy.run_path(str(JOB / "managed-config.py"))
+    promoting = request["action"] == "promote"
     require(
-        request["main"] == MAIN and request["action"] in ("install", "rollback"),
+        (request["main"] == MAIN and request["action"] in ("install", "rollback"))
+        or (
+            promoting
+            and request["main"] != MAIN
+            and request["staging"] == "7e9664c1c161357d639acd1451b908d2c8bfb876"
+        ),
         "Unexpected channel",
     )
     require(
@@ -391,16 +460,22 @@ def execute(request, packet, channel):
         == "e7713f0e50333100f7ca5a28868f4bd698f9175d757e65c97734ed8669a56c4d",
         "Unexpected Caddy site",
     )
-    main = dict(file="main.yml", sha=MAIN, images={})
-    for role, pinned in zip(ROLES, PINNED, strict=True):
-        tag = "ghcr.io/dock108dev/predict@sha256:" + pinned
-        main["images"][role] = dict(
-            tag=tag,
-            id=docker("image", "inspect", "--format", "{{.Id}}", tag),
-            inputs=request["main_inputs"][role],
+    if promoting:
+        require(
+            ACTIVE.is_file()
+            and Path("release.sh").read_bytes() == BLOCK
+            and digest(BARRIER) == GUARD,
+            "Expected active staging guard and verified backup",
         )
-    inspect(main)
-    before = json.loads(ACTIVE.read_bytes()) if ACTIVE.exists() else main
+        main = registry_target(request)
+        before = json.loads(ACTIVE.read_bytes())
+        require(
+            before["file"] == "candidate.yml" and before["sha"] == request["staging"],
+            "Expected installed staging revision",
+        )
+    else:
+        main = pinned_target(request)
+        before = json.loads(ACTIVE.read_bytes()) if ACTIVE.exists() else main
     require(
         before["sha"] == request["incumbent"]
         and Path("current-images.env").read_bytes() == manifest(before)
@@ -434,6 +509,8 @@ def execute(request, packet, channel):
         config["db"] = prior_db
     managed["owner_proxy_probe"]()
     incarnation = identity(before)
+    if promoting:
+        verify_schema(before)
     verify_schema(target)
     for role in ROLES:
         result = compose(
@@ -463,6 +540,8 @@ def execute(request, packet, channel):
     pin_channel(managed["atomic_write"])
     stamp("Before " + json.dumps(snapshot))
     roles = transition(before, target, snapshot, managed)
+    if promoting:
+        restore_authority(target, managed["atomic_write"])
     receipt = dict(
         revision=target["sha"],
         roles=roles,

@@ -9,7 +9,7 @@ from .activity_collector import ActivityBudgetDelayed, OrdinaryStorageBusy, admi
 from .current_policy import DEFAULT, PregameWindowClosed, aggregate_scope
 from .sportsgameodds_adapter import exact_event_retrieval
 from .sportsgameodds_collector import AccountAdmissionDelayed, InvalidProviderPage
-from .sportsgameodds_schedule import response_object_charge
+from .sportsgameodds_schedule import operating_day_start, response_object_charge
 
 REQUEST_SPACING = timedelta(seconds=15)
 DISTANT_EVENT_BATCH = 3
@@ -40,6 +40,7 @@ class NativeReferenceRefresh:
         self.due_at = None
         self.next_due_at = None
         self.last_turn_duration = timedelta(0)
+        self.first_start = None
 
     def _manual_eligible(self, at, horizon):
         worker = self.worker
@@ -151,11 +152,14 @@ class NativeReferenceRefresh:
             if eid in worker.events and at - when < HOURLY_REFRESH
         }
         due_events, deadlines, final_deadlines = [], [], []
+        self.first_start = None
         for eid, event in worker.events.items():
             starts = stamp(event["starts_at"])
             if (event['league'] not in leagues or starts <= at or (until is not None and starts > until)
                     or not worker.event_in_scope(event, at)):
                 continue
+            if self.first_start is None or starts < self.first_start:
+                self.first_start = starts
             working = stamp(event.get("working_poll_at", event["received_at"]))
             last_polled = stamp(event["last_polled_at"]) if event.get("last_polled_at") else working
             last = max(working, last_polled, self.attempted.get(eid, working))
@@ -216,6 +220,19 @@ class NativeReferenceRefresh:
             return 0
         spent = max(0, plan['operating_day_objects'] - plan['discovery_day_exposure'])
         return min(plan['available'], plan['working_objects_per_day'] - spent)
+
+    @classmethod
+    def _accrued(cls, plan, at):
+        """Unused share of the day so far, based on the pre-dispatch ledger."""
+        if cls._working_room(plan) <= 0 or not plan.get('observed_at'):
+            return 0
+        observed = stamp(plan['observed_at'])
+        if not timedelta(0) <= at - observed < REQUEST_SPACING or operating_day_start(at) != operating_day_start(observed):
+            return 0
+        elapsed = (observed - operating_day_start(observed)).total_seconds()
+        earned = int(plan['working_objects_per_day'] * elapsed / 86400)
+        spent = max(0, plan['operating_day_objects'] - plan['discovery_day_exposure'])
+        return max(0, min(cls._working_room(plan), earned - spent))
 
     async def __call__(self, status):
         """Refresh the oldest due games within existing acquisition headroom."""
@@ -313,7 +330,10 @@ class NativeReferenceRefresh:
         from psycopg import Error as DatabaseError
 
         worker = self.worker
-        timing = dict(due_at=self.due_at.isoformat(), attempted_at=at.isoformat(), include_alternates=include_alternates,
+        final = stamp(worker.events[event_ids[0]]['starts_at']) <= at + FINAL_HOUR
+        accrued = 0 if final else self._accrued(plan, at)
+        timing = dict(working_window='final_hour' if final else 'hourly',
+                      due_at=self.due_at.isoformat(), attempted_at=at.isoformat(), include_alternates=include_alternates,
                       overdue=at > self.due_at)
         if plan is not None and (not plan['available'] or not plan['working_objects_per_day']):
             self.skip(plan['reason'] or 'sgo_ordinary_daily_planning_limit', timing)
@@ -365,7 +385,14 @@ class NativeReferenceRefresh:
         else:
             charged = response_object_charge(len(page.events))
             if not early:
+                # A due hourly page fully paid from unused elapsed allowance
+                # creates no new pacing debt. The owner refreshes the ledger
+                # and checks discovery, verification and holds before another.
                 self.next_scan = at + self.spacing(plan, charged)
+                # Keep the gap for final-hour requests and independent
+                # checks whenever a game is in or about to enter that hour.
+                if charged <= accrued and self.first_start > self.next_scan + FINAL_HOUR:
+                    self.next_scan = at
             retrieval = exact_event_retrieval(set(event_ids), page.events, page.next_cursor)
             worker.metrics["dashboard_reference_refresh"] = dict(
                 state="ready" if retrieval['state'] == 'all_requested_members_returned' else "partial",

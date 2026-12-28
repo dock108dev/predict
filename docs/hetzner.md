@@ -237,6 +237,42 @@ guard. The normal handler expects registry digests. Return to a verified
 registry-backed compatible incumbent before using that handler. Never convert
 a local staging tag to a registry digest by renaming it.
 
+### Returning from checked staging to main
+
+Use the reviewed tools above for the installed staging revision `7e9664c1`
+after its promotion through #205. Select the current main tip and its main
+CI and CodeQL push runs. Require the exact merged PR validation, prepared
+artifact and image advisory check. Inspect the failed handoff log to confirm
+the staging refusal. Any other failure requires separate investigation.
+Changes to the deployment contract, storage policy or migrations require
+a new compatibility review. Verify backup and disk headroom first.
+
+```sh
+git fetch origin main staging
+candidate=$(git rev-parse origin/main)
+incumbent=$(git rev-parse origin/staging)
+python3 -I "$tools/staging.py" promote --trusted "$trusted" \
+    --candidate "$candidate" --incumbent "$incumbent" --run "$run" --codeql "$codeql"
+```
+
+The command above only checks Git and GitHub. During approved maintenance,
+after the study has stopped, use the host's authorized read-only package
+access to run `docker pull` for each printed `images.<role>.tag` digest.
+Keep credentials out of the request and logs. Verify the installed SHA,
+then repeat the command with `--apply`. The host requires the real registry
+digests, role labels and exact revision. It verifies the installed and
+incoming schemas, checks ownership and storage under the deployment lock,
+and keeps the running staging images available for rollback.
+
+Before main can deploy again the replacement must pass startup, health,
+owner and installed manifest checks. A failed replacement attempts to
+restore the verified incumbent under the block. If the final guard write
+or receipt fails, inspect the services, job log, `promoted.json`, installed
+manifests and handler hash before retrying. Never remove the block by hand.
+Check retained study history, pauses, new publications and the signed-in
+Dashboard after handoff. Future collector changes still require the usual
+one-time replacement permit.
+
 ## Releases
 
 An authorized push or merge to `main` can deploy automatically. [CI](CI.md)

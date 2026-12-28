@@ -843,8 +843,6 @@ coalesced revision was identified by the observer. Follow was tracking a
 different offer. There were zero eligible timed viewport observations and the
 95% rate remains open. Installed baseline observation (`.local/predict-cleanup-20261215-closeout/installed-baseline-natural.json`)
 
-The workstation's local `NEXT_STEPS.md` groups delivery, T−10 coverage,
-and earlier-start evidence into one eligible natural run.
 [Live observation procedure](../../hetzner.md#observing-a-live-slate)
 
 BetMGM New Jersey coverage

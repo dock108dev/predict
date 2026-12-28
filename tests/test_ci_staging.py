@@ -649,7 +649,122 @@ def test_lost_reply_never_implies_success_or_an_automatic_retry(
     monkeypatch.setattr(launcher, "verify_tips", tips)
     args = SimpleNamespace(trusted=HEAD, candidate=HEAD)
     with pytest.raises(ValueError, match="Branch moved" if moved else "uncertain"):
-        launcher.handoff(args, tmp_path, dict(action="rollback", nonce="abc"))
-    tips.assert_called_once_with(HEAD)
+        launcher.handoff(
+            args,
+            tmp_path,
+            dict(action="rollback", nonce="abc", main=launcher.MAIN, staging=HEAD),
+        )
+    tips.assert_called_once_with(HEAD, launcher.MAIN)
     assert child.stdin.write.call_count == (0 if moved else 1)
     command.Popen.assert_called_once()
+
+
+def test_only_checked_main_with_one_handoff_failure_is_admissible():
+    jobs = [
+        dict(name=name, conclusion=result, steps=[])
+        for name, result in [
+            ("Verify PR validation or plan release checks", "success"),
+            ("Prepare checked personal release", "success"),
+            ("Exact release image advisories", "success"),
+            ("Run focused release checks", "skipped"),
+            ("Validate combined main", "skipped"),
+            ("Personal beta checks and deploy", "failure"),
+        ]
+    ]
+    jobs[-1]["steps"].append(
+        dict(name="Hand off exact checked digests", conclusion="failure")
+    )
+    launcher.verify_blocked_handoff(jobs)
+    for broken in (0, 1, 2):
+        bad = deepcopy(jobs)
+        bad[broken]["conclusion"] = "failure"
+        with pytest.raises(ValueError):
+            launcher.verify_blocked_handoff(bad)
+    jobs[-1]["steps"][0]["name"] = "Set up job"
+    with pytest.raises(ValueError):
+        launcher.verify_blocked_handoff(jobs)
+
+
+def test_registry_proof_and_engine_identity_are_bound(monkeypatch):
+    inputs = {role: str(i) * 64 for i, role in enumerate(host.ROLES)}
+    request = dict(main=HEAD, tree=TREE, run=34, attempt=2, main_inputs=inputs)
+    report = dict(
+        schema=1,
+        sha=HEAD,
+        pr_validation=dict(sha=HEAD, tree=TREE, run=1, attempt=1, number=2),
+        status="PASS",
+        publication="verified",
+        run_id="34",
+        run_attempt="2",
+        event="push",
+        mode="deploy",
+        schema_maintenance=False,
+        publish_only=False,
+        deployed=False,
+        images=[
+            dict(
+                role=role,
+                inputs=value,
+                digest="ghcr.io/dock108dev/predict@sha256:" + value,
+            )
+            for role, value in inputs.items()
+        ],
+    )
+    for change in (
+        dict(run_attempt="1"),
+        dict(pr_validation=dict(report["pr_validation"], tree=HEAD)),
+        dict(images=report["images"][:-1]),
+        dict(images=report["images"] * 2),
+        dict(images=[dict(report["images"][0], digest="predict:local")]),
+        dict(images=[dict(report["images"][0], inputs="wrong")]),
+    ):
+        with pytest.raises(ValueError):
+            launcher.registry_images(report | change, request, inputs)
+    request["images"] = launcher.registry_images(report, request, inputs)
+    local = {}
+    for role, info in request["images"].items():
+        local[info["tag"]] = dict(
+            Id="local-" + role,
+            RepoDigests=[info["tag"]],
+            Config=dict(
+                Labels={
+                    "dev.dock108.predict.role": role,
+                    "dev.dock108.predict.inputs": inputs[role],
+                    "org.opencontainers.image.revision": HEAD,
+                }
+            ),
+        )
+    monkeypatch.setattr(host, "docker", lambda *cmd: json.dumps([local[cmd[-1]]]))
+    target = host.registry_target(request)
+    host.inspect(target)
+    image = local[target["images"]["collector"]["tag"]]
+    image["RepoDigests"] = []
+    with pytest.raises(ValueError, match="digest"):
+        host.registry_target(request)
+    image["Config"]["Labels"]["dev.dock108.predict.role"] = "archive"
+    with pytest.raises(ValueError, match="identity"):
+        host.inspect(target)
+
+
+def test_restore_requires_intact_guard_and_published_incumbent(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(host, "JOB", tmp_path)
+    host.CHANNEL.mkdir()
+    Path("release.sh").write_bytes(host.BLOCK)
+    original = b"original handler"
+    monkeypatch.setattr(host, "GUARD", sha256(original).hexdigest())
+    target = dict(sha=HEAD)
+    host.ACTIVE.write_text(json.dumps(target))
+    host.BARRIER.write_bytes(b"tampered")
+    write = load_tool("managed-config").atomic_write
+    with pytest.raises(ValueError):
+        host.restore_authority(target, write)
+    host.BARRIER.write_bytes(original)
+    with pytest.raises(ValueError):
+        host.restore_authority(dict(sha=TREE), write)
+    assert Path("release.sh").read_bytes() == host.BLOCK
+    host.restore_authority(target, write)
+    assert not host.ACTIVE.exists() and Path("release.sh").read_bytes() == original
+    assert json.loads(Path("promoted.json").read_text()) == target

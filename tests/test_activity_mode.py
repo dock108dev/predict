@@ -2133,3 +2133,61 @@ def test_recovery_requires_later_verification_on_the_affected_feed(monkeypatch):
     assert status["gap_feeds_with_later_export"] == 1
     assert status["skipped_observations"] == 3
     assert status["last_gap_at"] == AT.isoformat()
+
+
+@pytest.mark.parametrize("bank", [0, 3, 40])
+def test_hourly_burst_only_recovers_elapsed_working_allowance(bank):
+    async def scenario():
+        worker, lane, status, calls = final_hour_slate(30)
+        for event in worker.events.values():
+            event.update(starts_at=(AT + timedelta(hours=6)).isoformat(),
+                         received_at=(AT - timedelta(hours=1)).isoformat())
+        plan = status["ordinary_poll_plan"]
+        # 19:00 Eastern. At 100 per hour, 1900 working objects have accrued.
+        plan.update(working_objects_per_day=2400, operating_day_objects=1920-bank)
+        for _ in range(30):
+            plan["observed_at"] = worker.at.isoformat()
+            assert await lane(status)
+            assert worker.metrics["dashboard_reference_refresh"]["working_window"] == "hourly"
+            worker.at = datetime.fromisoformat(worker.metrics["quote_lane"]["next_working_check_at"])
+        assert len(set(eid for eid, *_ in calls)) == 30
+        assert calls[-1][1] - AT == timedelta(seconds=min(29, bank) + 36*max(0, 29-bank))
+        assert plan["available"] == 70
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("boundary", [0, 1, 35])
+def test_idle_hourly_allowance_preserves_the_next_final_hour_slot(boundary):
+    async def scenario():
+        worker, lane, status, calls = final_hour_slate(30)
+        for event in worker.events.values():
+            event.update(starts_at=(AT + timedelta(minutes=90)).isoformat(),
+                         received_at=(AT - timedelta(minutes=61)).isoformat())
+        worker.events["window"] = dict(worker.events["0"], event_id="window",
+            starts_at=(AT + timedelta(hours=1, seconds=boundary)).isoformat(),
+            received_at=(AT - timedelta(minutes=30)).isoformat())
+        plan = status["ordinary_poll_plan"]
+        plan.update(observed_at=AT.isoformat(), working_objects_per_day=2400)
+        assert await lane(status)
+        assert lane.next_scan == AT + timedelta(seconds=36)
+        worker.at = datetime.fromisoformat(worker.metrics['quote_lane']['next_working_check_at'])
+        plan.update(observed_at=worker.at.isoformat())
+        assert await lane(status)
+        assert calls[-1][:2] == ('window', AT + timedelta(seconds=max(1, boundary)))
+        assert worker.metrics['dashboard_reference_refresh']['working_window'] == 'final_hour'
+        assert lane.next_scan == AT + timedelta(seconds=36)
+    asyncio.run(scenario())
+
+
+def test_hourly_allowance_never_borrows_stale_or_incomplete_plans():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    plan = dict(observed_at=AT.isoformat(), working_objects_per_day=2400,
+                operating_day_objects=1920, discovery_day_exposure=25, available=3)
+    room = NativeReferenceRefresh._accrued
+    assert room(plan, AT) == 3
+    assert not room(plan, AT + timedelta(seconds=15))
+    assert not room(dict(plan, reason="sgo_account_reservation_pending"), AT)
+    assert not room(dict(plan, operating_day_objects=1950), AT)
+    midnight = AT + timedelta(hours=5)
+    assert not room(dict(plan, observed_at=(midnight-timedelta(seconds=1)).isoformat()), midnight)

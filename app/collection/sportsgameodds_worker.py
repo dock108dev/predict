@@ -1202,6 +1202,7 @@ class SportsGameOddsWorker:
             scheduled = self.metrics.get('dashboard_reference_refresh') or {}
             if (not self.collection_run and not self.manual_reference_dispatch
                     and scheduled.get('state') == 'in_flight' and scheduled.get('due_at')):
+                self.collector.working_window = scheduled.get('working_window')
                 self.collector.working_due_at = datetime.fromisoformat(scheduled['due_at'])
             self.metrics['last_attempt_at'] = self.now().isoformat()
             fetch_started = monotonic()
@@ -1375,6 +1376,7 @@ class SportsGameOddsWorker:
         finally:
             self.collector.pull_id = None
             self.collector.parent_attempt_id = None
+            self.collector.working_window = None
             self.collector.working_due_at = None
             self.collector.lane = None
             self.ordinary_page_lease = None

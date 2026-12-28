@@ -282,6 +282,7 @@ class GuardedPageCollector:
                             league=params.get('leagueID'), request=params, usage=observed, **protected,
                             pull_id=pull_id, parent_attempt_id=getattr(self, 'parent_attempt_id', None),
                             member_pull_ids=member_pull_ids, lane=lane,
+                            working_window=getattr(self, 'working_window', None),
                             working_due_at=getattr(self, 'working_due_at', None))
         reserved_at = monotonic()
         # Eligibility can now await durable owner authority. Nothing has been

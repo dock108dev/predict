@@ -15,6 +15,8 @@ from zipfile import ZipFile
 
 REPO = "dock108dev/predict"
 MAIN = "4303a277962d44d8a42cabf09aac87b93aa53432"
+MERGED = "1441cc3a014b8fe6bab8d11a9444889f8feab72b"
+STAGED = "7e9664c1c161357d639acd1451b908d2c8bfb876"
 ROLES = ("web", "collector", "archive")
 HERE = Path(__file__).resolve().parent
 TRUSTED = (
@@ -51,8 +53,8 @@ def api(endpoint):
     )
 
 
-def verify_tips(sha):
-    for name, expected in (("main", MAIN), ("staging", sha)):
+def verify_tips(sha, main=MAIN):
+    for name, expected in (("main", main), ("staging", sha)):
         result = api("git/ref/heads/" + name)
         require(
             result["ref"] == "refs/heads/" + name
@@ -62,7 +64,7 @@ def verify_tips(sha):
         )
 
 
-def verify_source(trust, sha, incumbent):
+def verify_source(trust, sha, incumbent, *, promote=False):
     for value in (trust, sha, incumbent):
         require(re.fullmatch("[a-f0-9]{40}", value), "Full revision required")
         require(revision(value + "^{commit}") == value, "Unknown revision")
@@ -78,6 +80,33 @@ def verify_source(trust, sha, incumbent):
             (HERE / name).read_bytes() == git("show", f"{trust}:deploy/{name}"),
             "Launcher differs from the reviewed trust revision",
         )
+    if promote:
+        require(incumbent == STAGED, "Unexpected staging incumbent")
+        subprocess.run(["git", "merge-base", "--is-ancestor", MERGED, sha], check=True)
+        # The merged staging tree is the compatibility boundary. Only the
+        # two independently reviewed operator tools may differ inside it.
+        subprocess.run(
+            [
+                "git",
+                "diff",
+                "--exit-code",
+                "--quiet",
+                MERGED,
+                sha,
+                "--",
+                *TRUSTED,
+                "app/collection/current_storage_policy.py",
+                ":(exclude)deploy/staging.py",
+                ":(exclude)deploy/staging-host.py",
+            ],
+            check=True,
+        )
+        for name in ("image-inputs.py", "managed-config.py"):
+            require(
+                (HERE / name).read_bytes() == git("show", f"{MERGED}:deploy/{name}"),
+                "Changed deployment helper",
+            )
+        return
     # Never lift the deploy/configuration/validation logic out of the incoming image.
     subprocess.run(
         ["git", "diff", "--exit-code", "--quiet", trust, sha, "--", *TRUSTED],
@@ -102,16 +131,16 @@ def verify_source(trust, sha, incumbent):
     )
 
 
-def verify_scan(sha):
+def verify_scan(sha, branch="staging"):
     # Successful analysis jobs can publish findings. Check the published
     # results for this exact push before either preflight or confirmation.
-    scope = "ref=refs%2Fheads%2Fstaging&tool_name=CodeQL"
+    scope = f"ref=refs%2Fheads%2F{branch}&tool_name=CodeQL"
     reports = api("code-scanning/analyses?" + scope + "&per_page=100")
     latest = {}
     for report in sorted(reports, key=lambda row: (row["created_at"], row["id"])):
         if (
             report["commit_sha"] == sha
-            and report["ref"] == "refs/heads/staging"
+            and report["ref"] == "refs/heads/" + branch
             and report["analysis_key"] == "dynamic/github-code-scanning/codeql:analyze"
             and report["tool"]["name"] == "CodeQL"
         ):
@@ -121,15 +150,16 @@ def verify_scan(sha):
             latest.get("/language:" + language) == ""
             for language in ("actions", "javascript-typescript", "python")
         ),
-        "Missing published CodeQL analysis for staging revision",
+        "Missing published CodeQL analysis for selected revision",
     )
     require(
         api("code-scanning/alerts?" + scope + "&state=open&per_page=1") == [],
-        "Open CodeQL findings on staging",
+        "Open CodeQL findings on selected branch",
     )
 
 
-def verify_run(run_id, sha, codeql=False):
+def verify_run(run_id, sha, codeql=False, *, branch="staging"):
+    release = branch == "main" and not codeql
     target = f"actions/runs/{run_id}"
     run = api(target)
     require(
@@ -137,18 +167,25 @@ def verify_run(run_id, sha, codeql=False):
         and run["repository"]["full_name"] == REPO
         and run["head_repository"]["full_name"] == REPO
         and run["head_sha"] == sha
-        and run["head_branch"] == "staging"
+        and run["head_branch"] == branch
         and run["event"] == ("dynamic" if codeql else "push")
         and run["status"] == "completed"
-        and run["conclusion"] == "success",
-        "Expected successful staging push at the selected revision",
+        and run["conclusion"] == ("failure" if release else "success"),
+        "Unexpected validation result at the selected revision",
     )
     if codeql:
         require(
             run["workflow_id"] == 358864193
-            and run["name"] == "Push on staging"
+            and run["name"] == "Push on " + branch
             and run["path"] == "dynamic/github-code-scanning/codeql",
             "Expected GitHub default CodeQL analysis",
+        )
+    elif release:
+        require(
+            run["workflow_id"] == 359646993
+            and run["path"] == ".github/workflows/ci.yml"
+            and run["name"] == "CI",
+            "Unexpected main workflow",
         )
     else:
         require(
@@ -181,7 +218,9 @@ def verify_run(run_id, sha, codeql=False):
             <= names.keys(),
             "Missing CodeQL languages",
         )
-        verify_scan(sha)
+        verify_scan(sha, branch)
+    elif release:
+        verify_blocked_handoff(jobs["jobs"])
     else:
         required = {"Staging release checks", "Build staging images"}
         required.update(
@@ -205,6 +244,29 @@ def verify_run(run_id, sha, codeql=False):
             "Missing required jobs or full rerun",
         )
     return attempt
+
+
+def verify_blocked_handoff(jobs):
+    deploy = "Personal beta checks and deploy"
+    require(
+        {j["name"]: j["conclusion"] for j in jobs}
+        == {
+            "Verify PR validation or plan release checks": "success",
+            "Prepare checked personal release": "success",
+            "Exact release image advisories": "success",
+            "Run focused release checks": "skipped",
+            "Validate combined main": "skipped",
+            deploy: "failure",
+        }
+        and [
+            (j["name"], s["name"])
+            for j in jobs
+            for s in j["steps"]
+            if s["conclusion"] not in ("success", "skipped")
+        ]
+        == [(deploy, "Hand off exact checked digests")],
+        "Only a checked release blocked at handoff can be promoted",
+    )
 
 
 def read_artifact(artifacts, name, directory, members):
@@ -427,15 +489,57 @@ def bind_manifests(archive, roles, sha):
         return bound
 
 
+def registry_images(report, request, fingerprints):
+    proof = report["pr_validation"]
+    require(
+        report["schema"] == 1
+        and report["status"] == "PASS"
+        and report["publication"] == "verified"
+        and report["sha"] == proof["sha"] == request["main"]
+        and proof["tree"] == request["tree"]
+        and proof["run"]
+        and proof["attempt"]
+        and proof["number"]
+        and report["run_id"] == str(request["run"])
+        and report["run_attempt"] == str(request["attempt"])
+        and report["mode"] == "deploy"
+        and report["event"] == "push"
+        and not report["publish_only"]
+        and not report["schema_maintenance"]
+        and not report["deployed"],
+        "Prepared release does not match the checked main tree",
+    )
+    images = {}
+    for image in report["images"]:
+        role = image["role"]
+        require(
+            role in ROLES
+            and role not in images
+            and image["inputs"] == fingerprints[role]
+            and re.fullmatch(
+                r"ghcr\.io/dock108dev/predict@sha256:[a-f0-9]{64}", image["digest"]
+            ),
+            "Unexpected registry image",
+        )
+        images[role] = dict(tag=image["digest"], inputs=image["inputs"])
+    require(
+        len({i["tag"] for i in images.values()}) == len(ROLES),
+        "Incomplete registry set",
+    )
+    return images
+
+
 def qualify(args, directory):
     sha = args.candidate
-    verify_source(args.trusted, sha, args.incumbent)
-    verify_tips(sha)
+    promote = args.action == "promote"
+    verify_source(args.trusted, sha, args.incumbent, promote=promote)
+    staging, main = (args.incumbent, sha) if promote else (sha, MAIN)
+    verify_tips(staging, main)
     tree = revision(sha + "^{tree}")
     fingerprints = runpy.run_path(str(HERE / "image-inputs.py"))["fingerprints"]
     request = dict(
-        main=MAIN,
-        staging=sha,
+        main=main,
+        staging=staging,
         tree=tree,
         incumbent=args.incumbent,
         reviewed_commit=revision(args.trusted + "^{commit}"),
@@ -443,14 +547,15 @@ def qualify(args, directory):
         # Public job correlation ID. Only the separate live SSH challenge
         # under the host lock can authorize a handoff.
         nonce=uuid4().hex,
-        main_inputs=fingerprints(git("ls-tree", "-rz", "--full-tree", MAIN)),
+        main_inputs=fingerprints(git("ls-tree", "-rz", "--full-tree", main)),
     )
     if args.action == "rollback":
         require(args.incumbent != MAIN, "Main is already installed")
         return request
-    require(args.run and args.codeql, "Specify staging and CodeQL run IDs")
-    attempt = verify_run(args.run, sha)
-    analysis = verify_run(args.codeql, sha, codeql=True)
+    require(args.run and args.codeql, "Specify push and CodeQL run IDs")
+    branch = "main" if promote else "staging"
+    attempt = verify_run(args.run, sha, branch=branch)
+    analysis = verify_run(args.codeql, sha, codeql=True, branch=branch)
     suffix = f"{args.run}-{attempt}"
     inventory = api(f"actions/runs/{args.run}/artifacts?per_page=100")
     items = inventory["artifacts"]
@@ -462,6 +567,19 @@ def qualify(args, directory):
                 "metrics.json"
             ]
         )
+
+    if promote:
+        member = "release/metrics.json"
+        prepared = read_artifact(
+            items, "personal-prepared-" + suffix, directory, [member]
+        )
+        request.update(
+            run=args.run, attempt=attempt, codeql=args.codeql, analysis=analysis
+        )
+        request["images"] = registry_images(
+            json.loads(prepared[member]), request, request["main_inputs"]
+        )
+        return request
 
     ready = report("ci-readiness")
     verify_reports(ready, report("staging-checks"), sha, tree, args.run, attempt)
@@ -497,7 +615,8 @@ def handoff(args, directory, request):
     files = ["staging-host.py", "managed-config.py"]
     for name in files:
         shutil.copyfile(HERE / name, directory / name)
-    for name, ref in (("main.yml", MAIN), ("candidate.yml", args.trusted)):
+    compose_ref = request["staging"] if request["action"] == "promote" else args.trusted
+    for name, ref in (("main.yml", request["main"]), ("candidate.yml", compose_ref)):
         (directory / name).write_bytes(git("show", f"{ref}:deploy/compose.yml"))
         files.append(name)
     if request["action"] == "install":
@@ -546,7 +665,17 @@ def handoff(args, directory, request):
                             == request["analysis"],
                             "Validation attempt changed",
                         )
-                    verify_tips(args.candidate)
+                    if request["action"] == "promote":
+                        require(
+                            verify_run(args.run, args.candidate, branch="main")
+                            == request["attempt"]
+                            and verify_run(
+                                args.codeql, args.candidate, True, branch="main"
+                            )
+                            == request["analysis"],
+                            "Release attempt changed",
+                        )
+                    verify_tips(request["staging"], request["main"])
                     child.stdin.write(challenge + "\n")
                     child.stdin.flush()
                 elif line.startswith("VERIFIED "):
@@ -568,7 +697,7 @@ def handoff(args, directory, request):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "rollback"))
+    parser.add_argument("action", choices=("install", "rollback", "promote"))
     for name in ("trusted", "candidate", "incumbent"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--run", type=int)

@@ -141,45 +141,60 @@ def _covered(stream, binding, at, expiry):
     return stream.covers(binding)
 
 
-def _choose_books(due, limit, *, at=None, reference_mains=()):
-    if at is not None and limit >= 2 and len(due) > limit:
-        # Preserve the oldest due market. Rotate open games by strike
-        # within the existing cohort. Kalshi can give one occurrence three
-        # event IDs (winner, spread and total), all sharing one turn.
-        positions = Counter()
-        ranked = []
-        for index, row in enumerate(due):
-            if _purchase_window(row[1], at):
-                event = next(iter(row[-1].values()))["_record"]["event"]
-                game = event.get("occurrence_id") or row[2][1]
-                ranked.append((positions[game], index, row))
-                positions[game] += 1
-        first = [due[0]] + [row for _, index, row in sorted(ranked) if index][:limit - 1]
-        reserved = {row[2] for row in first}
-        due = first + [row for row in due if row[2] not in reserved]
+def _book_game(row):
+    event = next(iter(row[-1].values()))["_record"]["event"]
+    return event.get("occurrence_id") or row[2][1]
 
-    # Use at most half this cohort's existing slots for verified main lines.
-    # Remaining slots preserve the oldest-due rotation and its broad discovery.
-    mains = list(
-        islice(
-            (
-                row
-                for row in due
-                if any(cid in reference_mains for cid in row[-1]) or all(
-                    binding["_record"]
-                    .get("comparison_source_metadata", {})
-                    .get("alternate")
-                    is False
-                    for binding in row[-1].values()
-                )
-            ),
-            limit // 2,
+
+def _choose_books(due, limit, *, at=None, reference_mains=()):
+    def main(row):
+        return any(cid in reference_mains for cid in row[-1]) or all(
+            binding["_record"].get("comparison_source_metadata", {}).get("alternate") is False
+            for binding in row[-1].values()
         )
-    )
+
+    # Promote at most half the existing slots. Keep the oldest due
+    # strike, then prioritize one main per open occurrence. Count both
+    # against the game before distributing the remaining strikes.
+    if at is not None and limit >= 2 and len(due) > limit:
+        selected = [due[0]]
+        positions = Counter()
+        promoted = set()
+        for row in due:
+            if not _purchase_window(row[1], at):
+                continue
+            game = _book_game(row)
+            if row is due[0]:
+                positions[game] += 1
+                if main(row):
+                    promoted.add(game)
+            elif len(promoted) < limit // 2 and game not in promoted and main(row):
+                selected.append(row)
+                promoted.add(game)
+                positions[game] += 1
+        reserved = {row[2] for row in selected}
+        # An unused main slot can still promote another main within a
+        # game's own turns. It cannot displace a less-served occurrence.
+        extra = limit // 2 - len(promoted)
+        remaining = [row for row in due if row[2] not in reserved and _purchase_window(row[1], at)]
+        if extra:
+            preferred = {row[2] for row in islice(filter(main, remaining), extra)}
+            remaining.sort(key=lambda row: row[2] not in preferred)
+        ranked = []
+        for order, row in enumerate(remaining):
+            game = _book_game(row)
+            ranked.append((positions[game], order, row))
+            positions[game] += 1
+        if positions:
+            selected.extend(row for _, _, row in sorted(ranked)[:limit - len(selected)])
+            if len(selected) == limit:
+                return selected
+            reserved = {row[2] for row in selected}
+            return selected + list(islice((row for row in due if row[2] not in reserved), limit - len(selected)))
+
+    mains = list(islice(filter(main, due), limit // 2))
     reserved = {row[2] for row in mains}
-    return mains + list(
-        islice((row for row in due if row[2] not in reserved), limit - len(mains))
-    )
+    return mains + list(islice((row for row in due if row[2] not in reserved), limit - len(mains)))
 
 
 class NativeTrading:
