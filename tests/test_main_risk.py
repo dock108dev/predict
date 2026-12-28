@@ -200,3 +200,39 @@ def test_only_full_posted_orders_can_ignore_surplus_for_retry():
         invalid = dict(a, row=dict(a['row'], liquidity=dict(a['row']['liquidity'], **changes)))
         with pytest.raises(ValueError):
             retry_key(invalid, SURPLUS_RETRY)
+
+
+@pytest.mark.parametrize('venue', VENUES)
+@pytest.mark.parametrize('step', (1, 100))
+def test_single_level_sizing_matches_complete_search_across_price_grid(venue, step, monkeypatch):
+    # Compare the full result including order trace, exact fees, shortage,
+    # effective odds, eligibility and modeled cash flows at every cent.
+    estimate = main_risk._single_level
+    for cents in range(1, 100):
+        image = book(venue, (str(F(cents, 100)), 1000), step=str(F(step, 100)))
+        monkeypatch.setattr(main_risk, '_single_level', lambda path, maximum: None)
+        reference = price(image)
+        monkeypatch.setattr(main_risk, '_single_level', estimate)
+        actual = price(image)
+        assert actual == reference, (venue, step, cents)
+        count = int(F(actual['modeled_native_quantity']) * 100 / step)
+        cost, fee = independent(venue, cents, step, count)
+        assert F(actual['modeled_fee_usd']) == F(fee, 10000)
+        assert F(actual['modeled_stake_usd']) == F(cost, 10000)
+        assert cost <= 100000 < independent(venue, cents, step, count + 1)[0]
+
+
+@pytest.mark.parametrize('venue', VENUES)
+def test_single_level_sizing_respects_minimum_and_checks_short_actual_book(venue):
+    image = book(venue, ('.50', 80), step='1')
+    maximum = int(F(price(image)['modeled_native_quantity']))
+    image['quantity_minimum'] = str(maximum)
+    assert price(image)['full_size_supported']
+    image['quantity_minimum'] = str(maximum + 1)
+    assert price(image)['reason'] == 'minimum_order_exceeds_risk'
+    image['quantity_minimum'] = '1'
+    image['levels'][0]['quantity'] = str(maximum - 1)
+    shortage = price(image, limit='.50')
+    assert not shortage['full_size_supported']
+    assert shortage['intended_native_quantity'] == str(maximum)
+    assert 'modeled_fills' not in shortage

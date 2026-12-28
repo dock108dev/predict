@@ -5,7 +5,7 @@ from fractions import Fraction as F
 from app.storage.store import stamp
 from . import execution_contract, net_win
 from .cashflows import exact_wire as wire
-from .experiment_depth_execution import _execution_values, _size_value
+from .experiment_depth_execution import _execution_values, _native_fee_curve, _size_value
 from .main_first import POLICY
 from .pregame_valuation import american, under_budget
 
@@ -44,6 +44,29 @@ def valid_terms(values, prefix=''):
         return False
 
 
+def _single_level(path, maximum):
+    """Use the posted fee curve to suggest a tick, never to approve it."""
+    ask = path.levels[0][0]
+    if path.kalshi_rate is not None:
+        fee, _ = path.direct_curve(ask)
+    else:
+        fee, _ = _native_fee_curve(path.venue, path.receipt, ask, path.step)
+    ticks = RISK // (ask * path.step + fee)
+    if not path.minimum_ticks <= ticks <= maximum:
+        return None
+    fill, gross = path.order(ticks)
+    # The authoritative order includes all venue rounding. The legal tick
+    # immediately above the winner must fail, or exceed the no-fee maximum.
+    if fill[0] <= RISK:
+        if ticks == maximum or path.order(ticks + 1)[0][0] > RISK:
+            return ticks, fill, gross
+    elif ticks > path.minimum_ticks:
+        fill, gross = path.order(ticks - 1)
+        if fill[0] <= RISK:
+            return ticks - 1, fill, gross
+    return None
+
+
 def _intended(path):
     # In detection only the posted level is eligible. A subsequent check
     # may have cheaper levels ahead of the limit. Keep those actual levels,
@@ -54,6 +77,8 @@ def _intended(path):
         return None
     last, count = path.levels[-1]
     path.levels[-1] = last, max(count, maximum)
+    if len(path.levels) == 1 and (answer := _single_level(path, maximum)) is not None:
+        return answer
 
     def commitment(ticks):
         fill, gross = path.order(ticks)

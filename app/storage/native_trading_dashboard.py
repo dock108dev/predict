@@ -29,7 +29,7 @@ from .native_trading_eligibility import (
     depth_candidates, in_odds_range, supports_stake,
 )
 from .native_trading_projection import (
-    annotate_quote_lane, dashboard_bet_key, dashboard_live_packet, dashboard_row, reference_status,
+    annotate_quote_lane, dashboard_bet_key, dashboard_live_packet, dashboard_row, projection_view, reference_status,
 )
 from .native_trading_quote import (
     NOVIG_PRODUCTION_SOURCE, REFERENCE_CONFIRMATION_AGE, legacy_main_books_sql,
@@ -1730,7 +1730,7 @@ def dashboard(
         for row in group:
             saved = row if worktable else displayed[row["snapshot_id"]]
             quote = dashboard_row(
-                saved["view"] if worktable else deepcopy(saved["view"]),
+                saved["view"] if worktable else projection_view(saved["view"]),
                 {**row, **saved, "wide_projection": snapshot_cache is not None,
                  "show_saved": parameters["show_all"] or worktable, "show_upcoming": upcoming,
                  "reference_interrupted": reference_interrupted or row.get("reference_interrupted")},

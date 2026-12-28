@@ -2504,3 +2504,25 @@ def test_partial_stream_save_only_acknowledges_the_committed_side():
         assert trader.progress["feed_activity"]["polymarket_us"]["publication_outcomes"] == {"accepted": 1, "deferred": 1}
 
     asyncio.run(exercise())
+
+
+def test_price_withdrawal_and_renewal_do_not_modify_other_views_of_the_same_snapshot():
+    from app.storage.native_trading_projection import dashboard_row, projection_view
+
+    saved = dict(id="offer", market_id="line", venue="kalshi", revision="new", pull_id="pull",
+                 times=dict(received_at=AT.isoformat()), display=dict(posted_odds="+100", net_ev="5%"),
+                 posted=dict(value="50", native_price_probability="1/2"),
+                 calculation=dict(net_ev_ratio="1/20"), liquidity=dict(modeled_fills=[dict(price="1/2")]))
+    head = dict(show_witnesses=True, has_http_book=True, snapshot_book_reason=None, legacy_reference=None,
+                dashboard_last_known=dict(saved_reference=dict(revision="previous", valid_until="original")),
+                available_dashboard_witnesses=["previous"], reference_current=True, reference_changed=False,
+                ranked_until=AT + timedelta(minutes=5), lifecycle_until=None, valuation_gap=None,
+                reference_valid_until=AT + timedelta(minutes=4))
+    before = deepcopy((saved, head))
+    removed = dashboard_row(projection_view(saved), dict(head, fresh=False, active=False,
+                                                         book_reason="native_market_withdrawn"))
+    renewed = dashboard_row(projection_view(saved), dict(head, fresh=True, active=True, book_reason=None))
+    assert removed["posted"]["value"] is None and removed["display"]["net_ev"] is None
+    assert renewed["posted"]["value"] == "50" and renewed["display"]["net_ev"] == "5%"
+    assert renewed["saved_reference"]["evidence_available"] and renewed["saved_reference"]["valid_until"] is None
+    assert (saved, head) == before
