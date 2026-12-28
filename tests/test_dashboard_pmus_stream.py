@@ -723,3 +723,88 @@ def test_stream_keeps_removal_before_reentry_and_accounts_for_superseded_images(
     stream._lose_images()
     assert audit[latest]['items'][0]['disposition'] == 'interrupted'
     assert not stream.accepts(current['a'])
+
+
+def _completed_market(slug):
+    proof = dict(receipt_id="polymarket_us:" + slug, requested_at=AT.isoformat(),
+                 received_at=AT.isoformat(), status=200, sha256="f" * 64)
+    return dict(binding(slug), receipts=[proof], received_at=AT.isoformat(), source_at=AT.isoformat(),
+                valid_until=(AT + timedelta(seconds=6)).isoformat(), levels=[dict(price=".5", quantity="90")])
+
+
+def test_wide_fallback_keeps_completed_poll_until_writer_handoff(monkeypatch):
+    async def exercise():
+        trader = NativeTrading(SimpleNamespace(), now=lambda: AT)
+        arrived = asyncio.Event()
+        monkeypatch.setattr(trader, 'synchronized', lambda *args, **kwargs: {})
+        completed = {"http": _completed_market("done")}
+
+        async def stream_read(*args, **kwargs):
+            return {i: binding(str(i)) for i in range(25)}
+
+        async def rest(*args, completed_polls, **kwargs):
+            completed_polls.update(completed)
+            return completed
+
+        async def drain(books):
+            if "http" in books:
+                arrived.set()
+            await asyncio.Future()
+
+        trader._read_ordinary_rest = rest
+        task = asyncio.create_task(trader.publish_exchange_books(
+            None, SimpleNamespace(read=stream_read), {"http": binding("done")}, {"stream": binding("live")},
+            AT + timedelta(seconds=6), writer=SimpleNamespace(drain=drain)))
+        await asyncio.wait_for(arrived.wait(), 2)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+        row, = trader.receipt_evidence["polymarket_us"].values()
+        assert row["receipt_id"] == "polymarket_us:done"
+        assert row["items"][0]["disposition"] == "interrupted"
+        assert row["items"][0]["reason"] == "turn_interrupted_before_selection"
+
+    asyncio.run(exercise())
+
+
+def test_pending_poll_is_accounted_if_writer_cancelled_before_first_step():
+    from app.collection.native_trading import VenueWriter
+
+    async def exercise():
+        trader = NativeTrading(SimpleNamespace(), now=lambda: AT)
+
+        async def read(*args, **kwargs):
+            return {"side": _completed_market("cancel-before-start")}
+
+        trader.read_exchanges = read
+        async with asyncio.TaskGroup() as group:
+            writer = VenueWriter(group, {}, trader.now)
+            await trader.publish_exchange_books(None, None, {}, {}, AT + timedelta(seconds=6), writer=writer)
+            writer.active.cancel()
+        row, = trader.receipt_evidence["polymarket_us"].values()
+        assert row["items"][0]["disposition"] == "interrupted"
+
+    asyncio.run(exercise())
+
+
+def test_deferred_http_prefix_accounts_for_every_later_market_once():
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        trader = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        received = []
+
+        async def read(*args, **kwargs):
+            return {f"offer-{i}": _completed_market(f"market-{i}") for i in range(25)}
+
+        def refuse(batch, **kwargs):
+            assert len(batch) == 24
+            return dict(state="deferred", reason="native_storage_capacity", published=0)
+
+        trader.note_receipt, trader.read_exchanges, trader.write = received.append, read, refuse
+        await trader.publish_exchange_books(None, SimpleNamespace(), {}, {}, AT + timedelta(seconds=6))
+        assert len(received) == len({r["receipt_id"] for r in received}) == 25
+        for row in received:
+            assert row["items"][0]["disposition"] == "deferred"
+            assert row["items"][0]["reason"] == "native_storage_capacity"
+
+    asyncio.run(exercise())

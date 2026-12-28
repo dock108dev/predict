@@ -43,7 +43,10 @@ def observation_receipts(observations):
     grouped = defaultdict(dict)
     proofs = {}
     for cid, book in observations.items():
-        for proof in book.get('receipts') or ():
+        receipts = book.get('receipts') or ()
+        if empty := book.get('_audit_empty_book'):
+            receipts = (empty, *receipts)
+        for proof in receipts:
             receipt_id = proof.get('receipt_id')
             if not receipt_id or proof.get('source') == PMUS_STREAM:
                 continue
@@ -54,6 +57,14 @@ def observation_receipts(observations):
         first = pairs[0][1]
         proof = proofs[receipt_id]
         row = physical(first['venue'], proof, observations=pairs)
+        if row and first['venue'] == 'kalshi':
+            # A separate market-status response owns the halt. Preserve
+            # the empty depth receipt without using it as a lifecycle clock.
+            for item in row['items']:
+                for target in item['destinations']:
+                    if (books[target['offer_id']].get('_audit_empty_book') or {}).get('receipt_id') == receipt_id:
+                        target.update(disposition='superseded', reason='empty_book_market_halted',
+                                      last_stage='validation')
         if row and row['lane'] == 'http_fallback':
             # Count the physical response once, including refusals without
             # destinations. Only the local scheduler supplies these fields.

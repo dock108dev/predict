@@ -2089,8 +2089,6 @@ class NativeTrading:
                     return books
                 # A wide stream can span many transactions. Queue the HTTP
                 # reply on the same serialized writer as soon as it arrives.
-                if completed_polls is not None:
-                    completed_polls.clear()  # save() now owns the receipts.
                 await publish_ready(books)
                 return {}
 
@@ -2156,10 +2154,32 @@ class NativeTrading:
         return {cid: changed[cid] for cid in sorted(ready, key=priority)[:WRITE_BATCH]}
 
     async def publish_exchange_books(self, native, stream, plan, stream_pmus, cutoff, *, writer=None):
+        # A sibling stream can still be publishing when HTTP completes.
+        # Keep the actual response until save() takes ownership, even while
+        # waiting for the previous turn or a task's first scheduled step.
+        completed = {}
+
+        def handoff(batch):
+            for cid, book in batch.items():
+                if completed.get(cid) is book:
+                    del completed[cid]
+
+        def interrupted(_task=None):
+            if not completed:
+                return
+            polls = PollResults()
+            for row in observation_receipts(completed):
+                if row:
+                    polls.collect(row)
+            for row in polls.finish('turn_interrupted_before_selection', stage='validation'):
+                self.note_receipt(row)
+            completed.clear()
+
         async def publish_ready(observations):
             if not observations:
                 return False
             if stream is None:
+                handoff(observations)
                 return await self.save(observations)
 
             written = {}
@@ -2168,6 +2188,7 @@ class NativeTrading:
                 # A batch can commit a prefix, or return ready while every
                 # ticket was superseded. Only advance the committed cursors.
                 committed = {}
+                handoff(batch)
                 ready = await self.save(batch, committed=committed)
                 if committed:
                     stream.acknowledge(committed)
@@ -2179,6 +2200,11 @@ class NativeTrading:
                     await self.flush_receipts("polymarket_us")
                 return ready
 
+            # A single HTTP response can span transactions or fail on a
+            # prefix. Let save() account for every side of that response
+            # together while still writing at most WRITE_BATCH per turn.
+            if any(quote_lane(book) in REST_LANES.values() for book in observations.values()):
+                return await commit(observations)
             pending = iter(observations)
             while keys := list(islice(pending, WRITE_BATCH)):
                 # Between ordinary transactions, give expiring live prices
@@ -2204,28 +2230,22 @@ class NativeTrading:
                 await writer.drain(books)
             return await publish_ready(books)
 
-        # Preserve completed polls if a sibling read or stream publication
-        # interrupts this bounded turn before it can reach save().
-        completed = {}
+        observations_scheduled = False
         try:
             observations = await self.read_exchanges(
                 native, stream, plan, stream_pmus, cutoff, publish_ready=intermediate, completed_polls=completed,
             )
-            if writer:
+            if writer and observations:
                 completed.update(observations)
                 await writer.drain(observations)
-                if observations:
-                    writer.start(publish_ready, observations)
+                writer.start(publish_ready, observations)
+                writer.active.add_done_callback(interrupted)
+                observations_scheduled = True
                 return
-        except (Exception, asyncio.CancelledError):
-            polls = PollResults()
-            for row in observation_receipts(completed):
-                if row:
-                    polls.collect(row)
-            for row in polls.finish('turn_interrupted_before_selection', stage='validation'):
-                self.note_receipt(row)
-            raise
-        await publish_ready(observations)
+            await publish_ready(observations)
+        finally:
+            if not observations_scheduled:
+                interrupted()
 
     async def read_prophetx(self, plan, cutoff):
         if self.prophetx is None or not self.enabled("prophetx"):
