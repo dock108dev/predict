@@ -275,8 +275,9 @@ async def test_cancellation_after_dispatch_keeps_charge_and_releases_shared_slot
 
 
 @pytest.mark.parametrize('study_active', [True, False])
+@pytest.mark.parametrize('minutes_to_start, elapsed', [(120, 60), (45, 3)])
 @run_async
-async def test_ordinary_due_turn_survives_a_study_receipt_without_losing_15_minutes(tmp_path, study_active):
+async def test_study_receipt_preserves_ordinary_due_turn(tmp_path, study_active, minutes_to_start, elapsed):
     from app.collection.activity_collector import ActivityCollector
     from app.collection.activity_mode import project
     from app.collection.native_reference_refresh import NativeReferenceRefresh
@@ -285,9 +286,10 @@ async def test_ordinary_due_turn_survives_a_study_receipt_without_losing_15_minu
     worker, args, _ = await setup(tmp_path)
     worker.service.activity_mode_enabled = True
     at = now()
+    args['starts_at'] = at + timedelta(minutes=minutes_to_start)
     status = project(None, at=at)
     worker.events['game'] = dict(league='NBA', phase='pregame', starts_at=args['starts_at'].isoformat(),
-                                 received_at=(at-timedelta(minutes=30)).isoformat())
+                                 received_at=(at-timedelta(minutes=elapsed)).isoformat())
     worker._fetch = AsyncMock(return_value=fresh_page(at, kickoff=args['starts_at']))
     refresh = NativeReferenceRefresh(worker)
     collector = ActivityCollector(worker, refresh_references=refresh)
