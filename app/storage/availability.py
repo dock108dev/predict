@@ -39,7 +39,8 @@ def control(db, action, expected_run):
                 settings = dict(SETTINGS, paper_policy=verified_paper.POLICY, execution_window_ms=5000)
             elif action == 'start_main':
                 from app.comparison import main_risk
-                settings = dict(version='availability-2', paper_policy=main_first.POLICY,
+                from .main_sampler import ORIGINAL_RETRY
+                settings = dict(version='availability-2', paper_policy=main_first.POLICY, retry_policy=ORIGINAL_RETRY,
                     calculation=main_risk.VERSION, risk_usd='10', minimum_ev='3/100', odds=[-300, 300],
                     observation_hours=24, main_minutes=60, alternate_minutes=30, stop_minutes=5,
                     cooldown_seconds=int(main_first.COOLDOWN.total_seconds()), execution_window_ms=5000,

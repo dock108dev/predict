@@ -11,10 +11,13 @@ from tests.main_first_fixture import purchase
 
 
 class MainFirst(LatestBoardFixture):
+    def fresh_run(self, db):
+        db.execute("TRUNCATE availability_run, ev_experiment_game, native_trading_offer, native_trading_snapshot, current_event, sgo_quote_revision CASCADE")
+        self.run = availability.control(db,'start_main',None)['run_id']
+
     async def asyncSetUp(self):
         with self.connect() as db:
-            db.execute("TRUNCATE availability_run, ev_experiment_game, native_trading_offer, native_trading_snapshot, current_event, sgo_quote_revision CASCADE")
-            self.run = availability.control(db,'start_main',None)['run_id']
+            self.fresh_run(db)
 
     async def test_dashboard_omits_extreme_alternate_before_sampling_and_restores_it(self):
         from datetime import timedelta
@@ -91,6 +94,53 @@ class MainFirst(LatestBoardFixture):
             assert {row['id']: row['revision'] for row in priced} == expected
             assert sum(row['role'] == 'alternate' for row in priced) == 103
             assert all(row['covered'] and row['ev'] is not None for row in priced)
+
+    async def test_retry_version_is_frozen_and_only_new_terms_reopen_failed_orders(self):
+        from datetime import timedelta
+        from app.storage import main_decisions, native_trading
+        from tests.main_first_fixture import now, publish
+
+        with self.connect() as db:
+            assert availability.active_run(db)['retry_policy'] == main_sampler.ORIGINAL_RETRY
+            for policy in (None, main_sampler.ORIGINAL_RETRY, main_sampler.SURPLUS_RETRY):
+                with self.subTest(policy=policy):
+                    self.fresh_run(db)
+                    # Disposable study definition, before the first sample.
+                    if policy is None:
+                        db.execute("UPDATE availability_run SET settings=settings-'retry_policy'")
+                    else:
+                        db.execute("UPDATE availability_run SET settings=jsonb_set(settings,"
+                                   "'{retry_policy}', to_jsonb(%s::text))", (policy,))
+                    run = availability.active_run(db)
+                    assert run['retry_policy'] == policy
+                    kickoff = publish(db, alternate=False, qty='1700')
+                    head = db.execute("SELECT canonical_game_id game,book,record FROM native_trading_offer").fetchone()
+                    game = head['game']
+                    main_sampler.sample_game(db, run, game, kickoff)
+                    saved = db.execute("SELECT original FROM availability_observation").fetchone()['original']
+                    assert F(saved['book']['levels'][0]['quantity']) == 1700
+                    assert saved['economic_key'] == main_sampler.retry_key(saved, policy or main_sampler.ORIGINAL_RETRY)
+                    db.execute("UPDATE availability_observation SET disposition='inconclusive',"
+                               "persisted_at=clock_timestamp(),result='{}'")
+                    main_decisions.resolve(db)
+                    db.execute("UPDATE verified_paper_attempt SET finished_at=clock_timestamp()-interval '12 seconds'")
+
+                    def update(price, quantity):
+                        book, tick = head['book'], now()
+                        book.update(_record=head['record'], sequence=(book.get('sequence') or 0)+1,
+                                    levels=[dict(price=price, quantity=quantity)],
+                                    received_at=tick.isoformat(), source_at=tick.isoformat(),
+                                    valid_until=(tick+timedelta(seconds=25)).isoformat())
+                        assert native_trading.publish(db, {book['market_id']: book}, at=tick)['published'] == 1
+                        main_sampler.sample_game(db, availability.active_run(db), game, kickoff)
+                        return db.execute("SELECT count(*) n FROM availability_observation").fetchone()['n']
+
+                    assert update('.48', '1') == 1
+                    if policy == main_sampler.SURPLUS_RETRY:
+                        assert update('.48', '1850') == 1
+                        assert update('.47', '1850') == 2
+                    else:
+                        assert update('.48', '1850') == 2
 
     async def test_spawned_sampler_uses_the_same_database_and_preserves_both_roles(self):
         from concurrent.futures import ProcessPoolExecutor

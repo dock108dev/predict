@@ -29,6 +29,8 @@ def retry_key(original, policy=ORIGINAL_RETRY):
         return hashed(identity)
     if policy != SURPLUS_RETRY:
         raise ValueError('unknown_main_retry_policy')
+    if not identity[0]:
+        raise ValueError('retry_selection_unverified')
     depth = row['liquidity']
     # Completeness is for the posted ask. Deeper levels beyond the
     # price limit cannot contribute to this order or certify its size.

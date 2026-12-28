@@ -189,6 +189,8 @@ def test_only_full_posted_orders_can_ignore_surplus_for_retry():
                     reference=dict(probability='.55'), fee_mode=dict(revision='frozen'))
 
     a, b = order('1700'), order('1850')
+    with pytest.raises(ValueError, match='retry_selection_unverified'):
+        retry_key(dict(a, row=dict(a['row'], canonical_game_id=None)), SURPLUS_RETRY)
     assert retry_key(a) != retry_key(b)
     assert retry_key(a, SURPLUS_RETRY) == retry_key(b, SURPLUS_RETRY)
     assert a['book']['levels'][0]['quantity'] == '1700'
