@@ -256,6 +256,8 @@ class MainContention(LatestBoardFixture):
             row = db.execute('SELECT disposition,result FROM availability_observation').fetchone()
             assert row['disposition'] == 'late'
             assert not row['result']['timely']
+            assert row['result']['reason'] == 'observation_expired'
+            assert row['result']['exchange']['timely'] and row['result']['sportsbook']['timely']
             assert row['result']['decision']['reason'] == 'comparison_incomplete'
             assert not paper.claim(db,K)
 
