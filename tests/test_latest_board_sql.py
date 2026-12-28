@@ -39,12 +39,11 @@ def decoded_board(*args,**kwargs):
 
 @skipUnless(SOCKET,'Explicit maintained disposable DA PostgreSQL lane required')
 class LatestBoardSQL(LatestBoardFixture):
-    def reconcile(self):
+    def setUp(self):
         # These board snapshots exercise publication, reuse and failure states.
-        # Don't let runner load add a partial turn to the scenario. Bounded
-        # turn rotation is exercised separately in ResultDependenciesSQL.
-        with patch('app.storage.result_publication.MAX_TURN_SECONDS',float('inf')):
-            return super().reconcile()
+        # Scope the clock override to this class. Other suites borrow the
+        # fixture methods directly and retain their ordinary scheduling.
+        self.enterContext(patch('app.storage.result_publication.MAX_TURN_SECONDS',float('inf')))
 
     async def test_observation_merge_prepares_before_ingress_lock(self):
         from app.storage import selected_frame
