@@ -711,9 +711,23 @@ class LatestBoardSQL(LatestBoardFixture):
         self.assertTrue(all(q['freshness']['status']=='current' for q in after['prices'] if q['venue']!='kalshi'))
         self.assertEqual(self.state.read()['states']['kalshi']['state'],'available')
 
+    def reconcile_complete_boards(self):
+        # A published game can still have pending units after a busy turn.
+        # Economics and reuse comparisons need two complete captures.
+        with patch('app.storage.result_publication.MAX_TURN_SECONDS',float('inf')):
+            result=self.reconcile()
+        self.assertTrue(result['published'],result)
+        self.assertFalse(result['errors'])
+        boards=self.rows()
+        self.assertEqual(set(boards),{self.first['game_key'],self.second['game_key']})
+        for row in boards.values():
+            accounting=row['facts']['result_inventory_accounting']
+            self.assertTrue(accounting['complete_at_capture'],accounting)
+        return result,boards
+
     async def test_sql_only_publication_affected_reuse_restart_and_authoritative_economics(self):
-        result=self.reconcile();self.assertTrue(result['published'],result);self.assertEqual(result['computed'],2,result)
-        before=self.rows();self.assertEqual(len(before),2)
+        result,before=self.reconcile_complete_boards()
+        self.assertEqual(result['computed'],2,result)
         from app.dashboard.comparison_board import expand_financial
         first=expand_financial(deepcopy(before[self.first['game_key']]['facts']['boards']['ev']))
         original={native_key(q):q for _,_,q in entries(retained()[1])}
@@ -722,9 +736,10 @@ class LatestBoardSQL(LatestBoardFixture):
             expected=original[native_key(row)]['calculations']['funded_estimate']
             for key,value in expected['financial_metrics'].items():self.assertEqual(row['financial_metrics'][key],value)
             self.assertEqual(row['funding'],expected['funding'])
-        self.changed_first();result=self.reconcile();self.assertTrue(result['published'],result)
+        self.changed_first()
+        result,after=self.reconcile_complete_boards()
         self.assertEqual(result['computed'],1);self.assertEqual(result['reused'],1)
-        after=self.rows();a=self.first['game_key'];b=self.second['game_key']
+        a=self.first['game_key'];b=self.second['game_key']
         self.assertNotEqual(before[a]['economic_revision'],after[a]['economic_revision'])
         self.assertNotEqual(before[a]['calculated_at'],after[a]['calculated_at'])
         self.assertEqual(before[b],after[b])
@@ -893,16 +908,8 @@ class LatestBoardSQL(LatestBoardFixture):
         self.assertEqual({k:r['calculated_at'] for k,r in self.rows().items()}, {k:r['calculated_at'] for k,r in before.items()})
 
     async def test_conservative_boundary_refresh_keeps_original_economics(self):
-        # A busy runner can yield between units. Finish the fixture before
-        # testing reuse, or the refresh legitimately computes missing siblings.
-        with patch('app.storage.result_publication.MAX_TURN_SECONDS',float('inf')):
-            setup=self.reconcile()
-        self.assertFalse(setup['errors'])
-        before=self.rows();key=self.first['game_key']
-        self.assertEqual(set(before),{key,self.second['game_key']})
-        for row in before.values():
-            accounting=row['facts']['result_inventory_accounting']
-            self.assertTrue(accounting['complete_at_capture'],accounting)
+        _,before=self.reconcile_complete_boards()
+        key=self.first['game_key']
         # Authored conservative deadline models a selected schedule boundary
         # whose passage does not change this row's economic applicability.
         with self.connect() as db:
