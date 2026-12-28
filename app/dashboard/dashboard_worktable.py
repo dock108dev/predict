@@ -60,6 +60,8 @@ class DashboardWorktable:
         self.default_requested = 0
         self.default_built = -1
         self.default_earliest = 0
+        self.default_active_earliest = 0
+        self.default_viewed = False
         self.availability = availability
         self.availability_signal = asyncio.Event()
         self.build_novig = build_novig
@@ -228,6 +230,7 @@ class DashboardWorktable:
         started = monotonic()
         if key is None:
             page = self.default
+            self.default_viewed = True
         else:
             page = self.scopes.get(key)
             if page is None:
@@ -371,6 +374,13 @@ class DashboardWorktable:
 
         return landing
 
+    def _default_due(self, now):
+        if self.default_requested == self.default_built:
+            return self.default.due
+        active = self.default_viewed and now - self.default.touched < ACTIVE_SECONDS
+        earliest = self.default_active_earliest if active and not self.scopes else self.default_earliest
+        return min(self.default.due, earliest)
+
     async def run(self, notify=None, ranked=None):
         while True:
             self.wake.clear()
@@ -378,13 +388,13 @@ class DashboardWorktable:
             for key, cached in tuple(self.scopes.items()):
                 if now - cached.touched >= ACTIVE_SECONDS:
                     del self.scopes[key]
-            if self.default_requested != self.default_built:
-                self.default.due = min(self.default.due, self.default_earliest)
-            active = [self.default, *self.scopes.values()]
-            page = min(active, key=lambda item: item.due)
-            if page.due > now:
+            page, due = self.default, self._default_due(now)
+            for custom in self.scopes.values():
+                if custom.due < due:
+                    page, due = custom, custom.due
+            if due > now:
                 try:
-                    await asyncio.wait_for(self.wake.wait(), timeout=page.due - now)
+                    await asyncio.wait_for(self.wake.wait(), timeout=due - now)
                 except TimeoutError:
                     pass
                 continue
@@ -410,13 +420,19 @@ class DashboardWorktable:
                 if notify and (page is self.default or any(page is active for active in self.scopes.values())):
                     notify(snapshot, page is self.default)
             finally:
+                finished = monotonic()
+                elapsed = finished - page.started
                 page.started = None
-                due = monotonic() + REFRESH_SECONDS
+                due = finished + REFRESH_SECONDS
                 page.due = due
                 if page is self.default:
-                    self.default_earliest = due
+                    self.default_earliest = self.default_active_earliest = due
                     self.default_built = requested
                     if snapshot is not None and not page.failed:
+                        # On a pending wake only, wait at least a second
+                        # and four times the last complete build (including
+                        # saving). Slow slates keep their existing interval.
+                        self.default_active_earliest = min(due, finished + max(1, 4 * elapsed))
                         deadlines = [kickoff for kickoff, _ in snapshot.schedule if kickoff > snapshot.at]
                         reconcile = DELIVERY_STATUS_SECONDS
                         if deadlines:

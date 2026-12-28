@@ -1067,7 +1067,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 if scope in novig_heads:
                     notice["novig_heads"] = novig_heads[scope]
                 payloads.append(encoded(notice).decode())
-            if material_notice:
+            # Exchange confirmations can advance the working revision and
+            # book clock with no price, depth or EV change. These rows have
+            # no separate narrow publisher like Novig's.
+            if material_notice or any(venue in EXCHANGE_LOCKS for venue, _, _ in notices):
                 payloads.append('board_material')
             db.execute(
                 "SELECT pg_notify(%s, payload) FROM unnest(%s::text[]) payload",

@@ -353,6 +353,38 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
         assert response(after_saved.headers['ETag']).status == 304
 
 
+@pytest.mark.parametrize('duration, pause', [(.1, 1), (.5, 2), (2, 5)])
+def test_only_active_default_wakes_can_rebuild_early(tmp_path, duration, pause):
+    elapsed = 0
+
+    async def exercise():
+        async def build():
+            nonlocal elapsed
+            elapsed = duration
+            return DashboardSnapshot(dict(rows=[], read_at=NOW.isoformat()))
+
+        worktable = DashboardWorktable(PreparedViews(tmp_path), build)
+        task = asyncio.create_task(worktable.run())
+        try:
+            await wait_for_default(worktable, NOW)
+            assert worktable._default_due(elapsed) == elapsed + 30  # Quiet reconciliation
+            worktable.invalidate_default()
+            assert worktable._default_due(elapsed) == elapsed + 5  # No browser yet
+            selection = dict(sport=None, family=None, venue=None)
+            worktable.response(None, build, None, selection, DEFAULT_VIEW)
+            assert worktable._default_due(elapsed) == elapsed + pause
+            assert worktable._default_due(elapsed + 60) == elapsed + 5
+            worktable.response(2500, build, None, selection, DEFAULT_VIEW)
+            assert worktable._default_due(elapsed) == elapsed + 5
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with (patch('app.dashboard.dashboard_worktable.monotonic', side_effect=lambda: elapsed),
+          patch('app.dashboard.dashboard_worktable.utc', return_value=NOW)):
+        asyncio.run(exercise())
+
+
 def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_path):
     elapsed = 0
 

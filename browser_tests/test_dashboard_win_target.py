@@ -220,9 +220,20 @@ class DashboardWinTarget(PregameFixture):
 
         self.ingest_current_schedule(now())
         venues = ("kalshi", "polymarket_us")
+
+        # Both exchanges have a price here, but the sportsbook fixture
+        # supplies no matching line, so there is no EV to trigger a wake.
+        def unmatched_line(db, venue, **options):
+            book = exchange_book(db, now(), venue, **options)
+            record = book["_record"]
+            record["selection"]["signed_line"] = "-9/2"
+            record["quote"]["source"]["native_line"] = "-9/2"
+            book["contract"].update(expected(record))
+            return book
+
         stream = DashboardMarketStream(now=now, allowed=lambda: True)
         with self.connect() as db:
-            binding = exchange_book(db, now(), venues[1])
+            binding = unmatched_line(db, venues[1])
         binding.update(
             route="line",
             native_side="Long",
@@ -257,22 +268,31 @@ class DashboardWinTarget(PregameFixture):
             updates = stream.ready({"polymarket_us": binding}, None, new_only=True)
             with self.connect() as db:
                 updates["kalshi"] = dict(
-                    exchange_book(db, now(), "kalshi", price=price), sequence=sequence
+                    unmatched_line(db, "kalshi", price=price), sequence=sequence
                 )
                 assert native_trading.publish(db, updates, at=now())["published"] == 2
-            committed = now().isoformat()
+                committed = now().isoformat()
             stream.acknowledge(updates)
             with self.connect() as db:
                 assert not db.execute("SELECT 1 FROM availability_run").fetchone()
                 heads = db.execute("""SELECT id,venue,canonical_game_id AS game,snapshot_id AS revision,
-                          book->>'received_at' AS receipt_at FROM native_trading_offer""").fetchall()
+                          book->>'received_at' AS receipt_at FROM native_trading_offer WHERE reference_valid_until IS NULL""").fetchall()
                 assert len(heads) == 2 and heads[0]["game"] == heads[1]["game"]
                 screen = raw_game_offers(db, heads[0]["game"], venues)
                 assert {row["view"]["revision"] for row in screen} == {
                     h["revision"] for h in heads
                 }
                 return {
-                    h["venue"]: dict(h, commit_observed_by=committed) for h in heads
+                    h["venue"]: dict(
+                        h,
+                        commit_observed_by=committed,
+                        times=next(
+                            r["view"]["times"]
+                            for r in screen
+                            if r["view"]["id"] == h["id"]
+                        ),
+                    )
+                    for h in heads
                 }
 
         provider = InjectedTestProvider()
@@ -305,7 +325,9 @@ class DashboardWinTarget(PregameFixture):
                                 constructor(...args) {
                                   super(...args);
                                   this.addEventListener('message', event => {
-                                    window.events.push({ready:!!JSON.parse(event.data).ready,at:new Date().toISOString()});
+                                    const notice=JSON.parse(event.data);
+                                    window.events.push({ready:!!notice.ready,revision:notice.revision,
+                                       wide:notice.wide_ready?.default?.version,at:new Date().toISOString()});
                                   });
                                 }
                               };
@@ -328,10 +350,7 @@ class DashboardWinTarget(PregameFixture):
                                 "events.some(event=>event.ready)", timeout=5000
                             )
                             await row.scroll_into_view_if_needed()
-                            if width == 390:
-                                await tab.evaluate("hideBoard(true)")
                             tabs.append((tab, row, venue, width))
-                    latest = publish("0.28", 12)
 
                     def revisions(packet):
                         return {
@@ -341,18 +360,9 @@ class DashboardWinTarget(PregameFixture):
                             if quote.get("revision")
                         }
 
-                    async with asyncio.timeout(15):
-                        while True:
-                            packet = prepared.frame("dashboard")
-                            if all(
-                                revisions(packet).get(h["id"]) == h["revision"]
-                                for h in latest.values()
-                            ):
-                                prepared_at = packet["snapshot_built_at"]
-                                break
-                            await asyncio.sleep(0.05)
-
-                    async def check(tab, row, venue, width):
+                    async def check(
+                        tab, row, venue, width, first, latest, prepared_at, change
+                    ):
                         head = latest[venue]
                         assert (
                             head["id"] == first[venue]["id"]
@@ -424,13 +434,21 @@ class DashboardWinTarget(PregameFixture):
                         )
                         if resumed:
                             await tab.wait_for_function(
-                                "events.filter(event=>event.ready).length>=2",
+                                "events.some(event=>event.ready)",
                                 timeout=5000,
                             )
                         events = await tab.evaluate("events")
+                        if not resumed:
+                            # Scoped changes can coalesce. The ready event
+                            # identifies the wide publication both tabs read.
+                            assert any(
+                                e.get("wide") == visible["publication_id"]
+                                for e in events
+                            ), events
                         log.append(
                             dict(
                                 **head,
+                                change=change,
                                 width=width,
                                 prepared_at=prepared_at,
                                 resume_at=resumed,
@@ -440,7 +458,59 @@ class DashboardWinTarget(PregameFixture):
                             )
                         )
 
-                    await asyncio.gather(*(check(*args) for args in tabs))
+                    for sequence, change in ((12, "reprice"), (13, "reconfirm")):
+                        for tab, _, _, width in tabs:
+                            await tab.evaluate("window.events=[]")
+                            if width == 390:
+                                await tab.evaluate("hideBoard(true)")
+                        latest = publish("0.28", sequence)
+                        if change == "reconfirm":
+                            for venue in venues:
+                                old = first[venue]["times"]
+                                new = latest[venue]["times"]
+                                assert old["confirmed_at"] < new["confirmed_at"]
+                                assert (
+                                    old["state_changed_at"] == new["state_changed_at"]
+                                )
+                        async with asyncio.timeout(15):
+                            while True:
+                                packet = prepared.frame("dashboard")
+                                if all(
+                                    revisions(packet).get(h["id"]) == h["revision"]
+                                    for h in latest.values()
+                                ):
+                                    prepared_at = packet["snapshot_built_at"]
+                                    break
+                                await asyncio.sleep(0.05)
+
+                        await asyncio.gather(
+                            *(
+                                check(*args, first, latest, prepared_at, change)
+                                for args in tabs
+                            )
+                        )
+                        first = latest
+
+                    # Keep desktop Inspectors open across one more same-price
+                    # confirmation. The modal covers the underlying table.
+                    inspectors = {}
+                    for tab, row, venue, width in tabs:
+                        if width == 1360:
+                            await row.locator("[data-exact-quote]").first.click()
+                            inspectors[venue] = tab.locator(
+                                "#dashboard-inspector-content"
+                            )
+                            await expect(inspectors[venue]).to_have_attribute(
+                                "data-current-exact",
+                                re.compile(first[venue]["revision"]),
+                            )
+                    latest = publish("0.28", 14)
+                    for venue, detail in inspectors.items():
+                        await expect(detail).to_have_attribute(
+                            "data-current-exact",
+                            re.compile(latest[venue]["revision"]),
+                            timeout=12000,
+                        )
                     if report := os.getenv("PREDICT_CI_REPORT_ROOT"):
                         Path(report, "exchange-resume.json").write_text(
                             json.dumps(log, indent=2)
