@@ -138,9 +138,11 @@ def test_coverage_pauses_cpu_work_then_resumes_same_census(tmp_path,module):
 {setup}
 from pathlib import Path
 p=Path({str(progress)!r})
+# The parent can read or suspend us mid-write. Publish only complete counters.
+pending=p.with_suffix('.next')
 for i in range(80):
  {checkpoint}
- p.write_text(str(i));time.sleep(.01)
+ pending.write_text(str(i));pending.replace(p);time.sleep(.01)
 print('{{"published":true}}')
 '''
         async def start(*args,**kwargs):
@@ -157,6 +159,7 @@ print('{{"published":true}}')
                 pressure[0]=True
                 await asyncio.sleep(.2)
                 frozen=progress.read_text()
+                assert frozen.isdecimal()
                 await asyncio.sleep(.15)
                 assert progress.read_text()==frozen
                 pressure[0]=False
