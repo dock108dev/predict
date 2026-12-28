@@ -212,3 +212,29 @@ def test_peaks_separate_cohorts_across_versions_and_missing_intervals():
     assert counts[PURCHASE_VERSION]['one'] == counts[PURCHASE_VERSION]['incomplete_positive'] == 1
     assert counts[PURCHASE_VERSION]['without_comparison'] == 1
     assert counts['comparison-only']['multiple'] == counts['comparison-only']['incomplete_positive'] == 1
+
+
+def test_reusing_reciprocal_math_always_checks_new_witnesses_and_eligibility():
+    from app.comparison.current_pregame import _pair_prices
+
+    record = detection()['record']
+    rows = prepare_page(fresh_page())
+    first = reference(record, ReferenceInputs({'game': rows}), at=AT)
+    before = _pair_prices.cache_info().hits
+    for row in rows:
+        row['revision'] = 'next-revision'
+    again = reference(record, ReferenceInputs({'game': rows}), at=AT)
+    assert _pair_prices.cache_info().hits > before
+    assert first['probability'] == again['probability']
+    assert all(q['input_revision'] == 'next-revision' for q in again['prices'])
+    for row in rows:
+        if row['facts']['side'] == again['selected_outcome']:
+            row['facts']['price_american'] = '+450'
+    changed = reference(record, ReferenceInputs({'game': rows}), at=AT)
+    assert changed['probability'] != again['probability']
+    with pytest.raises(ValueError, match='reference_exact_pair_unavailable'):
+        reference(record, ReferenceInputs({'game': rows}), at=AT + timedelta(days=1))
+    for row in rows:
+        row['facts']['available'] = False
+    with pytest.raises(ValueError, match='reference_exact_pair_unavailable'):
+        reference(record, ReferenceInputs({'game': rows}), at=AT)
