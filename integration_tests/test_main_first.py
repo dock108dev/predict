@@ -95,6 +95,25 @@ class MainFirst(LatestBoardFixture):
             assert sum(row['role'] == 'alternate' for row in priced) == 103
             assert all(row['covered'] and row['ev'] is not None for row in priced)
 
+    async def test_bad_dependency_clock_leaves_the_other_line_assessable(self):
+        from unittest.mock import patch
+        from app.storage import main_measurements, native_trading_dashboard as board
+        from tests.main_first_fixture import publish
+
+        with self.connect() as db:
+            kickoff = publish(db, price='.65', qty='1000')
+            run = availability.active_run(db)
+            game = db.execute("SELECT canonical_game_id FROM native_trading_offer LIMIT 1").fetchone()['canonical_game_id']
+            heads = board.raw_game_offers(db, game, availability.VENUES)
+            assert len(heads) == 2
+            heads[0]['book']['fee_valid_until'] = 'invalid'
+            with patch.object(board, 'raw_game_offers', return_value=heads):
+                main_sampler.sample_game(db, run, game, kickoff)
+            result, = main_measurements.report(db, run, game='*')['games']
+            assert result['reasons']['depth_source_clock_invalid'] == 1
+            assert result['reasons']['edge_below_threshold'] == 1
+            assert not db.execute("SELECT 1 FROM availability_observation").fetchone()
+
     async def test_retry_version_is_frozen_and_only_new_terms_reopen_failed_orders(self):
         from datetime import timedelta
         from app.storage import main_decisions, native_trading

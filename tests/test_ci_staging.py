@@ -562,3 +562,59 @@ def test_runner_config_and_host_manifest_must_resolve_to_one_checked_tag(tmp_pat
     save()
     with pytest.raises(ValueError, match="digest mismatch"):
         launcher.bind_manifests(path, {"web": item}, HEAD)
+
+
+def test_host_refuses_a_second_operator_under_the_real_deploy_lock(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, Mock
+
+    monkeypatch.chdir(tmp_path)
+    job = tmp_path / ".staging-abc"
+    job.mkdir()
+    packet = job / "request.json"
+    packet.write_text(json.dumps(dict(nonce="abc", files={})))
+    # Only emulate the root-owned directory and descriptor setup. Use two
+    # independent opens of the actual lock file in the disposable directory.
+    directory = MagicMock(parent=None)
+    directory.parent, directory.name = tmp_path, job.name
+    directory.stat.return_value = SimpleNamespace(st_uid=0, st_mode=0o700)
+    directory.__truediv__.side_effect = job.__truediv__
+    monkeypatch.setattr(host, "ROOT", tmp_path)
+    monkeypatch.setattr(host, "JOB", directory)
+    monkeypatch.setattr(
+        host, "sys", SimpleNamespace(argv=["host", host.digest(packet)])
+    )
+    monkeypatch.setattr(host, "os", Mock(geteuid=Mock(return_value=0), environ={}))
+    monkeypatch.setattr(host, "signal", Mock())
+    execute = Mock()
+    monkeypatch.setattr(host, "execute", execute)
+    with Path("deploy.lock").open("w") as held:
+        host.fcntl.flock(held, host.fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            host.main()
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_lost_reply_never_implies_success_or_an_automatic_retry(
+    tmp_path, monkeypatch, moved
+):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, Mock
+
+    command = MagicMock()
+    child = command.Popen.return_value.__enter__.return_value
+    child.stdout = ["READY " + "a" * 64 + "\n"]
+    child.wait.return_value = 0  # A clean SSH exit without the receipt still fails.
+    monkeypatch.setattr(launcher, "subprocess", command)
+    monkeypatch.setattr(launcher, "git", lambda *_: b"compose")
+    tips = Mock(side_effect=ValueError("Branch moved") if moved else None)
+    monkeypatch.setattr(launcher, "verify_tips", tips)
+    args = SimpleNamespace(trusted=HEAD, candidate=HEAD)
+    with pytest.raises(ValueError, match="Branch moved" if moved else "uncertain"):
+        launcher.handoff(args, tmp_path, dict(action="rollback", nonce="abc"))
+    tips.assert_called_once_with(HEAD)
+    assert child.stdin.write.call_count == (0 if moved else 1)
+    command.Popen.assert_called_once()
