@@ -40,6 +40,7 @@ class NativeReferenceRefresh:
         self.due_at = None
         self.next_due_at = None
         self.last_turn_duration = timedelta(0)
+        self.first_start = None
 
     def _manual_eligible(self, at, horizon):
         worker = self.worker
@@ -151,11 +152,14 @@ class NativeReferenceRefresh:
             if eid in worker.events and at - when < HOURLY_REFRESH
         }
         due_events, deadlines, final_deadlines = [], [], []
+        self.first_start = None
         for eid, event in worker.events.items():
             starts = stamp(event["starts_at"])
             if (event['league'] not in leagues or starts <= at or (until is not None and starts > until)
                     or not worker.event_in_scope(event, at)):
                 continue
+            if self.first_start is None or starts < self.first_start:
+                self.first_start = starts
             working = stamp(event.get("working_poll_at", event["received_at"]))
             last_polled = stamp(event["last_polled_at"]) if event.get("last_polled_at") else working
             last = max(working, last_polled, self.attempted.get(eid, working))
@@ -384,7 +388,11 @@ class NativeReferenceRefresh:
                 # A due hourly page fully paid from unused elapsed allowance
                 # creates no new pacing debt. The owner refreshes the ledger
                 # and checks discovery, verification and holds before another.
-                self.next_scan = at if charged <= accrued else at + self.spacing(plan, charged)
+                self.next_scan = at + self.spacing(plan, charged)
+                # Keep the gap for final-hour requests and independent
+                # checks whenever a game is in or about to enter that hour.
+                if charged <= accrued and self.first_start > self.next_scan + FINAL_HOUR:
+                    self.next_scan = at
             retrieval = exact_event_retrieval(set(event_ids), page.events, page.next_cursor)
             worker.metrics["dashboard_reference_refresh"] = dict(
                 state="ready" if retrieval['state'] == 'all_requested_members_returned' else "partial",

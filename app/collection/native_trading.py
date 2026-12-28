@@ -173,12 +173,18 @@ def _choose_books(due, limit, *, at=None, reference_mains=()):
                 promoted.add(game)
                 positions[game] += 1
         reserved = {row[2] for row in selected}
+        # An unused main slot can still promote another main within a
+        # game's own turns. It cannot displace a less-served occurrence.
+        extra = limit // 2 - len(promoted)
+        remaining = [row for row in due if row[2] not in reserved and _purchase_window(row[1], at)]
+        if extra:
+            preferred = {row[2] for row in islice(filter(main, remaining), extra)}
+            remaining.sort(key=lambda row: row[2] not in preferred)
         ranked = []
-        for index, row in enumerate(due):
-            if row[2] not in reserved and _purchase_window(row[1], at):
-                game = _book_game(row)
-                ranked.append((positions[game], index, row))
-                positions[game] += 1
+        for order, row in enumerate(remaining):
+            game = _book_game(row)
+            ranked.append((positions[game], order, row))
+            positions[game] += 1
         if positions:
             selected.extend(row for _, _, row in sorted(ranked)[:limit - len(selected)])
             if len(selected) == limit:

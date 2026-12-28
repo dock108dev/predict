@@ -473,7 +473,6 @@ def execute(request, packet, channel):
             before["file"] == "candidate.yml" and before["sha"] == request["staging"],
             "Expected installed staging revision",
         )
-        verify_schema(before)
     else:
         main = pinned_target(request)
         before = json.loads(ACTIVE.read_bytes()) if ACTIVE.exists() else main
@@ -510,6 +509,8 @@ def execute(request, packet, channel):
         config["db"] = prior_db
     managed["owner_proxy_probe"]()
     incarnation = identity(before)
+    if promoting:
+        verify_schema(before)
     verify_schema(target)
     for role in ROLES:
         result = compose(

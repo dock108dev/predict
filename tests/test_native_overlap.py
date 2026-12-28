@@ -376,3 +376,14 @@ def test_open_games_survive_main_reservation_on_a_wide_slate(venue, slots):
     # Additional mains from that game must not crowd out an entire game.
     assert "00-0" in plan and "00-1" in plan
     assert len({b['event_id'] for b in plan.values()}) >= slots - 1
+
+
+def test_main_reservation_survives_when_a_single_game_has_three_late_mains():
+    worker = collector.NativeTrading(None, now=lambda: AT)
+    for strike in range(12):
+        market = f"{strike:02}"
+        worker.bindings[market] = offer("polymarket_us", "game", market, AT + timedelta(minutes=15),
+                                        main=strike >= 9)
+        worker.references[market] = AT + timedelta(seconds=20)
+    plan, _ = worker._book_plan("polymarket_us")
+    assert len(plan) == 6 and {"00", "09", "10", "11"} <= plan.keys()
