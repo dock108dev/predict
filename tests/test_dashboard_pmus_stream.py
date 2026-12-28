@@ -725,6 +725,33 @@ def test_stream_keeps_removal_before_reentry_and_accounts_for_superseded_images(
     assert not stream.accepts(current['a'])
 
 
+def test_new_empty_after_acknowledged_empty_still_precedes_reentry():
+    # REST can independently restore the Short price between two empty
+    # socket images. The second empty remains a removal at the next write.
+    now = AT
+    stream = DashboardMarketStream(now=lambda: now, allowed=lambda: True)
+    identity = '27', 'line', 'Long', 'Short'
+    stream.wanted_markets['line'] = identity
+    scope = {'a': binding('line', side='Short', hours=.25)}
+
+    def post(bids):
+        nonlocal now
+        now += timedelta(seconds=1)
+        frame = dict(marketSlug='line', state='MARKET_STATE_OPEN', transactTime=now.isoformat(),
+                     bids=bids, offers=[])
+        stream._image(frame, json.dumps(frame).encode(), AT.isoformat(),
+                      subscription_id='request', market_identity=identity)
+
+    post([])
+    stream.acknowledge(stream.ready(scope, None, new_only=True))
+    post([])
+    empty = stream.ready(scope, None, new_only=True)
+    post([dict(px=dict(currency='USD', value='0.51'), qty='10')])
+    assert stream.ready(scope, None, new_only=True) == empty
+    stream.acknowledge(empty)
+    assert stream.ready(scope, None, new_only=True)['a']['levels'] == [dict(price='49/100', quantity='10')]
+
+
 def _completed_market(slug):
     proof = dict(receipt_id="polymarket_us:" + slug, requested_at=AT.isoformat(),
                  received_at=AT.isoformat(), status=200, sha256="f" * 64)

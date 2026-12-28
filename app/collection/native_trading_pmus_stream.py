@@ -549,8 +549,14 @@ class DashboardMarketStream:
         # the withdrawal first. Keep at most one removal per subscribed
         # side. A more recent removal supersedes an older unseen one.
         for side in ('Long', 'Short'):
-            if reason or (previous and previous['levels'][side] and not levels[side]):
-                self.withdrawals[slug, side] = self.images[slug]
+            # An independent REST quote can be current even on the first
+            # image or between empty images. Keep the latest empty side
+            # unless a halt still awaits publication with no intervening ask.
+            key = slug, side
+            pending = self.withdrawals.get(key)
+            if reason or (not levels[side] and (not pending or not pending['reason']
+                                                 or previous and previous['levels'][side])):
+                self.withdrawals[key] = self.images[slug]
         self.progress.update(last_accepted_at=received, next_due_at=None)
         self._note_image(proof, reason=reason)
         self.incoming.set()

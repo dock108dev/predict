@@ -3075,6 +3075,31 @@ class VenuePublicationSQL(PregameFixture):
             self.assertEqual(db.execute("SELECT book FROM native_trading_offer").fetchone()["book"]["sequence"], 11)
             self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"], 1)
 
+    async def test_serial_fallback_rechecks_expiry_after_a_conflict(self):
+        from psycopg.errors import SerializationFailure
+
+        self.writer.exchange_writers = 1
+        self.book["terms_valid_until"] = (self.now + timedelta(seconds=1)).isoformat()
+        publish = native_trading.publish
+        attempts = []
+
+        def conflict(db, observations, **options):
+            attempts.append(db.info.backend_pid)
+            if len(attempts) == 1:
+                self.now += timedelta(seconds=2)
+                raise SerializationFailure("conflict during serial admission")
+            return publish(db, observations, **options)
+
+        outcomes, committed = {}, {}
+        with patch.object(native_trading, "publish", side_effect=conflict):
+            saved = await self.writer.save({"late": self.book}, outcomes=outcomes, committed=committed)
+        self.assertFalse(saved)
+        self.assertFalse(committed)
+        self.assertEqual(outcomes["late"]["reason"], "native_book_expired")
+        self.assertEqual(len(attempts), 1)
+        with self.connect() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM native_trading_offer").fetchone())
+
     async def test_multirow_matches_ordered_heads_history_and_withdrawals(self):
         books = {}
         for number in range(native_trading.PUBLICATION_BATCH):
@@ -3168,6 +3193,44 @@ class VenuePublicationSQL(PregameFixture):
                     "withdraw": "native_market_withdrawn", "recover": None, "empty": None}[action])
                 self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"],
                                  2 if saved else 1)
+
+    async def test_initial_stream_empty_clears_independent_price_before_reentry(self):
+        import json
+
+        from app.collection.native_trading_pmus_stream import DashboardMarketStream
+
+        with self.connect() as db:
+            binding = exchange_book(db, self.now, "polymarket_us")
+        binding.update(route="line", native_side="Long", reason=None,
+                       scheduled_start=(self.now + timedelta(minutes=25)).isoformat(),
+                       terms_valid_until=(self.now + timedelta(minutes=1)).isoformat())
+        binding.pop("sequence")
+        scope = {"side": binding}
+        # The database already has a valid independent quote when a
+        # subscription's first image arrives with an empty ask.
+        self.assertTrue(await self.writer.save(scope))
+        with self.connect() as db:
+            self.assertEqual(db.execute("SELECT book FROM native_trading_offer").fetchone()["book"]["levels"],
+                             binding["levels"])
+        stream = self.writer.stream = DashboardMarketStream(now=lambda: self.now, allowed=lambda: True)
+        identity = tuple(binding[k] for k in ("event_id", "market_id", "outcome_id", "opposite_outcome_id"))
+        stream.wanted_markets["line"] = identity
+        for offers in ([], [dict(px=dict(currency="USD", value="0.49"), qty="10")]):
+            self.now += timedelta(seconds=1)
+            frame = dict(marketSlug="line", state="MARKET_STATE_OPEN", transactTime=self.now.isoformat(),
+                         bids=[], offers=offers)
+            stream._image(frame, json.dumps(frame).encode(), AT, subscription_id="request", market_identity=identity)
+
+        for expected_levels in ([], [dict(price="49/100", quantity="10")]):
+            pending = stream.ready(scope, None, new_only=True)
+            committed = {}
+            self.assertTrue(await self.writer.save(pending, committed=committed))
+            self.assertEqual(committed["side"]["levels"], expected_levels)
+            with self.connect() as db:
+                self.assertEqual(db.execute("SELECT book FROM native_trading_offer").fetchone()["book"]["levels"],
+                                 expected_levels)
+            stream.acknowledge(committed)
+        self.assertFalse(stream.ready(scope, None, new_only=True))
 
     async def test_newer_committed_price_releases_stale_removal_without_advancing_cursor(self):
         import json

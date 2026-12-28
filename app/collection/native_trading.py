@@ -1157,10 +1157,6 @@ class NativeTrading:
                     # A newer receipt can only replace a waiting ticket.
                     batch = {key: ticket for key, ticket in entries
                              if self.pending_publications.get(key) is ticket}
-                    if exclusive:
-                        # The original clock still governs a retry, even on
-                        # the first insert. A withdrawal always goes to SQL.
-                        batch = {key: dict(book, _retry_publication=True) for key, book in batch.items()}
                     if entries and not batch:
                         if timing is not None:
                             timing["disposition"] = "superseded_before_calculation"
@@ -1173,6 +1169,13 @@ class NativeTrading:
                             # stream ticket can advance, before the writer freezes it.
                             updates = self._refresh_queued_images(batch)
                             batch.update(updates)
+                            # Recheck exchange deadlines in the new SQL
+                            # transaction, including serial fallback and an
+                            # image sampled while waiting to retry.
+                            if exclusive or retried or any(book.get("_retry_publication") for _, book in entries):
+                                batch = {key: dict(book, _retry_publication=True)
+                                         if book["venue"] in EXCHANGE_LOCKS else book
+                                         for key, book in batch.items()}
                             result = await owned_thread(self.write, batch,
                                 **({"exchange": exchange} if exchange else {}),
                                 **({"polls": polls} if polls.destinations else {}),
