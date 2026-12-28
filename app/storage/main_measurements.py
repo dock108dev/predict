@@ -213,6 +213,12 @@ def _summary(window, samples, phase, kickoff, at, *, gap):
     if earlier:
         window['earlier_window'] = earlier
         window['earlier_screening'] = earlier.get('purchase') or _screening(earlier)
+    sources = set(window.get('sources', ()))
+    sources.update(s['source_game'] for s in samples if s.get('source_game'))
+    if sources:
+        # Keep identity independent of the six optional lines. If IDs churn,
+        # retain a bounded subset rather than crowding out measurement totals.
+        window['sources'] = sorted(sources)[:LINE_LIMIT]
     if samples:
         window['name'] = samples[0].get('name')
     unresolved = False
@@ -336,9 +342,113 @@ def _screening(window):
                 stale=reasons.get('stale', 0 if known else None))
 
 
+def _contracts(key, window, overview):
+    """Keep just the identity index on the overview, not every line's price history."""
+    for interval in (window, window.get('earlier_window')):
+        if not interval:
+            continue
+        lines = interval.pop('lines') if overview else interval['lines']
+        for line in lines:
+            venue, cid = line.get('venue'), line.get('id')
+            if not venue or not cid:
+                continue
+            # A matched line must have passed the sampler's occurrence check.
+            unchecked = ('occurrence_changed', 'inactive', 'stream_interrupted')
+            if (key.startswith('source:' + venue + ':')
+                    or any(line[end]['reason'] not in unchecked for end in ('open', 'last'))):
+                yield venue, cid
+
+
+def _source_keys(db, rid, games, contracts):
+    """Use one verified owner at the same kickoff. Never group by display name."""
+    from .availability import VENUES
+
+    prefixes = tuple('source:' + venue + ':' for venue in VENUES)
+    matched = ('canonical:', 'source:sportsgameodds:')
+    pending = {key for key, item in games.items() if key.startswith(prefixes)
+               and not item['attempts'] and not item.get('cohorts')}
+    if not pending:
+        return {}
+    owners = {key: set() for key in pending}
+    # The same provider contract can survive the transition on both sides
+    # of a match. This proof stays in older exports after live offers expire.
+    prior = {}
+    for key in pending:
+        for contract in contracts[key]:
+            if key.startswith('source:' + contract[0] + ':'):
+                prior[contract] = key if prior.get(contract, key) == key else None
+    for key, item in games.items():
+        if not key.startswith(matched):
+            continue
+        for window in item['windows'].values():
+            for source in window.get('sources', ()):
+                if source in owners:
+                    owners[source].add(key)
+        for contract in contracts.get(key, ()):
+            if prior.get(contract):
+                owners[prior[contract]].add(key)
+
+    # Older summaries may have retained different lines after matching.
+    # Look up only their contract IDs, never a price or a similar team name.
+    # A later publication outside the study cannot establish its history.
+    ids = {cid: key for (_, cid), key in prior.items() if key and not owners[key]}
+    if ids:
+        for row in db.execute("""SELECT o.id, o.canonical_game_id AS game, o.starts_at,
+                'source:' || o.venue || ':' || coalesce(o.record#>>'{event,occurrence_id}',
+                                                       o.record#>>'{event,id}') AS source
+            FROM public.native_trading_offer o
+            JOIN public.native_trading_sgo_game g USING (canonical_game_id)
+            JOIN public.availability_run r ON r.id=%s
+            WHERE o.id=ANY(%s) AND o.game_link->>'status'='matched'
+              AND o.game_link->>'sgo_event_id'=g.sgo_event_id
+              AND o.game_link->>'canonical_game_id'=o.canonical_game_id
+              AND o.starts_at=(o.game_link->>'sgo_start')::timestamptz
+              AND o.starts_at=(o.game_link->>'native_start')::timestamptz
+              AND o.published_at BETWEEN r.started_at AND coalesce(r.stopped_at,statement_timestamp())""",
+              (rid, list(ids))):
+            source = ids[row['id']]
+            if row['source'] == source and row['starts_at'] == stamp(games[source]['kickoff']):
+                owners[source].add(row['game'])
+
+    resolved = {}
+    for source, matches in owners.items():
+        if len(matches) != 1:
+            continue
+        target = next(iter(matches))
+        if target not in games or not target.startswith(matched):
+            continue
+        kickoff = stamp(games[source]['kickoff'])
+        if (stamp(games[target]['kickoff']) == kickoff
+                and all(stamp(w['kickoff']) == kickoff for key in (source, target)
+                        for w in games[key]['windows'].values())):
+            resolved[source] = target
+    return resolved
+
+
+def _reconcile(db, rid, games, selected, contracts):
+    # Preserve original windows separately. Two exchanges can observe the
+    # same moment. Their counters cannot be added to the matched timeline.
+    aliases = _source_keys(db, rid, games, contracts)
+    for source, key in sorted(aliases.items()):
+        prior = games.pop(source)
+        target = games[key]
+        target.setdefault('source_history', {})[source] = prior['windows']
+        target['first_at'] = min(target['first_at'], prior['first_at'])
+        target['last_at'] = max(target['last_at'], prior['last_at'])
+    if selected in (None, '*'):
+        return
+    selected = aliases.get(selected, selected)
+    for key, item in games.items():
+        if selected != key:
+            for windows in (item['windows'], *item.get('source_history', {}).values()):
+                for window in windows.values():
+                    window.pop('lines', None)
+                    window.get('earlier_window', {}).pop('lines', None)
+
+
 def report(db, run, *, game=None):
     rid = run['id'] if isinstance(run, dict) else run
-    games = {}
+    games, contracts = {}, {}
     for row in db.execute("""SELECT w.game,w.phase,w.summary,coalesce(g.attempts,0) attempts
             FROM public.main_paper_window w LEFT JOIN public.main_paper_game g USING (run_id,game)
             WHERE w.run_id=%s ORDER BY w.kickoff,w.game,w.measured_at""", (rid,)):
@@ -349,9 +459,7 @@ def report(db, run, *, game=None):
             else:
                 window['measurement_version'] = 'legacy'
                 window['earlier_screening'] = window.pop('purchase', None) or _screening(window)
-        if game not in ('*',row['game']):
-            window.pop('lines')
-            window.get('earlier_window', {}).pop('lines', None)
+        contracts.setdefault(row['game'], set()).update(_contracts(row['game'], window, game is None))
         item = games.setdefault(row['game'], dict(game=row['game'], name=window.get('name'),
             kickoff=window['kickoff'], first_at=window['first_at'], last_at=window['last_at'],
             samples=0, eligible=False, max_qualifying=None, gaps=0, reasons=Counter(),
@@ -383,6 +491,7 @@ def report(db, run, *, game=None):
         if phase not in item['windows']:
             item['gaps'] += 1
             item['reasons']['measurement_missing'] += 1
+    _reconcile(db, rid, games, game, contracts)
     for item in games.values():
         peaks = item['peaks'] = version_peaks(item)
         item['sampled_purchase'] = bool(peaks)
@@ -425,6 +534,14 @@ def version_peaks(game):
                 version = w.get('measurement_version', 'legacy')
                 add(version, w.get('max_qualifying'), bool(w.get('eligible')), w.get('gaps', 1))
                 intervals.append((phase, version, w))
+    # Pre-match purchase checks are evidence of a sampled but incomplete
+    # window. Never substitute a zero or add their peaks to a matched one.
+    for windows in game.get('source_history', {}).values():
+        for phase, window in windows.items():
+            if phase in ('main', 'both'):
+                for w in (window, window.get('earlier_window')):
+                    if w:
+                        add(w.get('measurement_version', 'legacy'), None, False, 1)
     for group in game.get('cohorts', ()):
         version = next((v for phase, v, w in intervals if group['phase'] == phase
                         and stamp(w['first_at']) <= stamp(group['at']) <= stamp(w['last_at'])), None)

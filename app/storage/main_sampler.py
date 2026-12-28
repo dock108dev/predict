@@ -6,7 +6,7 @@ from fractions import Fraction as F
 
 import psycopg
 
-from app.collection.native_trading_identity import expected, link
+from app.collection.native_trading_identity import expected, link, source_game
 from app.comparison import fee_mode, main_first, main_risk
 from app.comparison.native_evidence import native_book
 from app.comparison.source_clock import exchange_expiry
@@ -164,6 +164,11 @@ def price_game(db, game, at):
             rows = native_trading.read_event(db, event, bookmakers=native_trading.math.BEST_BOOKS, dashboard=True)
             inputs[event] = native_trading.reference_inputs(event, rows, at, kickoff=stamp(old['sgo_start']))
         sample, original = price(head, inputs.get(event), at, mode, controls, reason)
+        # Only a validated same-start link can identify an earlier exchange
+        # window. Preserve the occurrence even when line detail is trimmed.
+        if (not reason and old['canonical_game_id'] == game
+                and stamp(old['native_start']) == stamp(old['sgo_start'])):
+            sample['source_game'] = source_game(head['record']['event'])
         samples.append(sample)
         if original:
             originals.append(original)

@@ -309,6 +309,11 @@ def _novig_role_proof(event, anchor, source_roles, native_roles):
     return proof
 
 
+def source_game(event):
+    """The exchange occurrence before it has a verified sportsbook match."""
+    return "source:" + event["provider"] + ":" + event.get("occurrence_id", event["id"])
+
+
 def link(event, anchors, *, prior=None, for_timing=False):
     """Resolve one sportsbook occurrence using ordered roles and schedule evidence."""
     exact_candidates, strong_candidates, conflicts = [], [], {}
@@ -319,7 +324,7 @@ def link(event, anchors, *, prior=None, for_timing=False):
     if (any(not team for team in native_roles.values())
             or len(set(native_roles.values())) != 2
             or event.get("schedule_conflict") or event.get("occurrence_conflict")):
-        return dict(canonical_game_id="source:" + event["provider"] + ":" + occurrence,
+        return dict(canonical_game_id=source_game(event),
                     sgo_event_id=None, status="unresolved", reason="occurrence_identity_conflict",
                     native_start=event["scheduled_start"], evidence={"native_roles": native_aliases})
     venue_ids = {event["id"], occurrence, *event.get("occurrence_links", ())}
@@ -433,7 +438,7 @@ def link(event, anchors, *, prior=None, for_timing=False):
     candidates = strong_candidates or exact_candidates
     if len(candidates) != 1:
         unresolved = dict(
-            canonical_game_id="source:" + event["provider"] + ":" + occurrence,
+            canonical_game_id=source_game(event),
             sgo_event_id=None,
             status="unresolved",
             reason=("ambiguous_occurrence" if candidates else

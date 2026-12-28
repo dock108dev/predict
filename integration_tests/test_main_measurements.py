@@ -136,3 +136,106 @@ class MainMeasurements(LatestBoardFixture):
             assert 'lines' not in window
             assert measures.report(db,self.run,game='*')['games'][0]['windows']['both']['lines']
             assert not db.execute('SELECT * FROM public.availability_gap').fetchone()
+
+    async def test_two_exchange_keys_become_one_observation_without_rewriting_history(self):
+        import io
+        import json
+        from zipfile import ZipFile
+        from app.research import availability_report
+
+        at = KICKOFF - timedelta(hours=2)
+        keys = ['source:kalshi:match', 'source:polymarket_us:123']
+        matched = 'source:sportsgameodds:canonical'
+        with self.connect() as db:
+            for key in keys:
+                measures.observe(db, self.run, key, KICKOFF, at, [
+                    sample(venue=key.split(':')[1], id=key, reason='occurrence_changed', covered=False, role='unknown')])
+            assert measures.report(db, self.run)['observed'] == 2
+            measures.observe(db, self.run, matched, KICKOFF, at+timedelta(minutes=5), [
+                sample(i, venue=key.split(':')[1], source_game=key, reason='main_not_open')
+                for i,key in enumerate(keys)])
+            saved = db.execute('SELECT game,summary FROM main_paper_window ORDER BY game').fetchall()
+        with self.connect() as db:
+            summary = measures.report(db, self.run)
+            assert summary['observed'] == summary['outside'] == 1
+            [game] = summary['games']
+            assert game['game'] == matched and game['samples'] == 1
+            assert game['first_at'] == at.isoformat()
+            assert set(game['source_history']) == set(keys)
+            assert all('lines' not in h['early'] for h in game['source_history'].values())
+            for key in keys:
+                detail = availability_report.measured_game(db, self.run['id'], key)
+                assert detail['game'] == matched
+                assert detail['source_history'][key]['early']['lines'][0]['id'] == key
+            availability.control(db, 'stop', str(self.run['id']))
+            with db.transaction():
+                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                exported = availability_report.snapshot(db, str(self.run['id']))
+            with ZipFile(io.BytesIO(exported)) as archive:
+                stats = json.loads(archive.read('context.json'))['measurements']
+                assert stats['games'] == [detail]
+            assert db.execute('SELECT game,summary FROM main_paper_window ORDER BY game').fetchall() == saved
+
+    async def test_legacy_exchange_links_require_matching_contract_and_an_in_run_publication(self):
+        from app.collection.native_trading_identity import source_game
+        from tests.main_first_fixture import publish, now
+
+        with self.connect() as db:
+            kickoff = publish(db, minutes=90, alternate=False)
+            row = db.execute("SELECT id,canonical_game_id,record FROM native_trading_offer WHERE venue='kalshi' LIMIT 1").fetchone()
+            source = source_game(row['record']['event'])
+            at = now()
+            measures.observe(db, self.run, source, kickoff, at,
+                             [sample(id=row['id'], role='unknown', covered=False, reason='occurrence_changed')])
+            measures.observe(db, self.run, row['canonical_game_id'], kickoff, at+timedelta(seconds=1),
+                             [sample(id='another-line', reason='main_not_open')])
+            [matched] = measures.report(db, self.run)['games']
+            assert source in matched['source_history']
+            availability.control(db, 'stop', str(self.run['id']))
+            db.execute("UPDATE native_trading_offer SET published_at=clock_timestamp() WHERE id=%s", (row['id'],))
+            assert measures.report(db, self.run)['observed'] == 2
+
+    async def test_distinct_occurrences_never_fold_on_labels_conflicting_proof_or_moved_start(self):
+        at = KICKOFF - timedelta(hours=2)
+        with self.connect() as db:
+            for name in ('unlinked','conflict','moved'):
+                measures.observe(db, self.run, 'source:kalshi:'+name, KICKOFF, at,
+                    [sample(id=name, reason='occurrence_changed', covered=False, role='unknown')])
+            for key, source, shift in (('a','conflict',0), ('b','conflict',0), ('c','moved',1)):
+                measures.observe(db, self.run, 'source:sportsgameodds:'+key,
+                    KICKOFF+timedelta(minutes=shift), at,
+                    [sample(id=key, source_game='source:kalshi:'+source, reason='main_not_open')])
+            summary = measures.report(db, self.run)
+            assert summary['observed'] == summary['outside'] == 6
+            assert not any('source_history' in item for item in summary['games'])
+
+    async def test_incomplete_pre_match_window_is_not_a_second_peak_or_a_complete_zero(self):
+        at = KICKOFF - timedelta(minutes=40)
+        source = 'source:kalshi:game'
+        with self.connect() as db:
+            measures.observe(db, self.run, source, KICKOFF, at,
+                [sample(reason='occurrence_changed', covered=False, role='unknown')])
+            measures.observe(db, self.run, 'source:sportsgameodds:game', KICKOFF, at,
+                [sample(source_game=source, reason='edge_below_threshold')])
+            result = measures.report(db, self.run)
+            [game] = result['games']
+            assert result['observed'] == result['sampled'] == result['unknown'] == 1
+            assert result['zero'] == result['multiple'] == 0
+            assert game['windows']['main']['screening']['seen'] == 1
+            assert game['source_history'][source]['main']['screening']['occurrence_changed'] == 1
+
+    async def test_legacy_saved_contract_survives_offer_expiry_only_after_verification(self):
+        at = KICKOFF - timedelta(hours=2)
+        source = 'source:kalshi:earlier'
+        target = 'source:sportsgameodds:later'
+        with self.connect() as db:
+            for key in (source, target):
+                measures.observe(db, self.run, key, KICKOFF, at,
+                    [sample(reason='occurrence_changed', covered=False, role='unknown')])
+            assert measures.report(db, self.run)['observed'] == 2
+            measures.observe(db, self.run, target, KICKOFF, at+timedelta(minutes=10),
+                             [sample(reason='main_not_open')])
+            availability.control(db, 'stop', str(self.run['id']))
+        with self.connect() as db:
+            [matched] = measures.report(db, self.run)['games']
+            assert source in matched['source_history']
