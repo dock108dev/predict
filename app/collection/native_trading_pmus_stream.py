@@ -10,7 +10,7 @@ from uuid import uuid4
 from app.adapters import polymarket_us as pmus
 from app.adapters.polymarket_us_stream import AuthenticatedTransport, MARKETS_PER_SUBSCRIPTION, WS_URL, subscription
 from app.comparison import main_first
-from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, exchange_expiry
 from app.comparison.native_observation import PMUS_STREAM, confirmed_after_lane_interruption, terms_revision
 from app.storage.store import exact_time, stamp
 
@@ -83,9 +83,8 @@ def subscriptions(bindings, *, at, references, reference_mains=(), subscribed=()
             else:
                 upcoming.append(key)
         # A sportsbook reference can expire or move without changing the
-        # exchange contract. Replacing even one future market would revoke
-        # the entire live stream. Retain still-matched future subscriptions
-        # while all open strikes are covered. New active markets always join.
+        # exchange contract. Retain still-matched future subscriptions while
+        # all open strikes are covered. New active markets always join.
         if active and subscribed:
             retained = [key for key in markets if key[2] in subscribed
                         and main_first.OPEN["main"] < key[0] - at <= PRIORITY_WINDOW]
@@ -142,9 +141,12 @@ class DashboardMarketStream:
         self.initial_image_seconds = initial_image_seconds
         self.progress["threshold_seconds"] = initial_image_seconds
         self.wanted = frozenset()
+        self.open_slugs = frozenset()
         self.wanted_markets = {}
         self.images = {}
+        self.withdrawals = {}
         self.runtime_id = uuid4().hex
+        self.full_gap_at = None
         self.gaps = {}
         self.pending_gaps = set()
         self.gap_signal = asyncio.Event()
@@ -154,18 +156,28 @@ class DashboardMarketStream:
         self.task = None
         self.backoff_until = 0
 
-    def _lose_images(self):
+    def _lose_images(self, group=None):
         at = self.now()
-        for image in self.images.values():
-            if subscription := image['receipt'].get('subscription_id'):
+        # Losing the connection invalidates every prior subscription.
+        # Replacing one request on the same socket invalidates only its IDs.
+        if group is None:
+            if self.images:
+                self.full_gap_at = at
+            group = tuple(self.images)
+        for slug in group:
+            image = self.images.pop(slug, None)
+            if image and (subscription := image['receipt'].get('subscription_id')):
                 self.gaps.setdefault(subscription, at)
                 self.pending_gaps.add(subscription)
-        self.images.clear()
+            for side in ('Long', 'Short'):
+                self._retire(self.withdrawals.pop((slug, side), None), 'stream_subscription_ended')
+            self._retire(image, 'stream_subscription_ended')
         if self.pending_gaps:
             self.gap_signal.set()
 
     async def close(self):
         self.wanted = frozenset()
+        self.open_slugs = frozenset()
         self.wanted_markets = {}
         self._lose_images()
         task, self.task = self.task, None
@@ -189,14 +201,23 @@ class DashboardMarketStream:
                 and self.wanted_markets.get(binding['route']) == identity
                 and image['market_identity'] in (None, identity)
                 and (through is None or bool(image.get('reason')) or
-                     min(stamp(image['source_at']) + BOOK_AGE, stamp(binding['terms_valid_until']),
-                         stamp(binding['scheduled_start'])) > through))
+                     binding.get('terms_valid_until') is not None
+                     and exchange_expiry(binding, stamp(image['source_at']) + BOOK_AGE) > through))
 
     def accepts(self, book):
         proof = book['receipts'][0]
         image = self.images.get(proof['market_slug'])
         return bool(image and proof['runtime_id'] == self.runtime_id
-                    and image['receipt']['subscription_id'] == proof['subscription_id'])
+                    and image['receipt']['subscription_id'] == proof['subscription_id']
+                    and self.covers(book))
+
+    def release_removal(self, book):
+        # A new removal can arrive while SQL decides the previous one.
+        proof = book['receipts'][0]
+        key = proof['market_slug'], book['native_side']
+        removal = self.withdrawals.get(key)
+        if removal and removal['receipt'] == proof:
+            del self.withdrawals[key]
 
     def acknowledge(self, observations):
         for cid, book in observations.items():
@@ -204,6 +225,10 @@ class DashboardMarketStream:
             if proofs and proofs[0].get('source') == PMUS_STREAM:
                 proof = proofs[0]
                 self.offered[cid] = self._cursor(proof, book)
+                self.release_removal(book)
+                current = self.images.get(proof['market_slug'])
+                if current and current['receipt'] == proof:
+                    current['acknowledged'] = True
 
     @staticmethod
     def _cursor(proof, book):
@@ -228,6 +253,11 @@ class DashboardMarketStream:
         self.high_water = {slug: value for slug, value in self.high_water.items() if slug in slugs}
         self.offered = {cid: value for cid, value in self.offered.items() if cid in bindings}
         self.wanted = slugs
+        at = self.now()
+        self.open_slugs = frozenset(
+            b['route'] for b in bindings.values()
+            if main_first.CLOSE < stamp(b['scheduled_start']) - at <= main_first.OPEN['main']
+        )
         self.wanted_markets = {slug: next(iter(markets[slug])) for slug in slugs}
         now = asyncio.get_running_loop().time
         if self.task is None or self.task.done():
@@ -238,7 +268,10 @@ class DashboardMarketStream:
         if remaining > 0:
             with suppress(TimeoutError):
                 async with asyncio.timeout(remaining):
-                    while not slugs <= self.images.keys() and not self.task.done():
+                    while not self.task.done() and any(
+                            slug not in self.images
+                            or self.images[slug]['market_identity'] not in (None, self.wanted_markets[slug])
+                            for slug in slugs):
                         self.incoming.clear()
                         await self.incoming.wait()
         result = self.ready(bindings, cutoff, new_only=new_only)
@@ -256,6 +289,8 @@ class DashboardMarketStream:
             if not self.covers(binding):
                 continue
             image = self.images[binding['route']]
+            if new_only:
+                image = self.withdrawals.get((binding['route'], binding['native_side']), image)
             proof = image['receipt']
             if new_only and self.offered.get(cid) == self._cursor(proof, binding):
                 continue
@@ -269,8 +304,9 @@ class DashboardMarketStream:
 
     @staticmethod
     def _book(binding, image, *, dashboard=False):
-        expires = min(stamp(image['source_at']) + BOOK_AGE, stamp(binding['scheduled_start']),
-                      stamp(binding['terms_valid_until']))
+        expires = exchange_expiry(binding, stamp(image['source_at']) + BOOK_AGE)
+        if not binding.get('terms_valid_until'):
+            expires = min(expires, stamp(image['received_at']))
         levels = image['levels'][binding['native_side']]
         return dict(binding, complete=dashboard and not levels and not image['reason'], reason=image['reason'],
             levels=levels, native_book=image['native_book'],
@@ -346,63 +382,77 @@ class DashboardMarketStream:
     async def _read_connection(self, socket, credential):
         subscribed, requests = {}, {}
         connection_id = uuid4().hex
+        def route(raw, data):
+            request = data.get('requestId')
+            if not isinstance(request, str) or request not in requests:
+                return
+            group, requested_at, _ = requests[request]
+            self.progress["last_response_at"] = self.now().isoformat()
+            if 'error' in data:
+                raise ValueError('polymarket_us_dashboard_subscription_failed')
+            if (data.get('subscriptionType') != 'SUBSCRIPTION_TYPE_MARKET_DATA'
+                    or set(data) != {'requestId', 'subscriptionType', 'marketData'}):
+                return
+            book = data['marketData']
+            if not isinstance(book, dict) or book.get('marketSlug') not in group:
+                return
+            slug = book['marketSlug']
+            if subscribed[slug] == self.wanted_markets.get(slug):
+                self._image(book, raw, requested_at, market_identity=subscribed[slug],
+                            subscription_id=request, connection_id=connection_id)
+
         while self.wanted and self.allowed():
             if self.wanted_markets != subscribed:
-                self._lose_images()
-                for request in requests:
+                desired = self.wanted_markets
+                for request, (group, _, _) in list(requests.items()):
+                    if all(subscribed[slug] == desired.get(slug) for slug in group):
+                        continue
+                    self._lose_images(group)
+                    del requests[request]
+                    for slug in group:
+                        del subscribed[slug]
                     async with asyncio.timeout(2):
                         await socket.send(json.dumps({'unsubscribe': {'requestId': request}}))
                         while True:
-                            _, data = await self._frame(socket, credential)
+                            raw, data = await self._frame(socket, credential, connection_id=connection_id)
                             if data.get('requestId') == request and data.get('unsubscribed') is True:
                                 break
-                requests.clear()
-                subscribed = self.wanted_markets
-                slugs = sorted(subscribed)
-                for start in range(0, len(slugs), MAX_SLUGS):
-                    if not self.allowed() or self.wanted_markets != subscribed:
-                        break
-                    group = slugs[start:start + MAX_SLUGS]
-                    request = str(uuid4())
-                    requested_at = self.now().isoformat()
-                    command = subscription(group, request, debounced=True)
-                    async with asyncio.timeout(2):
-                        await socket.send(json.dumps(command))
-                    requests[request] = (frozenset(group), requested_at)
-                if not requests:
+                            # Unrelated requests stay live during the acknowledgement.
+                            route(raw, data)
+                # Never mix an open game with upcoming discovery in a new
+                # request. An addition leaves existing groups untouched.
+                missing = desired.keys() - subscribed.keys()
+                for cohort in (missing & self.open_slugs, missing - self.open_slugs):
+                    slugs = sorted(cohort)
+                    for start in range(0, len(slugs), MAX_SLUGS):
+                        if not self.allowed() or desired != self.wanted_markets:
+                            break
+                        group = slugs[start:start + MAX_SLUGS]
+                        request = str(uuid4())
+                        requested_at = self.now().isoformat()
+                        command = subscription(group, request, debounced=True)
+                        async with asyncio.timeout(2):
+                            await socket.send(json.dumps(command))
+                        subscribed.update((slug, desired[slug]) for slug in group)
+                        due = self.now() + timedelta(seconds=self.initial_image_seconds)
+                        requests[request] = (frozenset(group), requested_at, due)
+                        self.progress.update(next_due_at=due.isoformat(), last_attempt_at=requested_at)
+                        if self.progress.get("state") != "recovering":
+                            self.progress.update(state="running", reason="awaiting_initial_stream_image")
+                self.progress.update(subscriptions=len(requests), subscribed_markets=len(subscribed))
+                if subscribed != self.wanted_markets:
                     continue
-                initial_due = self.now() + timedelta(seconds=self.initial_image_seconds)
-                self.progress.update(next_due_at=initial_due.isoformat(), last_attempt_at=requested_at,
-                                     subscriptions=len(requests), subscribed_markets=len(slugs))
-                if self.progress.get("state") != "recovering":
-                    self.progress.update(state="running", reason="awaiting_initial_stream_image")
-            # A busy sibling must not mask a completely silent subscription.
+            # Each group keeps its own initial deadline through additions.
             # Partially imaged groups keep their normal HTTP fallback.
-            if (requests and subscribed == self.wanted_markets and self.now() >= initial_due
-                    and any(group.isdisjoint(self.images) for group, _ in requests.values())):
+            if any(self.now() >= due and group.isdisjoint(self.images)
+                   for group, _, due in requests.values()):
                 raise TimeoutError("stream_initial_image_overdue")
             try:
                 async with asyncio.timeout(.25):
                     raw, data = await self._frame(socket, credential, connection_id=connection_id)
             except TimeoutError:
                 continue
-            request = data.get('requestId')
-            if not isinstance(request, str) or request not in requests:
-                continue
-            group, requested_at = requests[request]
-            self.progress["last_response_at"] = self.now().isoformat()
-            if 'error' in data:
-                raise ValueError('polymarket_us_dashboard_subscription_failed')
-            if (data.get('subscriptionType') != 'SUBSCRIPTION_TYPE_MARKET_DATA'
-                    or set(data) != {'requestId', 'subscriptionType', 'marketData'}):
-                continue
-            book = data['marketData']
-            if not isinstance(book, dict) or book.get('marketSlug') not in group:
-                continue
-            slug = book['marketSlug']
-            if subscribed[slug] == self.wanted_markets.get(slug):
-                self._image(book, raw, requested_at, market_identity=subscribed[slug],
-                            subscription_id=request, connection_id=connection_id)
+            route(raw, data)
 
     async def _frame(self, socket, credential, *, connection_id=None, subscription_id=None, requested_at=None):
         raw = await socket.recv()
@@ -426,6 +476,28 @@ class DashboardMarketStream:
         if self.receipt_observer is not None:
             self.receipt_observer(physical('polymarket_us', proof, reason=reason, market=proof.get('market_slug')))
 
+    def _retire(self, image, reason):
+        # A publication can still be in flight. Its committed outcome takes
+        # precedence over this last local observation of the stream frame.
+        if (not image or not self.receipt_observer or image.get('reason')
+                or image.get('acknowledged') or image.get('retired')):
+            return
+        image['retired'] = True
+        proof = image['receipt']
+        row = physical('polymarket_us', proof, market=proof['market_slug'])
+        row['pending_owner'] = None
+        disposition = 'superseded' if reason == 'stream_image_superseded' else 'interrupted'
+        for item in row['items']:
+            item.update(disposition=disposition, reason=reason)
+            if identity := image.get('market_identity'):
+                event, market, long, short = identity
+                item.update(game_id=event, destinations=[
+                    dict(kind='offer', market_id=market, side=side, outcome_id=outcome,
+                         disposition=disposition, reason=reason)
+                    for side, outcome in (('Long', long), ('Short', short))
+                ])
+        self.receipt_observer(row)
+
     def _image(self, book, raw, requested_at, *, market_identity=None, subscription_id=None, connection_id=None):
         slug = book['marketSlug']
         received = self.now().isoformat()
@@ -446,6 +518,11 @@ class DashboardMarketStream:
                 return
             if state == 'active':
                 levels, original = polymarket_ladders(book)
+                if reimage and (market_identity, levels) != prior[2:]:
+                    # A different full book at the old source tick is not
+                    # an ordered recovery, even on a new subscription.
+                    self._note_image(proof, reason='stream_image_conflict')
+                    return
                 reason = None
             elif state in ('suspended', 'closed'):
                 reason = 'native_market_halted'
@@ -460,11 +537,26 @@ class DashboardMarketStream:
                 # its book. The connection loop revokes and reimages it.
                 raise
             return
-        self.high_water[slug] = order, subscription_id
+        self.high_water[slug] = order, subscription_id, market_identity, levels
+        previous = self.images.get(slug)
+        if previous:
+            self._retire(previous, 'stream_image_superseded')
         self.images[slug] = dict(source_order=order, source_at=source, received_at=received,
             market_identity=market_identity,
             reason=reason, levels=levels, native_book=dict(marketSlug=slug, state=book['state'],
                 transactTime=source, **original), receipt=proof)
+        # If an ask disappears and re-enters between writer turns, send
+        # the withdrawal first. Keep at most one removal per subscribed
+        # side. A more recent removal supersedes an older unseen one.
+        for side in ('Long', 'Short'):
+            # An independent REST quote can be current even on the first
+            # image or between empty images. Keep the latest empty side
+            # unless a halt still awaits publication with no intervening ask.
+            key = slug, side
+            pending = self.withdrawals.get(key)
+            if reason or (not levels[side] and (not pending or not pending['reason']
+                                                 or previous and previous['levels'][side])):
+                self.withdrawals[key] = self.images[slug]
         self.progress.update(last_accepted_at=received, next_due_at=None)
         self._note_image(proof, reason=reason)
         self.incoming.set()

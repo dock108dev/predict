@@ -11,13 +11,30 @@ async def main(output,phase):
     fixture.s.update(reference_enabled=False,duration=120,discovery_cadence=90,stale_seconds=20)
     fixture.s['prediction']['connections']=3
     owner=TransportSession(fixture.s,output,fixture.endpoints);fixture.owner=owner
+    # A reconnect is healthy at its snapshot. For the books checkpoint the
+    # parent must not kill us until the following Kalshi delta is durable too.
+    second_delta = asyncio.Event()
+    def acknowledged(row):
+        if (row['type'] == 'prediction_book' and row['source'] == 'kalshi'
+                and owner.producers['kalshi'].budget.connections == 2
+                and row['book']['sync'] == 'synchronized' and row['book']['sequence'] == '2'):
+            second_delta.set()
+    if phase == 'books':
+        owner.acknowledged_observer = acknowledged
     await owner.start()
     folder=Path(output)
     # All URLs come from freshly bound local test servers; no credential loader is used.
     for _ in range(1000):
         if phase=='before_image' and all(p.adapter for p in owner.producers.values()):break
-        if phase in ('books','torn','reconnect','finalization') and all(v=='connected' for v in owner.health.values()) and all(p.budget.connections>=2 for p in owner.producers.values()):break
+        if (phase in ('books','torn','reconnect','finalization')
+                and all(v=='connected' for v in owner.health.values())
+                and all(p.budget.connections>=2 for p in owner.producers.values())
+                and (phase != 'books' or second_delta.is_set())):
+            break
         await asyncio.sleep(.005)
+    else:
+        raise RuntimeError(f'fixture checkpoint not reached: {phase}, health={owner.health}, '
+                           f'second_delta={second_delta.is_set()}')
     if phase=='reconnect':
         for _ in range(1000):
             if owner.health['kalshi']=='connected' and owner.producers['kalshi'].budget.connections>=2:break

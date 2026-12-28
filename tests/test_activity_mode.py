@@ -1010,7 +1010,56 @@ def test_six_simultaneous_games_refresh_each_ladder_without_changing_normal_turn
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('change', ['pause', 'stop', 'verification', 'budget', 'working', 'kickoff', 'rescheduled'])
+@pytest.mark.parametrize('count', [11, 12, 24, 27])
+def test_busy_final_hour_complete_rounds_without_post_turn_delay(count):
+    async def scenario():
+        worker, lane, status, calls = final_hour_slate(count)
+        plan = status['ordinary_poll_plan']
+        plan.update(working_objects_per_day=2585, available=1000)
+        while worker.at < AT + timedelta(hours=1):
+            assert await lane(status)
+            check = worker.metrics['quote_lane']['next_working_check_at']
+            if not check:
+                break
+            worker.at = datetime.fromisoformat(check)
+        assert len(calls) == count * 20
+        assert plan['available'] == 1000 - len(calls)
+        for event_id in worker.events:
+            turns = [at for eid, at, alt in calls if event_id == eid and alt]
+            assert len(turns) == 20
+            assert all(b - a == timedelta(seconds=181) for a, b in zip(turns, turns[1:]))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('early', [True, False])
+def test_unpaid_slot_contention_preserves_original_due_time(early):
+    from app.collection.native_reference_refresh import SgoTurnDeferred
+
+    async def scenario():
+        worker, lane, status, calls = final_hour_slate(2)
+        if early:
+            assert await lane(status)
+        fetch = worker._fetch
+        retry = worker.at + timedelta(seconds=1)
+
+        async def busy(params):
+            raise SgoTurnDeferred('sgo_request_in_flight', retry)
+
+        worker._fetch = busy
+        assert not await lane(status)
+        original_due = worker.metrics['last_working_skip']['due_at']
+        assert worker.metrics['quote_lane']['next_working_check_at'] == retry.isoformat()
+        worker.at = retry
+        worker._fetch = fetch
+        assert await lane(status)
+        assert worker.metrics['dashboard_reference_refresh']['due_at'] == original_due
+        assert [eid for eid, *_ in calls] == (['0', '1'] if early else ['0'])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('change', ['pause', 'stop', 'verification', 'pending', 'budget', 'working', 'kickoff', 'rescheduled'])
 def test_earlier_final_hour_turn_rechecks_controls_and_never_pulls_forward_a_distant_game(change):
     async def scenario():
         worker, lane, status, calls = final_hour_slate(2)
@@ -1018,7 +1067,7 @@ def test_earlier_final_hour_turn_rechecks_controls_and_never_pulls_forward_a_dis
             received_at=(AT-timedelta(minutes=60)).isoformat(), starts_at=(AT+timedelta(hours=5)).isoformat())
         assert await lane(status)
         assert lane.next_scan == AT + timedelta(seconds=37)
-        assert lane.final_scan == AT + timedelta(seconds=16)
+        assert lane.final_scan == AT + timedelta(seconds=1)
         worker.at = lane.final_scan - timedelta(microseconds=1)
         assert not await lane(status)
         worker.at = lane.final_scan
@@ -1029,6 +1078,8 @@ def test_earlier_final_hour_turn_rechecks_controls_and_never_pulls_forward_a_dis
             worker.stopped = True
         elif change == 'verification':
             worker.availability_in_progress = True
+        elif change == 'pending':
+            worker.pending_publication = {'paid': True}
         elif change == 'budget':
             plan['available'] = 0
         elif change == 'working':
@@ -1952,7 +2003,7 @@ def test_refresh_priority_covers_between_pages_but_cannot_starve_background(monk
 
 
 def test_distant_alternates_keep_object_pacing_and_restore_batches_after_a_slow_turn():
-    from app.collection.native_reference_refresh import NativeReferenceRefresh, REQUEST_SPACING
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
     from app.collection.sportsgameodds_worker import SportsGameOddsWorker
     from app.comparison.reference_scope import REQUEST_BOOKS
 
@@ -1987,7 +2038,7 @@ def test_distant_alternates_keep_object_pacing_and_restore_batches_after_a_slow_
         assert first["eventIDs"] == "0" and first["limit"] == 1
         assert first["includeAltLines"] and first["includeOpposingOdds"]
         assert first["bookmakerID"].split(",") == list(REQUEST_BOOKS)
-        assert lane.next_scan == worker.at + REQUEST_SPACING
+        assert lane.next_scan == AT + timedelta(minutes=1)
         assert not await lane(status)
         worker.at = lane.next_scan
         assert await lane(status)

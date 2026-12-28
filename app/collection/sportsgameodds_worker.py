@@ -1133,7 +1133,7 @@ class SportsGameOddsWorker:
                         # never the prior receipt or any prior market data.
                         scheduled = dict(event, working_poll_at=previous.get(
                             'working_poll_at', previous['received_at']))
-                        for field in ('last_polled_at', 'working_main_only', 'working_retry_main'):
+                        for field in ('last_polled_at', 'working_main_only'):
                             if field in previous:
                                 scheduled[field] = previous[field]
                     elif requested and not params.get('includeAltLines'):
@@ -1199,6 +1199,10 @@ class SportsGameOddsWorker:
             self.collector.pull_id = pull_id
             self.collector.parent_attempt_id = parent_attempt_id
             self.collector.lane = (self.collection_run or {}).get('kind')
+            scheduled = self.metrics.get('dashboard_reference_refresh') or {}
+            if (not self.collection_run and not self.manual_reference_dispatch
+                    and scheduled.get('state') == 'in_flight' and scheduled.get('due_at')):
+                self.collector.working_due_at = datetime.fromisoformat(scheduled['due_at'])
             self.metrics['last_attempt_at'] = self.now().isoformat()
             fetch_started = monotonic()
             page = await self.collector.fetch(params, self.key)
@@ -1371,6 +1375,7 @@ class SportsGameOddsWorker:
         finally:
             self.collector.pull_id = None
             self.collector.parent_attempt_id = None
+            self.collector.working_due_at = None
             self.collector.lane = None
             self.ordinary_page_lease = None
             self.page_in_progress = False

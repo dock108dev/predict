@@ -18,6 +18,7 @@ export const mainRules=[
 const note=text=>node('p',text,'experiment-note');
 const odds=value=>fairOdds(value)??'Unavailable';
 const point=value=>number(value)==null?'Unavailable':String(number(value));
+const definition=key=>({'eligible-roles-v2':'Eligible lines v2',legacy:'Earlier rules','comparison-only':'Comparison only'})[key]||key;
 const phases={early:'24h to 60 min',main:'60 to 30 min',both:'30 to 5 min',closing:'Final 5 min'};
 const reasons={
   highest_main_ev:'Highest verified EV among mains',
@@ -35,6 +36,10 @@ const reasons={
   decision_capacity:'Required decision evidence exceeded capacity',
   measurement_missing:'Optional measurements unavailable',
   attempt_capacity:'Game comparison limit reached',
+  already_filled:'A purchase already filled in this game',
+  comparison_pending:'Another comparison or execution was still pending',
+  comparison_cooldown:'Within ten seconds of a failed attempt',
+  comparison_unchanged:'No new terms since previous comparisons',
   comparison_capacity:'Too many candidates to verify as one group',
 };
 export const mainLabel=(key,title)=>reasons[key]||title(key);
@@ -71,20 +76,46 @@ export function comparison(decision,{title,when},delays={}) {
 }
 
 function screening(games,decisions) {
-  const windows=games.flatMap(game=>[game.windows.main,game.windows.both]).filter(Boolean);
+  const phases=games.flatMap(game=>[game.windows.main,game.windows.both]).filter(Boolean);
+  const windows=phases.filter(w=>w.screening);
+  const prior=phases.flatMap(w=>w.earlier_screening?[w.earlier_screening]:[]);
   const sum=key=>windows.length&&windows.every(w=>w.screening?.[key]!=null)
     ?windows.reduce((total,w)=>total+w.screening[key],0):null;
   const body=node('div',undefined,'study-history');
   const seen=sum('seen'),evaluated=sum('evaluated'),qualified=sum('qualified');
   body.append(node('h4','Purchase window coverage'));
-  if (seen==null) body.append(note('No screening totals available for the purchase windows yet.'));
-  else {
+  if (prior.length) {
+    const total=key=>prior.every(w=>w[key]!=null)?prior.reduce((n,w)=>n+w[key],0):null;
+    body.append(note('Earlier readings included alternates before they could be bought. These totals are separate.'),
+      table(['Earlier readings','Exchange stale','Evaluated','Rejected','Qualified'],
+        [['seen','stale','evaluated','rejected','qualified'].map(key=>count(total(key)))]));
+    if (windows.length) body.append(note('Window-specific counts since '+
+      new Date(Math.min(...windows.map(w=>Date.parse(w.screening.since)))).toLocaleString()+'.'));
+  }
+  if (seen==null && !prior.length) body.append(note('No screening totals available for the purchase windows yet.'));
+  if (seen!=null) {
     const missing=seen-evaluated;
-    body.append(table(['Readings','Stale','Evaluated','Rejected','Qualified'],
+    body.append(table(['Readings','Exchange stale','Evaluated','Rejected','Qualified'],
       [[seen,sum('stale'),evaluated,sum('rejected'),qualified].map(count)]));
-    body.append(note(count(missing)+' readings lacked usable evidence, including stale quotes. '+
-      'Repeated readings can describe the same offer. Rejections include timing, size, odds and expected value.'));
-    if (qualified===0&&missing>0) body.append(note('No observed qualifier. Gaps leave other opportunities unknown.'));
+    body.append(note(count(missing)+' eligible readings lacked usable evidence. '+count(sum('stale'))+
+      ' had expired exchange books, '+count(sum('reference'))+' lacked sportsbook evidence and '+
+      count(missing-sum('stale')-sum('reference'))+' had other gaps. Repeated readings can describe the same offer.'));
+    if (sum('waiting')||sum('unclassified')) body.append(note('Outside eligible readings · '+
+      count(sum('waiting'))+' alternates waiting to open · '+count(sum('unclassified'))+' with unknown line type.'));
+    if (sum('unclassified')) {
+      const causes=windows.flatMap(w=>Object.entries(w.screening.unclassified_reasons||{}));
+      const total=accept=>causes.reduce((n,[k,v])=>n+(accept(k)?v:0),0);
+      const missingPair=total(k=>k==='reference_exact_pair_unavailable');
+      const references=total(k=>k.startsWith('reference_'));
+      if (references) body.append(note('Of the unknown line types, '+count(references)+
+        ' lacked sportsbook evidence, including '+count(missingPair)+' without an exact pair.'));
+      if (total(()=>true)<sum('unclassified')||total(k=>k==='other'))
+        body.append(note('Some unknown line types have no retained cause.'));
+    }
+    const unavailable=['inactive','stream_interrupted','occurrence_changed'].map(k=>windows.reduce((n,w)=>n+(w.screening[k]||0),0));
+    if (unavailable.some(Boolean)) body.append(note(count(unavailable[0])+' inactive · '+count(unavailable[1])+
+      ' interrupted · '+count(unavailable[2])+' changed game identity.'));
+    if (qualified===0&&(missing>0||windows.some(w=>w.gaps))) body.append(note('No observed qualifier. Gaps leave other opportunities unknown.'));
   }
   const compared=decisions.reduce((n,d)=>n+d.contenders,0);
   body.append(note('Contenders '+count(compared)+' · Comparison groups '+count(decisions.length)+
@@ -114,11 +145,19 @@ function history(data,game,decisions,tools) {
     body.append(bar);
   }
   body.append(screening([game],decisions));
+  for (const [version,peak] of Object.entries(game.peaks)) {
+    const label=peak.max_qualifying==null?'Unknown':(peak.gaps?'At least ':'')+count(peak.max_qualifying);
+    body.append(note(definition(version)+' · Peak choices '+label+' · '+count(peak.attempts)+' comparison groups.'));
+  }
+  const earlier=Object.values(game.windows).filter(w=>w.earlier_window);
+  for (const {earlier_window:w} of earlier) body.append(note('Earlier interval through '+when(w.last_at)+
+    ' · '+count(w.samples)+' samples · '+count(w.omitted)+' line readings without retained detail.'));
   body.append(node('h4','Observed windows'),note('Last sample '+when(game.last_at)+'. A missing window can be pending or unavailable. Counts describe samples only.'));
   body.append(table(['Before start','Covered / sampled','Gaps','Peak choices','First qualifying','Last qualifying'],
     Object.entries(phases).map(([key,name])=>{
       const w=game.windows[key];
-      return w?[name,w.covered_samples+' / '+w.samples,w.gaps,w.max_qualifying??'Unknown',when(w.first_qualified_at),when(w.last_qualified_at)]:
+      return w?[w.measurement_version?name+' · '+definition(w.measurement_version):name,w.covered_samples+' / '+w.samples,w.gaps,
+        w.gaps?(w.max_qualifying?'At least '+count(w.max_qualifying):'Unknown'):w.max_qualifying??'Unknown',when(w.first_qualified_at),when(w.last_qualified_at)]:
         [name,'No samples','—','—','—','—'];
     })));
   const exclusions=Object.entries(game.reasons).map(([reason,n])=>[mainLabel(reason,title),count(n)]);
@@ -179,7 +218,7 @@ export function gameDecisions(data,tools) {
     const summary=node('summary');
     const heading=node('span',undefined,'study-pick-name');
     heading.append(node('strong',game.name||game.game),node('small',when(game.kickoff)));
-    summary.append(heading,metric('Window',state(data,game,decisions)),metric('Peak choices',game.max_qualifying??'Unknown'),
+    summary.append(heading,metric('Window',state(data,game,decisions)),metric(game.peak_version?definition(game.peak_version)+' peak':'Peak choices',game.peak_incomplete&&game.max_qualifying>0?'At least '+game.max_qualifying:game.max_qualifying??(game.sampled_purchase===false?'Not sampled':'Unknown')),
       metric('Comparisons',decisions.length),metric('Sample gaps',game.gaps));
     item.append(summary);
     item.ontoggle=()=>{
@@ -188,19 +227,26 @@ export function gameDecisions(data,tools) {
     list.append(item);
   }
   const meta=node('div',undefined,'workspace-links study-group-tools');
-  meta.append(node('h3',count(m.observed)+' games observed · '+count(m.eligible)+' sampled in a purchase window'),
+  meta.append(node('h3',count(m.observed)+' games observed · '+count(m.observed-(m.outside||0))+' sampled in a purchase window'),
     link('Export study ZIP',api+'?'+new URLSearchParams({run:data.run.id,snapshot:1}),'research-button'));
   const attempts=data.paper.decisions.filter(d=>d.comparison);
   const comparisons=attempts.filter(d=>d.verified>1);
   const mixed=comparisons.filter(d=>new Set(d.comparison.candidates?.filter(c=>!c.reason).map(c=>c.role)).size>1);
   const preference=mixed.filter(d=>d.comparison.reason==='highest_main_ev'&&d.comparison.winner);
   const preferredFills=preference.filter(d=>d.status==='filled');
-  const missed=m.games.filter(g=>g.max_qualifying>0&&!g.attempts).length;
+  const populations=Object.entries(m.by_version);
   return [meta,note('Full run at the latest read · ZIP includes unfiltered CSV and report JSON together. Filters and row cutoffs apply to the ledger only.'),
     screening(m.games,data.paper.decisions),
-    block('Simultaneous qualifying offers',table(['None observed','One','Multiple','Unknown'],[[m.zero,m.one,m.multiple,m.unknown]]),
-      note('Peak per game before independent checks. Unknown means the samples could not establish even one complete count. '+missed+' of '+(m.one+m.multiple)+' games with qualifying samples had no saved comparison group. Actual missed fills are unknown.'),
-      note(comparisons.length+' of '+attempts.length+' decisions had multiple verified candidates. '+mixed.length+' included both a main and an alternate. '+
+    block('Simultaneous qualifying offers',
+      table(['Definition','Sampled','None observed','One','Multiple','Unknown','Positive with gaps','Positive without comparison'],
+        populations.map(([version,r])=>[definition(version),r.sampled,r.zero,r.one,r.multiple,r.unknown,r.incomplete_positive,count(r.without_comparison)])),
+      note('Peak per game before independent checks. '+count(m.outside||0)+' games had no purchase-window sample and are excluded. '+
+        'Unknown means incomplete evidence without an observed qualifier. Positive peaks with gaps are lower bounds. '+
+        (populations.length>1?'Each game counts once per definition. Rows can overlap. ':'')+
+        (m.by_version.legacy?'Earlier rules may include ineligible lines. ':'')+
+        (m.by_version['comparison-only']?'Comparison-only groups lack a matching sampled interval. ':'')+
+        'Actual missed fills are unknown.'),
+      note(!attempts.length?'No completed comparisons yet.':comparisons.length+' of '+attempts.length+' decisions had multiple verified candidates. '+mixed.length+' included both a main and an alternate. '+
         preference.length+' selected a main over a verified alternate and '+preferredFills.length+' filled. Selection and missing coverage limit comparisons.')),
     ...(m.games.length?[list]:[node('p','No games sampled yet. Missing coverage cannot establish zero opportunities.')])];
 }

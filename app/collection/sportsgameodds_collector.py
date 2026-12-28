@@ -44,7 +44,7 @@ PARSE_FAILURE_STAGES = {
     'odd shape': 'market', 'odd identity mismatch': 'market',
     'book shape or limit': 'bookmaker', 'book availability': 'bookmaker',
     'alternate-line type': 'alternate_type',
-    'alternate-line limit': 'alternate_bounds', 'alternate availability': 'alternate_shape',
+    'alternate availability': 'alternate_shape',
     'invalid identity': 'field_identity', 'invalid number': 'field_number',
     'invalid source time': 'field_timestamp', 'timezone required': 'field_timestamp',
 }
@@ -281,7 +281,8 @@ class GuardedPageCollector:
                             category='discovery' if 'leagueID' in params else 'event_refresh',
                             league=params.get('leagueID'), request=params, usage=observed, **protected,
                             pull_id=pull_id, parent_attempt_id=getattr(self, 'parent_attempt_id', None),
-                            member_pull_ids=member_pull_ids, lane=lane)
+                            member_pull_ids=member_pull_ids, lane=lane,
+                            working_due_at=getattr(self, 'working_due_at', None))
         reserved_at = monotonic()
         # Eligibility can now await durable owner authority. Nothing has been
         # dispatched here: error/cancellation is provably free, and Stop/pause

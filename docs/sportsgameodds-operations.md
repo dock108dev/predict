@@ -91,12 +91,27 @@ costs at least one object. [SGO rate limits](https://sportsgameodds.com/docs/inf
 Scheduled refresh requests alternate lines for one event at a time within
 two hours of kickoff. Earlier,
 it does so when the daily allocation's per-event interval exceeds the last
-working request duration plus the 15-second gap and no nearer game is due.
+working request duration plus 15 seconds of discovery headroom and no nearer game is due.
 Otherwise it keeps main-line batches of up to three. A venue's main line
 can be an alternate at every trusted book. The request may return neither
 side of the exact line. Check `dashboard_reference_refresh.include_alternates`
 to identify the requested scope. Only the supported book and
 market inputs are eligible for the desk. [Coverage limits](broad-coverage.md)
+
+Final-hour games are ordered by their due times. Within the working
+allocation, the next game can use the first available turn after settlement.
+Discovery and working pages share one serial reader. Refusal before transport
+for lock or storage contention preserves the original due time. The nullable
+`sgo_request_trace.working_due_at` records the oldest deadline on a working
+page. Older installations leave it unset and retain their earlier evidence.
+
+An independent verification can run before a future scheduled turn only
+when the slowest recent full verification plus handoff time fits. A cold
+reader protects overlapping scheduled work until it has a successful sample.
+The reader checks again under lock and after reservation. Already due work,
+paid ownership, the last protected study credit and the original deadline
+remain binding. Historical costs can underestimate a new slow response.
+Always report overruns and timing gaps separately.
 
 ## Minute-poll measurement
 
@@ -166,3 +181,55 @@ evidence and saved odds use their separate retention rules. Switching the
 aggregate provider withdraws the old provider's current authority while its
 retained evidence remains accessible. [Storage ownership](storage-ownership.md) ·
 [Runtime controls](data-app-runtime-contract.md#lifecycle-and-controls)
+
+## Review account use and missed checks
+
+Run the January 5 and January 10, 2027 reviews in Eastern time. Use the
+same definitions for each, including the ledger's actual reset when known.
+Keep the initial report and compare the second interval with the January 5
+projection. These are owner reviews only. Leave issue #204 open through
+both dated comments.
+
+From the checkout, use a consistent SQLite backup or the existing ledger
+with read access. Use a trusted PostgreSQL reporting connection separately.
+Replace the dates and busy-game assumption with the review interval and
+scheduled demand. Match the end of the SQL interval to the JSON `as_of`.
+
+```sh
+python -m scripts.sgo_budget_report "$LEDGER" --since 2027-01-01T00:00:00-05:00 --busy-games 75
+psql -X -v ON_ERROR_STOP=1 -v since=2027-01-01T00:00:00-05:00 \
+  -v until=2027-01-05T12:00:00-05:00 -f scripts/sgo_verification_usage.sql
+```
+
+The Python report opens SQLite read-only and makes no network requests.
+Compare its last observed meter and observation time with fresh provider
+evidence. Check account name, actual plan, reset, interval restrictions and
+pricing directly with the provider. Check active experiment protections,
+source pauses and Stop at the same time. The reported upper bound is before
+those protections. It cannot authorize a request. The worker separately
+protects the current checkpoint and one ordinary page before study admission.
+Unresolved and interrupted objects stay exposed. A post-meter request can
+explain a positive reconciliation difference. Review unexplained differences
+without editing holds.
+
+Charged objects are settled costs. Requests count dispatched event pages,
+including failed responses. Meter reads use rate slots. Pre-dispatch refusals
+and unknown outcomes are separate. Retry attribution requires a parent
+attempt. Shared requests count once. The league breakdown uses settled
+object attribution, including multiple leagues on one page. Operating days
+use reservation time in Eastern time. For scheduled pages with a captured
+deadline, compare actual HTTP start against the oldest due event on the
+page. Legacy rows lack this timing. The SQL report counts committed
+opportunities, including multiple members of the same request. Separate
+observed provider refusals from local safeguards, contention and unverified
+outcomes. Report missing coverage when no study is active. Never infer
+profit or a positive verification from an unavailable check.
+
+The typical projection extrapolates the sampled charges including downtime.
+Busy demand replaces ordinary refreshes with 22 hourly and 20 final-hour
+turns per full-day game plus the observed pace of the other lanes. Report
+the assumptions, known schedule, sample gaps and reset basis alongside
+shortfall and time to exhaustion. Compare with verified settlement data
+and open exposure only if live trading is independently active. Quote
+verified incremental cost and break-even net benefit before recommending
+more capacity. This report makes no spending or trading change.

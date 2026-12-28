@@ -48,6 +48,19 @@ def _wire_quote_authority(authority):
     }
 
 
+def projection_view(saved):
+    """Isolate each dictionary dashboard_row edits for a pin, rank or page.
+
+    A single response can project the same snapshot several ways. Nested
+    fill traces and evidence remain read-only across those projections.
+    """
+    view = saved.copy()
+    for field in ("times", "posted", "display", "calculation", "liquidity"):
+        if isinstance(view.get(field), dict):
+            view[field] = view[field].copy()
+    return view
+
+
 def dashboard_row(row, found):
     if authority := found.get("quote_authority"):
         row["quote_authority"] = _wire_quote_authority(authority)
@@ -73,7 +86,7 @@ def dashboard_row(row, found):
         row['execution_valid_until'] = until.astimezone(timezone.utc).isoformat()
     if found.get("show_upcoming") or found.get("show_witnesses"):
         values = {
-            **(found["dashboard_last_known"] or {}),
+            **{key: state.copy() for key, state in (found["dashboard_last_known"] or {}).items()},
             **_saved_dashboard_values(row, _reference_as_of(found["legacy_reference"]),
                                       book_reason=found["snapshot_book_reason"],
                                       dashboard_depth=found.get("dashboard_depth") or found.get("venue_depth", found.get("committed_depth")),
@@ -225,7 +238,7 @@ def dashboard_live_packet(tracked, positive, displayed, last_calculations, refer
     def current_offer(row, *, show_witnesses):
         saved = displayed[row["snapshot_id"]]
         offer = dashboard_row(
-            deepcopy(saved["view"]),
+            projection_view(saved["view"]),
             {**row, **saved, "upcoming_unranked": "eligibility_reason" in row, "show_witnesses": show_witnesses,
              "reference_interrupted": reference_interrupted or row.get("reference_interrupted")},
         )

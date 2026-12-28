@@ -491,6 +491,29 @@ function renderArchive(odds,observedAt){
   history.textContent+=` Later export verified for ${odds.gap_feeds_with_later_export} of ${odds.gap_feeds} affected feeds. Skips remain in history.`;
  }
 }
+function boardRunway(board,margin){
+ if(!board)return [];
+ const rate=n=>n==null?'Waiting for a second reading':n.toLocaleString()+' B/s';
+ const rows=[
+  ['Database on disk',bytes(board.database_bytes)],
+  ['Board on disk',bytes(board.physical_bytes)+' of '+bytes(board.physical_cap_bytes)],
+  ['Logical snapshots',bytes(board.logical_bytes)+' of '+bytes(board.logical_cap_bytes)],
+  ['Protected / reclaimable at ordinary cleanup',bytes(board.protected_bytes)+' / '+bytes(board.reclaimable_bytes)],
+  ['Estimated intake / retirement',rate(board.incoming_bytes_per_second)+' / '+rate(board.retired_bytes_per_second)],
+  ['Time to snapshot limit without cleanup',board.seconds_without_cleanup==null?'No recent intake':board.seconds_without_cleanup+' s'],
+  ['Earliest ordinary cleanup',board.ordinary_cleanup_seconds==null?'No replaced snapshots':board.ordinary_cleanup_seconds+' s'],
+  ['Storage outlook',board.pressure?'At risk of capacity deferrals':'Within current limits'],
+  ['Disk margin after two database copies for backup and restore (estimate)',bytes(margin)],
+  ['Collector sample',board.heartbeat?board.worker_state+' · '+clock(board.heartbeat):'Unavailable'],
+ ];
+ if(!Object.keys(board.lanes).length)rows.push(['Market updates','No queue sample']);
+ for(const [venue,lane] of Object.entries(board.lanes)){
+  rows.push([venue+' · active / waiting',lane.active_sides+' / '+lane.waiting_sides+' · '+lane.waiting_bytes.toLocaleString()+' bytes waiting'],
+   [venue+' · oldest waiting receipt',lane.oldest_waiting_at?clock(lane.oldest_waiting_at):'None'],
+   [venue+' · deferred / rejected this session',lane.deferred+' / '+lane.rejected]);
+ }
+ return rows;
+}
 function renderRunway(value){
  const odds=value.odds_archive, market=value.market_evidence;
  renderArchive(odds,value.observed_at);
@@ -501,6 +524,7 @@ function renderRunway(value){
   ['Reserved for upcoming T−10 captures',bytes(value.scheduled_capture_bytes)],
   ['PostgreSQL runway after due captures and one ordinary page',bytes(value.sql_headroom_after_due_bytes)],
   ['Working filesystem runway after due captures and one ordinary page',bytes(value.disk_headroom_after_due_bytes)],
+  ...boardRunway(value.board,value.recovery_margin_bytes),
   ['Market captures awaiting export',market.awaiting_export+' · '+bytes(market.unexported_bytes)],
   ['Market captures awaiting verification / reclaim',market.awaiting_verification+' / '+market.awaiting_reclaim],
  ]);

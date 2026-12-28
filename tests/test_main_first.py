@@ -115,3 +115,126 @@ def test_screening_counts_include_omitted_lines_but_not_group_refusals():
     assert _screening(window) == dict(seen=13, evaluated=5, rejected=3, qualified=2, stale=7)
     window['reasons']['other'] = 1
     assert _screening(window)['qualified'] is None
+
+
+def test_purchase_scope_excludes_closed_alternates_and_separates_pre_upgrade_history():
+    from app.storage.main_measurements import _summary
+
+    rows = [dict(role='main', reason='edge_below_threshold', covered=True),
+            dict(role='alternate', reason='stale', covered=False),
+            dict(role='alternate', reason='edge_below_threshold', covered=True)]
+    for i, row in enumerate(rows):
+        row.update(name='Game', id=str(i), venue='kalshi', family='total', period='full_game',
+                   side='over', line=str(i), price='1/2', probability=None, ev=None, liquidity=None,
+                   age=0, anchor=None, revision='a')
+    start = AT+timedelta(minutes=45)
+    w = _summary({}, rows, 'main', start, AT, gap=False)
+    assert w['max_qualifying'] == 0 and not w['gaps']
+    assert w['purchase'] == dict(since=AT.isoformat(), waiting=2, unclassified=0, seen=1,
+                                  evaluated=1, qualified=0, rejected=1, stale=0, reference=0)
+    unknown = dict(rows[1], role='unknown', reason='reference_missing')
+    partial = _summary({}, [rows[0],unknown], 'main', start, AT, gap=False)
+    assert partial['max_qualifying'] is None and partial['purchase']['unclassified'] == 1
+    assert partial['purchase']['unclassified_reasons'] == {'reference_missing': 1}
+    assert partial['purchase']['seen'] == partial['purchase']['rejected'] == 1
+    assert partial['purchase']['reference'] == 0 and partial['reasons']['reference_missing'] == 1
+    older = _summary({}, rows, 'both', start, AT, gap=False)
+    del older['purchase']
+    _summary(older, rows, 'main', start, AT+timedelta(seconds=30), gap=False)
+    assert older['earlier_screening']['seen'] == 3 and older['earlier_screening']['stale'] == 1
+    assert older['purchase']['seen'] == 1 and older['purchase']['stale'] == 0
+
+
+def test_purchase_version_resets_peaks_gaps_and_line_history_without_discarding_prior():
+    from app.storage.main_measurements import _summary, PURCHASE_VERSION
+
+    start = AT + timedelta(minutes=20)
+    row = dict(role='main', reason='edge_below_threshold', id='first')
+    window = _summary({}, [row], 'both', start, AT, gap=False)
+    window.pop('measurement_version')
+    assert window['max_qualifying'] == 0
+    unknown = dict(row, role='unknown', reason='reference_missing', covered=False)
+    _summary(window, [unknown], 'both', start, AT+timedelta(seconds=30), gap=False)
+    assert window['measurement_version'] == PURCHASE_VERSION
+    assert window['earlier_window']['max_qualifying'] == 0
+    assert window['earlier_window']['lines'][0]['id'] == 'first'
+    assert window['max_qualifying'] is None and not window['eligible']
+    assert window['samples'] == window['gaps'] == window['purchase']['unclassified'] == 1
+    assert not window['lines'] and window['purchase']['seen'] == 0
+    _summary(window, [dict(row, reason=None), unknown], 'both', start, AT+timedelta(seconds=60), gap=False)
+    assert window['max_qualifying'] == 1 and window['gaps'] == 2
+    assert _summary({}, [row], 'both', start, AT, gap=True)['max_qualifying'] is None
+
+
+def test_version_upgrade_preserves_totals_when_legacy_detail_fills_the_row(monkeypatch):
+    from hashlib import sha256
+    from app.storage import main_measurements as measurements
+
+    start = AT + timedelta(minutes=45)
+    old = {}
+    for tick in range(3):
+        rows = [dict(id=sha256(str(i).encode()).hexdigest(), venue='kalshi', family='total',
+                     role='main', price=f'{50+i+tick}/100', reason='edge_below_threshold',
+                     revision=sha256(f'{i}/{tick}'.encode()).hexdigest()) for i in range(5)]
+        measurements._summary(old, rows, 'main', start, AT+timedelta(seconds=30*tick), gap=False)
+    del old['measurement_version'], old['purchase']
+    limit = len(measurements._pack(old))
+    monkeypatch.setattr(measurements, 'WINDOW_LIMIT', limit)
+    prior_end = old['last_at']
+    missing = dict(role='unknown', reason='reference_exact_pair_unavailable', covered=False)
+    measurements._summary(old, [missing], 'main', start, AT+timedelta(seconds=90), gap=False)
+    packed = measurements._pack(old)
+    assert len(packed) <= limit
+    new = measurements._unpack(packed)
+    earlier = new['earlier_window']
+    assert earlier['omitted'] > 0 and new['omitted'] == 0
+    assert earlier['last_at'] == prior_end and earlier['samples'] == 3
+    assert new['earlier_screening'] == measurements._screening(earlier)
+    assert new['earlier_screening']['seen'] == new['earlier_screening']['rejected'] == 15
+    assert new['max_qualifying'] is None and earlier['max_qualifying'] == 0
+    assert new['purchase']['unclassified_reasons'] == {'reference_exact_pair_unavailable': 1}
+
+
+def test_peaks_separate_cohorts_across_versions_and_missing_intervals():
+    from app.storage.main_measurements import peak_counts, PURCHASE_VERSION
+
+    before = AT.isoformat()
+    after = (AT + timedelta(seconds=30)).isoformat()
+    old = dict(first_at=before, last_at=before, eligible=True, max_qualifying=0, gaps=0)
+    current = dict(first_at=after, last_at=after, eligible=True, max_qualifying=1,
+                   measurement_version=PURCHASE_VERSION, gaps=1, earlier_window=old)
+    game = dict(windows={'main':current}, attempts=1,
+                cohorts=[dict(phase='main', at=before, members=2)])
+    lost = dict(windows={}, attempts=1, cohorts=[dict(phase='both', at=after, members=3)])
+    counts = peak_counts([game, lost, dict(windows={'early':old}, attempts=0)])
+    assert set(counts) == {PURCHASE_VERSION, 'legacy', 'comparison-only'}
+    assert counts['legacy']['multiple'] == 1 and counts['legacy']['without_comparison'] == 0
+    assert counts[PURCHASE_VERSION]['one'] == counts[PURCHASE_VERSION]['incomplete_positive'] == 1
+    assert counts[PURCHASE_VERSION]['without_comparison'] == 1
+    assert counts['comparison-only']['multiple'] == counts['comparison-only']['incomplete_positive'] == 1
+
+
+def test_reusing_reciprocal_math_always_checks_new_witnesses_and_eligibility():
+    from app.comparison.current_pregame import _pair_prices
+
+    record = detection()['record']
+    rows = prepare_page(fresh_page())
+    first = reference(record, ReferenceInputs({'game': rows}), at=AT)
+    before = _pair_prices.cache_info().hits
+    for row in rows:
+        row['revision'] = 'next-revision'
+    again = reference(record, ReferenceInputs({'game': rows}), at=AT)
+    assert _pair_prices.cache_info().hits > before
+    assert first['probability'] == again['probability']
+    assert all(q['input_revision'] == 'next-revision' for q in again['prices'])
+    for row in rows:
+        if row['facts']['side'] == again['selected_outcome']:
+            row['facts']['price_american'] = '+450'
+    changed = reference(record, ReferenceInputs({'game': rows}), at=AT)
+    assert changed['probability'] != again['probability']
+    with pytest.raises(ValueError, match='reference_exact_pair_unavailable'):
+        reference(record, ReferenceInputs({'game': rows}), at=AT + timedelta(days=1))
+    for row in rows:
+        row['facts']['available'] = False
+    with pytest.raises(ValueError, match='reference_exact_pair_unavailable'):
+        reference(record, ReferenceInputs({'game': rows}), at=AT)

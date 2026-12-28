@@ -1,6 +1,7 @@
 """Posted-price pregame arithmetic over one occurrence's accepted current inputs."""
 
 from fractions import Fraction as F
+from functools import lru_cache
 
 from app.dashboard.current_contract import price
 from app.storage.store import hashed, stamp
@@ -36,6 +37,7 @@ class ReferenceInputs:
 
     def __init__(self, observations, *, books=BEST_BOOKS):
         self.groups = {}
+        self.main_lines = {}
         for event_id, rows in observations.items():
             for entry in rows:
                 original = entry["facts"]
@@ -53,6 +55,10 @@ class ReferenceInputs:
                     line = target(q["market"], q["side"], q["line"])
                 except (KeyError, ValueError, TypeError, ArithmeticError):
                     continue
+                # Index candidates only. The ordinary pair validator still
+                # rejects duplicates, incomplete sides and ambiguous events.
+                if q.get("alternate") is False:
+                    self.main_lines.setdefault((q["venue"], q["market"], event_id, q["side"]), set()).add(line)
                 by_event = self.groups.setdefault((q["venue"], q["market"], line), {})
                 sides = by_event.setdefault(event_id, {})
                 sides[q["side"]] = (
@@ -98,6 +104,14 @@ def reference(record, observations, *, at, include_required_prices=False):
     )
 
 
+@lru_cache(maxsize=2048)
+def _pair_prices(selected, opposite):
+    """Pure math only. Never retain a book, receipt, deadline or eligibility."""
+    probability = no_vig_probability(american_probability(selected), american_probability(opposite))
+    decimal = 1 / probability
+    return wire(probability), wire(decimal), american(decimal)
+
+
 def reference_candidates(observations, *, family, side, line, start, at, books=BEST_BOOKS):
     """Complete same-book pairs with the shared source/receipt/occurrence guards."""
     inputs = (
@@ -123,8 +137,13 @@ def reference_candidates(observations, *, family, side, line, start, at, books=B
                     for q in (a, b)
                 ):
                     continue
-                for q in (a, b):
-                    american_probability(q["price_american"])
+                selected, opposite = a["price_american"], b["price_american"]
+                # Preserve validation of every input, including malformed
+                # and unusually large values. Bound retained key sizes.
+                if not isinstance(selected, str) or not isinstance(opposite, str):
+                    continue
+                price = _pair_prices if max(len(selected), len(opposite)) <= 32 else _pair_prices.__wrapped__
+                terms = price(selected, opposite)
             except (ValueError, TypeError, ArithmeticError):
                 continue
             if (
@@ -132,19 +151,15 @@ def reference_candidates(observations, *, family, side, line, start, at, books=B
                 and b["odd_id"] == a["opposing_odd_id"]
                 and a["odd_id"] != b["odd_id"]
             ):
-                pairs.append((event_id, a, b))
+                pairs.append((event_id, a, b, terms))
         if len(pairs) == 1:
-            event_id, a, b = pairs[0]
-            probability = no_vig_probability(
-                american_probability(a["price_american"]),
-                american_probability(b["price_american"]),
-            )
+            event_id, a, b, (probability, decimal, fair) = pairs[0]
             candidates.append(
                 dict(
                     book=book,
-                    probability=wire(probability),
-                    fair_decimal_odds=wire(1 / probability),
-                    fair_odds=american(1 / probability),
+                    probability=probability,
+                    fair_decimal_odds=decimal,
+                    fair_odds=fair,
                     prices=[a, b],
                     event_id=event_id,
                     market=dict(family=family, period="full_game", line=wire(line)),

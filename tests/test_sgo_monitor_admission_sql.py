@@ -254,7 +254,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         self.assertEqual(len(transport.receipts), 1)
         self.assertEqual(self.monitor_facts(), before)
 
-    async def test_scheduled_oversized_alternates_leave_other_games_current(self):
+    async def test_malformed_alternates_isolated_then_recover_with_deep_ladder(self):
         from app.collection.native_reference_refresh import NativeReferenceRefresh
         from app.collection.sportsgameodds_worker import retained_schedule
         from app.storage.availability import rejected
@@ -287,6 +287,10 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         for odd in bad['odds'].values():
             if odd['betTypeID'] == 'ou':
                 book = odd['byBookmaker']['fanduel']
+                odd['byBookmaker']['hardrockbet'] = dict(book, altLines=[None])
+        for odd in target['odds'].values():
+            if odd['betTypeID'] == 'ou':
+                book = odd['byBookmaker']['fanduel']
                 odd['byBookmaker']['hardrockbet'] = dict(book, altLines=[
                     dict(book, overUnder=str(i + .5)) for i in range(101)])
         transport.bodies.extend(json.dumps(dict(success=True, data=[row])).encode()
@@ -298,12 +302,9 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         self.assertTrue(await lane._refresh_turn([target_id], True, None, clock()))
         self.assertEqual(before, self.monitor_facts())
         check_scope(True)
-        self.assertEqual(worker.quote_lane['rejected_events'][target_id]['reason'], 'alternate_bounds')
+        self.assertEqual(worker.quote_lane['rejected_events'][target_id]['reason'], 'alternate_shape')
         self.assertEqual(len(transport.receipts), 2)
         self.assertEqual(worker.ledger.status(worker.window_id)['interrupted'], 1)
-        # Do not spend another credit now. The next eligible turn can
-        # recover main prices without repeatedly hitting the ladder bound.
-        self.assertTrue(worker.events[target_id]['working_retry_main'])
         self.assertEqual(lane.plan(clock(), None), ([], False))
         # The empty plan cleared due_at. The next direct fixture turn supplies its own clock.
         lane.due_at = clock()

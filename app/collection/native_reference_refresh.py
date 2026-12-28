@@ -177,10 +177,6 @@ class NativeReferenceRefresh:
         if not due_events:
             return [], False
         _, first, near_start = due_events[0]
-        # One bounded alternate rejection must not starve the main market.
-        # Retry only at the next ordinary turn, with the same budget guards.
-        if worker.events[first].get('working_retry_main'):
-            return [first], False
         # A distant event repeatedly at the front of a main-only batch
         # otherwise never gets alternate prices. Use its own paid turn
         # when the previous duration fits the existing single-object pace.
@@ -211,7 +207,7 @@ class NativeReferenceRefresh:
         daily = plan['working_objects_per_day']
         if not daily:
             return timedelta(minutes=1)
-        return max(REQUEST_SPACING, timedelta(seconds=ceil(objects * 86400 / daily)))
+        return timedelta(seconds=ceil(objects * 86400 / daily))
 
     @staticmethod
     def _working_room(plan):
@@ -228,7 +224,7 @@ class NativeReferenceRefresh:
         controls = worker.controls()
         if controls['stopped'] or controls['source_paused']:
             return False
-        if getattr(worker, 'availability_in_progress', False):
+        if getattr(worker, 'availability_in_progress', False) or getattr(worker, 'pending_publication', None):
             # No ordinary attempt happened. Keep the due events and scan
             # clocks intact even if a check began while reading the schedule.
             return False
@@ -307,8 +303,6 @@ class NativeReferenceRefresh:
         except Exception as exc:
             failure(__name__, 'sgo_event_rejection', exc)
             return False
-        if error.stage == 'alternate_bounds':
-            self.worker.events[key] = dict(prior, working_retry_main=True)
         lane = self.worker.quote_lane
         lane.setdefault('rejected_events', {})[key] = dict(reason=error.stage, received_at=event['received_at'])
         lane.update(state='quiet', phase='schedule', reason='sgo_event_rejected')
@@ -326,6 +320,7 @@ class NativeReferenceRefresh:
             return False
         # A considered batch relinquishes its turn even when admission refuses
         # it. Rotate past failures without changing any source clock.
+        previous = {eid: self.attempted.get(eid) for eid in event_ids}
         self.attempted.update(dict.fromkeys(event_ids, at))
         try:
             admit_dispatch(worker, len(event_ids))
@@ -336,8 +331,20 @@ class NativeReferenceRefresh:
         params = worker.params(event_ids=event_ids, include_alternates=include_alternates)
         worker.metrics["dashboard_reference_refresh"] = dict(state="in_flight", **timing)
         charged = None
+        deferred = None
         try:
             page = await worker._fetch(params)
+        except (SgoTurnDeferred, OrdinaryStorageBusy) as exc:
+            # Nothing reached transport. Keep the original due order while
+            # the shared slot or storage clears, even across an early turn.
+            for eid, prior in previous.items():
+                if prior is None:
+                    del self.attempted[eid]
+                else:
+                    self.attempted[eid] = prior
+            deferred = exc.retry_at
+            self.skip(str(exc), dict(timing, retry_at=deferred.isoformat()))
+            return False
         except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
             self.skip(exc.reason_code if isinstance(exc, AccountAdmissionDelayed) else str(exc), timing)
             if interrupted := getattr(worker, 'record_reference_interruption', None):
@@ -377,7 +384,18 @@ class NativeReferenceRefresh:
             # The two lanes share one serial provider worker.
             finished = worker.now()
             self.last_turn_duration = max(timedelta(0), finished - at)
-            self.next_scan = max(self.next_scan, finished + REQUEST_SPACING)
+            if deferred is not None:
+                if early:
+                    self.final_scan = deferred
+                else:
+                    self.next_scan = deferred
+            elif not early:
+                # Retain the conservative fallback for callers without
+                # an account plan. Live planned turns are start-paced.
+                self.next_scan = max(self.next_scan, finished + REQUEST_SPACING if plan is None else finished)
             if charged is not None and self._working_room(plan) > charged:
-                self.final_scan = finished + REQUEST_SPACING
+                # Each final-hour event has a three-minute deadline. The
+                # serial owner and real rolling guards govern starts. Do
+                # not add 15s per game or postpone an ordinary paced turn.
+                self.final_scan = finished
         return True

@@ -108,6 +108,7 @@ class ActivityCollector:
         self.refresh_references = refresh_references
         self.monitor = None
         self.monitor_due = None
+        self.discovery_turn = False
         self.last_monitor_slot = None
         self.last_full_discovery_slot = None
         self.next_discovery_league = None
@@ -267,6 +268,7 @@ class ActivityCollector:
             page = await worker._fetch(params)
         finally:
             worker.collection_run = previous
+            self.planned_at = None
         job["seen"].update(event["event_id"] for event in page.events)
         return page
 
@@ -413,11 +415,17 @@ class ActivityCollector:
         if self.refresh_references is not None:
             manual = self.worker.metrics.get('manual_reference_refresh') or {}
             taking_manual_turn = manual.get('state') in ('queued','running')
-            if await self.refresh_references(status):
+            # Let a due discovery page use the slot between two queued
+            # working turns. A blocked cursor must not stall the slate.
+            discovery_ready = self.monitor is not None and at >= self.monitor.get('retry_at', at)
+            yield_turn = self.discovery_turn and discovery_ready and not taking_manual_turn
+            self.discovery_turn = False
+            if not yield_turn and await self.refresh_references(status):
+                # Final-hour turns can now settle inside the cache interval.
+                # Recompute both allocations before the next paid page.
+                self.planned_at = None
+                self.discovery_turn = discovery_ready and bool(plan and plan['discovery_turn_objects'])
                 if taking_manual_turn:
-                    # The next batch must size itself from remaining headroom
-                    # after the previous page's paid settlement.
-                    self.planned_at = None
                     if manual.get('state') == 'running' and not manual.get('reason'):
                         return True
                 return

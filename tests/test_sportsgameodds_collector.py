@@ -280,10 +280,9 @@ async def test_single_event_alternate_refresh_keeps_event_billing_and_book_scope
     odd['byBookmaker']['novig']['altLines'] *= 101
     usage.return_value['used'] = 11
     collector.transport.fetch.return_value = PageResponse(200,json.dumps(body).encode(),NOW.isoformat(),None)
-    with pytest.raises(TransportFailure, match='could not be parsed') as caught:
-        await collector.fetch(params,'private',now=NOW+timedelta(seconds=1))
-    assert 'alternate-line limit' in str(caught.value.__cause__)
-    assert ledger.status('w')['interrupted'] == 1
+    page = await collector.fetch(params,'private',now=NOW+timedelta(seconds=1))
+    assert page.alternate_rows == 101 and page.duplicate_alternate_rows == 100
+    assert ledger.status('w')['charged'] == 2 and not ledger.status('w')['interrupted']
 
 
 @run_async
@@ -503,7 +502,7 @@ async def test_live_checkpoint_can_use_verified_known_window_headroom_without_lo
 
 
 @pytest.mark.parametrize(('alternates', 'reason'), [
-    (100, None), (101, 'alternate_bounds'), ('wrong', 'alternate_type'), ([None], 'alternate_shape'),
+    (100, None), (101, None), (257, None), ('wrong', 'alternate_type'), ([None], 'alternate_shape'),
 ])
 @run_async
 async def test_exact_failure_scope_requires_a_complete_retained_single_event(tmp_path, alternates, reason):
@@ -521,7 +520,10 @@ async def test_exact_failure_scope_requires_a_complete_retained_single_event(tmp
     collector, ledger, usage, transport = setup(tmp_path, raw)
     collector.receipt_retainer = lambda *_: dict(state='retained', id='fixture')
     if not reason:
-        assert (await collector.fetch(params, 'fixture', now=NOW)).alternate_rows == 100
+        page = await collector.fetch(params, 'fixture', now=NOW)
+        assert page.alternate_rows == len(alternates)
+        assert {q['line'] for q in page.quotes if q['alternate']} == {a['spread'] for a in alternates}
+        assert any(not q['alternate'] for q in page.quotes)
         assert ledger.status('w')['charged'] == 1
         return
     for n, target in enumerate(('event', 'other')):

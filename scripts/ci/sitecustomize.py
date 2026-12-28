@@ -81,6 +81,8 @@ def install(root):
 
 if os.environ.get("PREDICT_CI_ISOLATED_ROOT"):
     install(os.environ["PREDICT_CI_ISOLATED_ROOT"])
+    # Spawned samplers import Dashboard before the disposable store is bound.
+    os.environ["PREDICT_DASHBOARD_ALT_ODDS_LIMIT"] = "500"
 
 
 # Identify the pytest owner, not the enclosing workflow or dispatcher.

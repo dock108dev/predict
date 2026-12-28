@@ -260,3 +260,23 @@ def test_week_window_and_day_sensitivity_include_zero_dates():
     assert report["total"]["fills"] == 2 and report["last_week"]["fills"] == 1
     assert report["by_day"][0]["omit"] == "2026-03-07"
     assert report["by_day"][0]["remaining"]["actual"] == -7
+
+
+def test_original_export_keeps_its_values_and_excludes_outside_games_and_incomplete_zero():
+    from copy import deepcopy
+    from scripts.weekly_paper_view import main_section
+
+    def game(phase, peak, gaps):
+        window = dict(max_qualifying=peak, eligible=True, gaps=gaps)
+        return dict(windows={phase: window}, attempts=0, max_qualifying=peak)
+
+    measurements = dict(observed=4, zero=2, one=1, unknown=1, multiple=0, games=[
+        game("main", 0, 1), game("both", 0, 0), game("early", None, 1), game("both", 1, 1),
+    ])
+    frozen = deepcopy(measurements)
+    html = main_section(dict(exposure=dict(active_usd=0, peak_usd=0, peak_at=None),
+                             measurements=measurements, decisions=[]))
+    assert "4 games observed · 3 sampled in a purchase window" in html
+    assert ('<th scope="row">legacy</th><td>3</td><td>1</td><td>1</td><td>0</td>'
+            '<td>1</td><td>1</td><td>1</td>') in html
+    assert measurements == frozen

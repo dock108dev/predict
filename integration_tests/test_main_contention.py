@@ -161,6 +161,51 @@ class MainContention(LatestBoardFixture):
             main_sampler.sample(db,{})
             assert jobs.claim(db,P)
             assert not jobs.claim(db,K)
+            from app.storage.main_measurements import report
+            game, = report(db, self.run)['games']
+            assert game['attempts'] == count(db) == 2
+            for reason in ('comparison_pending', 'comparison_unchanged', 'comparison_cooldown'):
+                assert game['reasons'][reason] == 1
+
+    async def test_earlier_exchange_expiry_at_save_cannot_exclude_a_competitor(self):
+        with self.connect() as db:
+            main_sampler.sample(db,{})
+            verdict = checks._verdict
+
+            def expired(job, evidence, at, reason):
+                result = verdict(job, evidence, at, reason)
+                assert result['disposition'] == 'confirmed'
+                evidence['exchange']['book']['terms_valid_until'] = now().isoformat()
+                return dict(result, disposition='price_moved')
+
+            with patch.object(checks, '_verdict', expired):
+                async with transport(response) as native:
+                    await verify(db,native)
+            row = db.execute('SELECT disposition,result FROM availability_observation').fetchone()
+            assert row['disposition'] == 'inconclusive' and row['result']['reason'] == 'stale'
+            assert all(row['result'][leg]['timely'] for leg in ('exchange', 'sportsbook'))
+            assert not paper.claim(db,K)
+
+    async def test_terms_expiring_between_execution_price_and_save_block_fill(self):
+        with self.connect() as db:
+            main_sampler.sample(db,{})
+            async with transport(response) as native:
+                await verify(db,native)
+                job = paper.claim(db,K)
+                finish = paper.finish
+
+                def expired(conn, claim, result, requests):
+                    assert result['disposition'] == 'confirmed'
+                    # A shorter independent fee clock has crossed while waiting to persist.
+                    result['book']['fee_valid_until'] = now().isoformat()
+                    finish(conn, claim, result, requests)
+
+                with patch.object(paper, 'finish', expired):
+                    await worker._verify_one(db,native,job)
+            attempt = db.execute('SELECT status,reason,execution FROM verified_paper_attempt').fetchone()
+            assert (attempt['status'], attempt['reason']) == ('abstained', 'execution_expired')
+            assert len(attempt['execution']['requests']) == 2
+            assert not paper.claim(db,K)
 
     async def test_stop_during_execution_and_no_revival_after_restart(self):
         with self.connect() as db:
@@ -211,6 +256,8 @@ class MainContention(LatestBoardFixture):
             row = db.execute('SELECT disposition,result FROM availability_observation').fetchone()
             assert row['disposition'] == 'late'
             assert not row['result']['timely']
+            assert row['result']['reason'] == 'observation_expired'
+            assert row['result']['exchange']['timely'] and row['result']['sportsbook']['timely']
             assert row['result']['decision']['reason'] == 'comparison_incomplete'
             assert not paper.claim(db,K)
 

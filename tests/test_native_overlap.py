@@ -288,3 +288,72 @@ def test_kalshi_uses_measured_writer_time_to_avoid_queueing_expired_books():
     activity["recent_publications"] = [dict(save_batch_ms=500, published_rows=24)]
     now += timedelta(seconds=10)
     assert len(worker._book_plan("kalshi")[0]) == collector.KALSHI_BATCH_MARKETS
+
+
+def test_two_kalshi_batches_beat_pending_discovery_without_losing_first_valid_books():
+    from email.utils import format_datetime
+
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        worker = collector.NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        catalog, batches, forwarded = {}, [], {}
+        # First GET mixes eight already-known hockey markets with 92
+        # new NBA markets. The remainder fit in the second GET.
+        for start, end in ((0, 100), (100, 200)):
+            members = [f'ticker-{i}' for i in range(start, end)]
+            proof = dict(receipt_id=f'kalshi:batch-{start}', status=200, sha256='1'*64,
+                         received_at=AT.isoformat(), requested_at=AT.isoformat(),
+                         headers=dict(date=format_datetime(AT, usegmt=True)),
+                         _audit_members=members, _audit_member_count=len(members))
+            books = {}
+            for i in range(start, end):
+                for side, peer in [('yes', 'no'), ('no', 'yes')]:
+                    key = f'{i}-{side}'
+                    base = dict(offer('kalshi', 'NHL' if i < 8 else 'NBA', f'ticker-{i}', AT+timedelta(minutes=20)),
+                                native_side=side, outcome_id=side, opposite_outcome_id=peer,
+                                receipts=[], complete=False, levels=[])
+                    if i >= 8:
+                        catalog[key] = base
+                    books[key] = dict(base, levels=[dict(price='1/2', quantity='20')], receipts=[proof],
+                                      received_at=AT.isoformat(), valid_until=(AT+timedelta(seconds=30)).isoformat())
+            batches.append(books)
+
+        def write(batch, **kwargs):
+            for key, book in batch.items():
+                if book.get('levels'):
+                    assert key not in forwarded
+                    forwarded[key] = book
+            return dict(state='ready', published=len(batch))
+
+        worker.write = write
+        async with worker._publication_slot(due=False):
+            pending = asyncio.create_task(worker.save(catalog))
+            await asyncio.sleep(0)
+            assert len(worker.pending_publications) == 384
+            assert all(b['reason'] == 'book_unobserved' for b in worker.pending_publications.values())
+            polls = [asyncio.create_task(worker.save(rows)) for rows in batches]
+            await asyncio.sleep(0)
+        assert all(await asyncio.gather(pending, *polls))
+        assert forwarded == batches[0] | batches[1]
+        assert all(b['reason'] is None for b in catalog.values())
+        assert not worker.pending_publications
+
+    asyncio.run(asyncio.wait_for(exercise(), 5))
+
+
+def test_discovery_never_displaces_confirmed_empty_halted_or_failed_book():
+    from app.comparison.native_observation import adopt, discovery_only
+
+    catalog = dict(offer('kalshi', 'game', 'spread', AT+timedelta(minutes=20)),
+                   receipts=[], complete=False, levels=[])
+    first = dict(catalog, source_at=AT.isoformat(), received_at=AT.isoformat(),
+                 valid_until=(AT+timedelta(seconds=30)).isoformat(),
+                 levels=[dict(price='1/2', quantity='20')])
+    assert discovery_only(catalog)
+    assert adopt(catalog, first, dashboard=True) is first
+    assert adopt(first, catalog, dashboard=True) is first
+    for other in [dict(first, complete=True, levels=[]), dict(first, reason='native_market_halted', levels=[]),
+                  dict(first, reason='native_market_withdrawn', levels=[]), dict(catalog, reason='timeout')]:
+        assert not discovery_only(other)
+        assert adopt(other, catalog, dashboard=True) is other
+    assert adopt(catalog, dict(first, market_id='crossed'), dashboard=True) is catalog

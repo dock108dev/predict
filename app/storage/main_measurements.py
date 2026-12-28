@@ -21,6 +21,7 @@ CLOSE_LIMIT = 8 * KIB
 # value on every sampled update amplified transient writes in slate replay.
 WINDOW_LIMIT = 1536
 LINE_LIMIT = 6
+PURCHASE_VERSION = 'eligible-roles-v2'
 ATTEMPT_LIMIT = 4
 CONTENDER_LIMIT = 16
 # Start in minutes to kickoff, sample spacing in seconds. Never poll a provider.
@@ -155,26 +156,83 @@ def _line(line, sample, now, previous, continuous):
             line['observed_seconds'] += (stamp(now)-stamp(previous)) // timedelta(seconds=1)
 
 
+def _purchase_counts(window, samples, phase, now):
+    """Keep the policy denominator independent of retained per-line detail."""
+    if 'purchase' not in window:
+        window['measurement_version'] = PURCHASE_VERSION
+        window['purchase'] = dict(since=now, seen=0, evaluated=0, stale=0, qualified=0,
+                                  rejected=0, waiting=0, unclassified=0, reference=0)
+    counts = window['purchase']
+    included = []
+    unresolved = False
+    for sample in samples:
+        if sample.get('reason') in ('inactive', 'stream_interrupted', 'occurrence_changed'):
+            _count(counts, sample['reason'])
+            unresolved |= sample['reason'] != 'inactive'
+            continue
+        role = sample.get('role')
+        if role not in ('main', 'alternate'):
+            # Reference lookup precedes classification. An absent exact pair
+            # explains an unknown role, never an eligible rejection.
+            cause = sample.get('reason') or 'classification_missing'
+            _count(counts.setdefault('unclassified_reasons', {}), cause)
+            _count(window['reasons'], cause)
+            counts['unclassified'] += 1
+            unresolved = True
+            continue
+        if phase == 'main' and role == 'alternate':
+            counts['waiting'] += 1
+            continue
+        included.append(sample)
+        counts['seen'] += 1
+        reason = sample.get('reason')
+        if sample.get('covered', True):
+            counts['evaluated'] += 1
+            counts['rejected' if reason else 'qualified'] += 1
+        elif reason == 'stale':
+            counts['stale'] += 1
+        elif (reason or '').startswith('reference_'):
+            counts['reference'] += 1
+    return included, unresolved
+
+
 def _summary(window, samples, phase, kickoff, at, *, gap):
     now = at.isoformat()
+    purchase = phase in ('main', 'both')
+    earlier = None
+    if purchase and window and not _current(window):
+        # Preserve the complete earlier interval, including omitted-detail
+        # counts and the last sample clock. Never seed a new peak from it.
+        earlier = window.copy()
+        window.clear()
     if not window:
         start = kickoff - timedelta(minutes=PHASES[phase][0])
         window.update(first_at=now, kickoff=kickoff.isoformat(), late_seconds=(at-start)//timedelta(seconds=1),
                       samples=0, covered_samples=0, gaps=0, candidates=0, reasons={}, lines=[],
                       max_qualifying=None, omitted=0, episodes=0, eligible=False)
+    if earlier:
+        window['earlier_window'] = earlier
+        window['earlier_screening'] = earlier.get('purchase') or _screening(earlier)
+    if samples:
+        window['name'] = samples[0].get('name')
+    unresolved = False
+    if phase in ('main','both'):
+        samples, unresolved = _purchase_counts(window, samples, phase, now)
     previous = window.get('last_at')
     window.update(last_at=now, samples=window['samples']+1)
     candidates = [s for s in samples if s.get('covered', True)]
     qualifying = sum(not s.get('reason') for s in candidates)
-    if not samples or len(candidates) != len(samples) or gap:
+    if unresolved or not samples or len(candidates) != len(samples) or gap:
         window['gaps'] += 1
     if candidates:
         window['covered_samples'] += 1
         window['candidates'] += len(candidates)
         if phase in ('main','both'):
             window['eligible'] = True
-            if qualifying or len(candidates) == len(samples):
+            if qualifying or not (unresolved or gap) and len(candidates) == len(samples):
                 window['max_qualifying'] = max(window['max_qualifying'] or 0, qualifying)
+    if purchase and window['gaps'] and window['max_qualifying'] == 0:
+        window['max_qualifying'] = None
     if qualifying:
         window.setdefault('first_qualified_at', now)
         window['last_qualified_at'] = now
@@ -192,13 +250,28 @@ def _summary(window, samples, phase, kickoff, at, *, gap):
             continue
         _line(lines.setdefault(key, {}), sample, now, previous, not gap)
     window['lines'] = list(lines.values())
-    if samples:
-        window['name'] = samples[0].get('name')
     return window
+
+
+def _current(window):
+    return 'purchase' in window and window.get('measurement_version') == PURCHASE_VERSION
 
 
 def _unpack(payload):
     return json.loads(zlib.decompress(payload))
+
+
+def _pack(window):
+    """Preserve each interval's totals and charge omitted detail to its owner."""
+    packed = zlib.compress(encoded(window), 1)
+    earlier = window.get('earlier_window')
+    if earlier and len(packed) > WINDOW_LIMIT:
+        packed = zlib.compress(encoded(window), 9)
+    for interval in (window, earlier):
+        while len(packed) > WINDOW_LIMIT and interval and interval['lines']:
+            interval['omitted'] += interval['lines'].pop()['observations']
+            packed = zlib.compress(encoded(window), 9 if earlier else 1)
+    return packed
 
 
 def observe(db, run, game, kickoff, at, samples, *, exclusion=None, writes=None):
@@ -215,7 +288,8 @@ def observe(db, run, game, kickoff, at, samples, *, exclusion=None, writes=None)
         return 'measurement_start_changed'
     window = _unpack(prior['summary']) if prior else {}
     first_refusal = exclusion and exclusion not in window.get('reasons', {})
-    if prior and at-prior['measured_at'] < interval and not first_refusal:
+    upgrading = phase in ('main', 'both') and not _current(window)
+    if prior and not upgrading and at-prior['measured_at'] < interval and not first_refusal:
         # Keep the first qualifying observation and first actual choice too.
         peak = window['max_qualifying'] or 0
         if peak >= 2 or sum(not s.get('reason') and s.get('covered',True) for s in samples) <= peak:
@@ -223,17 +297,14 @@ def observe(db, run, game, kickoff, at, samples, *, exclusion=None, writes=None)
     if (run.get('pressure') or _windows(db) + 64 * KIB > WINDOW_POOL
             or not _runway(db, 64 * KIB, optional=True)):
         return 'measurement_capacity'
-    gap = bool(prior and (at-prior['measured_at'] > interval * 2 or db.execute(
+    gap = bool((prior and at-prior['measured_at'] > interval * 2) or db.execute(
         """SELECT 1 FROM public.availability_gap WHERE run_id=%s
         AND started_at<=%s AND (ended_at IS NULL OR ended_at>%s) LIMIT 1""",
-        (run['id'],at,prior['measured_at'])).fetchone()))
+        (run['id'],at,prior['measured_at'] if prior else at)).fetchone())
     _summary(window, samples, phase, kickoff, at, gap=gap)
     if exclusion:
         _count(window['reasons'], exclusion)
-    packed = zlib.compress(encoded(window), 1)
-    while len(packed) > WINDOW_LIMIT and window['lines']:
-        window['omitted'] += window['lines'].pop()['observations']
-        packed = zlib.compress(encoded(window), 1)
+    packed = _pack(window)
     if len(packed) > WINDOW_LIMIT:
         return 'measurement_capacity'
     db.execute("""INSERT INTO public.main_paper_window AS w(run_id,game,phase,kickoff,measured_at,summary)
@@ -273,9 +344,14 @@ def report(db, run, *, game=None):
             WHERE w.run_id=%s ORDER BY w.kickoff,w.game,w.measured_at""", (rid,)):
         window = _unpack(row['summary'])
         if row['phase'] in ('main','both'):
-            window['screening'] = _screening(window)
+            if _current(window):
+                window['screening'] = window.pop('purchase')
+            else:
+                window['measurement_version'] = 'legacy'
+                window['earlier_screening'] = window.pop('purchase', None) or _screening(window)
         if game not in ('*',row['game']):
             window.pop('lines')
+            window.get('earlier_window', {}).pop('lines', None)
         item = games.setdefault(row['game'], dict(game=row['game'], name=window.get('name'),
             kickoff=window['kickoff'], first_at=window['first_at'], last_at=window['last_at'],
             samples=0, eligible=False, max_qualifying=None, gaps=0, reasons=Counter(),
@@ -284,10 +360,7 @@ def report(db, run, *, game=None):
         item['last_at'] = window['last_at']
         item['samples'] += window['samples']
         item['gaps'] += window['gaps']
-        item['eligible'] |= window['eligible']
         item['reasons'].update(window['reasons'])
-        if window['max_qualifying'] is not None:
-            item['max_qualifying'] = max(item['max_qualifying'] or 0, window['max_qualifying'])
     # A frozen cohort still counts when pressure shed optional measurements.
     for row in db.execute("""SELECT g.game,g.attempts,o.episode,count(*) AS members,
             min(o.detected_at) AS sampled,min(o.original#>>'{row,game}') AS name,
@@ -302,18 +375,93 @@ def report(db, run, *, game=None):
         item = games.setdefault(row['game'], dict(game=row['game'], name=row['name'],
             kickoff=row['kickoff'].isoformat() if row['kickoff'] else None, first_at=at, last_at=at, samples=0, eligible=True,
             max_qualifying=None, gaps=0, reasons=Counter(), windows={}, attempts=row['attempts']))
-        item['eligible'] = True
-        item['max_qualifying'] = max(item['max_qualifying'] or 0, row['members'])
         item['first_at'] = min(item['first_at'],at)
         item['last_at'] = max(item['last_at'],at)
         phase = _phase((stamp(row['kickoff'])-row['sampled']).total_seconds()) if row['kickoff'] else None
+        item.setdefault('cohorts', []).append(dict(phase=phase, at=at, members=row['members'],
+                                                  episode=str(row['episode'])))
         if phase not in item['windows']:
             item['gaps'] += 1
             item['reasons']['measurement_missing'] += 1
-    peaks = [item['max_qualifying'] for item in games.values()]
-    return dict(games=list(games.values()), observed=len(games), eligible=sum(g['eligible'] for g in games.values()),
-                unknown=peaks.count(None), zero=peaks.count(0), one=peaks.count(1), multiple=sum((p or 0)>1 for p in peaks),
-                budget_bytes=BUDGET, used_bytes=_charge(db)+_windows(db))
+    for item in games.values():
+        peaks = item['peaks'] = version_peaks(item)
+        item['sampled_purchase'] = bool(peaks)
+        if peaks:
+            version = PURCHASE_VERSION if PURCHASE_VERSION in peaks else next(iter(peaks))
+            latest = peaks[version]
+            item.update(peak_version=version, max_qualifying=latest['max_qualifying'],
+                        eligible=latest['eligible'], purchase_gaps=latest['gaps'])
+        item['peak_incomplete'] = bool(item.get('purchase_gaps'))
+    by_version = peak_counts(games.values())
+    # The compatibility fields describe a single population only. Mixed
+    # studies retain one row per definition and a distinct occurrence count.
+    fields = ('eligible','incomplete_positive','unknown','zero','one','multiple')
+    counts = next(iter(by_version.values()), {})
+    summary = {key: counts.get(key, 0) if len(by_version) <= 1 else None for key in fields}
+    sampled = sum(g['sampled_purchase'] for g in games.values())
+    return dict(games=list(games.values()), observed=len(games), sampled=sampled,
+                measurement_versions=sorted(by_version), by_version=by_version,
+                outside=len(games)-sampled, budget_bytes=BUDGET, used_bytes=_charge(db)+_windows(db),
+                **summary)
+
+
+def version_peaks(game):
+    """One occurrence can span two definitions. Never transfer its old peak."""
+    peaks, intervals = {}, []
+
+    def add(version, peak, eligible, gaps):
+        row = peaks.setdefault(version, dict(max_qualifying=None, eligible=False, gaps=0, attempts=0))
+        if peak is not None:
+            row['max_qualifying'] = max(row['max_qualifying'] or 0, peak)
+        row['eligible'] |= eligible
+        row['gaps'] += gaps
+        return row
+
+    for phase, window in game.get('windows', {}).items():
+        if phase not in ('main','both'):
+            continue
+        for w in (window, window.get('earlier_window')):
+            if w:
+                version = w.get('measurement_version', 'legacy')
+                add(version, w.get('max_qualifying'), bool(w.get('eligible')), w.get('gaps', 1))
+                intervals.append((phase, version, w))
+    for group in game.get('cohorts', ()):
+        version = next((v for phase, v, w in intervals if group['phase'] == phase
+                        and stamp(w['first_at']) <= stamp(group['at']) <= stamp(w['last_at'])), None)
+        row = add(version or 'comparison-only', group['members'], True, int(version is None))
+        row['attempts'] += 1
+    if game.get('attempts') and not game.get('cohorts'):
+        # Historical ZIPs predate cohort clocks. Only attribute comparisons
+        # when there is a single definition. Leave ambiguous counts unknown.
+        if len(peaks) > 1:
+            for row in peaks.values():
+                row['attempts'] = None
+        else:
+            version = next(iter(peaks), 'comparison-only')
+            add(version, game.get('max_qualifying'), True, int(not peaks))['attempts'] = game['attempts']
+    for row in peaks.values():
+        if row['gaps'] and row['max_qualifying'] == 0:
+            row['max_qualifying'] = None
+    return peaks
+
+
+def peak_counts(games):
+    """Reproduce the same per-definition denominator from an unfiltered export."""
+    groups = {}
+    for game in games:
+        for version, row in version_peaks(game).items():
+            groups.setdefault(version, []).append(row)
+    result = {}
+    for version, rows in sorted(groups.items()):
+        peaks = [r['max_qualifying'] for r in rows]
+        positives = [r for r in rows if r['max_qualifying']]
+        missing = (sum(not r['attempts'] for r in positives)
+                   if all(r['attempts'] is not None for r in positives) else None)
+        result[version] = dict(sampled=len(rows), eligible=sum(r['eligible'] for r in rows),
+            unknown=peaks.count(None), zero=peaks.count(0), one=peaks.count(1),
+            multiple=sum((p or 0)>1 for p in peaks), without_comparison=missing,
+            incomplete_positive=sum(bool(r['gaps']) for r in positives))
+    return result
 
 
 def retain_close(db, *, at=None):

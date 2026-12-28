@@ -377,10 +377,19 @@ def test_same_base_different_resolution_never_qualifies(candidate):
         candidate.tool.verify(REPO, SHA, BASE, "1" * 40)
 
 
-@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
-def test_combined_partial_rerun_uses_only_matching_nested_jobs(monkeypatch, event):
+@pytest.mark.parametrize(
+    "event, branch, parent",
+    [
+        ("push", "main", "Validate combined main / "),
+        ("workflow_dispatch", "main", "Validate combined main / "),
+        ("push", "staging", "Validate staging / "),
+    ],
+)
+def test_combined_partial_rerun_uses_only_matching_nested_jobs(
+    monkeypatch, event, branch, parent
+):
     retained = load("retained_jobs")
-    parent = "Validate combined main / "
+    monkeypatch.setenv("GITHUB_REF", f"refs/heads/{branch}")
     monkeypatch.setenv("GITHUB_EVENT_NAME", event)
     monkeypatch.setenv("CI_COMBINED", "true")
     monkeypatch.setenv("GITHUB_SHA", SHA)
@@ -392,6 +401,8 @@ def test_combined_partial_rerun_uses_only_matching_nested_jobs(monkeypatch, even
         )
     ]
     entries.append(dict(name="Offline part (1)", run_attempt=2))
+    other = "Validate staging" if branch == "main" else "Validate combined main"
+    entries.append(dict(name=f"{other} / Offline part (1)", run_attempt=2))
 
     def fetch(*args, **kwargs):
         return dict(

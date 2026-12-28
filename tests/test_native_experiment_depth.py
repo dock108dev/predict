@@ -1285,3 +1285,64 @@ def test_dashboard_can_read_a_full_kalshi_batch_without_truncating_evidence():
     receipt, = observation_receipts(books)
     assert set(receipt['scope']['requested_markets']) == set(books)
     assert stamp(receipt['requested_at']) == AT
+
+
+@pytest.mark.parametrize('cancel', [True, False])
+def test_kalshi_empty_status_keeps_the_completed_batch_when_interrupted_or_halted(cancel):
+    async def exercise():
+        trader = NativeTrading(SimpleNamespace(), now=lambda: AT)
+        trader.synchronized = lambda *args, **kwargs: {}
+        awaiting_market = asyncio.Event()
+        release = asyncio.Event()
+        written = []
+
+        async def serve(request):
+            if request.url.params.get_list('tickers'):
+                value = dict(orderbooks=[dict(ticker="market", orderbook_fp=dict(yes_dollars=[], no_dollars=[]))])
+            else:
+                awaiting_market.set()
+                await release.wait()
+                value = dict(market=dict(ticker="market", event_ticker="event", status="closed"))
+            return httpx.Response(200, headers={"Date": format_datetime(AT)}, json=value)
+
+        async def save(observations):
+            from app.collection.native_receipt_audit import PollResults, observation_receipts
+
+            polls = PollResults()
+            for row in observation_receipts(observations):
+                polls.collect(row)
+            for key, book in observations.items():
+                written.append(book)
+                proof, = book["receipts"]
+                polls.committed[proof["receipt_id"], key] = dict(
+                    last_stage="publication", disposition="withdrawn", reason=book["reason"])
+            for row in polls.finish("interrupted"):
+                trader.note_receipt(row)
+            return True
+
+        trader.save = save
+        plan = {"yes": binding("kalshi", "market", "yes", "no"),
+                "no": binding("kalshi", "market", "no", "yes")}
+        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+                                         now=lambda: AT) as venue:
+            task = asyncio.create_task(trader.publish_exchange_books(venue, None, plan, {}, AT + timedelta(seconds=6)))
+            await asyncio.wait_for(awaiting_market.wait(), 3)
+            if cancel:
+                task.cancel()
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+            assert task.cancelled() == cancel
+            if not cancel:
+                task.result()
+        rows = trader.receipt_evidence["kalshi"]
+        assert len(rows) == (1 if cancel else 2)
+        batch, = [row for row in rows.values() if row["lane"] == "http_book_batch"]
+        assert len(batch["items"][0]["destinations"]) == 2
+        assert batch["items"][0]["disposition"] == ("interrupted" if cancel else "superseded")
+        if not cancel:
+            assert len(written) == 2
+            status = rows[written[0]["receipts"][0]["receipt_id"]]
+            assert status["items"][0]["disposition"] == "withdrawn"
+            assert status["items"][0]["reason"] == "native_market_halted"
+
+    asyncio.run(exercise())

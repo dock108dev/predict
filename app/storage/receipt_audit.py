@@ -129,6 +129,20 @@ def record_native(db, receipts):
         ON CONFLICT(receipt_id) DO NOTHING''', (Jsonb(rows),))
     if items:
         _insert_items(db, items)
+        # The stream can advance after the preceding diagnostic flush.
+        # Only close an unresolved validation item. A concurrent publisher
+        # can still supply its actual outcome, in either commit order.
+        retired = [item for item in items if item.get('reason') in
+                   ('stream_image_superseded', 'stream_subscription_ended')]
+        if retired:
+            db.execute('''UPDATE public.receipt_audit_item prior
+                SET disposition=j.disposition,reason=j.reason,
+                    game_id=j.game_id,destinations=j.destinations
+                FROM jsonb_to_recordset(%s) AS j(receipt_id text,locator text,game_id text,
+                    disposition text,reason text,destinations jsonb)
+                WHERE prior.receipt_id=j.receipt_id AND prior.locator=j.locator
+                  AND prior.last_stage='validation' AND prior.disposition='pending'
+                  AND prior.reason='awaiting_book_use' ''', (Jsonb(retired),))
 
 
 def inputs(book, reference, trigger=None, *, include_revision=False):
@@ -174,15 +188,33 @@ def record_publication(db, rows, outcomes):
             gap(db, source, 'publication', 'storage_capacity', count)
         return
     if outcomes:
+        # A stream frame can straddle a batch boundary. Resolve provisional
+        # validation as before, then allow exactly the opposite side to join
+        # the decision. Replays cannot replace either original outcome.
         db.execute('''INSERT INTO public.receipt_audit_item AS prior
             (receipt_id,locator,game_id,disposition,reason,last_stage,destinations)
             SELECT receipt_id,locator,game_id,disposition,reason,last_stage,destinations
             FROM jsonb_to_recordset(%s) AS j(receipt_id text,locator text,game_id text,disposition text,
                                         reason text,last_stage text,destinations jsonb)
-            ON CONFLICT (receipt_id,locator) DO UPDATE SET disposition=excluded.disposition,
-                reason=excluded.reason,last_stage=excluded.last_stage,game_id=excluded.game_id,
-                destinations=excluded.destinations
+            ON CONFLICT (receipt_id,locator) DO UPDATE SET
+                (disposition,reason,last_stage,game_id,destinations) = (
+                SELECT CASE WHEN provisional OR prior.disposition=excluded.disposition
+                            THEN excluded.disposition ELSE 'mixed' END,
+                       CASE WHEN provisional OR (prior.disposition=excluded.disposition AND
+                            prior.reason IS NOT DISTINCT FROM excluded.reason)
+                            THEN excluded.reason ELSE 'mixed_outcomes' END,
+                       CASE WHEN NOT provisional AND prior.last_stage='publication'
+                            THEN 'publication' ELSE excluded.last_stage END,
+                       excluded.game_id,
+                       CASE WHEN provisional THEN excluded.destinations
+                            ELSE prior.destinations || excluded.destinations END
+                FROM (SELECT prior.last_stage='validation' OR prior.disposition='pending' AS provisional) guard)
             WHERE prior.last_stage='validation' OR prior.disposition='pending'
+               OR (starts_with(prior.receipt_id,'polymarket_us:') AND prior.game_id=excluded.game_id
+                   AND prior.destinations->1 IS NULL AND excluded.destinations->1 IS NULL
+                   AND (prior.destinations#>>'{0,side}',excluded.destinations#>>'{0,side}')
+                       IN (('Long','Short'),('Short','Long'))
+                   AND octet_length((prior.destinations || excluded.destinations)::text) <= 16384)
             ''', (Jsonb(outcomes),))
     db.execute('''INSERT INTO public.receipt_audit_use(revision,published_at,receipts)
         SELECT revision,published_at,receipts FROM jsonb_to_recordset(%s)

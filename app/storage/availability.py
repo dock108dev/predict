@@ -39,7 +39,8 @@ def control(db, action, expected_run):
                 settings = dict(SETTINGS, paper_policy=verified_paper.POLICY, execution_window_ms=5000)
             elif action == 'start_main':
                 from app.comparison import main_risk
-                settings = dict(version='availability-2', paper_policy=main_first.POLICY,
+                from .main_sampler import ORIGINAL_RETRY
+                settings = dict(version='availability-2', paper_policy=main_first.POLICY, retry_policy=ORIGINAL_RETRY,
                     calculation=main_risk.VERSION, risk_usd='10', minimum_ev='3/100', odds=[-300, 300],
                     observation_hours=24, main_minutes=60, alternate_minutes=30, stop_minutes=5,
                     cooldown_seconds=int(main_first.COOLDOWN.total_seconds()), execution_window_ms=5000,
@@ -60,7 +61,8 @@ def control(db, action, expected_run):
 
 def active_run(db):
     # Never hold a control lock over HTTP.
-    return db.execute("""SELECT id,started_at,pressure,settings->>'paper_policy' AS paper_policy FROM public.availability_run
+    return db.execute("""SELECT id,started_at,pressure,settings->>'paper_policy' AS paper_policy,
+        settings->>'retry_policy' AS retry_policy FROM public.availability_run
         WHERE stopped_at IS NULL""").fetchone()
 
 
@@ -129,13 +131,15 @@ def interrupted_images(db, payloads, at):
     from .native_trading_dashboard import _stream_interrupted
 
     images = [dict(pos=i, venue=p['book']['venue'], received=p['book']['received_at'],
+                   subscription=(p['book'].get('receipts') or [{}])[0].get('subscription_id'),
                    source=(p['book'].get('receipts') or [{}])[0].get('source'))
               for i, p in enumerate(payloads)]
     if not any(image['source'] for image in images):
         return set()
     return {r['pos'] for r in db.execute(f"""SELECT i.pos FROM jsonb_to_recordset(%s) AS i(
-        pos int,venue text,received timestamptz,source text)
-        WHERE {_stream_interrupted('i.source', 'i.venue', 'i.received', at='%s')}""", (Jsonb(images), at))}
+        pos int,venue text,received timestamptz,source text,subscription text)
+        WHERE {_stream_interrupted('i.source', 'i.venue', 'i.received', subscription='i.subscription', at='%s')}""",
+                                        (Jsonb(images), at))}
 
 
 def _identity(payload, controls, prior, at):

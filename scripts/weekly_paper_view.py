@@ -6,6 +6,7 @@ from math import ceil, floor
 from app.comparison import main_first
 from app.comparison.pregame_valuation import decimal_display
 from app.research.verified_report import american_price
+from app.storage.main_measurements import peak_counts
 from app.storage.store import stamp
 
 HEAD = """<!doctype html><html lang="en"><meta charset="utf-8">
@@ -354,13 +355,19 @@ def main_section(data):
     ]
     m = data.get("measurements")
     if m:
-        out.append(f"<p>{int(m['observed'])} games observed · {int(m['eligible'])} sampled in a purchase window. "
-                   "Peak simultaneous qualifying offers per game before independent checks follow.</p>")
-        out.append(table("Sampled games", ["None observed", "One", "Multiple", "Unknown"],
-                         [[m[k] for k in ("zero", "one", "multiple", "unknown")]]))
-        missed = sum(g["max_qualifying"] is not None and g["max_qualifying"] > 0 and not g["attempts"]
-                     for g in m["games"])
-        out.append(f"<p>{missed} of {int(m['one']) + int(m['multiple'])} games with qualifying samples had no comparison group. "
+        # Older exports counted unsampled games as unknown. Use retained
+        # window identities and comparisons, never today's working prices.
+        sampled = [g for g in m["games"] if g.get("sampled_purchase",
+                   g["attempts"] or {"main", "both"}.intersection(g.get("windows", {})))]
+        groups = peak_counts(sampled)
+        out.append(f"<p>{int(m['observed'])} games observed · {len(sampled)} sampled in a purchase window. "
+                   "Each game counts once per definition. Rows can overlap. "
+                   "Legacy readings may include ineligible lines. Positive peaks with gaps are lower bounds.</p>")
+        out.append(table("Sampled games", ["Definition", "Sampled", "None observed", "One", "Multiple",
+                         "Unknown", "Positive with gaps", "Positive without comparison"],
+                         [[version, *[row[k] for k in ("sampled", "zero", "one", "multiple", "unknown",
+                             "incomplete_positive", "without_comparison")]] for version, row in groups.items()]))
+        out.append("<p>Comparison-only groups lack a matching sampled interval. "
                    "Actual missed fills are unknown. Sampled windows and exclusions are in Exact values.</p>")
     else:
         out.append("<p>Sample coverage unavailable in this snapshot.</p>")

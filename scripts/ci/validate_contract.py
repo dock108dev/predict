@@ -111,6 +111,7 @@ def validate_collection(root, collected, portable, policy):
     pending = required | archive
     counts = Counter()
     portable_seen = set()
+    owners = {}
     for node in nodes:
         path = node.split("::", 1)[0]
         targets = node_targets(node)
@@ -132,6 +133,7 @@ def validate_collection(root, collected, portable, policy):
         else:
             owner = "portable"
             portable_seen.add(path)
+        owners[node] = owner
         counts[owner] += 1
     if pending:
         raise ValueError(
@@ -145,6 +147,7 @@ def validate_collection(root, collected, portable, policy):
         f"Default collection: {len(nodes)} nodes in {len(actual)} modules, "
         f"{len(ignored)} explicit replay exclusions. Node ownership: {dict(sorted(counts.items()))}"
     )
+    return owners
 
 
 def validate(root, collected=None):

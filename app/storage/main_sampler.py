@@ -9,10 +9,50 @@ import psycopg
 from app.collection.native_trading_identity import expected, link
 from app.comparison import fee_mode, main_first, main_risk
 from app.comparison.native_evidence import native_book
+from app.comparison.source_clock import exchange_expiry
 from app.comparison.pregame_valuation import decimal_display
 from . import availability, main_decisions, native_trading, verified_paper
 from .native_trading_values import _reference_checked_at
 from .store import connect, hashed, stamp
+
+
+ORIGINAL_RETRY = 'posted-quantity-v1'
+SURPLUS_RETRY = 'required-quantity-v2'
+
+
+def retry_key(original, policy=ORIGINAL_RETRY):
+    """Only called for eligible, sized orders. Never edit the captured book."""
+    row = original['row']
+    role = original['classification']
+    terms = availability.terms(original)
+    identity = [verified_paper.selection_key(row), role['role'], role['anchor'], terms]
+    if policy == ORIGINAL_RETRY:
+        return hashed(identity)
+    if policy != SURPLUS_RETRY:
+        raise ValueError('unknown_main_retry_policy')
+    if not identity[0]:
+        raise ValueError('retry_selection_unverified')
+    depth = row['liquidity']
+    # Completeness is for the posted ask. Deeper levels beyond the
+    # price limit cannot contribute to this order or certify its size.
+    lower_bound = depth.get('availability_is_lower_bound')
+    if (depth.get('full_size_supported') is not True or type(lower_bound) is not bool
+            or (lower_bound and original['book'].get('complete') is not False)
+            or depth.get('price_limit_policy') != 'posted_ask' or depth.get('reason')
+            or original['book'].get('reason') or terms['quantity'] is None):
+        raise ValueError('retry_depth_unverified')
+    available = F(terms['quantity'])
+    required = F(depth['modeled_native_quantity'])
+    if not (available == F(depth['best_level_quantity']) and available >= required > 0):
+        raise ValueError('retry_size_unverified')
+    if lower_bound:
+        # The full order fits in the visible size, but total supply at
+        # the ask is unproven. Keep its original quantity and distinguish
+        # a subsequent complete book, even if both show the same size.
+        terms['availability_is_lower_bound'] = True
+    else:
+        terms['quantity'] = str(min(available, required))
+    return hashed([policy, original['fee_mode']['revision'], *identity])
 
 
 def current_game(db, original, at, anchors=None):
@@ -65,13 +105,21 @@ def price(head, inputs, at, mode, controls, unavailable=None):
     except ValueError as error:
         return dict(sample, reason=str(error)), None
     sample.update(role=role['role'], anchor=role['anchor'])
+    # A known alternate cannot compete in the main-only window. Keep its
+    # timing count without running exchange sizing or classifying it stale.
+    if (role['role'] == 'alternate' and main_first.OPEN['alternate'] < start-at <= main_first.OPEN['main']):
+        return dict(sample, reason='alternate_not_open'), None
     evidence = native_book(book, at=at, known_at=at)
-    if evidence['reason'] or not book.get('valid_until') or stamp(book['valid_until']) <= at:
+    try:
+        price_until = exchange_expiry(book, stamp(book['valid_until'])) if book.get('valid_until') else at
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return dict(sample, reason='depth_source_clock_invalid'), None
+    if evidence['reason'] or price_until <= at:
         return dict(sample, reason=evidence['reason'] or 'stale'), None
     depth = main_risk.evaluate(book, at=at, expected=expected(record), probability=ref['probability'],
                                fees_enabled=mode['enabled'])
     ev = depth['modeled_net_ev']
-    deadline = min(stamp(book['valid_until']), until, start, stamp(evidence['current_until']))
+    deadline = min(price_until, until, start, stamp(evidence['current_until']))
     row = {key:saved[key] for key in ('id','venue','game','league','family','period','side','line','kickoff',
            'selection_label','bet_id','native_source','canonical_game_id','revision','posted','times')}
     row.update(line_role=role['role'], liquidity=depth, calculation_until=deadline.isoformat(),
@@ -131,8 +179,7 @@ def _read(db, run, game, kickoff, at, writes):
         # updated receipt id or clock, can start another comparison.
         for o in originals:
             o['evaluated_at'] = admission['evaluated_at'].isoformat()
-            o['economic_key'] = hashed([verified_paper.selection_key(o['row']),o['classification']['role'],
-                                       o['classification']['anchor'],availability.terms(o)])
+            o['economic_key'] = retry_key(o, run.get('retry_policy') or ORIGINAL_RETRY)
         opportunity = hashed(sorted({o['economic_key'] for o in originals}))
         for o in originals:
             o['opportunity'] = opportunity

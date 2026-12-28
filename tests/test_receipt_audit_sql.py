@@ -440,6 +440,52 @@ class ReceiptAuditSQL(LatestBoardFixture):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class ReceiptRotationSQL(LatestBoardFixture):
+    async def test_split_stream_frame_keeps_both_side_decisions_without_recounting(self):
+        from app.storage import receipt_audit as audit
+
+        key = 'polymarket_us:split'
+
+        def save(db, side, disposition, reason=None):
+            outcome = dict(receipt_id=key, locator='line', source='polymarket_us', game_id='event',
+                           disposition=disposition, reason=reason,
+                           last_stage='admission' if reason else 'publication',
+                           destinations=[dict(kind='offer', offer_id=side.lower(), side=side,
+                                              disposition=disposition, reason=reason)])
+            audit.record_publication(db, [], [outcome])
+
+        with self.connect() as db, db.transaction(force_rollback=True):
+            save(db, 'Long', 'accepted')
+            save(db, 'Short', 'excluded', 'native_book_not_adopted')
+            save(db, 'Long', 'excluded', 'native_revision_already_published')
+            row, = db.execute("SELECT * FROM receipt_audit_item WHERE receipt_id=%s", (key,)).fetchall()
+            self.assertEqual(row['disposition'], 'mixed')
+            self.assertEqual(row['last_stage'], 'publication')
+            self.assertEqual([(d['side'], d['disposition']) for d in row['destinations']],
+                             [('Long', 'accepted'), ('Short', 'excluded')])
+
+    async def test_replaced_frame_closes_pending_validation_but_never_overwrites_publication(self):
+        from app.storage import receipt_audit as audit
+
+        item = dict(locator='line', game_id='event', disposition='pending',
+                    reason='awaiting_book_use', last_stage='validation', destinations=[])
+        first = dict(receipt_id='polymarket_us:test', source='polymarket_us', lane='stream',
+                     received_at=datetime.now(timezone.utc).isoformat(), items=[item])
+        retired = dict(first, items=[dict(item, disposition='superseded', reason='stream_image_superseded')])
+        saved = dict(item, receipt_id=first['receipt_id'], source=first['source'], disposition='accepted',
+                     last_stage='publication', reason=None)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            def outcome():
+                return db.execute("SELECT disposition FROM receipt_audit_item WHERE receipt_id=%s",
+                                  (first['receipt_id'],)).fetchone()['disposition']
+
+            audit.record_native(db, [first])
+            self.assertEqual(outcome(), 'pending')
+            audit.record_native(db, [retired])
+            self.assertEqual(outcome(), 'superseded')
+            audit.record_publication(db, [], [saved])
+            audit.record_native(db, [retired])
+            self.assertEqual(outcome(), 'accepted')
+
     async def test_pressure_reclaims_only_empty_unlocked_tables_and_resumes_distinct_receipts(self):
         from app.storage import receipt_audit as audit
 

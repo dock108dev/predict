@@ -93,7 +93,11 @@ def execution_jobs(repo, run, attempt, fetch):
     # Reusable workflow job names include the caller. Match the complete
     # names above before projecting only the combined validation jobs.
     if os.environ.get("CI_COMBINED") == "true":
-        prefix = "Validate combined main / "
+        prefix = (
+            "Validate staging / "
+            if os.environ.get("GITHUB_REF") == "refs/heads/staging"
+            else "Validate combined main / "
+        )
         resolved = [
             dict(job, name=job["name"].removeprefix(prefix))
             for job in resolved

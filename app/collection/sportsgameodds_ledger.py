@@ -23,6 +23,7 @@ RECEIPT_TRACE_FIELDS = {
     'member_pull_ids': 'TEXT',
     'lane': 'TEXT',
     'dispatch_at': 'REAL',
+    'working_due_at': 'REAL',
     'transport_outcome': 'TEXT',
     'transport_reason': 'TEXT',
     'parse_state': 'TEXT',
@@ -460,7 +461,7 @@ class ObjectLedger:
                 now: datetime, stopped: bool = False, source_paused: bool = False,
                 category: str | None = None, league: str | None = None,
                 request=None, usage=None, protected_objects=0, protected_requests=0,
-                pull_id=None, parent_attempt_id=None, member_pull_ids=(), lane=None) -> None:
+                pull_id=None, parent_attempt_id=None, member_pull_ids=(), lane=None, working_due_at=None) -> None:
         _integer(objects, 'objects', positive=True)
         _integer(protected_objects, 'protected objects')
         _integer(protected_requests, 'protected requests')
@@ -522,9 +523,10 @@ class ObjectLedger:
             if request is not None:
                 db.execute('''INSERT INTO sgo_request_trace
                     (reservation_id,query,provider_used_before,usage_observed_at,pull_id,
-                     parent_attempt_id,member_pull_ids,lane) VALUES(?,?,?,?,?,?,?,?)''',
+                     parent_attempt_id,member_pull_ids,lane,working_due_at) VALUES(?,?,?,?,?,?,?,?,?)''',
                            (reservation_id, json.dumps(request, sort_keys=True), used, observed_at, pull_id,
-                            parent_attempt_id, json.dumps(member_pull_ids) if member_pull_ids else None, lane))
+                            parent_attempt_id, json.dumps(member_pull_ids) if member_pull_ids else None, lane,
+                            _time(working_due_at) if working_due_at is not None else None))
             db.execute('COMMIT')
 
     def record_response(self, reservation_id, response, *, dispatched_at):

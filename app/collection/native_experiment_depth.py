@@ -23,7 +23,7 @@ from app.comparison.native_observation import direct_confirmation
 from app.comparison.snapshot_polymarket_fee import NOVEMBER_25_CUTOVER, NOVEMBER_25_TIERS
 from app.comparison.sgo_reference import OPPOSITE
 from app.comparison.snapshot_fee_outcome import reviews
-from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, exchange_expiry
 from app.dashboard.current_contract import price
 from app.dashboard.session_projection import stable
 from app.fees.product_schedules import PMUS_STRAIGHT_TERMS_SHA256, for_offer, read_all
@@ -393,8 +393,9 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
         if not clocks:
             continue
         confirmed = max(clocks)
-        expires = min(confirmed+timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS),
-                      stamp(b['scheduled_start']), stamp(b['terms_valid_until']))
+        if not b.get('terms_valid_until'):
+            continue
+        expires = exchange_expiry(b, confirmed+timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS))
         if not confirmed <= received <= at <= cutoff:
             continue
         # An expired active Polymarket image must not consume a scheduled
@@ -1011,6 +1012,7 @@ class NativeExperimentDepth:
                         and self._fresh(witness,cutoff,dashboard=dashboard)):
                     return [dict(binding, reason='native_market_halted', levels=[],
                                  receipts=[witness] if dashboard else receipts,
+                                 **({"_audit_empty_book": evidence} if dashboard else {}),
                                  **self._book_window(binding,witness)) for binding in bindings]
                 if (reason or not exact or market.get('status') != 'active'
                         or not self._fresh(witness, cutoff, dashboard=dashboard)):
@@ -1075,11 +1077,7 @@ class NativeExperimentDepth:
         headers = evidence['headers']
         earliest = min(received-timedelta(seconds=int(headers.get('age', '0'))),
             parsedate_to_datetime(headers['date']), stamp(source_at) if source_at else received)
-        expiry = earliest+lifetime
-        if binding.get('scheduled_start'):
-            expiry = min(expiry, stamp(binding['scheduled_start']))
-        if binding.get('terms_valid_until'):
-            expiry = min(expiry, stamp(binding['terms_valid_until']))
+        expiry = exchange_expiry(binding, earliest+lifetime)
         return dict(received_at=evidence['received_at'], valid_until=expiry.isoformat())
 
     def _pending_kalshi_books(self):
@@ -1127,13 +1125,24 @@ class NativeExperimentDepth:
 
         async def resolve(request, task, group):
             books, evidence, reason = await self._kalshi_books(request, task, group, cutoff)
+            # Empty depth can trigger a second request for market status.
+            # A completed physical batch already belongs to this turn even
+            # if that lookup or another concurrent request is interrupted.
+            turn = ORDINARY_BOOK_TURN.get()
+            waiting = turn[1] if turn and dashboard else None
+            if waiting is not None and evidence:
+                waiting.update({cid: dict(binding, receipts=[evidence]) for pairs in group.values()
+                                for cid, binding in pairs})
             result = {}
             for ticker, pairs in group.items():
                 keys, bindings = zip(*pairs, strict=True)
                 data = books.get(ticker)
                 items = await self._kalshi_levels(bindings, cutoff, data, evidence,
                     reason or (None if data else 'native_book_unobserved'), dashboard=dashboard)
-                result.update(zip(keys, items, strict=True))
+                completed = dict(zip(keys, items, strict=True))
+                result.update(completed)
+                if waiting is not None:
+                    waiting.update(completed)
             return result
 
         # Reserve all groups before yielding so a concurrent subset sees the
@@ -1174,7 +1183,7 @@ class NativeExperimentDepth:
             completed = dict(zip(keys, books, strict=True))
             results.update(completed)
             turn = ORDINARY_BOOK_TURN.get()
-            if venue == 'polymarket_us' and turn is not None and turn[1] is not None:
+            if turn is not None and turn[1] is not None:
                 turn[1].update(completed)
 
         kalshi_markets = [(ticker, pairs) for (venue, ticker), pairs in queries.items() if venue == 'kalshi']

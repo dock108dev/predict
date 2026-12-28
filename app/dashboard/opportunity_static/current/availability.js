@@ -19,6 +19,7 @@ const labels={contender:'Comparison candidate',main_first:'Main-first comparison
   changed:'Odds changed',coverage_changed:'Eligible books changed',reference_line_missing:'Exact line missing',
   reference_period_unverified:'Game period unverified',sportsbook_pre_trigger:'Sportsbook request started too early',
   sportsbook_invalid_receipt:'Sportsbook response could not be verified',sportsbook_late:'Sportsbook check late',
+  observation_expired:'Original evidence or purchase window expired',
   expired_before_dispatch:'Expired before sportsbook request',
   sportsbook_dispatch_late:'Sportsbook request sent late',
   sportsbook_response_late:'Sportsbook reply arrived late',

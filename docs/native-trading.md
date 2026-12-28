@@ -5,6 +5,9 @@ Kalshi, Polymarket US and ProphetX APIs. SportsGameOdds supplies sportsbook
 references and its existing schedule/result inputs. Its trading quotes are
 retained as comparison evidence; they never replace a native price.
 
+See the [NBA alternate priority replay](alternate-priority.md) for the
+offline cost and missed-selection comparison.
+
 ## Source authority and capture policy
 
 The collector reuses the installed transports and provider account and owns the
@@ -61,9 +64,13 @@ Kalshi REST reads are batched. Each venue refreshes and publishes independently.
 Upcoming Kalshi and Polymarket US occurrences get exact-kickoff catalog refreshes
 to check for phase, identity and terms changes. A bounded Polymarket US
 subscription uses synchronized two-sided market images for priority slugs.
-Both transports follow the persisted ordering rule. A connected, synchronized
-image stays usable through quiet intervals. A known gap requires qualified
-recovery and preserves the earlier book as evidence.
+Both transports follow the persisted ordering rule. Catalog discovery alone
+never supplies a price. A synchronized quiet image keeps its dated display
+without extending its execution deadline. In the main purchase window,
+the refresh scheduler checks whether a qualified image will cover the next
+read. Otherwise the market stays eligible for REST. Losing a subscription
+invalidates its images, and disconnecting invalidates the whole connection.
+Recovery needs fresh qualified evidence. Earlier books remain in history.
 Overlapping native HTTP consumers share one in-flight receipt and enforce their
 own cutoffs. Source throttles defer work.
 

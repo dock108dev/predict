@@ -2,6 +2,7 @@
 from fractions import Fraction
 
 from app.comparison import main_first, main_risk
+from app.comparison.source_clock import exchange_expiry
 from .store import encoded, hashed
 
 POLICY = 'first-full-v1'
@@ -171,7 +172,9 @@ def finish(db, job, result, requests):
         cutoff = min(job['deadline'], job['committed_at'] + WINDOW, stamp(job['original']['row']['kickoff']))
         status, reason = 'abstained', blocked or result['reason']
         if not blocked and result['disposition'] == 'confirmed':
-            cutoff = min(cutoff, stamp(result['book']['valid_until']))
+            book = result['book']
+            expiry = stamp(book['valid_until'])
+            cutoff = min(cutoff, exchange_expiry(book, expiry) if main else expiry)
             status, reason = 'filled', 'filled'
         elif not blocked and result['disposition'] in ('price_moved','insufficient_depth','edge_below_threshold'):
             status = 'unfilled'

@@ -433,7 +433,9 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
 
     async def exercise():
         trader = NativeTrading(None, now=lambda: AT)
-        streamed = dict(venue="polymarket_us", event_id="game", market_id="stream", reason=None)
+        streamed = dict(venue="polymarket_us", event_id="game", market_id="stream", reason=None,
+                        scheduled_start=(AT + timedelta(minutes=20)).isoformat(),
+                        valid_until=(AT + timedelta(seconds=30)).isoformat())
         rest = dict(venue="polymarket_us", event_id="game", market_id="rest", reason=None)
         rest_started, stream_published = asyncio.Event(), asyncio.Event()
         writes, acknowledged = [], []
@@ -451,11 +453,13 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
             await stream_published.wait()
             return {"rest": rest}
 
-        async def save(observations):
+        async def save(observations, *, committed):
             writes.append(set(observations))
             if "stream" in observations:
                 await rest_started.wait()
                 stream_published.set()
+                if stream_committed:
+                    committed.update(observations)
                 return stream_committed
             return True
 
@@ -590,7 +594,8 @@ def test_pmus_stream_keeps_delivering_across_rest_rotation_with_six_fallback_slo
         trader.stream = stream
         monkeypatch.setattr(trader, 'synchronized', lambda *_a, **_kw: {})
 
-        async def save(observations):
+        async def save(observations, *, committed):
+            committed.update(observations)
             turns.append(observations)
             return True
 
@@ -2398,3 +2403,126 @@ def test_exchange_main_total_requires_two_complete_exact_pairs_with_a_fresh_cons
     assert F(ref["probability"]) == F(5, 11) / (F(5, 11) + F(11, 21))
     rows[2]["facts"]["price_american"] = "-130"
     assert native_trading.reference(quoted, game, rows, at=AT)[0]["book"] == "fanduel"
+
+
+def test_busy_exchange_rechecks_same_receipt_exclusively_and_respects_stop():
+    from app.collection.native_trading import NativeTrading
+    from app.storage.native_trading import SERIAL_REQUIRED
+
+    async def replay(stop):
+        worker = NativeTrading(None, now=lambda: AT)
+        calls = []
+        worker.enabled = lambda *_: not stop or not calls
+
+        def write(batch, *, exchange=None, timing=None):
+            calls.append((exchange, batch['side']['received_at']))
+            return dict(state='deferred', reason=SERIAL_REQUIRED) if exchange else dict(state='ready', published=1)
+
+        worker.write = write
+        book = dict(venue='kalshi', scheduled_start=(AT+timedelta(minutes=25)).isoformat(),
+                    received_at=AT.isoformat(), valid_until=(AT+timedelta(seconds=30)).isoformat())
+        assert await worker.save({'side': book}) == (not stop)
+        assert calls == [('kalshi', AT.isoformat())] + ([] if stop else [(None, AT.isoformat())])
+        assert not worker.publication_active and not worker.active_exchanges
+
+    asyncio.run(replay(False))
+    asyncio.run(replay(True))
+
+
+@pytest.mark.parametrize("lanes", [1, 2])
+def test_exchange_reads_overlap_only_one_previous_write_and_keep_venue_order(monkeypatch, lanes):
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        monkeypatch.setenv("PREDICT_EXCHANGE_WRITERS", str(lanes))
+        monkeypatch.setattr("app.collection.native_trading.TURN_PAUSE_SECONDS", 0)
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        trader = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        attempts, writes = [], []
+        first, second, release, finished = (asyncio.Event() for _ in range(4))
+        trader._book_plan = lambda *args: ({"side": {}}, {})
+
+        async def read(*args, **kwargs):
+            if len(attempts) == 2:
+                await asyncio.Future()
+            attempts.append(len(attempts) + 1)
+            if len(attempts) == 2:
+                second.set()
+            return {"side": dict(venue="kalshi", sequence=attempts[-1])}
+
+        async def publish(books):
+            writes.append(books["side"]["sequence"])
+            if len(writes) == 1:
+                first.set()
+                await release.wait()
+            else:
+                finished.set()
+            return True
+
+        trader.read_exchanges, trader.save = read, publish
+        task = asyncio.create_task(trader.books(None, None, "kalshi"))
+        try:
+            await asyncio.wait_for(first.wait(), 2)
+            if lanes == 2:
+                await asyncio.wait_for(second.wait(), 2)
+                queue = trader.progress["feed_activity"]["kalshi"]["publication_queue"]
+                assert queue["waiting_sides"] == 1 and queue["waiting_bytes"] > 0
+                assert queue["active_sides"] == 1 and queue["waiting_since"] == AT.isoformat()
+            else:
+                assert attempts == [1]
+            assert writes == [1]
+            release.set()
+            await asyncio.wait_for(finished.wait(), 2)
+            assert writes == [1, 2]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+
+    asyncio.run(exercise())
+
+
+def test_partial_stream_save_only_acknowledges_the_committed_side():
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        trader = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        selected = {key: dict(venue="polymarket_us", market_id=key) for key in ("saved", "missing")}
+        acknowledged = {}
+
+        async def read(*args, **kwargs):
+            return selected
+
+        trader.read_exchanges = read
+        trader.write = lambda batch, **kw: dict(state="deferred", reason="native_snapshot_capacity", published=1,
+            side_outcomes={"saved": dict(disposition="accepted", reason=None, revision="snapshot"),
+                           "missing": dict(disposition="deferred", reason="native_snapshot_capacity")})
+        stream = SimpleNamespace(acknowledge=acknowledged.update)
+        await trader.publish_exchange_books(None, stream, {}, {}, AT + timedelta(seconds=6))
+        assert acknowledged == {"saved": selected["saved"]}
+        assert trader.progress["feed_activity"]["polymarket_us"]["publication_outcomes"] == {"accepted": 1, "deferred": 1}
+
+    asyncio.run(exercise())
+
+
+def test_price_withdrawal_and_renewal_do_not_modify_other_views_of_the_same_snapshot():
+    from app.storage.native_trading_projection import dashboard_row, projection_view
+
+    saved = dict(id="offer", market_id="line", venue="kalshi", revision="new", pull_id="pull",
+                 times=dict(received_at=AT.isoformat()), display=dict(posted_odds="+100", net_ev="5%"),
+                 posted=dict(value="50", native_price_probability="1/2"),
+                 calculation=dict(net_ev_ratio="1/20"), liquidity=dict(modeled_fills=[dict(price="1/2")]))
+    head = dict(show_witnesses=True, has_http_book=True, snapshot_book_reason=None, legacy_reference=None,
+                dashboard_last_known=dict(saved_reference=dict(revision="previous", valid_until="original")),
+                available_dashboard_witnesses=["previous"], reference_current=True, reference_changed=False,
+                ranked_until=AT + timedelta(minutes=5), lifecycle_until=None, valuation_gap=None,
+                reference_valid_until=AT + timedelta(minutes=4))
+    before = deepcopy((saved, head))
+    removed = dashboard_row(projection_view(saved), dict(head, fresh=False, active=False,
+                                                         book_reason="native_market_withdrawn"))
+    renewed = dashboard_row(projection_view(saved), dict(head, fresh=True, active=True, book_reason=None))
+    assert removed["posted"]["value"] is None and removed["display"]["net_ev"] is None
+    assert renewed["posted"]["value"] == "50" and renewed["display"]["net_ev"] == "5%"
+    assert renewed["saved_reference"]["evidence_available"] and renewed["saved_reference"]["valid_until"] is None
+    assert (saved, head) == before

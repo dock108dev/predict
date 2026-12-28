@@ -92,15 +92,21 @@ def enroll(db, run, game, at: datetime, originals):
         WHERE o.run_id=%s AND o.original->>'paper_policy'='main-first-v1'
           AND o.original#>>'{row,canonical_game_id}'=%s ORDER BY o.id""", (run['id'], game)).fetchall()
     if previous:
+        # Sample the reason separately from candidate economics. None of
+        # these outcomes consumes an attempt or starts independent checks.
+        if any(o['status'] == 'filled' for o in previous):
+            return 'already_filled'
         finished = {o['episode']:o['finished_at'] for o in previous if o['status'] in ('abstained','unfilled')}
-        if any(o['episode'] not in finished for o in previous) or at < max(finished.values()) + main_first.COOLDOWN:
-            return
+        if any(o['episode'] not in finished for o in previous):
+            return 'comparison_pending'
+        if at < max(finished.values()) + main_first.COOLDOWN:
+            return 'comparison_cooldown'
         # A disappeared peer or a different ticker alone cannot reopen a
         # game. Retest a previously successful but unselected peer against
         # genuinely new terms, never an unchanged rejection or failed fill.
         current = {o['economic_key'] for o in originals}
         if not current.difference(o['economic_key'] for o in previous):
-            return
+            return 'comparison_unchanged'
         failures = {o['economic_key']: str(o['id']) for o in previous
                     if o['disposition'] != 'confirmed' or o['winner']}
         omitted = [failures[key] for key in sorted(current.intersection(failures))]

@@ -247,11 +247,12 @@ the saved fill details when the current connection can reopen the order.
 
 ## Dashboard alternate odds
 
-Set `PREDICT_DASHBOARD_ALT_ODDS_LIMIT` to a positive integer from 100 through
+Use the optional shared file `.local/dashboard-alt-odds-limit` (deployed
+as `state/dashboard-alt-odds-limit`). Enter one positive integer from 100 through
 100000. The default is `500`. For example, `400` keeps alternate spread and
-total asks from −400 through +400 inclusive. Use the same environment value
-for the app and data processes before startup. The managed Compose configuration
-passes one value to both. Apply changes on the next coordinated restart,
+total asks from −400 through +400 inclusive. For local overrides set
+`PREDICT_DASHBOARD_ALT_ODDS_LIMIT` to the same value for both processes.
+The environment takes precedence. Apply changes on the next coordinated restart,
 preferably between studies so their coverage periods remain comparable.
 
 The [Dashboard offer query](../app/storage/native_trading_dashboard.py)

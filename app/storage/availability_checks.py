@@ -8,7 +8,8 @@ from datetime import timedelta
 from psycopg.types.json import Jsonb
 
 from app.comparison import availability_result, availability_sportsbook, main_first
-from .store import encoded
+from app.comparison.source_clock import exchange_expiry
+from .store import encoded, stamp
 from . import availability as ledger
 
 
@@ -87,12 +88,13 @@ def save(db, job, leg, value):
         terminal = row['disposition'] not in ('pending', 'checking')
         at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
         main = job['original'].get('paper_policy') == main_first.POLICY
-        cutoff = job['committed_at'] + ledger.WINDOW
+        check_until = job['committed_at'] + ledger.WINDOW
+        cutoff = check_until
         if main:
             # The verifier's five seconds are inclusive. Quote expiry and
             # the five-minute close are exclusive, including during pricing.
             cutoff = min(cutoff, row['deadline'] - timedelta.resolution)
-        value = dict(value, persisted_at=at.isoformat(), timely=at <= cutoff)
+        value = dict(value, persisted_at=at.isoformat(), timely=at <= check_until)
         if leg == 'exchange':
             evidence.update(requests=value['requests'])
         if not terminal:
@@ -107,9 +109,14 @@ def save(db, job, leg, value):
         evidence[leg] = value
         complete = not terminal and 'exchange' in evidence and 'sportsbook' in evidence
         disposition = None
+        exchange_until = None
         if complete:
             verdict = _verdict(job, evidence, at, reason)
             disposition = verdict['disposition']
+            if main and disposition in ('confirmed', 'price_moved', 'insufficient_depth', 'edge_below_threshold'):
+                # The independent book can expire while the verdict waits for SQL.
+                book = evidence['exchange']['book']
+                exchange_until = exchange_expiry(book, stamp(book['valid_until']))
             evidence = dict(verdict, **{k: v for k, v in evidence.items()
                                         if k in ('exchange', 'sportsbook', 'sportsbook_claimed_at', 'requests')})
             for field in ('stage', 'cooldown'):
@@ -125,14 +132,16 @@ def save(db, job, leg, value):
                 evidence = dict(availability_result.unknown('verification_capacity'),
                                 **{leg: dict(reason='verification_capacity')})
                 disposition = 'inconclusive'
+                exchange_until = None
         # Sample after pricing, inside the write itself. Keep both leg
         # verdicts but make the stored overall verdict agree with the row.
         db.execute("""WITH sample AS MATERIALIZED (
                 SELECT clock_timestamp() AS at, %s::timestamptz AS cutoff,
+                       %s::timestamptz AS check_until, %s::timestamptz AS exchange_until,
                        %s::text AS leg, %s::text AS verdict, %s::jsonb AS evidence
             ), marked AS (
                 SELECT *, jsonb_set(evidence,ARRAY[leg], (evidence->leg) ||
-                    jsonb_build_object('persisted_at',at,'timely',at<=cutoff)) AS saved
+                    jsonb_build_object('persisted_at',at,'timely',at<=check_until)) AS saved
                 FROM sample
             )
             UPDATE public.availability_observation o SET
@@ -140,13 +149,17 @@ def save(db, job, leg, value):
                 response_at=COALESCE(o.response_at,(m.saved#>>'{exchange,response_at}')::timestamptz),
                 persisted_at=CASE WHEN verdict IS NULL THEN o.persisted_at ELSE at END,
                 disposition=CASE WHEN verdict IS NULL THEN o.disposition
-                    WHEN at>cutoff THEN 'late' ELSE verdict END,
+                    WHEN at>cutoff THEN 'late'
+                    WHEN at>=exchange_until THEN 'inconclusive' ELSE verdict END,
                 result=CASE WHEN verdict IS NULL THEN saved
                     WHEN at>cutoff THEN saved || jsonb_build_object(
-                        'timely',false,'disposition','late','reason',leg || '_late','edge_survives',NULL)
+                        'timely',false,'disposition','late','edge_survives',NULL,
+                        'reason',CASE WHEN at<=check_until THEN 'observation_expired' ELSE leg || '_late' END)
+                    WHEN at>=exchange_until THEN saved || jsonb_build_object(
+                        'timely',true,'disposition','inconclusive','reason','stale','edge_survives',NULL)
                     ELSE saved || jsonb_build_object('timely',true) END
             FROM marked m WHERE o.id=%s""",
-            (cutoff, leg, disposition, Jsonb(evidence), job['id']))
+            (cutoff, check_until, exchange_until, leg, disposition, Jsonb(evidence), job['id']))
     if main and disposition:
         from .main_decisions import resolve
         resolve(db)

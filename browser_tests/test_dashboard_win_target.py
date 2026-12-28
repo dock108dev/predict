@@ -33,6 +33,15 @@ from tests.test_paper_first_decision_wave_sql import (
 )
 
 
+@web.middleware
+async def require_fixture_owner(request, handler):
+    if request.headers.get("Authorization") != encode_basic_auth(USERNAME, PASSWORD):
+        raise web.HTTPUnauthorized(
+            headers={"WWW-Authenticate": 'Basic realm="Predict fixture"'}
+        )
+    return await handler(request)
+
+
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardWinTarget(PregameFixture):
     async def test_exact_ask_membership_across_publications_with_and_without_paper(
@@ -191,6 +200,320 @@ class DashboardWinTarget(PregameFixture):
                     if report:
                         Path(report, "ask-changes.json").write_text(
                             json.dumps(changes, indent=2)
+                        )
+
+    async def test_exchange_revision_after_foreground_and_resume_with_no_study(self):
+        """Follow both published heads through a hidden phone and an open desktop."""
+        import asyncio
+        import os
+        from pathlib import Path
+        import re
+        from tempfile import TemporaryDirectory
+
+        from app.collection.native_trading_pmus_stream import DashboardMarketStream
+        from app.dashboard.prepared_views import PreparedViews
+        from app.storage.native_trading_dashboard import raw_game_offers
+        from tests.test_native_trading_sql import exchange_book
+
+        def now():
+            return datetime.now(timezone.utc)
+
+        self.ingest_current_schedule(now())
+        venues = ("kalshi", "polymarket_us")
+
+        # Both exchanges have a price here, but the sportsbook fixture
+        # supplies no matching line, so there is no EV to trigger a wake.
+        def unmatched_line(db, venue, **options):
+            book = exchange_book(db, now(), venue, **options)
+            record = book["_record"]
+            record["selection"]["signed_line"] = "-9/2"
+            record["quote"]["source"]["native_line"] = "-9/2"
+            book["contract"].update(expected(record))
+            return book
+
+        stream = DashboardMarketStream(now=now, allowed=lambda: True)
+        with self.connect() as db:
+            binding = unmatched_line(db, venues[1])
+        binding.update(
+            route="line",
+            native_side="Long",
+            reason=None,
+            scheduled_start=binding["_record"]["event"]["scheduled_start"],
+            terms_valid_until=(now() + timedelta(minutes=2)).isoformat(),
+        )
+        binding.pop("sequence")
+        identity = tuple(
+            binding[k]
+            for k in ("event_id", "market_id", "outcome_id", "opposite_outcome_id")
+        )
+        stream.wanted_markets["line"] = identity
+        subscribed = now().isoformat()
+
+        def publish(price, sequence):
+            tick = now()
+            frame = dict(
+                marketSlug="line",
+                state="MARKET_STATE_OPEN",
+                transactTime=tick.isoformat(),
+                bids=[],
+                offers=[dict(px=dict(currency="USD", value=price), qty="1000")],
+            )
+            stream._image(
+                frame,
+                json.dumps(frame).encode(),
+                subscribed,
+                subscription_id="fixture",
+                market_identity=identity,
+            )
+            updates = stream.ready({"polymarket_us": binding}, None, new_only=True)
+            with self.connect() as db:
+                updates["kalshi"] = dict(
+                    unmatched_line(db, "kalshi", price=price), sequence=sequence
+                )
+                assert native_trading.publish(db, updates, at=now())["published"] == 2
+                committed = now().isoformat()
+            stream.acknowledge(updates)
+            with self.connect() as db:
+                assert not db.execute("SELECT 1 FROM availability_run").fetchone()
+                heads = db.execute("""SELECT id,venue,canonical_game_id AS game,snapshot_id AS revision,
+                          book->>'received_at' AS receipt_at FROM native_trading_offer WHERE reference_valid_until IS NULL""").fetchall()
+                assert len(heads) == 2 and heads[0]["game"] == heads[1]["game"]
+                screen = raw_game_offers(db, heads[0]["game"], venues)
+                assert {row["view"]["revision"] for row in screen} == {
+                    h["revision"] for h in heads
+                }
+                return {
+                    h["venue"]: dict(
+                        h,
+                        commit_observed_by=committed,
+                        times=next(
+                            r["view"]["times"]
+                            for r in screen
+                            if r["view"]["id"] == h["id"]
+                        ),
+                    )
+                    for h in heads
+                }
+
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        provider.status = lambda: {}
+        first = publish("0.25", 11)
+        log = []
+        with (
+            TemporaryDirectory() as root,
+            patch("app.dashboard.research_api.connect", self.connect),
+            patch("app.dashboard.workspace_collection.connect", self.connect),
+        ):
+            prepared = PreparedViews(root)
+            app = create_app(provider, owner(), prepared=prepared)
+            app.middlewares.insert(0, require_fixture_owner)
+            async with TestServer(app) as server, async_playwright() as runtime:
+                async with await runtime.chromium.launch() as browser:
+                    tabs = []
+                    for venue in venues:
+                        for width in (390, 1360):
+                            tab = await browser.new_page(
+                                http_credentials={
+                                    "username": USERNAME,
+                                    "password": PASSWORD,
+                                },
+                                viewport={"width": width, "height": 844},
+                            )
+                            await tab.add_init_script("""window.events = [];
+                              window.EventSource = class extends EventSource {
+                                constructor(...args) {
+                                  super(...args);
+                                  this.addEventListener('message', event => {
+                                    const notice=JSON.parse(event.data);
+                                    window.events.push({ready:!!notice.ready,revision:notice.revision,
+                                       wide:notice.wide_ready?.default?.version,at:new Date().toISOString()});
+                                  });
+                                }
+                              };
+                              window.hideBoard = hidden => {
+                                Object.defineProperty(document, 'hidden', {configurable:true,value:hidden});
+                                document.dispatchEvent(new Event('visibilitychange'));
+                              };""")
+                            await tab.goto(
+                                str(
+                                    server.make_url(
+                                        "/?board_venue=" + venue + "&delivery_trace=1"
+                                    )
+                                )
+                            )
+                            row = tab.locator("#dashboard-rows tr[data-offer-revision]")
+                            await expect(row).to_have_attribute(
+                                "data-offer-revision", first[venue]["revision"]
+                            )
+                            await tab.wait_for_function(
+                                "events.some(event=>event.ready)", timeout=5000
+                            )
+                            await row.scroll_into_view_if_needed()
+                            tabs.append((tab, row, venue, width))
+
+                    def revisions(packet):
+                        return {
+                            quote["id"]: quote["revision"]
+                            for row in packet.get("rows", [])
+                            for quote in (row, *row.get("other_quotes", []))
+                            if quote.get("revision")
+                        }
+
+                    async def check(
+                        tab, row, venue, width, first, latest, prepared_at, change
+                    ):
+                        head = latest[venue]
+                        assert (
+                            head["id"] == first[venue]["id"]
+                            and head["revision"] != first[venue]["revision"]
+                        )
+                        resumed = None
+                        if width == 390:
+                            await expect(row).to_have_attribute(
+                                "data-offer-revision", first[venue]["revision"]
+                            )
+                            resumed = now().isoformat()
+                            await tab.evaluate("hideBoard(false)")
+                        await expect(row).to_have_attribute(
+                            "data-offer-revision", head["revision"], timeout=12000
+                        )
+                        await expect(row).to_contain_text("28¢")
+                        await expect(row).to_be_in_viewport()
+
+                        async def painted(surface):
+                            handle = await tab.wait_for_function(
+                                """([surface,revision]) =>
+                              performance.getEntriesByName('predict-'+surface+'-visible','mark')
+                              .find(entry=>entry.detail.revisions.includes(revision))?.detail""",
+                                arg=[surface, head["revision"]],
+                                timeout=5000,
+                            )
+                            detail = await handle.json_value()
+                            assert detail["response_at"] and detail["request_at"]
+                            return {
+                                k: detail.get(k)
+                                for k in (
+                                    "publication_id",
+                                    "snapshot_built_at",
+                                    "request_at",
+                                    "response_at",
+                                    "observed_at",
+                                    "operation_id",
+                                )
+                            }
+
+                        visible = await painted("dashboard")
+                        async with tab.expect_response(
+                            "**/api/research/dashboard-liquidity"
+                        ) as response:
+                            await row.locator("[data-exact-quote]").first.click()
+                        body = await (await response.value).json()
+                        assert (
+                            body["result"]["preview_offer"]["revision"]
+                            == head["revision"]
+                        )
+                        await expect(
+                            tab.locator("#dashboard-inspector-content")
+                        ).to_have_attribute(
+                            "data-current-exact", re.compile(head["revision"])
+                        )
+                        inspector = await painted("inspector")
+                        await tab.keyboard.press("Escape")
+                        async with tab.expect_response(
+                            lambda response: (
+                                urlsplit(response.url).path == "/api/research/dashboard"
+                                and response.status == 200
+                            )
+                        ) as manual:
+                            await tab.locator("#dashboard-reload").click()
+                        refreshed = await (await manual.value).json()
+                        assert revisions(refreshed)[head["id"]] == head["revision"]
+                        await expect(row).to_have_attribute(
+                            "data-offer-revision", head["revision"]
+                        )
+                        if resumed:
+                            await tab.wait_for_function(
+                                "events.some(event=>event.ready)",
+                                timeout=5000,
+                            )
+                        events = await tab.evaluate("events")
+                        if not resumed:
+                            # Scoped changes can coalesce. The ready event
+                            # identifies the wide publication both tabs read.
+                            assert any(
+                                e.get("wide") == visible["publication_id"]
+                                for e in events
+                            ), events
+                        log.append(
+                            dict(
+                                **head,
+                                change=change,
+                                width=width,
+                                prepared_at=prepared_at,
+                                resume_at=resumed,
+                                events=events,
+                                visible=visible,
+                                inspector=inspector,
+                            )
+                        )
+
+                    for sequence, change in ((12, "reprice"), (13, "reconfirm")):
+                        for tab, _, _, width in tabs:
+                            await tab.evaluate("window.events=[]")
+                            if width == 390:
+                                await tab.evaluate("hideBoard(true)")
+                        latest = publish("0.28", sequence)
+                        if change == "reconfirm":
+                            for venue in venues:
+                                old = first[venue]["times"]
+                                new = latest[venue]["times"]
+                                assert old["confirmed_at"] < new["confirmed_at"]
+                                assert (
+                                    old["state_changed_at"] == new["state_changed_at"]
+                                )
+                        async with asyncio.timeout(15):
+                            while True:
+                                packet = prepared.frame("dashboard")
+                                if all(
+                                    revisions(packet).get(h["id"]) == h["revision"]
+                                    for h in latest.values()
+                                ):
+                                    prepared_at = packet["snapshot_built_at"]
+                                    break
+                                await asyncio.sleep(0.05)
+
+                        await asyncio.gather(
+                            *(
+                                check(*args, first, latest, prepared_at, change)
+                                for args in tabs
+                            )
+                        )
+                        first = latest
+
+                    # Keep desktop Inspectors open across one more same-price
+                    # confirmation. The modal covers the underlying table.
+                    inspectors = {}
+                    for tab, row, venue, width in tabs:
+                        if width == 1360:
+                            await row.locator("[data-exact-quote]").first.click()
+                            inspectors[venue] = tab.locator(
+                                "#dashboard-inspector-content"
+                            )
+                            await expect(inspectors[venue]).to_have_attribute(
+                                "data-current-exact",
+                                re.compile(first[venue]["revision"]),
+                            )
+                    latest = publish("0.28", 14)
+                    for venue, detail in inspectors.items():
+                        await expect(detail).to_have_attribute(
+                            "data-current-exact",
+                            re.compile(latest[venue]["revision"]),
+                            timeout=12000,
+                        )
+                    if report := os.getenv("PREDICT_CI_REPORT_ROOT"):
+                        Path(report, "exchange-resume.json").write_text(
+                            json.dumps(log, indent=2)
                         )
 
     async def test_kalshi_win_target_includes_direct_entry_fee(self):
@@ -435,6 +758,9 @@ class DashboardWinTarget(PregameFixture):
             .replace("2026-11-17T21:00:00Z", (at + timedelta(hours=1)).isoformat())
         )
         with self.connect() as db:
+            # The disposable database is shared across this test class.
+            # A stopped study from a prior journey still leaves a run row.
+            db.execute("TRUNCATE availability_run CASCADE")
             db.execute(
                 "TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot"
             )
@@ -607,16 +933,6 @@ class DashboardWinTarget(PregameFixture):
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NovigProductionQuoteJourney(WaveFixture):
     async def test_markets_games_and_win_25_share_the_committed_revision(self):
-        auth = encode_basic_auth(USERNAME, PASSWORD)
-
-        @web.middleware
-        async def require_owner(request, handler):
-            if request.headers.get("Authorization") != auth:
-                raise web.HTTPUnauthorized(
-                    headers={"WWW-Authenticate": 'Basic realm="Predict fixture"'}
-                )
-            return await handler(request)
-
         provider = InjectedTestProvider()
         provider.database_mode = True
         provider.status = lambda: {}
@@ -625,7 +941,7 @@ class NovigProductionQuoteJourney(WaveFixture):
             patch("app.dashboard.workspace_collection.connect", self.connect),
         ):
             app = create_app(provider, owner())
-            app.middlewares.insert(0, require_owner)
+            app.middlewares.insert(0, require_fixture_owner)
             async with TestServer(app) as server, async_playwright() as runtime:
                 async with await runtime.chromium.launch() as browser:
                     tab = await browser.new_page(

@@ -14,12 +14,16 @@ KICKOFF = AT + timedelta(minutes=10)
 FEE_MODE = dict(enabled=True)
 
 
-def test_dashboard_alternate_limit_configuration(monkeypatch):
+def test_dashboard_alternate_limit_configuration(monkeypatch, tmp_path):
+    monkeypatch.setattr("app.storage.store.ROOT", tmp_path)
     from app.storage.native_trading_dashboard import _alternate_odds_limit
 
     key = 'PREDICT_DASHBOARD_ALT_ODDS_LIMIT'
     monkeypatch.delenv(key, raising=False)
     assert _alternate_odds_limit() == 500
+    (tmp_path / '.local').mkdir()
+    (tmp_path / '.local' / 'dashboard-alt-odds-limit').write_text('600\n')
+    assert _alternate_odds_limit() == 600
     monkeypatch.setenv(key, '400')
     assert _alternate_odds_limit() == 400
     for invalid in ('-500', '99', '100001', '500.5', 'all'):

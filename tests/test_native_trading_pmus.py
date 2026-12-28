@@ -16,6 +16,7 @@ from app.collection.native_experiment_depth import NativeExperimentDepth
 from app.collection.native_receipt_audit import observation_receipts
 from app.collection.native_trading import NativeTrading
 from app.comparison.native_observation import PMUS_STREAM, adopt
+from app.storage.store import stamp
 from tests.test_dashboard_pmus_stream import AT, binding
 
 
@@ -86,7 +87,8 @@ def test_pmus_local_deferrals_remain_due_and_synchronized_markets_yield_their_tu
         trader.priced_expiries['renew', 'Long'] = now + timedelta(seconds=5)
         trader.pmus_rotation = 1
         trader.synchronized = lambda books, *_a, **_kw: {
-            k: b for k, b in books.items() if k[0] == 'hot-1' or k == ('distant', 'Long')
+            k: dict(b, valid_until=b['terms_valid_until'])
+            for k, b in books.items() if k[0] == 'hot-1' or k == ('distant', 'Long')
         }
 
         async def read(books, cutoff, **kwargs):
@@ -141,7 +143,7 @@ def test_pmus_new_stream_image_during_fallback_uses_existing_publisher(monkeypat
                                 valid_until=cutoff.isoformat(), levels=[dict(price='52/100', quantity='10')],
                                 receipts=[dict(status=200, requested_at=AT.isoformat())])}
 
-        async def save(books):
+        async def save(books, *, committed):
             nonlocal head
             book = books['side']
             is_stream = book['receipts'][0].get('source') == PMUS_STREAM
@@ -152,6 +154,8 @@ def test_pmus_new_stream_image_during_fallback_uses_existing_publisher(monkeypat
                     return False
             # Use the same authority and clock ordering as native_trading.publish.
             head = adopt(head, book, confirm_http=True, confirm_direct=True, dashboard=True)
+            if head is book:
+                committed.update(books)
             return True
 
         trader.save = save
@@ -442,16 +446,17 @@ def test_quiet_stream_yields_a_refresh_only_with_expiring_purchase_evidence():
     trader = NativeTrading(None, now=lambda: AT)
     stream = pmus.DashboardMarketStream(now=lambda: AT, allowed=lambda: True)
     cutoff = AT + timedelta(seconds=6)
-    for key, age, seconds in [('quiet', 25, 5), ('current', 2, 28), ('renewed', 45, 24), ('halt', 40, -10)]:
+    for key, age, seconds in [('quiet', 25, 5), ('unset', 36, None), ('current', 2, 28), ('renewed', 45, 24), ('halt', 40, -10)]:
         for side in ('Long', 'Short'):
             trader.bindings[key, side] = binding(key, hours=.5, side=side)
-            trader.priced_expiries[key, side] = AT + timedelta(seconds=seconds)
+            if seconds is not None:
+                trader.priced_expiries[key, side] = AT + timedelta(seconds=seconds)
         identity = '27', key, 'Long', 'Short'
         stream.wanted_markets[key] = identity
         stream.images[key] = dict(market_identity=identity, source_at=(AT-timedelta(seconds=age)).isoformat(),
                                   reason='native_market_halted' if key == 'halt' else None)
     plan, desired = trader._book_plan('polymarket_us', stream)
-    assert set(plan) == {('quiet', 'Long'), ('quiet', 'Short')}
+    assert set(plan) == {(key, side) for key in ('quiet','unset') for side in ('Long','Short')}
 
     async def no_update(*args, **kwargs):
         return {}
@@ -481,3 +486,40 @@ def test_synchronized_kalshi_expiry_cannot_block_ordinary_refresh_or_override_ha
     result = asyncio.run(trader.read_exchanges(SimpleNamespace(read_native=read), None, plan, {}, cutoff))
     assert result.pop('due')['refreshed']
     assert result == {key: images[key] for key in ('halt', 'later', 'fresh')}
+
+
+@pytest.mark.parametrize("remaining,expiry,price_age,expected", [
+    (3601, None, 60, True), (3600, None, 60, False), (301, None, 60, False), (300, None, 60, True),
+    (600, 6.001, 60, True), (600, 6, 60, False), (600, 5.999, 60, False),
+    (600, None, 24, False), (600, None, 23.999, True),
+])
+def test_stream_renewal_uses_exclusive_book_deadline_and_purchase_edges(remaining, expiry, price_age, expected):
+    from app.collection.native_trading import _covered
+
+    stream = pmus.DashboardMarketStream(now=lambda: AT, allowed=lambda: True)
+    side = binding('line', hours=remaining / 3600)
+    identity = '27', 'line', 'Long', 'Short'
+    stream.wanted_markets['line'] = identity
+    stream.images['line'] = dict(market_identity=identity, source_at=(AT-timedelta(seconds=price_age)).isoformat())
+    committed = None if expiry is None else AT + timedelta(seconds=expiry)
+    assert _covered(stream, side, AT, committed) is expected
+
+
+@pytest.mark.parametrize('dependency', ['fee_valid_until', 'identity_valid_until', 'phase_valid_until',
+                                        'terms_valid_until', 'lifecycle_valid_until'])
+def test_renewing_a_price_does_not_extend_other_evidence(dependency):
+    from app.collection.native_trading import _covered
+
+    stream = pmus.DashboardMarketStream(now=lambda: AT, allowed=lambda: True)
+    side = binding('line', hours=.25)
+    due = AT + timedelta(seconds=6)
+    side[dependency] = due.isoformat()
+    identity = '27', 'line', 'Long', 'Short'
+    stream.wanted_markets['line'] = identity
+    image = dict(market_identity=identity, source_at=AT.isoformat(), received_at=AT.isoformat(),
+                 levels=dict(Long=[], Short=[]), reason=None, native_book={}, receipt={})
+    stream.images['line'] = image
+    assert not _covered(stream, side, AT, AT + timedelta(seconds=30))
+    assert stamp(stream._book(side, image)['valid_until']) == due
+    proof = dict(received_at=AT.isoformat(), headers=dict(date=format_datetime(AT, usegmt=True)))
+    assert stamp(NativeExperimentDepth._book_window(side, proof)['valid_until']) == due
