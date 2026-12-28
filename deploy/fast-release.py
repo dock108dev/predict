@@ -31,6 +31,7 @@ SCHEMA_MAINTENANCE_REQUIRED = (
 # Only early exits from release.sh, before any service change. A late
 # schema change, rollback, disconnect or conflicting response needs readback.
 FAST_REFUSALS = {
+    "Staging evaluation in progress. Main handoff refused.": "staging_active",
     SCHEMA_MAINTENANCE_REQUIRED: "schema_pending",
     "Fast release could not verify the existing schema; current services unchanged.": "schema_unverified",
     "Collection continuity unavailable. No services changed. Keep the running owner and review the handoff or maintenance plan.": "collection_continuity",
@@ -770,6 +771,8 @@ class Release:
                     )
                 if self.result.get("handoff_uncertain"):
                     summary.write("Handoff uncertain. Reconcile the host log, lock and running digests before retrying.\n\n")
+                elif self.result.get("refusal") == "staging_active":
+                    summary.write("Staging owns the host. Main was refused before rollout. Follow the guarded promotion procedure in docs/hetzner.md after the study stops. Rerunning CI cannot switch the host.\n\n")
                 elif self.result.get("maintenance_required"):
                     summary.write("Maintenance required. The host refused deployment before rollout because migrations are pending. Obtain separate approval for guarded backup and migration.\n\n")
                 elif self.result.get("refusal") == "schema_unverified":
@@ -823,7 +826,9 @@ def main():
         except Exception as error:
             # Subprocess exceptions and raw server logs may contain secrets.
             # Report bounded categories only and suppress the original traceback.
-            release.result.update(status="FAIL", reason=type(error).__name__)
+            release.result.update(
+                status="FAIL", reason=release.result.get("refusal", type(error).__name__)
+            )
             raise SystemExit("Release failed. See the sanitized release summary.") from None
         finally:
             release.report(handoff=sys.argv[1:] == ["--handoff"])

@@ -153,6 +153,7 @@ PENDING = "Schema maintenance required; current services unchanged. Use the full
 UNVERIFIED = (
     "Fast release could not verify the existing schema; current services unchanged."
 )
+STAGING = "Staging evaluation in progress. Main handoff refused."
 
 
 @pytest.mark.parametrize(
@@ -160,6 +161,11 @@ UNVERIFIED = (
     [
         (1, PENDING, "schema_pending", "Maintenance required"),
         (1, UNVERIFIED, "schema_unverified", "Schema unverified"),
+        (1, STAGING, "staging_active", "Staging owns the host"),
+        (255, STAGING, None, "Handoff uncertain"),
+        (1, STAGING + "\n" + PENDING, None, "Handoff uncertain"),
+        (1, "PREDICT_RELEASE_DEPLOYED stale\n" + STAGING, None, "Handoff uncertain"),
+        (0, STAGING, None, "Handoff uncertain"),
         (
             1,
             "Collection continuity unavailable. Reconcile running collector with collection-enabled.",
@@ -186,6 +192,11 @@ UNVERIFIED = (
     ids=[
         "pending",
         "unverified",
+        "staging",
+        "staging-disconnect",
+        "staging-conflict",
+        "staging-after-receipt",
+        "staging-wrong-exit",
         "continuity",
         "disconnect",
         "trailing",
@@ -1087,7 +1098,7 @@ def test_foreign_stale_or_unqualified_manifest_cannot_reach_ssh(release, changes
 
 
 @pytest.mark.parametrize(
-    "outcome", ["disconnect", "duplicate", "mixed", "refusal", "installed"]
+    "outcome", ["disconnect", "duplicate", "mixed", "refusal", "staging", "installed"]
 )
 def test_only_sanitized_verified_receipt_and_warnings_leave_runner(
     release, monkeypatch, capsys, tmp_path, outcome
@@ -1106,6 +1117,13 @@ def test_only_sanitized_verified_receipt_and_warnings_leave_runner(
         result = original(command, **kwargs)
         if command[0] == "ssh":
             log = receiver.directory / "server-release.log"
+            if outcome == "staging":
+                path = Path(__file__).resolve().parents[1] / "deploy/staging-host.py"
+                guard = subprocess.run(
+                    ["sh"], input=run_path(str(path))["BLOCK"], capture_output=True
+                )
+                log.write_bytes(guard.stderr)
+                return guard
             installed = log.read_text()
             # release.sh logs its database check and may log authorized
             # collector replacement before the terminal release receipt.
@@ -1151,7 +1169,7 @@ def test_only_sanitized_verified_receipt_and_warnings_leave_runner(
     receipt = json.loads(metrics.read_text())
     assert len(receiver.requests) == 1
     assert receipt["deployed"] == (outcome == "installed")
-    assert receipt["handoff_uncertain"] == (outcome != "installed")
+    assert receipt["handoff_uncertain"] == (outcome not in ("installed", "staging"))
     if receipt["deployed"]:
         assert receipt["receipt"] == " ".join(
             [
@@ -1166,6 +1184,10 @@ def test_only_sanitized_verified_receipt_and_warnings_leave_runner(
             "other",
         ]
         assert "offsite_queue" in summary.read_text()
+    elif outcome == "staging":
+        assert receipt["status"] == "FAIL" and "receipt" not in receipt
+        assert receipt["reason"] == receipt["refusal"] == "staging_active"
+        assert "Staging owns the host" in summary.read_text()
     else:
         assert "receipt" not in receipt and "Handoff uncertain" in summary.read_text()
 

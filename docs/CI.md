@@ -160,6 +160,7 @@ publication. A manual Full run alone cannot supply release proof.
 | Validation failed | Inspect the latest readiness and test reports. Missing, failed, cancelled, expired, unrelated or inconsistent PR evidence cannot start a handoff. Correct the failure first. |
 | Maintenance required | Schedule the [guarded maintenance procedure](hetzner.md#releases) with backup and migration. Never rerun ordinary deployment to force a schema change. |
 | Schema unverified | Check database access and the installed ledger against the migration checksums. A failed read cannot establish a pending migration. |
+| Staging owns the host | The staging guard refused main before rollout (`staging_active`). Reconcile the active study and follow the [guarded return to main](hetzner.md#returning-from-checked-staging-to-main) in an approved window. Retrying CI cannot transfer ownership. |
 | Collection continuity unavailable | Leave the collector running. Check applied Compose, role settings and the collector digest. Hold releases requiring replacement until a safe transfer is proven or a disruptive window is explicitly authorized. |
 | Installed | Read back the exact digests, migration checksums, worker heartbeat and source progress. A passing workflow alone cannot establish installation. |
 | Handoff uncertain | Reconcile the host marker, rollback logs and running digests before any retry. |
