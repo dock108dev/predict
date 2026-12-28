@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction as F
 import json
+import os
 from sys import getsizeof
 from time import monotonic
 
@@ -642,6 +643,46 @@ def _sportsbook_line_role(reference):
               HAVING count(*)=2 AND count(DISTINCT input->>'side')=2) pair)"""
 
 
+def _alternate_odds_limit():
+    raw = os.environ.get("PREDICT_DASHBOARD_ALT_ODDS_LIMIT", "500")
+    if not raw.isascii() or not raw.isdecimal() or not 100 <= int(raw) <= 100_000:
+        raise ValueError("PREDICT_DASHBOARD_ALT_ODDS_LIMIT must be an integer from 100 to 100000")
+    return int(raw)
+
+
+ALTERNATE_ODDS_LIMIT = _alternate_odds_limit()
+
+
+def _dashboard_offer_scope(posted, reference, parameters):
+    """One pre-ranking boundary for Dashboard offers, including raw reads.
+
+    Check the posted ask, never rounded odds, fair probability or fees.
+    Resolve unknown native roles from the same exact pairs as the board.
+    Unpriced and unclassified offers still provide coverage evidence.
+    """
+    for key, odds in (("alt_low", ALTERNATE_ODDS_LIMIT), ("alt_high", -ALTERNATE_ODDS_LIMIT)):
+        bound = dashboard_price(odds)
+        parameters[key + "_numerator"] = bound.numerator
+        parameters[key + "_denominator"] = bound.denominator
+    price = f"NULLIF({posted}->>'native_price_probability','')"
+    outside = f"{_wire_ratio_bound(price, '<', 'alt_low')} OR {_wire_ratio_bound(price, '>', 'alt_high')}"
+    return f"""CASE WHEN o.family NOT IN ('spread','total') OR o.line_role='main' THEN true
+        WHEN {outside} THEN COALESCE(NULLIF(o.line_role,'unknown'), {_sportsbook_line_role(reference)})
+             IS DISTINCT FROM 'alternate'
+        ELSE true END"""
+
+
+def raw_game_offers(db, game, venues):
+    """Dashboard membership with the original book, independent of any EV calculation."""
+    parameters = dict(game=game, venues=list(venues))
+    scope = _dashboard_offer_scope("(s.payload->'row'->'posted')", "(s.payload->'reference')", parameters)
+    return db.execute(f"""SELECT o.active,o.book,o.record,o.game_link,
+            (s.payload->'row') - ARRAY['other_quotes','liquidity','display','calculation'] AS view
+        FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON o.snapshot_id=s.id
+        WHERE o.canonical_game_id=%(game)s AND o.venue=ANY(%(venues)s) AND {scope}
+        ORDER BY o.id""", parameters).fetchall()
+
+
 def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_reference=False,
                          include_inputs=False, exact=False):
     if not ids:
@@ -797,6 +838,7 @@ def _current_market_heads(
     search=None, update_scope=None, focused=False, compact=None,
     qualified=True, stake=None, shortest=None, longest=None, filter_odds=False, priced_only=False, main_only=False,
     paper=False, observed=False, include_recheck=False, worktable=False, by_member=False, snapshot_cache=None,
+    removed_pins=None,
 ):
     """Read and classify the committed offer, book and valuation together.
 
@@ -878,6 +920,13 @@ def _current_market_heads(
     legacy_novig = """(o.venue='novig' AND NOT COALESCE(snap."row" ? 'main_line',false))"""
     line_role = f"""CASE WHEN {legacy_novig} THEN {line_role_sql('o.line_role', 'snap.reference')}
         ELSE o.line_role END"""
+    offer_scope = _dashboard_offer_scope("rank.posted", "snap.reference", parameters)
+    pin_verdict = ""
+    if pins and removed_pins is not None:
+        # Omitting a pinned price means "partial update" to the client.
+        # Return its identity once to retire the old price, without ranking it.
+        pin_verdict = f", CASE WHEN o.id=ANY(%(pins)s) THEN NOT ({offer_scope}) END AS remove_pin"
+        offer_scope = f"(o.id=ANY(%(pins)s) OR {offer_scope})"
     if focused:
         # A scope notification only invalidates the previous read. It can
         # represent many offers. Check every exact pin and every in-scope
@@ -903,7 +952,7 @@ def _current_market_heads(
                     + interval '{reference_age} seconds'>%(at)s
             ELSE true END"""
         membership = (
-            f"WHERE ((({horizon_filter}) AND o.active AND {book_eligible}"
+            f"WHERE {offer_scope} AND ((({horizon_filter}) AND o.active AND {book_eligible}"
             f" AND o.reference_valid_until IS NOT NULL AND ({scope_filter}{update_filter}) AND {qualifies})"
             " OR o.id=ANY(%(pins)s)) LIMIT %(read_limit)s"
         )
@@ -912,7 +961,7 @@ def _current_market_heads(
         in_scope = f", ({scope_filter}{update_filter}) IS TRUE in_scope"
     else:
         membership_scope = search_filter if worktable else f" AND ({scope_filter})"
-        membership = f"WHERE (NOT %(fresh_only)s OR (o.active AND {book_eligible})){membership_scope}"
+        membership = f"WHERE {offer_scope} AND (NOT %(fresh_only)s OR (o.active AND {book_eligible})){membership_scope}"
         candidate_heads = f"(({horizon_filter}) OR o.id=ANY(%(pins)s)) AND ({selected_venues})"
         in_scope = ""
     if priced_only:
@@ -1120,7 +1169,7 @@ def _current_market_heads(
         + _game_closed("o.game_link", "%(at)s", phase=phase)
         + """ game_closed,
         o.starts_at<=%(at)s OR o.starts_at>%(until)s outside_window
-        """ + in_scope + paper_fields + worktable_fields + " FROM book_heads o " + snapshot_join
+        """ + in_scope + pin_verdict + paper_fields + worktable_fields + " FROM book_heads o " + snapshot_join
         + source_join
         + f""" {pending_join} LEFT JOIN LATERAL jsonb_to_record({snapshot_payload})
         snap("row" jsonb, fee_mode jsonb, reference jsonb, reference_delivery_revision text,
@@ -1199,6 +1248,11 @@ def _current_market_heads(
         health = parameters['reference_health'] = _reference_health(db, at)
     for found in rows:
         if found["bet_id"] is None:
+            continue
+        if found.get("remove_pin"):
+            removed_pins.append(dict(id=found["id"], venue=found["venue"],
+                                     ranked_bet_id=hashed(dashboard_bet_key(found)),
+                                     outside_odds_filter=True, eligibility_reason="outside_odds_filter"))
             continue
         if rejected_reference(health, (found.get('game_link') or {}).get('sgo_event_id'),
                               found['committed_reference_checked_at']):
@@ -1463,8 +1517,10 @@ def dashboard(
         start = monotonic()
         first_page_heads = _first_page_heads(db, at=at, until=parameters["until"], limit=limit)
         timings["first_page_heads"] = (monotonic() - start) * 1000
+    removed_pins = []
     current, tracked, mode, search_filter, count = _current_market_heads(
-        db, parameters=parameters, at=at, timings=timings, pins=pins, search=search,
+        db, removed_pins=removed_pins if live_projection and not worktable else None,
+        parameters=parameters, at=at, timings=timings, pins=pins, search=search,
         ids=recent_heads,
         update_scope=update_scope, focused=focused, compact=first_page_heads,
         qualified=qualified, stake=minimum, shortest=shortest, longest=longest, filter_odds=filter_odds,
@@ -1536,6 +1592,7 @@ def dashboard(
         packet = dashboard_live_packet(tracked, positive, displayed, {},
                                         bool(displayed) and parameters["reference_health"]["interrupted"], ranked=ranked)
         timings["presentation"] = (monotonic() - start) * 1000
+        packet["tracked_offers"].extend(removed_pins)
         return dict(packet,
                     filters=dict(min_depth_usd=wire(minimum), odds_min=odds_min, odds_max=odds_max),
                     fee_mode=mode)
@@ -1716,6 +1773,7 @@ def dashboard(
                 packet['novig_continuation'] = continuation
     elif live_projection and qualified:
         packet.update(dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted))
+        packet["tracked_offers"].extend(removed_pins)
         packet["fee_mode"] = mode
     if first_page_heads and first_page_heads["offers"] > len(first_page_heads["selected"]):
         packet["landing_sampled"] = True

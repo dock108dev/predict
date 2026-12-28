@@ -6,7 +6,7 @@ export const venueOfferKey = row => JSON.stringify([betKey(row), row.venue, row.
 // Include the same committed quotes for expiry, paint and delivery evidence.
 export function dashboardQuotes(packet) {
   return [...(packet.rows || []).flatMap(row => [row, ...(row.other_quotes || [])]),
-    ...(packet.tracked_offers || []), ...(packet.positive_offers || []), ...(packet.ranked_offers || [])];
+    ...(packet.tracked_offers || []).filter(row => !row.outside_odds_filter), ...(packet.positive_offers || []), ...(packet.ranked_offers || [])];
 }
 
 export function withPreparedCompatibility(packet) {
@@ -51,6 +51,7 @@ export function mergeCommittedOffers(snapshot, packet, {pins, snapshotPins, reco
     if (!pins.has(row.id) && !reconciliation && !venueEmpty) return row;
     const key = venueOfferKey(row);
     const candidate = matching.get(key);
+    if (candidate?.outside_odds_filter) return null;
     const previous = prior.get(key) || row;
     // A partial read can omit the exact offer. Keep its published result
     // until the source supplies a replacement or confirms the venue is empty.
@@ -63,7 +64,8 @@ export function mergeCommittedOffers(snapshot, packet, {pins, snapshotPins, reco
   const scope = packet.update_scope;
   const inScope = row => row.league === scope.sport && (!scope.family || row.family === scope.family) &&
     (!scope.venue || row.venue === scope.venue) && (!scope.prefix || row.id.startsWith(scope.prefix));
-  const priorPositive = scope ? (snapshot.positive_offers || []).filter(row => !inScope(row)) : [];
+  const priorPositive = scope ? (snapshot.positive_offers || []).filter(row =>
+    !inScope(row) && !matching.get(venueOfferKey(row))?.outside_odds_filter) : [];
   const priorRanked = scope ? (snapshot.ranked_offers || []).filter(row => !inScope(row))
     .map(row => matching.get(venueOfferKey(row)) || row)
     .filter(row => !row.eligibility_reason && !emptyVenues.has(row.venue)) : [];

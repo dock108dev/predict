@@ -93,12 +93,11 @@ def price(head, inputs, at, mode, controls, unavailable=None):
 
 def _read(db, run, game, kickoff, at, writes):
     from . import main_measurements
+    from .native_trading_dashboard import raw_game_offers
 
-    heads = db.execute("""SELECT o.active,o.book,o.record,o.game_link,
-            (s.payload->'row') - ARRAY['other_quotes','liquidity','display','calculation'] AS view
-        FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON o.snapshot_id=s.id
-        WHERE o.canonical_game_id=%s AND o.venue=ANY(%s) ORDER BY o.id""",
-        (game,list(availability.VENUES))).fetchall()
+    heads = raw_game_offers(db, game, availability.VENUES)
+    if not heads:
+        return
     anchors = native_trading.anchors(db, at)
     mode, controls = fee_mode.read(db), availability.health(db, at)
     inputs, samples, originals = {}, [], []

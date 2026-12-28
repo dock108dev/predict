@@ -16,6 +16,52 @@ class MainFirst(LatestBoardFixture):
             db.execute("TRUNCATE availability_run, ev_experiment_game, native_trading_offer, native_trading_snapshot, current_event, sgo_quote_revision CASCADE")
             self.run = availability.control(db,'start_main',None)['run_id']
 
+    async def test_dashboard_omits_extreme_alternate_before_sampling_and_restores_it(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from app.storage import main_measurements, native_trading, native_trading_dashboard as board
+        from tests.main_first_fixture import now, publish
+
+        with self.connect() as db:
+            kickoff = publish(db, price='.16', qty='1000')
+            at = now()
+            heads = db.execute("SELECT id,canonical_game_id game, native_market_id market,book,record "
+                               "FROM native_trading_offer").fetchall()
+            main, alt = sorted(heads, key=lambda r: r['market'].endswith('-ALT'))
+            ids = [main['id'], alt['id']]
+            def visible():
+                return {o['quote']['id'] for o in board.current_offers(db, at=now(), ids=ids, exact=True)}
+            self.assertEqual(visible(), {main['id']})
+            for extra in ({'focused': True}, {'worktable': True}, {}):
+                packet = board.dashboard(db, at=at, until=kickoff+timedelta(minutes=1), view='upcoming',
+                                         live_projection=True, pins=ids, **extra)
+                if extra.get('worktable'):
+                    self.assertEqual([o['id'] for o in packet['rows']], [main['id']])
+                else:
+                    kept, removed = packet['tracked_offers']
+                    self.assertEqual(kept['id'], main['id'])
+                    self.assertEqual(removed['id'], alt['id'])
+                    self.assertTrue(removed['outside_odds_filter'])
+                    self.assertNotIn('posted', removed)
+                    self.assertNotIn('calculation', removed)
+            with patch.object(board, 'ALTERNATE_ODDS_LIMIT', 600):
+                self.assertEqual(visible(), set(ids))
+            run = availability.active_run(db)
+            main_sampler.sample_game(db, run, main['game'], kickoff)
+            game, = main_measurements.report(db, run, game='*')['games']
+            self.assertEqual(game['windows']['both']['screening']['seen'], 1)
+            # A later price on the same market returns without a catalog change.
+            book = alt['book']
+            tick = now()
+            book.update(_record=alt['record'], sequence=(book.get('sequence') or 0)+1,
+                        levels=[dict(price='.48', quantity='1000')],
+                        received_at=tick.isoformat(), source_at=tick.isoformat())
+            self.assertEqual(native_trading.publish(db, {alt['market']:book}, at=now())['published'], 1)
+            self.assertEqual(visible(), set(ids))
+            main_sampler.sample_game(db, run, main['game'], kickoff)
+            game, = main_measurements.report(db, run, game='*')['games']
+            self.assertEqual(game['windows']['both']['screening']['seen'], 3)
+
     async def test_spawned_sampler_uses_the_same_database_and_preserves_both_roles(self):
         from concurrent.futures import ProcessPoolExecutor
         from multiprocessing import get_context

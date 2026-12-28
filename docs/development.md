@@ -107,7 +107,9 @@ purchases. Existing fills can still receive grades and corrections.
   The separate $25 model, explicit previews and historical calculations keep
   their own sizing. Upcoming can show inventory with unavailable pricing.
 - The [sampler](../app/storage/main_sampler.py) reads the current game
-  across venues in a single database snapshot. Ordinary exchange and
+  across venues in a single database snapshot. It receives raw books after
+  [Dashboard alternate selection](configuration.md#dashboard-alternate-odds)
+  and computes its own after-fee values. Ordinary exchange and
   sportsbook inputs must still be valid when time windows open. At the
   earlier known start, count back 60 minutes for mains, 30 for alternates
   and 5 for the exclusive purchase cutoff. Observe the final 24 hours.
