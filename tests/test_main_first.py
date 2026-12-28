@@ -99,8 +99,9 @@ def test_six_games_overlap_in_pairs_with_maintenance_between_transactions(monkey
         assert db is (second if int(game) % 2 else first)
         pair.wait()
         seen[game] = db
+        return AT, None
 
-    monkeypatch.setattr(sampler, 'sample_game', sample)
+    monkeypatch.setattr(sampler, '_timed_game', sample)
     sampler.sample(first, cache, connector=lambda: nullcontext(second), maintain=lambda db: turns.append(len(seen)))
     assert turns == [2, 4]
     assert set(seen) == set(cache) == set('012345')
@@ -238,3 +239,42 @@ def test_reusing_reciprocal_math_always_checks_new_witnesses_and_eligibility():
         row['facts']['available'] = False
     with pytest.raises(ValueError, match='reference_exact_pair_unavailable'):
         reference(record, ReferenceInputs({'game': rows}), at=AT)
+
+
+def test_early_refresh_uses_individual_snapshot_clock(monkeypatch):
+    from unittest.mock import MagicMock
+    from app.storage import main_sampler as sampler
+
+    db = MagicMock()
+    slate = dict(game='NHL', kickoff=AT+timedelta(hours=5), at=AT, changed=AT, members=60, revision=1)
+    db.execute.return_value.fetchall.return_value = [slate]
+    db.execute.return_value.fetchone.return_value = {'at': AT+timedelta(seconds=4)}
+    monkeypatch.setattr(sampler.availability, 'active_run', lambda db: dict(
+        id='run', started_at=AT, paper_policy=policy.POLICY, pressure=False))
+    monkeypatch.setattr(sampler.main_decisions, 'resolve', lambda db: None)
+    reads, cache = [], {}
+    monkeypatch.setattr(sampler, '_read', lambda db, run, game, kickoff, at, writes: reads.append(at))
+    for elapsed in (0, 300, 304):
+        slate['at'] = AT + timedelta(seconds=elapsed)
+        if elapsed:
+            db.execute.return_value.fetchone.return_value = {'at': slate['at'] + timedelta(seconds=1)}
+        sampler.sample(db, cache)
+        if elapsed == 300:
+            assert len(reads) == 1
+    assert reads == [AT+timedelta(seconds=4), AT+timedelta(seconds=305)]
+    assert cache['NHL'][1] == reads[-1]
+
+
+def test_repeated_fresh_sides_do_not_hide_misses_or_unclassified_venues():
+    from scripts.main_coverage import summarize
+
+    a = dict(venue='kalshi', id='a', role='main', fresh=True, covered=True, reason=None)
+    b = dict(a, id='b', fresh=False, covered=False, reason='stale')
+    interrupted = dict(b, role='unknown', reason='stream_interrupted')
+    summary = summarize([{'g1':[a,b], 'g2':[b], 'g3':[interrupted]}, {'g1':[a], 'g2':[]}])
+    assert summary['lowest_fresh_share_game'] == 'g2'
+    assert summary['without_classified_sides'] == ['g3']
+    assert summary['empty_checks_by_game'] == {'g2':1}
+    first, _, last = summary['by_game_venue_role']
+    assert first['unique'] == first['fresh'] == 2 and first['ever_fresh'] == first['repeated'] == 1
+    assert last['fresh'] is None and last['reasons'] == {'stream_interrupted':1}

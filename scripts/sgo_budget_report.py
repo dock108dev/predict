@@ -37,11 +37,23 @@ def category(row):
     return "other"
 
 
+def distribution(samples):
+    ordered = sorted(samples)
+    return dict(
+        count=len(samples),
+        p50=ordered[ceil(len(samples) * 0.5) - 1],
+        p95=ordered[ceil(len(samples) * 0.95) - 1],
+        maximum=ordered[-1],
+        over_180s=sum(s > 180 for s in samples),
+    )
+
+
 def summarize(rows):
     lanes, periods = defaultdict(Counter), defaultdict(Counter)
     games = set()
     total = Counter()
     delays = []
+    starts, responses = defaultdict(list), defaultdict(list)
     for row in rows:
         lane = category(row)
         day = operating_day_start(utc(row["created_at"])).date().isoformat()
@@ -68,8 +80,14 @@ def summarize(rows):
             if row["working_due_at"] is not None and row["dispatch_at"] is not None:
                 delay = row["dispatch_at"] - row["working_due_at"]
                 delays.append(delay)
+                window = row["working_window"] or "unknown"
+                starts[window].append(delay)
                 counters["scheduled_starts"] += 1
                 counters["started_by_due"] += int(delay <= 0)
+            else:
+                window = lane
+            if row["response_at"] is not None and row["dispatch_at"] is not None:
+                responses[window].append(row["response_at"] - row["dispatch_at"])
         total.update(counters)
         lanes[lane].update(counters)
         periods[day].update(counters)
@@ -79,6 +97,8 @@ def summarize(rows):
         by_operating_day=dict(periods),
         distinct_requested_event_ids=len(games),
         worst_start_delay_seconds=max(delays, default=None),
+        due_to_dispatch_seconds={k: distribution(v) for k, v in starts.items()},
+        dispatch_to_response_seconds={k: distribution(v) for k, v in responses.items()},
     )
 
 
@@ -197,17 +217,14 @@ def report(path, *, since, at, busy_games):
             (account, at.timestamp() - 60),
         ).fetchone()[0]
         period = (*scope, since.timestamp(), at.timestamp())
-        due = (
-            "t.working_due_at"
-            if "working_due_at"
-            in {row[1] for row in db.execute("PRAGMA table_info(sgo_request_trace)")}
-            else "NULL"
-        )
+        columns = {row[1] for row in db.execute("PRAGMA table_info(sgo_request_trace)")}
+        cadence = "t.working_window" if "working_window" in columns else "NULL"
+        due = "t.working_due_at" if "working_due_at" in columns else "NULL"
         summary = summarize(
             db.execute(
                 f"""SELECT r.created_at,r.status,r.charged,r.reserved,c.category,
                    t.query,t.lane,t.parent_attempt_id,t.transport_outcome,t.http_status,t.dispatch_at,
-                   {due} working_due_at
+                   {due} working_due_at, {cadence} working_window, t.response_at
             FROM sgo_object_reservation r LEFT JOIN sgo_request_trace t ON r.id=t.reservation_id
             LEFT JOIN sgo_reservation_context c ON r.id=c.reservation_id
             WHERE (r.window_id=? OR substr(r.window_id,1,?)=?) AND r.created_at>=? AND r.created_at<?""",

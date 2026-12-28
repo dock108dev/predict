@@ -395,3 +395,16 @@ class MainFirst(LatestBoardFixture):
             [game] = report(db,self.run)['games']
             assert list(game['windows']) == ['both']
             assert 'measurement_missing' not in game['reasons']
+
+    async def test_coverage_reads_current_eligible_sides_without_enrolling(self):
+        from scripts import main_coverage
+        from tests.main_first_fixture import publish
+
+        with self.connect() as db:
+            publish(db, minutes=45)
+            summary = main_coverage.summarize([main_coverage.snapshot(db) for _ in range(2)])
+            [row] = summary["by_game_venue_role"]
+            assert row["role"] == "main" and row["unique"] == row["repeated"] == 1
+            assert row["fresh"] == row["assessable"] == 2
+            assert not db.execute("SELECT 1 FROM availability_observation").fetchone()
+            assert not db.execute("SELECT 1 FROM main_paper_window").fetchone()

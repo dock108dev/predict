@@ -357,3 +357,22 @@ def test_discovery_never_displaces_confirmed_empty_halted_or_failed_book():
         assert not discovery_only(other)
         assert adopt(other, catalog, dashboard=True) is other
     assert adopt(catalog, dict(first, market_id='crossed'), dashboard=True) is catalog
+
+
+@pytest.mark.parametrize("venue,slots", [("polymarket_us", 6), ("kalshi", 12)])
+def test_open_games_survive_main_reservation_on_a_wide_slate(venue, slots):
+    worker = collector.NativeTrading(None, now=lambda: AT)
+    worker.progress["feed_activity"][venue] = dict(recent_publications=[
+        dict(save_batch_ms=9500, published_rows=24)])
+    for game in range(slots):
+        for strike in range(8):
+            market = f"{game:02}-{strike}"
+            worker.bindings[market] = offer(venue, str(game), market, AT + timedelta(minutes=15),
+                                            main=game == 0 and strike in (1, 2, 3))
+            worker.references[market] = AT + timedelta(seconds=20)
+    plan, _ = worker._book_plan(venue)
+    assert len(plan) == slots
+    # One oldest strike and one verified main from game zero are protected.
+    # Additional mains from that game must not crowd out an entire game.
+    assert "00-0" in plan and "00-1" in plan
+    assert len({b['event_id'] for b in plan.values()}) >= slots - 1

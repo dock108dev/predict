@@ -41,6 +41,7 @@ def test_meter_reservation_and_settled_multi_game_call_never_double_count(tmp_pa
             lane=lane,
             category="discovery" if i == 2 else "event_refresh",
             parent_attempt_id="0" if i == 3 else None,
+            working_window="hourly" if not i else None,
             working_due_at=at - timedelta(seconds=2) if not i else None,
         )
         if i == 4:
@@ -84,6 +85,8 @@ def test_meter_reservation_and_settled_multi_game_call_never_double_count(tmp_pa
     assert result["by_lane"]["ordinary"]["charged_objects"] == 2
     assert result["distinct_requested_event_ids"] == 2
     assert result["worst_start_delay_seconds"] == 2
+    assert result["due_to_dispatch_seconds"]["hourly"]["p95"] == 2
+    assert result["dispatch_to_response_seconds"]["independent"]["count"] == 1
     assert result["by_league_charged_objects"] == {"NBA": 3, "NHL": 1}
     assert (
         result["account"]["held"] == 1

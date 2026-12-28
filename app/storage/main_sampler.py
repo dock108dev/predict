@@ -116,6 +116,7 @@ def price(head, inputs, at, mode, controls, unavailable=None):
         return dict(sample, reason='depth_source_clock_invalid'), None
     if evidence['reason'] or price_until <= at:
         return dict(sample, reason=evidence['reason'] or 'stale'), None
+    sample['fresh'] = True
     depth = main_risk.evaluate(book, at=at, expected=expected(record), probability=ref['probability'],
                                fees_enabled=mode['enabled'])
     ev = depth['modeled_net_ev']
@@ -139,13 +140,13 @@ def price(head, inputs, at, mode, controls, unavailable=None):
     return sample, original
 
 
-def _read(db, run, game, kickoff, at, writes):
-    from . import main_measurements
+def price_game(db, game, at):
+    """Evaluate the current sides without taking any admission locks or saving decisions."""
     from .native_trading_dashboard import raw_game_offers
 
     heads = raw_game_offers(db, game, availability.VENUES)
     if not heads:
-        return
+        return [], []
     anchors = native_trading.anchors(db, at)
     mode, controls = fee_mode.read(db), availability.health(db, at)
     inputs, samples, originals = {}, [], []
@@ -166,6 +167,15 @@ def _read(db, run, game, kickoff, at, writes):
         samples.append(sample)
         if original:
             originals.append(original)
+    return samples, originals
+
+
+def _read(db, run, game, kickoff, at, writes):
+    from . import main_measurements
+
+    samples, originals = price_game(db, game, at)
+    if not samples:
+        return
     # The latest in-memory sampling clock is optional. Durable admissions and
     # Stop serialize here, after expensive reads, without any publication lock.
     admission = db.execute("""SELECT statement_timestamp() AS evaluated_at
@@ -190,12 +200,16 @@ def _read(db, run, game, kickoff, at, writes):
 
 
 def sample_game(db, run, game, kickoff, *, at=None, writes=None):
+    return _timed_game(db, run, game, kickoff, at=at, writes=writes)[1]
+
+
+def _timed_game(db, run, game, kickoff, *, at=None, writes=None):
     with db.transaction():
         db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
         at = at or db.execute('SELECT statement_timestamp() AS at').fetchone()['at']
         if at < run['started_at']:
-            return
-        return _read(db, run, game, kickoff, at, writes)
+            return at, None
+        return at, _read(db, run, game, kickoff, at, writes)
 
 
 def _coverage(db, run, failures, writes):
@@ -227,14 +241,8 @@ def _connected(database, run, item):
         return _one(db, run, item)
 
 
-def sample(db, cache, *, connector=None, maintain=None, pool=None):
-    """Process changed eligible games first and rotate earlier games across turns."""
-    run = availability.active_run(db)
-    if not run or run['paper_policy'] != main_first.POLICY or run['pressure']:
-        cache.clear()
-        return
-    main_decisions.resolve(db)
-    slate = db.execute("""WITH slate AS (
+def game_slate(db):
+    return db.execute("""WITH slate AS (
             SELECT canonical_game_id AS game,min(starts_at) AS kickoff,
                 max(published_at) AS changed,count(*) AS members
             FROM public.native_trading_offer WHERE venue=ANY(%s)
@@ -247,6 +255,16 @@ def sample(db, cache, *, connector=None, maintain=None, pool=None):
         LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=g.sgo_event_id
         LEFT JOIN public.native_trading_reference_pending p ON p.event_id=g.sgo_event_id
         ORDER BY 2,s.game""", (list(availability.VENUES),)).fetchall()
+
+
+def sample(db, cache, *, connector=None, maintain=None, pool=None):
+    """Process changed eligible games first and rotate earlier games across turns."""
+    run = availability.active_run(db)
+    if not run or run['paper_policy'] != main_first.POLICY or run['pressure']:
+        cache.clear()
+        return
+    main_decisions.resolve(db)
+    slate = game_slate(db)
     for key in cache.keys() - {r['game'] for r in slate}:
         del cache[key]
     due, early = [], []
@@ -316,8 +334,10 @@ def _one(db, run, item):
     for attempt in range(2):
         try:
             written = set()
-            reason = sample_game(db, run, row['game'], row['kickoff'], writes=written)
-            return row, key, reason, written
+            # The slate can precede a queued worker's read by seconds. Use
+            # the same clock as the persisted interval, including on retry.
+            sampled, reason = _timed_game(db, run, row['game'], row['kickoff'], writes=written)
+            return dict(row, at=sampled), key, reason, written
         except psycopg.errors.SerializationFailure:
             # Two eligible games can race for the same budget generation.
             # Reprice from a new snapshot, never reuse the rejected cohort.

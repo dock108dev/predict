@@ -7,12 +7,9 @@ Keychain. On a machine with nvm, run `nvm use` to select the version in `.nvmrc`
 ## Engineering handoff
 
 Start with the active issue, its PR and the [release readback](CI.md#release-readback).
-The engineer leading the change refreshes the private, ignored `NEXT_STEPS.md`
-at handoff and after a merge, deployment attempt, rollback or study change.
-The incoming engineer rechecks time-sensitive facts before relying on them.
-If the plan is absent, reconstruct a dated local entry from those sources.
-Keep the previous entry as history, including failed attempts and unresolved
-obligations. Label the current entry with observation time and time zone.
+Keep current decisions, evidence and remaining actions on the issue and PR.
+Recheck time-sensitive facts against the running application. Include the
+observation time and time zone for any operating result.
 
 For each open outcome record the responsible discipline, dependency, next
 action, completion check and evidence pointer. Check current issue and PR
@@ -38,8 +35,26 @@ Study timing does not govern Dashboard publication.
 Keep the procedure and synthetic examples in Git. Keep live identifiers,
 private observations, exports and raw logs local. In public review notes
 link the issue, PR and CI run and summarize verified behavior and limits.
-Check `git check-ignore -v NEXT_STEPS.md` and review `git diff --cached`
-before publishing. Leave unrelated engineering queue edits with their owner.
+Review `git diff --cached` before publishing. Leave unrelated engineering
+queue edits with their owner.
+
+### Checking simultaneous games
+
+Run `python -m scripts.main_coverage --checks 6` in a configured read-only
+database session during overlapping purchase windows. Each check reads the
+current Dashboard membership, classifies lines and applies the paper clock
+before counting prices. It never requests data or admits a purchase.
+Checks are ten seconds apart plus read time. Count unique sides within
+each game, venue and role. A change of role can put a side in both groups.
+The lowest fresh share uses eligible readings, including repeats. Unknown
+roles, interrupted images and empty checks stay visible outside that ratio.
+Compare against retained decisions for the same interval. This cannot
+recover missed ticks, infer commit time or establish missed profits.
+
+The [budget report](../scripts/sgo_budget_report.py) separates scheduled
+hourly and final-hour dispatch delay from transport duration. Older scheduled
+requests without a recorded window remain unknown. Compare independent
+checks separately. A response still needs usable exact prices in both readers.
 
 ## Install tools
 

@@ -61,7 +61,6 @@ app/reviews/*
 
 # Local instructions, task queues, reviews and superseded documentation.
 /AGENTS.md
-/NEXT_STEPS.md
 /PLAN.md
 /docs/completion-20261103.md
 /docs/dashboard-d01-d04-20261030.md
