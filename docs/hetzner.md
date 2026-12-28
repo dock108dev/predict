@@ -241,16 +241,20 @@ a local staging tag to a registry digest by renaming it.
 
 Use the reviewed tools above for the installed staging revision `7e9664c1`
 after its promotion through #205. Select the current main tip and its main
-CI and CodeQL push runs. Require the exact merged PR validation, prepared
-artifact and image advisory check. Inspect the failed handoff log to confirm
-the staging refusal. Any other failure requires separate investigation.
+CI and CodeQL push runs. For a merged PR, require validation of the exact
+merged tree. For a direct push, require successful combined Full validation
+and focused checks on the same revision and attempt, with a matching plan
+in the prepared release. Both paths require the image advisory check.
+Inspect the failed handoff log to confirm the staging refusal. Any other failure requires separate investigation.
 Changes to the deployment contract, storage policy or migrations require
 a new compatibility review. Verify backup and disk headroom first.
 
 ```sh
-git fetch origin main staging
+# The staging branch was merged and retired. Confirm the installed
+# revision against the host manifest and running roles before promotion.
+git fetch origin main
 candidate=$(git rev-parse origin/main)
-incumbent=$(git rev-parse origin/staging)
+incumbent=7e9664c1c161357d639acd1451b908d2c8bfb876
 python3 -I "$tools/staging.py" promote --trusted "$trusted" \
     --candidate "$candidate" --incumbent "$incumbent" --run "$run" --codeql "$codeql"
 ```

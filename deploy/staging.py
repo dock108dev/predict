@@ -53,8 +53,15 @@ def api(endpoint):
     )
 
 
-def verify_tips(sha, main=MAIN):
-    for name, expected in (("main", main), ("staging", sha)):
+def verify_tips(sha, main=MAIN, *, promote=False):
+    tips = {"main": main}
+    if promote:
+        # The installed commit is pinned and verified against the host manifest.
+        # Its merged branch no longer exists.
+        require(sha == STAGED, "Unexpected staging incumbent")
+    else:
+        tips["staging"] = sha
+    for name, expected in tips.items():
         result = api("git/ref/heads/" + name)
         require(
             result["ref"] == "refs/heads/" + name
@@ -223,21 +230,7 @@ def verify_run(run_id, sha, codeql=False, *, branch="staging"):
         verify_blocked_handoff(jobs["jobs"])
     else:
         required = {"Staging release checks", "Build staging images"}
-        required.update(
-            "Validate staging / " + name
-            for name in (
-                "Validation result",
-                "Source, security and package",
-                "Offline checks",
-                "Ordinary browser journey",
-                "PostgreSQL storage / Storage result",
-                *(f"Offline part ({i})" for i in range(1, 13)),
-                *(
-                    f"PostgreSQL storage / SQL migrations and boards ({i})"
-                    for i in range(1, 5)
-                ),
-            )
-        )
+        required.update(full_jobs("Validate staging"))
         require(
             required == {name for name, result in names.items() if result == "success"}
             and all(result in ("success", "skipped") for result in names.values()),
@@ -246,18 +239,47 @@ def verify_run(run_id, sha, codeql=False, *, branch="staging"):
     return attempt
 
 
+def full_jobs(workflow):
+    return {
+        workflow + " / " + name
+        for name in (
+            "Validation result",
+            "Source, security and package",
+            "Offline checks",
+            "Ordinary browser journey",
+            "PostgreSQL storage / Storage result",
+            *(f"Offline part ({i})" for i in range(1, 13)),
+            *(
+                f"PostgreSQL storage / SQL migrations and boards ({i})"
+                for i in range(1, 5)
+            ),
+        )
+    }
+
+
 def verify_blocked_handoff(jobs):
     deploy = "Personal beta checks and deploy"
+    names = {job["name"]: job["conclusion"] for job in jobs}
+    expected = {
+        "Verify PR validation or plan release checks": "success",
+        "Prepare checked personal release": "success",
+        "Exact release image advisories": "success",
+        deploy: "failure",
+    }
+    focused = "Run focused release checks"
+    combined = "Validate combined main"
+    if names.get(focused) == "success":
+        # Direct pushes run Full in this workflow instead of reusing a PR tree.
+        expected[focused] = "success"
+        expected.update(dict.fromkeys(full_jobs(combined), "success"))
+        for optional in ("Supplemental PR SQL", "Combined application coverage"):
+            key = combined + " / " + optional
+            if key in names:
+                expected[key] = "skipped"
+    else:
+        expected.update({focused: "skipped", combined: "skipped"})
     require(
-        {j["name"]: j["conclusion"] for j in jobs}
-        == {
-            "Verify PR validation or plan release checks": "success",
-            "Prepare checked personal release": "success",
-            "Exact release image advisories": "success",
-            "Run focused release checks": "skipped",
-            "Validate combined main": "skipped",
-            deploy: "failure",
-        }
+        names == expected
         and [
             (j["name"], s["name"])
             for j in jobs
@@ -309,18 +331,17 @@ def read_artifact(artifacts, name, directory, members):
         return result
 
 
-def verify_reports(ready, focused, sha, tree, run, attempt):
+def verify_readiness(ready, branch, sha, run, attempt):
     require(
-        ready["overall"] == focused["overall"] == "PASS"
+        ready["overall"] == "PASS"
         and not ready["errors"]
-        and ready["ref"] == "refs/heads/staging"
+        and ready["ref"] == "refs/heads/" + branch
         and ready["event"] == "push"
-        and ready["tested_sha"] == focused["tested_sha"] == sha
-        and ready["run_id"] == focused.get("run_id") == str(run)
-        and ready["run_attempt"] == focused.get("run_attempt") == str(attempt)
-        and focused.get("schema") == 2
+        and ready["tested_sha"] == sha
+        and ready["run_id"] == str(run)
+        and ready["run_attempt"] == str(attempt)
         and ready["measurement"] == ready["supplemental_sql"] == "SKIPPED",
-        "Readiness and focused checks must match the run",
+        "Readiness must match the run",
     )
     expected = {
         "ci-quality",
@@ -341,6 +362,18 @@ def verify_reports(ready, focused, sha, tree, run, attempt):
             and item["artifact"] == name,
             "Mismatched evidence or partial retry",
         )
+
+
+def verify_reports(ready, focused, sha, tree, run, attempt):
+    verify_readiness(ready, "staging", sha, run, attempt)
+    require(
+        focused["overall"] == "PASS"
+        and focused["tested_sha"] == sha
+        and focused.get("run_id") == str(run)
+        and focused.get("run_attempt") == str(attempt)
+        and focused.get("schema") == 2,
+        "Focused checks must match the run",
+    )
     selected = focused["selection"]
     expected_paths = sorted(
         p.decode()
@@ -489,17 +522,38 @@ def bind_manifests(archive, roles, sha):
         return bound
 
 
-def registry_images(report, request, fingerprints):
-    proof = report["pr_validation"]
+def registry_images(report, request, fingerprints, *, ready=None, focused=None):
+    if ready is None:
+        proof = report.get("pr_validation") or {}
+        require(
+            proof.get("sha") == request["main"]
+            and proof.get("tree") == request["tree"]
+            and proof.get("run")
+            and proof.get("attempt")
+            and proof.get("number")
+            and "plan_id" not in report,
+            "Missing or inconsistent PR validation",
+        )
+    else:
+        verify_readiness(
+            ready, "main", request["main"], request["run"], request["attempt"]
+        )
+        # The focused report shares the digest-verified ZIP with the release.
+        require(
+            "pr_validation" not in report
+            and focused["schema"] == 1
+            and focused["overall"] == "PASS"
+            and focused["tested_sha"] == request["main"]
+            and focused["run_id"] == str(request["run"])
+            and re.fullmatch(r"[a-f0-9]{64}", report.get("plan_id", ""))
+            and report["plan_id"] == focused["selection"]["plan_id"],
+            "Missing or inconsistent main validation",
+        )
     require(
         report["schema"] == 1
         and report["status"] == "PASS"
         and report["publication"] == "verified"
-        and report["sha"] == proof["sha"] == request["main"]
-        and proof["tree"] == request["tree"]
-        and proof["run"]
-        and proof["attempt"]
-        and proof["number"]
+        and report["sha"] == request["main"]
         and report["run_id"] == str(request["run"])
         and report["run_attempt"] == str(request["attempt"])
         and report["mode"] == "deploy"
@@ -534,7 +588,7 @@ def qualify(args, directory):
     promote = args.action == "promote"
     verify_source(args.trusted, sha, args.incumbent, promote=promote)
     staging, main = (args.incumbent, sha) if promote else (sha, MAIN)
-    verify_tips(staging, main)
+    verify_tips(staging, main, promote=promote)
     tree = revision(sha + "^{tree}")
     fingerprints = runpy.run_path(str(HERE / "image-inputs.py"))["fingerprints"]
     request = dict(
@@ -570,14 +624,21 @@ def qualify(args, directory):
 
     if promote:
         member = "release/metrics.json"
+        # A direct push also retains the focused report in the prepared ZIP.
+        direct = any(item["name"] == "ci-readiness-" + suffix for item in items)
+        members = [member, "fast/metrics.json"] if direct else [member]
         prepared = read_artifact(
-            items, "personal-prepared-" + suffix, directory, [member]
+            items, "personal-prepared-" + suffix, directory, members
         )
         request.update(
             run=args.run, attempt=attempt, codeql=args.codeql, analysis=analysis
         )
         request["images"] = registry_images(
-            json.loads(prepared[member]), request, request["main_inputs"]
+            json.loads(prepared[member]),
+            request,
+            request["main_inputs"],
+            ready=report("ci-readiness") if direct else None,
+            focused=json.loads(prepared["fast/metrics.json"]) if direct else None,
         )
         return request
 
@@ -675,7 +736,11 @@ def handoff(args, directory, request):
                             == request["analysis"],
                             "Release attempt changed",
                         )
-                    verify_tips(request["staging"], request["main"])
+                    verify_tips(
+                        request["staging"],
+                        request["main"],
+                        promote=request["action"] == "promote",
+                    )
                     child.stdin.write(challenge + "\n")
                     child.stdin.flush()
                 elif line.startswith("VERIFIED "):

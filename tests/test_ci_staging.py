@@ -101,6 +101,19 @@ def test_stale_candidate_or_main_is_refused(monkeypatch):
                 launcher.verify_tips(HEAD)
 
 
+def test_main_handoff_uses_pinned_installed_commit_after_branch_retirement(monkeypatch):
+    def ref(path):
+        assert path == "git/ref/heads/main"
+        return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": HEAD}}
+
+    monkeypatch.setattr(launcher, "api", ref)
+    launcher.verify_tips(launcher.STAGED, HEAD, promote=True)
+    with pytest.raises(ValueError, match="moved"):
+        launcher.verify_tips(launcher.STAGED, TREE, promote=True)
+    with pytest.raises(ValueError, match="incumbent"):
+        launcher.verify_tips(TREE, HEAD, promote=True)
+
+
 def test_codeql_requires_matching_successful_push_and_all_languages(monkeypatch):
     run = dict(
         id=76,
@@ -190,11 +203,7 @@ def test_codeql_requires_matching_successful_push_and_all_languages(monkeypatch)
         launcher.verify_run(76, HEAD, True)
 
 
-@pytest.mark.parametrize(
-    "missing", ["ci-offline", "ci-quality", "ci-browser", "storage-4"]
-)
-def test_missing_or_replayed_evidence_fails(monkeypatch, missing):
-    monkeypatch.setattr(launcher, "git", lambda *args: b"app/example.py\0")
+def readiness():
     ready = dict(
         overall="PASS",
         errors=[],
@@ -219,6 +228,15 @@ def test_missing_or_replayed_evidence_fails(monkeypatch, missing):
             else name + "-9-2"
         )
         ready["evidence"][name] = dict(status="PASS", attempt=2, artifact=artifact)
+    return ready
+
+
+@pytest.mark.parametrize(
+    "missing", ["ci-offline", "ci-quality", "ci-browser", "storage-4"]
+)
+def test_missing_or_replayed_evidence_fails(monkeypatch, missing):
+    monkeypatch.setattr(launcher, "git", lambda *args: b"app/example.py\0")
+    ready = readiness()
     selected = dict(
         paths=["app/example.py"],
         base=launcher.MAIN,
@@ -633,8 +651,9 @@ def test_host_refuses_a_second_operator_under_the_real_deploy_lock(
 
 
 @pytest.mark.parametrize("moved", [True, False])
+@pytest.mark.parametrize("action", ["rollback", "promote"])
 def test_lost_reply_never_implies_success_or_an_automatic_retry(
-    tmp_path, monkeypatch, moved
+    tmp_path, monkeypatch, moved, action
 ):
     from types import SimpleNamespace
     from unittest.mock import MagicMock, Mock
@@ -647,14 +666,16 @@ def test_lost_reply_never_implies_success_or_an_automatic_retry(
     monkeypatch.setattr(launcher, "git", lambda *_: b"compose")
     tips = Mock(side_effect=ValueError("Branch moved") if moved else None)
     monkeypatch.setattr(launcher, "verify_tips", tips)
-    args = SimpleNamespace(trusted=HEAD, candidate=HEAD)
+    args = SimpleNamespace(trusted=HEAD, candidate=HEAD, run=1, codeql=2)
+    promote = action == "promote"
+    staging, main = (launcher.STAGED, HEAD) if promote else (HEAD, launcher.MAIN)
+    monkeypatch.setattr(launcher, "verify_run", Mock(return_value=1))
+    request = dict(
+        action=action, nonce="abc", main=main, staging=staging, attempt=1, analysis=1
+    )
     with pytest.raises(ValueError, match="Branch moved" if moved else "uncertain"):
-        launcher.handoff(
-            args,
-            tmp_path,
-            dict(action="rollback", nonce="abc", main=launcher.MAIN, staging=HEAD),
-        )
-    tips.assert_called_once_with(HEAD, launcher.MAIN)
+        launcher.handoff(args, tmp_path, request)
+    tips.assert_called_once_with(staging, main, promote=promote)
     assert child.stdin.write.call_count == (0 if moved else 1)
     command.Popen.assert_called_once()
 
@@ -675,6 +696,22 @@ def test_only_checked_main_with_one_handoff_failure_is_admissible():
         dict(name="Hand off exact checked digests", conclusion="failure")
     )
     launcher.verify_blocked_handoff(jobs)
+    direct = deepcopy(jobs[:4] + jobs[-1:])
+    direct[3]["conclusion"] = "success"
+    direct.extend(
+        dict(name=name, conclusion="success", steps=[])
+        for name in launcher.full_jobs("Validate combined main")
+    )
+    launcher.verify_blocked_handoff(direct)
+    for missing in (
+        "Run focused release checks",
+        "Validate combined main / Validation result",
+        "Validate combined main / Offline part (12)",
+    ):
+        with pytest.raises(ValueError):
+            launcher.verify_blocked_handoff(
+                [job for job in direct if job["name"] != missing]
+            )
     for broken in (0, 1, 2):
         bad = deepcopy(jobs)
         bad[broken]["conclusion"] = "failure"
@@ -721,6 +758,44 @@ def test_registry_proof_and_engine_identity_are_bound(monkeypatch):
         with pytest.raises(ValueError):
             launcher.registry_images(report | change, request, inputs)
     request["images"] = launcher.registry_images(report, request, inputs)
+    # A direct push has no PR evidence. The Full and focused reports must
+    # both match the prepared release, including the exact selection.
+    direct = report | dict(plan_id="a" * 64, run_id="9")
+    del direct["pr_validation"]
+    run = request | dict(run=9)
+    full = readiness() | dict(ref="refs/heads/main")
+    fast = dict(
+        schema=1,
+        overall="PASS",
+        run_id="9",
+        tested_sha=HEAD,
+        selection=dict(plan_id="a" * 64),
+    )
+    assert (
+        launcher.registry_images(direct, run, inputs, ready=full, focused=fast)
+        == request["images"]
+    )
+    for bad in (
+        dict(tested_sha=TREE),
+        dict(overall="FAIL"),
+        dict(run_id="8"),
+        dict(selection=dict(plan_id="b" * 64)),
+    ):
+        with pytest.raises(ValueError):
+            launcher.registry_images(
+                direct, run, inputs, ready=full, focused=fast | bad
+            )
+    for bad in (
+        dict(ref="refs/heads/staging"),
+        dict(run_attempt="1"),
+        dict(evidence={}),
+    ):
+        with pytest.raises(ValueError):
+            launcher.registry_images(
+                direct, run, inputs, ready=full | bad, focused=fast
+            )
+    with pytest.raises(ValueError):
+        launcher.registry_images(direct, run, inputs)
     local = {}
     for role, info in request["images"].items():
         local[info["tag"]] = dict(
