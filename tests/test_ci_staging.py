@@ -126,14 +126,49 @@ def test_codeql_requires_matching_successful_push_and_all_languages(monkeypatch)
         )
         for lang in ("python", "javascript-typescript", "actions")
     ]
-    monkeypatch.setattr(
-        launcher,
-        "api",
-        lambda path: (
-            dict(jobs=jobs, total_count=len(jobs)) if "/jobs?" in path else run
-        ),
-    )
+    reports = [
+        dict(
+            commit_sha=HEAD,
+            created_at="2026-01-01T00:00:00Z",
+            id=1,
+            ref="refs/heads/staging",
+            analysis_key="dynamic/github-code-scanning/codeql:analyze",
+            category="/language:" + lang,
+            tool=dict(name="CodeQL"),
+            error="",
+        )
+        for lang in ("python", "javascript-typescript", "actions")
+    ]
+    alerts = []
+
+    def api(path):
+        if path.startswith("code-scanning/"):
+            assert "ref=refs%2Fheads%2Fstaging&tool_name=CodeQL" in path
+            if path.startswith("code-scanning/alerts?"):
+                assert "state=open" in path
+                return alerts
+            return reports
+        return dict(jobs=jobs, total_count=len(jobs)) if "/jobs?" in path else run
+
+    monkeypatch.setattr(launcher, "api", api)
     assert launcher.verify_run(76, HEAD, True) == 1
+    alerts.append(dict(number=18))
+    with pytest.raises(ValueError, match="Open CodeQL"):
+        launcher.verify_run(76, HEAD, True)
+    alerts.clear()
+    reports.insert(0, dict(reports[0], id=2, error="failed"))
+    with pytest.raises(ValueError, match="Missing published"):
+        launcher.verify_run(76, HEAD, True)
+    reports.pop(0)
+    for field, value in (
+        ("commit_sha", TREE),
+        ("ref", "refs/heads/main"),
+        ("error", "failed"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setitem(reports[0], field, value)
+            with pytest.raises(ValueError, match="Missing published"):
+                launcher.verify_run(76, HEAD, True)
     for field, value in (
         ("head_branch", "main"),
         ("event", "pull_request"),

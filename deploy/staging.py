@@ -6,11 +6,11 @@ import json
 from pathlib import Path
 import re
 import runpy
-import secrets
 import shutil
 import subprocess
 import tarfile
 import tempfile
+from uuid import uuid4
 from zipfile import ZipFile
 
 REPO = "dock108dev/predict"
@@ -102,6 +102,33 @@ def verify_source(trust, sha, incumbent):
     )
 
 
+def verify_scan(sha):
+    # Successful analysis jobs can publish findings. Check the published
+    # results for this exact push before either preflight or confirmation.
+    scope = "ref=refs%2Fheads%2Fstaging&tool_name=CodeQL"
+    reports = api("code-scanning/analyses?" + scope + "&per_page=100")
+    latest = {}
+    for report in sorted(reports, key=lambda row: (row["created_at"], row["id"])):
+        if (
+            report["commit_sha"] == sha
+            and report["ref"] == "refs/heads/staging"
+            and report["analysis_key"] == "dynamic/github-code-scanning/codeql:analyze"
+            and report["tool"]["name"] == "CodeQL"
+        ):
+            latest[report["category"]] = report["error"]
+    require(
+        all(
+            latest.get("/language:" + language) == ""
+            for language in ("actions", "javascript-typescript", "python")
+        ),
+        "Missing published CodeQL analysis for staging revision",
+    )
+    require(
+        api("code-scanning/alerts?" + scope + "&state=open&per_page=1") == [],
+        "Open CodeQL findings on staging",
+    )
+
+
 def verify_run(run_id, sha, codeql=False):
     target = f"actions/runs/{run_id}"
     run = api(target)
@@ -154,6 +181,7 @@ def verify_run(run_id, sha, codeql=False):
             <= names.keys(),
             "Missing CodeQL languages",
         )
+        verify_scan(sha)
     else:
         required = {"Staging release checks", "Build staging images"}
         required.update(
@@ -410,9 +438,11 @@ def qualify(args, directory):
         staging=sha,
         tree=tree,
         incumbent=args.incumbent,
-        trust=args.trusted,
+        reviewed_commit=revision(args.trusted + "^{commit}"),
         action=args.action,
-        nonce=secrets.token_hex(16),
+        # Public job correlation ID. Only the separate live SSH challenge
+        # under the host lock can authorize a handoff.
+        nonce=uuid4().hex,
         main_inputs=fingerprints(git("ls-tree", "-rz", "--full-tree", MAIN)),
     )
     if args.action == "rollback":

@@ -186,8 +186,14 @@ python3 -I "$tools/staging.py" install --trusted "$trusted"     --candidate "$ca
 ```
 
 3. The default command verifies the candidate, main, installed ancestry,
-   CodeQL jobs, Full reports, focused comparison, artifact digests, role inputs
-   and tree. Classic Docker may identify an image by its configuration digest.
+   CodeQL jobs, published analyses and open findings, Full reports, focused
+   comparison, artifact digests, role inputs and tree. The operator needs
+   read access to code scanning results. A successful analysis can still
+   report alerts. For staging, both checks require published results on the
+   selected revision and no open CodeQL alerts on that branch. The public
+   job ID locates the log and receipt. Only the live challenge under the
+   host lock can authorize the handoff.
+   Classic Docker may identify an image by its configuration digest.
    On this host the image ID is the OCI manifest digest. The launcher checks
    the exact tag in the digest-checked workflow archive, hashes its manifest and
    configuration, and verifies the platform, role, revision and inputs. Each
