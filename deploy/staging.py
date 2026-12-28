@@ -225,8 +225,9 @@ def verify_reports(ready, focused, sha, tree, run, attempt):
         and ready["ref"] == "refs/heads/staging"
         and ready["event"] == "push"
         and ready["tested_sha"] == focused["tested_sha"] == sha
-        and ready["run_id"] == str(run)
-        and ready["run_attempt"] == str(attempt)
+        and ready["run_id"] == focused.get("run_id") == str(run)
+        and ready["run_attempt"] == focused.get("run_attempt") == str(attempt)
+        and focused.get("schema") == 2
         and ready["measurement"] == ready["supplemental_sql"] == "SKIPPED",
         "Readiness and focused checks must match the run",
     )
@@ -272,17 +273,20 @@ def verify_reports(ready, focused, sha, tree, run, attempt):
         and selected["paths"] == expected_paths,
         "Unexpected focused comparison",
     )
-    checks = {row["name"] for row in focused["checks"]}
+    # Full independently regenerated the selection and checked shared cases
+    # against the same attempt's complete collection, results and replay.
+    staging = ready.get("staging", {})
+    required = selected.get("checks", [])
     require(
-        checks == {row["name"] for row in focused["evidence"]}
+        staging.get("selection") == selected
+        and staging.get("system_replay", {}).get("revision") == sha
+        and required
+        and required[0] == "proxy"
+        and len(required) == len(set(required))
         and all(
-            row["status"] == "PASS" for row in focused["checks"] + focused["evidence"]
-        )
-        and {"portable", "browser"} <= checks
-        and any(n.startswith("postgres") for n in checks)
-        and any(
-            row.get("system_replay", {}).get("revision") == sha
-            for row in focused["evidence"]
+            [row["name"] for row in rows] == required
+            and all(row["status"] == "PASS" for row in rows)
+            for rows in (focused["checks"], focused["evidence"])
         ),
         "Incomplete focused reports",
     )

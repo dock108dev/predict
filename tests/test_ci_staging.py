@@ -1,5 +1,6 @@
 """Failure injections for the read-only build and root-owned staging transition."""
 
+from copy import deepcopy
 import importlib.util
 import json
 from pathlib import Path
@@ -7,6 +8,8 @@ import sqlite3
 import subprocess
 
 import pytest
+
+from tests.ci_support import load
 
 
 def load_tool(name):
@@ -181,24 +184,157 @@ def test_missing_or_replayed_evidence_fails(monkeypatch, missing):
             else name + "-9-2"
         )
         ready["evidence"][name] = dict(status="PASS", attempt=2, artifact=artifact)
-    rows = [
-        dict(name=n, status="PASS", system_replay=dict(revision=HEAD))
-        for n in ("portable", "browser", "postgres-1")
-    ]
+    selected = dict(
+        paths=["app/example.py"],
+        base=launcher.MAIN,
+        tree=TREE,
+        clients=["generated", "test_api.cjs"],
+        checks=["proxy", "postgres-1", "postgres-2"],
+    )
+    ready["staging"] = dict(
+        selection=deepcopy(selected), system_replay=dict(revision=HEAD)
+    )
+    rows = [dict(name=n, status="PASS") for n in selected["checks"]]
     focused = dict(
+        schema=2,
+        run_id="9",
+        run_attempt="2",
         overall="PASS",
         tested_sha=HEAD,
         checks=rows,
-        evidence=rows,
-        selection=dict(paths=["app/example.py"], base=launcher.MAIN, tree=TREE),
+        evidence=deepcopy(rows),
+        selection=selected,
     )
     launcher.verify_reports(ready, focused, HEAD, TREE, 9, 2)
+    for bad in (
+        "paired-omission",
+        "duplicate",
+        "failed",
+        "plan",
+        "stale",
+        "missing",
+        "clients",
+        "attempt",
+    ):
+        full, extra = deepcopy(ready), deepcopy(focused)
+        if bad == "paired-omission":
+            extra["checks"].pop()
+            extra["evidence"].pop()
+        elif bad == "duplicate":
+            for key in ("checks", "evidence"):
+                extra[key].append(rows[-1])
+        elif bad == "failed":
+            extra["evidence"][0]["status"] = "FAIL"
+        elif bad == "plan":
+            for key in ("checks", "evidence"):
+                extra[key].pop()
+            extra["selection"]["checks"].pop()
+        elif bad == "stale":
+            full["staging"]["system_replay"]["revision"] = TREE
+        elif bad == "missing":
+            del full["staging"]
+        elif bad == "clients":
+            extra["selection"]["clients"].pop()
+        else:
+            extra["run_attempt"] = "1"
+        with pytest.raises(ValueError):
+            launcher.verify_reports(full, extra, HEAD, TREE, 9, 2)
     ready["evidence"][missing]["attempt"] = 1
     with pytest.raises(ValueError, match="retry"):
         launcher.verify_reports(ready, focused, HEAD, TREE, 9, 2)
     del ready["evidence"][missing]
     with pytest.raises(ValueError, match="Missing Full"):
         launcher.verify_reports(ready, focused, HEAD, TREE, 9, 2)
+
+
+def test_staging_keeps_full_module_when_only_two_cases_are_registered():
+    stage = load("staging_checks")
+    module = "tests/test_latest_board_sql.py"
+    shared = "tests/test_result_dependencies_sql.py"
+    chosen = dict(
+        paths=["tests/example.py"],
+        fallback=True,
+        browser=["browser_tests/test_system_replay.py"],
+        commands=[
+            ("clients", ["clients.py"]),
+            ("portable", ["pytest", "tests/test_ci_staging.py"]),
+            (
+                "postgres",
+                ["postgres.py", "--report-dir", "original", "--tests", shared, module],
+            ),
+        ],
+    )
+    before = deepcopy(chosen)
+    selection, jobs = stage.obligations(chosen, launcher.MAIN, TREE)
+    assert chosen == before
+    assert selection["shared"]["postgres"] == [shared]
+    assert selection["supplemental_sql"] == [module]
+    assert selection["clients"][0] == "generated"
+    assert (
+        "browser_tests/test_system_replay.py::test_sgo_source_to_screen"
+        in selection["shared"]["browser"]
+    )
+    assert selection["checks"] == ["proxy", "postgres"]
+    assert jobs[0][1] == ["bash", "deploy/smoke-proxy.sh"]
+    assert jobs[1][1][-2:] == ["--tests", module]
+    chosen["commands"][-1][1].pop()
+    selection, jobs = stage.obligations(chosen, launcher.MAIN, TREE)
+    assert [name for name, _ in jobs] == selection["checks"] == ["proxy"]
+    assert selection["supplemental_sql"] == []
+
+
+def test_staging_reuse_requires_exact_owner_and_nonoptional_case():
+    stage = load("staging_checks")
+    portable = "tests/test_mixed.py"
+    sql = portable + "::Database"
+    browser = "browser_tests/test_system_replay.py::test_sgo_source_to_screen"
+    obligations = dict(
+        shared=dict(portable=[portable], postgres=[sql], browser=[browser]),
+        excluded=[sql],
+    )
+    required = sql + "::test_execution[0]"
+    nodes = {
+        portable + "::test_portable": "portable",
+        required: "postgres",
+        browser: "browser-sql",
+    }
+    stage.verify_coverage(obligations, nodes, {})
+    for owner in ("deferred", "da-separation", "archival", "portable"):
+        with pytest.raises(ValueError, match="does not own"):
+            stage.verify_coverage(obligations, dict(nodes, **{required: owner}), {})
+    with pytest.raises(ValueError, match="Missing required"):
+        stage.verify_coverage(obligations, nodes, {required: "optional"})
+    with pytest.raises(ValueError, match="Missing required"):
+        stage.verify_coverage(
+            obligations, {k: v for k, v in nodes.items() if k != browser}, {}
+        )
+    with pytest.raises(ValueError, match="current attempt"):
+        stage.verified_selection(None, {"ci-browser": {"attempt": 1}}, HEAD, "2")
+
+
+def test_staging_proxy_failure_blocks_even_without_extra_sql(tmp_path, monkeypatch):
+    stage = load("staging_checks")
+    output = tmp_path / "staging"
+    monkeypatch.setattr(stage, "OUTPUT", output)
+    monkeypatch.setattr(
+        stage,
+        "comparison",
+        lambda: (
+            dict(shared={}, checks=["proxy"]),
+            [("proxy", ["bash", "-c", "exit 8"])],
+        ),
+    )
+    for name, value in (
+        ("GITHUB_SHA", HEAD),
+        ("GITHUB_RUN_ID", "9"),
+        ("GITHUB_RUN_ATTEMPT", "2"),
+    ):
+        monkeypatch.setenv(name, value)
+    assert stage.main() != 0
+    report = json.loads((output / "metrics.json").read_text())
+    assert report["overall"] == "FAIL"
+    assert report["checks"][0]["returncode"] == 8
+    assert not report["evidence"]
 
 
 def test_image_role_input_tree_and_id_are_bound(monkeypatch):

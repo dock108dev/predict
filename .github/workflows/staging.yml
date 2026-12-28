@@ -31,15 +31,11 @@ jobs:
           browser: 'true'
       - uses: ./.github/actions/replay-proxy
         id: proxy
-      - name: Install the focused browser engine
-        run: python -m playwright install --with-deps chromium
       - name: Check the proxy, changed paths and supplemental SQL
         env:
           CADDY_BIN: ${{ steps.proxy.outputs.binary }}
           PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
-        run: |
-          bash deploy/smoke-proxy.sh
-          python scripts/ci/staging_checks.py
+        run: python scripts/ci/staging_checks.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

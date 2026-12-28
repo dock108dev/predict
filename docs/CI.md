@@ -32,8 +32,20 @@ workflow on the exact pushed commit. In parallel it exercises the disposable pro
 and [focused selection](../scripts/ci/staging_checks.py) on the union of paths
 touched since protected main. An intermediate release can have changes that
 were reverted before this push. The complete path set covers those changes too.
-The focused run includes the supplemental SQL obligations outside the four
-registered shards. The PR-specific SQL job remains separate on the final PR.
+
+The staging runner checks the proxy and runs the selected SQL targets outside
+Full’s four registered shards. Selecting a whole module still runs it when
+Full owns just two cases. The PR-specific SQL job remains separate on the final PR.
+
+Full readiness independently computes the selection from Git history. It first
+verifies the exact default collection, JUnit identities, optional skips, client
+logs, generated assets, SQL tooling and signed-in replay. It then checks that
+each shared selection has a required case in the correct lane. Missing cases,
+wrong owners and earlier attempts fail staging. The [administrative launcher](../deploy/staging.py)
+requires identical plans, an exact ordered list of successful additional
+checks and evidence, and the replay for this revision. Dropping a batch from
+both lists cannot satisfy the independent plan. A failed staging attempt needs
+a full rerun. Main and PR retry policy is unchanged.
 
 Full and focused validation both gate a clean image build in a fresh runner.
 The workflow has no package or deployment credentials. It retains three images
@@ -43,6 +55,23 @@ Follow the [administrative procedure](hetzner.md#checked-staging-maintenance)
 to verify GitHub's CodeQL workflow, the reports and the images.
 
 ### Where validation time goes
+
+Before sharing results, [staging run 52216591724](https://github.com/dock108dev/predict/actions/runs/52216591724)
+finished validation in 821 seconds. Full took 807 seconds from run creation.
+The staging runner used another 818 seconds in parallel. Only 14 seconds
+extended the observed validation path. Sharing proven overlap primarily saves
+runner use. A fresh checkout, proxy, selection and any extra SQL still cost time.
+
+Of 8,521 collected tests, Full reported 7,723 unique cases including two
+permitted skips, plus 2,394 additional subtest counts. The other 798 were
+673 deferred, 29 archival and 96 conditional SQL cases outside this selection.
+The grouped browser reports also appear in an aggregate and count once.
+The second runner really did execute another 3,498 case rows, with
+366 additional subtest counts reported separately. All 2,656 portable, 675
+SQL and 167 browser identities already appeared in Full. This included all
+44 database-backed browser cases and the same optional captured-population
+skip. The 61 Node commands and generated asset check also ran in Full.
+This evidence applies to this push. Each new push recomputes its obligations.
 
 In [PR 188](https://github.com/dock108dev/predict/actions/runs/52196917555), the
 critical path was 3 seconds queued, 146 seconds for quality, 2 seconds waiting

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
 
 from pr_sql import pr_plan
 from pr_validation import pr_identity
@@ -82,6 +83,24 @@ def main():
     )
     errors.extend(evidence_errors)
     passed = passed and not evidence_errors
+    staging = None
+    if (
+        passed
+        and event == "push"
+        and os.environ.get("GITHUB_REF") == "refs/heads/staging"
+    ):
+        from staging_checks import verified_selection
+
+        try:
+            staging = verified_selection(
+                Path("test-results/signals-inputs/current"),
+                evidence,
+                os.environ["GITHUB_SHA"],
+                os.environ["GITHUB_RUN_ATTEMPT"],
+            )
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+            errors.append(f"Staging selection: {error}")
+            passed = False
     output = Path("test-results/readiness")
     output.mkdir(parents=True, exist_ok=True)
     statuses = {name: step_status(needs, name, "result") for name in REQUIRED}
@@ -130,6 +149,8 @@ def main():
         execution_policy="Full validation checks registered lanes against the same run's default collection",
         full_diagnostics=full_diagnostics,
     )
+    if staging is not None:
+        value["staging"] = staging
     (output / "metrics.json").write_text(json.dumps(value, indent=2) + "\n")
     text = "## CI readiness — " + value["overall"] + "\n\n"
     text += behavior_table(
