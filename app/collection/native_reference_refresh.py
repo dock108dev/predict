@@ -15,7 +15,16 @@ REQUEST_SPACING = timedelta(seconds=15)
 DISTANT_EVENT_BATCH = 3
 MANUAL_EVENT_BATCH = 25
 # Eligibility is per event. The daily working allocation paces dispatch.
-REFRESH_PERIOD = timedelta(minutes=15)
+HOURLY_REFRESH = timedelta(hours=1)
+FINAL_HOUR = timedelta(hours=1)
+FINAL_REFRESH = timedelta(minutes=3)
+
+
+def working_due_at(last, starts):
+    """Wake at the final-hour boundary unless this game was checked just before it."""
+    hourly = last + HOURLY_REFRESH
+    accelerated = max(starts - FINAL_HOUR, last + FINAL_REFRESH)
+    return min(hourly, accelerated)
 
 
 class SgoTurnDeferred(ActivityBudgetDelayed):
@@ -27,6 +36,7 @@ class NativeReferenceRefresh:
         self.worker = worker
         self.attempted = {}
         self.next_scan = None
+        self.final_scan = None
         self.due_at = None
         self.next_due_at = None
         self.last_turn_duration = timedelta(0)
@@ -121,27 +131,26 @@ class NativeReferenceRefresh:
                 received_at=page.received_at, returned=[event['event_id'] for event in page.events])
         finally:
             if charge:
+                self.final_scan = None
                 self.attempted.update(dict.fromkeys(event_ids, at))
                 # Spend the same working allocation this page would have used
                 # on a scheduled run, after any pacing debt already owed.
                 self.next_scan = max(max(self.next_scan or at, at) + self.spacing(plan, charge),
                                      worker.now() + REQUEST_SPACING)
                 self.plan(worker.now(), horizon, object_limit=DISTANT_EVENT_BATCH)
-                worker.quote_lane['next_working_due_at'] = (self.next_due_at.isoformat() if self.next_due_at else None)
-                worker.quote_lane['next_working_check_at'] = (max(self.next_due_at, self.next_scan).isoformat()
-                                                             if self.next_due_at else None)
+                self._report_schedule()
         return True
 
-    def plan(self, at, horizon, *, object_limit=DISTANT_EVENT_BATCH, expand_distant=False):
+    def plan(self, at, horizon, *, object_limit=DISTANT_EVENT_BATCH, expand_distant=False, final_only=False):
         worker = self.worker
         until = at + timedelta(seconds=horizon) if horizon is not None else None
         leagues = aggregate_scope(worker.service.config)
         self.attempted = {
             eid: when
             for eid, when in self.attempted.items()
-            if at - when < REFRESH_PERIOD
+            if eid in worker.events and at - when < HOURLY_REFRESH
         }
-        due_events, deadlines = [], []
+        due_events, deadlines, final_deadlines = [], [], []
         for eid, event in worker.events.items():
             starts = stamp(event["starts_at"])
             if (event['league'] not in leagues or starts <= at or (until is not None and starts > until)
@@ -149,15 +158,22 @@ class NativeReferenceRefresh:
                 continue
             working = stamp(event.get("working_poll_at", event["received_at"]))
             last_polled = stamp(event["last_polled_at"]) if event.get("last_polled_at") else working
-            due = max(working, last_polled, self.attempted.get(eid, working)) + REFRESH_PERIOD
+            last = max(working, last_polled, self.attempted.get(eid, working))
+            due = working_due_at(last, starts)
             if due >= starts:
                 continue
             deadlines.append(due)
-            if due <= at:
+            final_deadlines.append(max(due, starts - FINAL_HOUR))
+            if due <= at and (not final_only or starts <= at + FINAL_HOUR):
                 due_events.append((due, eid, starts <= at + PRIORITY_WINDOW))
         due_events.sort()
         self.due_at = due_events[0][0] if due_events else None
         self.next_due_at = min(deadlines, default=None)
+        if self.final_scan is not None:
+            # A successful page opened a possible earlier slot. Only keep
+            # it when a final-hour game will need it before the normal turn.
+            check = max(self.final_scan, min(final_deadlines, default=self.next_scan))
+            self.final_scan = check if check < self.next_scan else None
         if not due_events:
             return [], False
         _, first, near_start = due_events[0]
@@ -197,6 +213,14 @@ class NativeReferenceRefresh:
             return timedelta(minutes=1)
         return max(REQUEST_SPACING, timedelta(seconds=ceil(objects * 86400 / daily)))
 
+    @staticmethod
+    def _working_room(plan):
+        """Extra turns can only use the unspent working share, never discovery's share."""
+        if not plan or plan.get('reason') or not {'operating_day_objects', 'discovery_day_exposure'} <= plan.keys():
+            return 0
+        spent = max(0, plan['operating_day_objects'] - plan['discovery_day_exposure'])
+        return min(plan['available'], plan['working_objects_per_day'] - spent)
+
     async def __call__(self, status):
         """Refresh the oldest due games within existing acquisition headroom."""
         worker = self.worker
@@ -211,20 +235,28 @@ class NativeReferenceRefresh:
         manual = worker.metrics.get('manual_reference_refresh') or {}
         if manual.get('state') in ('queued','running'):
             return await self._manual_turn(status, at, manual)
-        if self.next_scan and at < self.next_scan:
-            return False
         plan = status.get('ordinary_poll_plan')
+        early = self.next_scan is not None and at < self.next_scan
+        if early and (not self.final_scan or at < self.final_scan):
+            return False
+        self.final_scan = None
         maximum = min(DISTANT_EVENT_BATCH, max(1, plan['available'])) if plan is not None else DISTANT_EVENT_BATCH
         horizon = status['settings']['monitor_horizon_seconds']
         spacing = self.spacing(plan, 1)
-        # A distant venue main line can be an alternate at every sportsbook.
-        # Spend a single working-event slot on its full ladder when the paced
-        # interval covers the last turn plus the mandatory post-request gap.
-        # Retain batches under pressure. A prior main-only turn can earn
-        # a single-event refresh. Never expand a multi-event response.
-        expand = bool(plan and plan['working_objects_per_day'] and spacing > REQUEST_SPACING + self.last_turn_duration)
-        event_ids, include_alternates = self.plan(at, horizon, object_limit=maximum, expand_distant=expand)
-        self.next_scan = at + spacing
+        if early:
+            # Recheck scope and budget at dispatch. Only a game now inside
+            # its last hour may use the gap between ordinary paced turns.
+            event_ids, include_alternates = self.plan(at, horizon, final_only=True)
+            if not event_ids or self._working_room(plan) <= 0:
+                self._report_schedule()
+                return False
+        else:
+            # A venue main can be a sportsbook alternate. Expand a distant
+            # game only if the previous turn and post-request gap fit.
+            expand = bool(plan and plan['working_objects_per_day']
+                          and spacing > REQUEST_SPACING + self.last_turn_duration)
+            event_ids, include_alternates = self.plan(at, horizon, object_limit=maximum, expand_distant=expand)
+            self.next_scan = at + spacing
         try:
             if not event_ids:
                 # The previous paid turn's pacing deadline has passed. An
@@ -233,16 +265,20 @@ class NativeReferenceRefresh:
                     self.next_scan = min(self.next_scan, self.next_due_at)
                 self.skip('no_due_active_events', dict(attempted_at=at.isoformat()), update_status=False)
                 return False
-            return await self._refresh_turn(event_ids, include_alternates, plan, at)
+            return await self._refresh_turn(event_ids, include_alternates, plan, at, early=early)
         finally:
             if event_ids:
                 # Considered events have advanced their attempt clock. The
                 # completed turn retains its own deadline in its evidence.
                 self.plan(worker.now(), horizon, object_limit=maximum)
-            if (lane := worker.metrics.get('quote_lane')) is not None:
-                due = self.next_due_at
-                lane['next_working_due_at'] = due.isoformat() if due else None
-                lane['next_working_check_at'] = max(due, self.next_scan).isoformat() if due else None
+            self._report_schedule()
+
+    def _report_schedule(self):
+        if (lane := self.worker.metrics.get('quote_lane')) is not None:
+            due = self.next_due_at
+            lane['next_working_due_at'] = due.isoformat() if due else None
+            check = self.final_scan or self.next_scan
+            lane['next_working_check_at'] = max(due, check).isoformat() if due else None
 
     async def _isolated_rejection(self, error, event_ids, at):
         from app.diagnostics import failure
@@ -278,7 +314,7 @@ class NativeReferenceRefresh:
         lane.update(state='quiet', phase='schedule', reason='sgo_event_rejected')
         return True
 
-    async def _refresh_turn(self, event_ids, include_alternates, plan, at):
+    async def _refresh_turn(self, event_ids, include_alternates, plan, at, *, early=False):
         from app.diagnostics import failure
         from psycopg import Error as DatabaseError
 
@@ -299,6 +335,7 @@ class NativeReferenceRefresh:
 
         params = worker.params(event_ids=event_ids, include_alternates=include_alternates)
         worker.metrics["dashboard_reference_refresh"] = dict(state="in_flight", **timing)
+        charged = None
         try:
             page = await worker._fetch(params)
         except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
@@ -320,7 +357,8 @@ class NativeReferenceRefresh:
             self.next_scan = at + self.spacing(plan, len(event_ids))
         else:
             charged = response_object_charge(len(page.events))
-            self.next_scan = at + self.spacing(plan, charged)
+            if not early:
+                self.next_scan = at + self.spacing(plan, charged)
             retrieval = exact_event_retrieval(set(event_ids), page.events, page.next_cursor)
             worker.metrics["dashboard_reference_refresh"] = dict(
                 state="ready" if retrieval['state'] == 'all_requested_members_returned' else "partial",
@@ -340,4 +378,6 @@ class NativeReferenceRefresh:
             finished = worker.now()
             self.last_turn_duration = max(timedelta(0), finished - at)
             self.next_scan = max(self.next_scan, finished + REQUEST_SPACING)
+            if charged is not None and self._working_room(plan) > charged:
+                self.final_scan = finished + REQUEST_SPACING
         return True

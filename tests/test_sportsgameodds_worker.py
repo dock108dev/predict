@@ -1105,7 +1105,7 @@ def test_discovery_does_not_delay_exact_working_turn_or_rewrite_receipt():
     service = SimpleNamespace(config=deepcopy(DEFAULT), activity_mode_enabled=True)
     worker = SportsGameOddsWorker(service, transport=SimpleNamespace(), now=lambda: NOW)
     worker.event_in_scope = lambda *_: True
-    previous = dict(event(1), received_at=(NOW-timedelta(minutes=15)).isoformat())
+    previous = dict(event(1), received_at=(NOW-timedelta(hours=1)).isoformat())
     worker.events = {'e1': previous}
     lane = NativeReferenceRefresh(worker)
     page = Page((event(1),), (), None)
@@ -1123,7 +1123,7 @@ def test_discovery_does_not_delay_exact_working_turn_or_rewrite_receipt():
     assert changed['e1'] == moved.events[0]
     _, _, worker.events, _ = worker._page_admission(page, {'eventIDs': 'e1', 'includeAltLines': True})
     assert lane.plan(NOW, None) == ([], False)
-    assert lane.next_due_at == NOW + timedelta(minutes=15)
+    assert lane.next_due_at == NOW + timedelta(hours=1)
 
 
 def test_distant_main_only_turn_gets_alternates_in_order_when_pacing_permits():
@@ -1137,9 +1137,9 @@ def test_distant_main_only_turn_gets_alternates_in_order_when_pacing_permits():
     _, _, worker.events, _ = worker._page_admission(page, {'eventIDs': 'e1'})
     _, _, worker.events, _ = worker._page_admission(page, {'leagueID': 'NFL'})
     worker.events.update(e2=dict(event(2), received_at=(NOW-timedelta(seconds=1)).isoformat()),
-                         e3=dict(event(3), starts_at=(NOW+timedelta(hours=1)).isoformat(),
+                         e3=dict(event(3), starts_at=(NOW+timedelta(hours=2)).isoformat(),
                                  received_at=(NOW+timedelta(seconds=1)).isoformat()))
-    at = NOW + timedelta(minutes=16)
+    at = NOW + timedelta(minutes=61)
     assert lane.plan(at, None, expand_distant=False) == (['e2', 'e1'], False)
     assert lane.plan(at, None, expand_distant=True) == (['e2'], False)
     lane.attempted['e2'] = at
@@ -1160,7 +1160,7 @@ def test_rejected_ladder_recovers_main_prices_once_at_next_due_turn():
     page = Page((item,), (), None)
     _, _, worker.events, _ = worker._page_admission(page, {'leagueID': 'NFL'})
     assert lane.plan(NOW, None) == ([], False)
-    assert lane.plan(NOW+timedelta(minutes=15), None, expand_distant=True) == (['e1'], False)
-    later = dict(item, received_at=(NOW+timedelta(minutes=15)).isoformat())
+    assert lane.plan(NOW+timedelta(minutes=3), None, expand_distant=True) == (['e1'], False)
+    later = dict(item, received_at=(NOW+timedelta(minutes=3)).isoformat())
     _, _, worker.events, _ = worker._page_admission(replace(page, events=(later,)), {'eventIDs': 'e1'})
-    assert lane.plan(NOW+timedelta(minutes=30), None, expand_distant=True) == (['e1'], True)
+    assert lane.plan(NOW+timedelta(minutes=6), None, expand_distant=True) == (['e1'], True)

@@ -726,7 +726,7 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_during_checkpoint
         )
         worker.window_id = "disposable"
         worker.events["distant"] = dict(worker.events["near"], event_id="distant",
-            starts_at=(AT + timedelta(hours=4)).isoformat(), received_at=(AT - timedelta(hours=1)).isoformat())
+            starts_at=(AT + timedelta(hours=4)).isoformat(), received_at=(AT - timedelta(hours=2)).isoformat())
         requests = []
         original_fetch = worker._fetch
         original_params = worker.params
@@ -777,14 +777,14 @@ def test_reference_refresh_batches_consecutive_due_events_and_yields_to_monitor(
         worker.params = SportsGameOddsWorker.params.__get__(worker)
         worker.events = {}
         for eid, hours, last_polled in (
-            ("first", 12, 35),
-            ("second", 5, 30),
-            ("third", 23, 25),
-            ("fourth", 6, 20),
-            ("no_price", 5, 40),
-            ("near", 1, 32),
+            ("first", 12, 70),
+            ("second", 5, 64),
+            ("third", 23, 63),
+            ("fourth", 6, 62),
+            ("no_price", 5, 75),
+            ("near", 0.75, 8),
             ("not_due", 3, 4),
-            ("outside", 25, 40),
+            ("outside", 25, 90),
         ):
             starts = AT + timedelta(hours=hours)
             worker.events[eid] = dict(event_id=eid, league="NFL", phase="pregame", starts_at=starts.isoformat(),
@@ -834,22 +834,22 @@ def test_reference_refresh_batches_consecutive_due_events_and_yields_to_monitor(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("hours", [1, 4])
-@pytest.mark.parametrize("minutes_since_check", [14, 15, 16, None])
-def test_reference_refresh_paces_receipts_and_attempts(hours, minutes_since_check):
+@pytest.mark.parametrize("hours, period", [(1, 3), (4, 60)])
+@pytest.mark.parametrize("offset", [-1, 0, 1, None])
+def test_reference_refresh_paces_receipts_and_attempts(hours, period, offset):
     from app.collection import native_reference_refresh as refresh
 
     worker = Worker()
     worker.event_in_scope = lambda *_: True
     starts = AT + timedelta(hours=hours)
-    received = AT if minutes_since_check is None else AT - timedelta(minutes=minutes_since_check)
+    received = AT if offset is None else AT - timedelta(minutes=period + offset)
     worker.events = {"event": dict(league="NFL", starts_at=starts.isoformat(), received_at=received.isoformat())}
     lane = refresh.NativeReferenceRefresh(worker)
 
-    if minutes_since_check is None:
+    if offset is None:
         assert lane.plan(AT, 24 * 3600) == ([], False)
-        assert lane.plan(AT + refresh.REFRESH_PERIOD, 24 * 3600) == (["event"], hours == 1)
-    elif minutes_since_check < 15:
+        assert lane.plan(AT + timedelta(minutes=period), 24 * 3600) == (["event"], hours == 1)
+    elif offset < 0:
         assert lane.plan(AT, 24 * 3600) == ([], False)
         assert lane.plan(AT + timedelta(minutes=1), 24 * 3600) == (["event"], hours == 1)
     else:
@@ -862,13 +862,57 @@ def test_reference_refresh_paces_receipts_and_attempts(hours, minutes_since_chec
         assert worker.events["event"]["received_at"] == received.isoformat()
 
 
-def test_working_scheduler_excludes_refreshes_due_at_or_after_kickoff():
+@pytest.mark.parametrize("last_minutes_before_start, next_minutes_before_start", [
+    (150, 90), (120, 60), (90, 60), (63, 60), (61, 58), (60, 57), (10, 7),
+])
+def test_working_deadline_crosses_final_hour_without_waiting_or_double_polling(
+        last_minutes_before_start, next_minutes_before_start):
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    worker = Worker()
+    worker.event_in_scope = lambda *_: True
+    kickoff = AT + timedelta(minutes=last_minutes_before_start)
+    due = kickoff - timedelta(minutes=next_minutes_before_start)
+    worker.events = {"game": dict(league="NFL", starts_at=kickoff.isoformat(), received_at=AT.isoformat())}
+    lane = NativeReferenceRefresh(worker)
+    assert lane.plan(AT, 86400) == ([], False)
+    assert lane.next_due_at == due
+    assert lane.plan(due - timedelta(microseconds=1), 86400) == ([], False)
+    assert lane.plan(due, 86400) == (["game"], True)
+    assert lane.due_at == due
+
+
+def test_working_deadlines_for_a_full_day_stop_before_kickoff():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    worker = Worker()
+    worker.event_in_scope = lambda *_: True
+    kickoff = AT + timedelta(hours=24)
+    event = dict(league="NFL", starts_at=kickoff.isoformat(), received_at=AT.isoformat())
+    worker.events = {"game": event}
+    lane = NativeReferenceRefresh(worker)
+    expected = [AT + timedelta(hours=n) for n in range(1, 23)]
+    expected += [kickoff - timedelta(minutes=n) for n in range(60, 0, -3)]
+    at = AT
+    for due in expected:
+        assert lane.plan(at, 86400) == ([], False)
+        assert lane.next_due_at == due
+        assert lane.plan(due, 86400) == (["game"], kickoff - due <= timedelta(hours=2))
+        at = due
+        event["received_at"] = at.isoformat()
+    assert lane.plan(at, 86400) == ([], False)
+    assert lane.next_due_at is None
+    assert lane.plan(kickoff, 86400) == ([], False)
+
+
+@pytest.mark.parametrize("minutes", [2, 3])
+def test_working_scheduler_excludes_refreshes_due_at_or_after_kickoff(minutes):
     from app.collection.native_reference_refresh import NativeReferenceRefresh
 
     worker = Worker()
     worker.event_in_scope = lambda *_: True
     worker.events = {'kickoff': dict(league='NFL', received_at=AT.isoformat(),
-                                    starts_at=(AT+timedelta(minutes=15)).isoformat())}
+                                    starts_at=(AT+timedelta(minutes=minutes)).isoformat())}
     lane = NativeReferenceRefresh(worker)
     assert lane.plan(AT, 24*3600) == ([], False)
     assert lane.next_due_at is None
@@ -886,7 +930,7 @@ def test_working_turn_shrinks_to_available_budget_and_rotates_past_a_refusal():
             event_id = f'distant-{index}'
             worker.events[event_id] = dict(event_id=event_id, league='NFL',
                 starts_at=(AT+timedelta(hours=5)).isoformat(),
-                received_at=(AT-timedelta(minutes=60-index)).isoformat())
+                received_at=(AT-timedelta(minutes=105-index)).isoformat())
         source_clocks = deepcopy(worker.events)
         quote_lane = worker.metrics['quote_lane'] = {}
         plan = dict(available=1, working_objects_per_day=1440, reason=None)
@@ -917,6 +961,85 @@ def test_working_turn_shrinks_to_available_budget_and_rotates_past_a_refusal():
         assert quote_lane['next_working_due_at'] == (AT-timedelta(minutes=43)).isoformat()
         assert quote_lane['next_working_check_at'] == (AT+timedelta(minutes=9)).isoformat()
         assert worker.events == source_clocks
+
+    asyncio.run(scenario())
+
+
+def final_hour_slate(count):
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+    from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+
+    worker = Worker()
+    worker.page_limit = 3
+    worker.params = SportsGameOddsWorker.params.__get__(worker)
+    worker.event_in_scope = lambda *_: True
+    worker.metrics['quote_lane'] = {}
+    worker.events = {str(i): dict(event_id=str(i), league="NFL", starts_at=(AT + timedelta(hours=1)).isoformat(),
+                                   received_at=(AT - timedelta(minutes=10)).isoformat()) for i in range(count)}
+    plan = dict(available=100, working_objects_per_day=2375, operating_day_objects=100, discovery_day_exposure=20)
+    status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=plan)
+    calls = []
+
+    async def fetch(params):
+        eid = params['eventIDs']
+        calls.append((eid, worker.at, params.get('includeAltLines')))
+        worker.at += timedelta(seconds=1)
+        worker.events[eid]['received_at'] = worker.at.isoformat()
+        plan['operating_day_objects'] += 1
+        plan['available'] -= 1
+        return Page((worker.events[eid],), (), None, received_at=worker.at.isoformat())
+
+    worker._fetch = fetch
+    return worker, NativeReferenceRefresh(worker), status, calls
+
+
+def test_six_simultaneous_games_refresh_each_ladder_without_changing_normal_turns():
+    async def scenario():
+        worker, lane, status, calls = final_hour_slate(6)
+        for _ in range(12):
+            assert await lane(status)
+            check = worker.metrics['quote_lane']['next_working_check_at']
+            worker.at = datetime.fromisoformat(check)
+        assert [eid for eid, _, _ in calls] == list('012345') * 2
+        assert all(alternates for _, _, alternates in calls)
+        for first, second in zip(calls[:6], calls[6:]):
+            # The three-minute interval starts at receipt, one second after dispatch.
+            assert second[1] - first[1] == timedelta(seconds=181)
+        assert status['ordinary_poll_plan']['available'] == 88
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('change', ['pause', 'stop', 'verification', 'budget', 'working', 'kickoff', 'rescheduled'])
+def test_earlier_final_hour_turn_rechecks_controls_and_never_pulls_forward_a_distant_game(change):
+    async def scenario():
+        worker, lane, status, calls = final_hour_slate(2)
+        worker.events['later'] = dict(worker.events['0'], event_id='later',
+            received_at=(AT-timedelta(minutes=60)).isoformat(), starts_at=(AT+timedelta(hours=5)).isoformat())
+        assert await lane(status)
+        assert lane.next_scan == AT + timedelta(seconds=37)
+        assert lane.final_scan == AT + timedelta(seconds=16)
+        worker.at = lane.final_scan - timedelta(microseconds=1)
+        assert not await lane(status)
+        worker.at = lane.final_scan
+        plan = status['ordinary_poll_plan']
+        if change == 'pause':
+            worker.paused = True
+        elif change == 'stop':
+            worker.stopped = True
+        elif change == 'verification':
+            worker.availability_in_progress = True
+        elif change == 'budget':
+            plan['available'] = 0
+        elif change == 'working':
+            plan['operating_day_objects'] = plan['working_objects_per_day'] + plan['discovery_day_exposure']
+        else:
+            start = worker.at if change == 'kickoff' else worker.at + timedelta(hours=5)
+            worker.events['1']['starts_at'] = start.isoformat()
+        assert not await lane(status)
+        assert calls == [('0', AT, True)]
+        assert lane.next_scan == AT + timedelta(seconds=37)
+        assert '1' not in lane.attempted and 'later' not in lane.attempted
 
     asyncio.run(scenario())
 
@@ -1840,7 +1963,7 @@ def test_distant_alternates_keep_object_pacing_and_restore_batches_after_a_slow_
         worker.params = SportsGameOddsWorker.params.__get__(worker)
         worker.events = {
             str(i): dict(league="NFL", starts_at=(AT + timedelta(hours=12)).isoformat(),
-                         received_at=(AT - timedelta(minutes=30 - i)).isoformat())
+                         received_at=(AT - timedelta(minutes=75 - i)).isoformat())
             for i in range(10)
         }
         lane = NativeReferenceRefresh(worker)
@@ -1875,7 +1998,7 @@ def test_distant_alternates_keep_object_pacing_and_restore_batches_after_a_slow_
         assert calls[2]["eventIDs"] == "4" and calls[2]["includeAltLines"]
         assert lane.next_scan == worker.at + timedelta(minutes=1)
         # Keep the batch in front of a due near-start game intact.
-        worker.events["8"]["starts_at"] = (AT + timedelta(hours=1)).isoformat()
+        worker.events["8"]["starts_at"] = (AT + timedelta(minutes=90)).isoformat()
         worker.at = lane.next_scan
         assert await lane(status)
         assert calls[3]["eventIDs"] == "5,6,7" and "includeAltLines" not in calls[3]
@@ -1901,7 +2024,7 @@ def test_idle_working_scan_wakes_at_first_due_game_without_spending_a_turn():
         worker.metrics['quote_lane'] = {}
         due = AT + timedelta(seconds=8)
         worker.events = {'first': dict(league='NFL', starts_at=(AT + timedelta(hours=1)).isoformat(),
-                                       received_at=(due - timedelta(minutes=15)).isoformat())}
+                                       received_at=(due - timedelta(minutes=3)).isoformat())}
         worker._fetch = AsyncMock(return_value=Page((dict(event_id='first'),), (), None,
                                                     received_at=due.isoformat()))
         lane = NativeReferenceRefresh(worker)

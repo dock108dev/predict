@@ -45,8 +45,10 @@ evidence links the exact logical pull and records whether transport started.
 
 Local controls include a 10% account reserve and rolling operating ceilings
 of 300 objects per 15 minutes and 16,800 per day. The shared ledger counts actual
-charges and holds for every request. The working queue uses due time and
-event ID, independently of planned study requests. [Collection timing](monitor-live.md#controls-and-scheduling)
+charges and holds for every request. The working queue orders games by
+due time and event ID. A game becomes due hourly until its last hour, then
+every three minutes. An earlier turn between paced requests is available
+only to final-hour games with remaining working credits. [Collection timing](monitor-live.md#controls-and-scheduling)
 defines the discovery, working-refresh and frozen-capture schedules. Source
 status reports deferred, failed or partial refreshes separately from the line
 state. The Dashboard and Experiments show sportsbook evidence and account
@@ -80,8 +82,14 @@ keeps the last valid cursor for the next scheduled attempt. A rejected cursor
 restarts the affected traversal. Exact event-ID refresh can span leagues.
 Restart seeding applies phase, kickoff and terminal status before the schedule
 limit. The truncation flag reports whether more eligible retained events exist.
-Event refresh and discovery share the object budget. Scheduled refresh requests
-alternate lines for one event at a time within two hours of kickoff. Earlier,
+Event refresh and discovery share the object budget. A single request for
+ten games returning all ten costs ten objects. Fetching all required books,
+sides and alternate lines for one game together costs one object. Count
+repeated responses even when prices are unchanged. An empty response
+costs at least one object. [SGO rate limits](https://sportsgameodds.com/docs/info/rate-limiting)
+
+Scheduled refresh requests alternate lines for one event at a time within
+two hours of kickoff. Earlier,
 it does so when the daily allocation's per-event interval exceeds the last
 working request duration plus the 15-second gap and no nearer game is due.
 Otherwise it keeps main-line batches of up to three. A venue's main line

@@ -118,7 +118,7 @@ def test_unchanged_reference_check_must_be_committed_and_never_renews_book():
 
 
 def test_linked_novig_uses_oldest_due_rotation_and_existing_alternate_rules():
-    older = AT - timedelta(hours=1)
+    older = AT - timedelta(hours=2)
     overdue = AT - timedelta(minutes=16)
     linked = dict(novig=dict(host="novig.com", path=(
         "/event-markets/12345678-0000-0000-0000-123456789abc/sportsgameodds"
