@@ -193,3 +193,22 @@ def test_version_upgrade_preserves_totals_when_legacy_detail_fills_the_row(monke
     assert new['earlier_screening']['seen'] == new['earlier_screening']['rejected'] == 15
     assert new['max_qualifying'] is None and earlier['max_qualifying'] == 0
     assert new['purchase']['unclassified_reasons'] == {'reference_exact_pair_unavailable': 1}
+
+
+def test_peaks_separate_cohorts_across_versions_and_missing_intervals():
+    from app.storage.main_measurements import peak_counts, PURCHASE_VERSION
+
+    before = AT.isoformat()
+    after = (AT + timedelta(seconds=30)).isoformat()
+    old = dict(first_at=before, last_at=before, eligible=True, max_qualifying=0, gaps=0)
+    current = dict(first_at=after, last_at=after, eligible=True, max_qualifying=1,
+                   measurement_version=PURCHASE_VERSION, gaps=1, earlier_window=old)
+    game = dict(windows={'main':current}, attempts=1,
+                cohorts=[dict(phase='main', at=before, members=2)])
+    lost = dict(windows={}, attempts=1, cohorts=[dict(phase='both', at=after, members=3)])
+    counts = peak_counts([game, lost, dict(windows={'early':old}, attempts=0)])
+    assert set(counts) == {PURCHASE_VERSION, 'legacy', 'comparison-only'}
+    assert counts['legacy']['multiple'] == 1 and counts['legacy']['without_comparison'] == 0
+    assert counts[PURCHASE_VERSION]['one'] == counts[PURCHASE_VERSION]['incomplete_positive'] == 1
+    assert counts[PURCHASE_VERSION]['without_comparison'] == 1
+    assert counts['comparison-only']['multiple'] == counts['comparison-only']['incomplete_positive'] == 1

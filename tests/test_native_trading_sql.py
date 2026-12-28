@@ -3245,3 +3245,44 @@ class VenuePublicationSQL(PregameFixture):
             self.assertEqual(head, dict(active=after, frozen=after))
             self.assertEqual(db.execute("""SELECT count(*) n FROM native_trading_snapshot
                 WHERE payload->>'reference_delivery_revision'=%s""", (before,)).fetchone()["n"], 1)
+
+    async def test_two_first_venue_writers_register_one_game_after_leaving_shared_transactions(self):
+        from threading import Barrier
+
+        rendezvous = Barrier(2, timeout=5)
+        self.writer.exchange_writers = 2
+        with self.connect() as db:
+            other = exchange_book(db, self.now, "polymarket_us")
+        other["scheduled_start"] = self.book["scheduled_start"]
+        books = {"kalshi": self.book, "polymarket_us": other}
+        timings = {key: {} for key in books}
+        turns = {key: [] for key in books}
+        publish = native_trading.publish
+
+        def simultaneous(db, batch, **options):
+            key = next(iter(batch))
+            turns[key].append((options.get("exchange"), db.info.backend_pid))
+            if options.get("exchange"):
+                # Both owned sessions hold their own venue lock and have
+                # opened a repeatable-read snapshot before either registers.
+                self.assertIsNone(db.execute("SELECT 1 FROM native_trading_sgo_game").fetchone())
+                rendezvous.wait()
+            return publish(db, batch, **options)
+
+        with patch.object(native_trading, "publish", simultaneous):
+            results = await asyncio.gather(*(self.writer.save({key: book}, timing=timings[key])
+                                             for key, book in books.items()))
+        self.assertEqual(results, [True, True])
+        for key, pair in turns.items():
+            self.assertEqual([venue for venue, _ in pair], [key, None])
+            self.assertNotEqual(pair[0][1], pair[1][1])
+            self.assertEqual(timings[key]["exclusive_retry"], native_trading.SERIAL_REQUIRED)
+        with self.connect() as db:
+            pids = [pid for pair in turns.values() for _, pid in pair]
+            self.assertIsNone(db.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=ANY(%s)",
+                                         (pids,)).fetchone())
+            self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_sgo_game").fetchone()["n"], 1)
+            self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"], 2)
+            heads = db.execute("SELECT venue,canonical_game_id FROM native_trading_offer").fetchall()
+            self.assertEqual({row["venue"] for row in heads}, set(books))
+            self.assertEqual(len({row["canonical_game_id"] for row in heads}), 1)

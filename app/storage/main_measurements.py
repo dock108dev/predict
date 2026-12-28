@@ -361,17 +361,6 @@ def report(db, run, *, game=None):
         item['samples'] += window['samples']
         item['gaps'] += window['gaps']
         item['reasons'].update(window['reasons'])
-    for item in games.values():
-        purchase = [w for phase, w in item['windows'].items() if phase in ('main', 'both')]
-        current = [w for w in purchase if w.get('measurement_version') == PURCHASE_VERSION]
-        # A prior phase cannot establish eligibility for a new definition.
-        counted = current or purchase
-        item['eligible'] = any(w['eligible'] for w in counted)
-        item['purchase_gaps'] = sum(w['gaps'] for w in counted)
-        item['max_qualifying'] = max((w['max_qualifying'] for w in counted
-                                      if w['max_qualifying'] is not None), default=None)
-        if item['purchase_gaps'] and item['max_qualifying'] == 0:
-            item['max_qualifying'] = None
     # A frozen cohort still counts when pressure shed optional measurements.
     for row in db.execute("""SELECT g.game,g.attempts,o.episode,count(*) AS members,
             min(o.detected_at) AS sampled,min(o.original#>>'{row,game}') AS name,
@@ -386,28 +375,93 @@ def report(db, run, *, game=None):
         item = games.setdefault(row['game'], dict(game=row['game'], name=row['name'],
             kickoff=row['kickoff'].isoformat() if row['kickoff'] else None, first_at=at, last_at=at, samples=0, eligible=True,
             max_qualifying=None, gaps=0, reasons=Counter(), windows={}, attempts=row['attempts']))
-        item['eligible'] = True
-        item['max_qualifying'] = max(item['max_qualifying'] or 0, row['members'])
         item['first_at'] = min(item['first_at'],at)
         item['last_at'] = max(item['last_at'],at)
         phase = _phase((stamp(row['kickoff'])-row['sampled']).total_seconds()) if row['kickoff'] else None
+        item.setdefault('cohorts', []).append(dict(phase=phase, at=at, members=row['members'],
+                                                  episode=str(row['episode'])))
         if phase not in item['windows']:
             item['gaps'] += 1
             item['reasons']['measurement_missing'] += 1
-            item['purchase_gaps'] = item.get('purchase_gaps', 0) + 1
     for item in games.values():
-        item['sampled_purchase'] = bool(item['attempts'] or {'main','both'}.intersection(item['windows']))
+        peaks = item['peaks'] = version_peaks(item)
+        item['sampled_purchase'] = bool(peaks)
+        if peaks:
+            version = PURCHASE_VERSION if PURCHASE_VERSION in peaks else next(iter(peaks))
+            latest = peaks[version]
+            item.update(peak_version=version, max_qualifying=latest['max_qualifying'],
+                        eligible=latest['eligible'], purchase_gaps=latest['gaps'])
         item['peak_incomplete'] = bool(item.get('purchase_gaps'))
-    versions = {w['measurement_version'] for item in games.values()
-                for w in item['windows'].values() if 'measurement_version' in w}
-    if any('earlier_window' in w for item in games.values() for w in item['windows'].values()):
-        versions.add('legacy')
-    peaks = [item['max_qualifying'] for item in games.values() if item['sampled_purchase']]
-    return dict(games=list(games.values()), sampled=len(peaks), measurement_versions=sorted(versions),
-                incomplete_positive=sum(bool(g['max_qualifying']) and g['peak_incomplete'] for g in games.values()),
-                observed=len(games), eligible=sum(g['eligible'] for g in games.values()),
-                outside=len(games)-len(peaks), unknown=peaks.count(None), zero=peaks.count(0), one=peaks.count(1), multiple=sum((p or 0)>1 for p in peaks),
-                budget_bytes=BUDGET, used_bytes=_charge(db)+_windows(db))
+    by_version = peak_counts(games.values())
+    # The compatibility fields describe a single population only. Mixed
+    # studies retain one row per definition and a distinct occurrence count.
+    fields = ('eligible','incomplete_positive','unknown','zero','one','multiple')
+    counts = next(iter(by_version.values()), {})
+    summary = {key: counts.get(key, 0) if len(by_version) <= 1 else None for key in fields}
+    sampled = sum(g['sampled_purchase'] for g in games.values())
+    return dict(games=list(games.values()), observed=len(games), sampled=sampled,
+                measurement_versions=sorted(by_version), by_version=by_version,
+                outside=len(games)-sampled, budget_bytes=BUDGET, used_bytes=_charge(db)+_windows(db),
+                **summary)
+
+
+def version_peaks(game):
+    """One occurrence can span two definitions. Never transfer its old peak."""
+    peaks, intervals = {}, []
+
+    def add(version, peak, eligible, gaps):
+        row = peaks.setdefault(version, dict(max_qualifying=None, eligible=False, gaps=0, attempts=0))
+        if peak is not None:
+            row['max_qualifying'] = max(row['max_qualifying'] or 0, peak)
+        row['eligible'] |= eligible
+        row['gaps'] += gaps
+        return row
+
+    for phase, window in game.get('windows', {}).items():
+        if phase not in ('main','both'):
+            continue
+        for w in (window, window.get('earlier_window')):
+            if w:
+                version = w.get('measurement_version', 'legacy')
+                add(version, w.get('max_qualifying'), bool(w.get('eligible')), w.get('gaps', 1))
+                intervals.append((phase, version, w))
+    for group in game.get('cohorts', ()):
+        version = next((v for phase, v, w in intervals if group['phase'] == phase
+                        and stamp(w['first_at']) <= stamp(group['at']) <= stamp(w['last_at'])), None)
+        row = add(version or 'comparison-only', group['members'], True, int(version is None))
+        row['attempts'] += 1
+    if game.get('attempts') and not game.get('cohorts'):
+        # Historical ZIPs predate cohort clocks. Only attribute comparisons
+        # when there is a single definition. Leave ambiguous counts unknown.
+        if len(peaks) > 1:
+            for row in peaks.values():
+                row['attempts'] = None
+        else:
+            version = next(iter(peaks), 'comparison-only')
+            add(version, game.get('max_qualifying'), True, int(not peaks))['attempts'] = game['attempts']
+    for row in peaks.values():
+        if row['gaps'] and row['max_qualifying'] == 0:
+            row['max_qualifying'] = None
+    return peaks
+
+
+def peak_counts(games):
+    """Reproduce the same per-definition denominator from an unfiltered export."""
+    groups = {}
+    for game in games:
+        for version, row in version_peaks(game).items():
+            groups.setdefault(version, []).append(row)
+    result = {}
+    for version, rows in sorted(groups.items()):
+        peaks = [r['max_qualifying'] for r in rows]
+        positives = [r for r in rows if r['max_qualifying']]
+        missing = (sum(not r['attempts'] for r in positives)
+                   if all(r['attempts'] is not None for r in positives) else None)
+        result[version] = dict(sampled=len(rows), eligible=sum(r['eligible'] for r in rows),
+            unknown=peaks.count(None), zero=peaks.count(0), one=peaks.count(1),
+            multiple=sum((p or 0)>1 for p in peaks), without_comparison=missing,
+            incomplete_positive=sum(bool(r['gaps']) for r in positives))
+    return result
 
 
 def retain_close(db, *, at=None):

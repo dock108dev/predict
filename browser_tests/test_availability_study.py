@@ -1410,6 +1410,26 @@ class MainFirstStudy(LatestBoardFixture):
                     )
                     trade = await purchase(db)
                     at = datetime.now(timezone.utc)
+                    # A retained earlier interval spans the upgrade. Its
+                    # incomplete zero cannot become an eligible result.
+                    kickoff = at + timedelta(minutes=45)
+                    earlier = at - timedelta(seconds=30)
+                    old = main_measurements._summary(
+                        {},
+                        [dict(id="before", role="main", reason="edge_below_threshold")],
+                        "main",
+                        kickoff,
+                        earlier,
+                        gap=False,
+                    )
+                    del old["measurement_version"], old["purchase"]
+                    old["gaps"] = 1
+                    db.execute(
+                        """INSERT INTO public.main_paper_window
+                        (run_id,game,phase,kickoff,measured_at,summary)
+                        VALUES (%s,'Single','main',%s,%s,%s)""",
+                        (run["id"], kickoff, earlier, main_measurements._pack(old)),
+                    )
                     for key, reason, covered in (
                         ("Thin", "insufficient_displayed_size", True),
                         ("Stale", "stale", False),
@@ -1455,6 +1475,9 @@ class MainFirstStudy(LatestBoardFixture):
                     await page.goto(home)
                     panel = page.locator(".experiment-analytics")
                     await expect(panel).to_contain_text("4 games observed")
+                    await expect(panel).to_contain_text("Rows can overlap")
+                    await expect(panel).to_contain_text("Earlier rules")
+                    await expect(panel).to_contain_text("Eligible lines v2")
                     await expect(panel).to_contain_text("Purchase window coverage")
                     await expect(panel).to_contain_text("Exchange stale")
                     await expect(panel).to_contain_text("lacked sportsbook evidence")
@@ -1549,11 +1572,19 @@ class MainFirstStudy(LatestBoardFixture):
                         "unclassified_reasons"
                     ]
                     assert causes == {"reference_exact_pair_unavailable": 1}
+                    current = stats["by_version"]["eligible-roles-v2"]
+                    prior = stats["by_version"]["legacy"]
                     assert (
-                        stats["unknown"],
-                        stats["zero"],
-                        stats["one"],
-                        stats["multiple"],
+                        current["sampled"] == stats["sampled"] == stats["observed"] == 4
+                    )
+                    assert current["without_comparison"] == 1
+                    assert prior["sampled"] == prior["unknown"] == 1
+                    assert prior["zero"] == 0 and stats["zero"] is None
+                    assert (
+                        current["unknown"],
+                        current["zero"],
+                        current["one"],
+                        current["multiple"],
                     ) == (1, 1, 1, 1)
                     assert sorted(r["paper_status"] for r in rows) == [
                         "contender",
@@ -1565,6 +1596,9 @@ class MainFirstStudy(LatestBoardFixture):
                     assert result["total"]["actual"] == F(
                         "10.8316" if state == "win" else "-9.9984"
                     )
-                    assert "Main-first" in render(result)
+                    weekly = render(result)
+                    assert "Main-first" in weekly
+                    assert '<th scope="row">eligible-roles-v2</th><td>4</td>' in weekly
+                    assert '<th scope="row">legacy</th><td>1</td>' in weekly
                 assert not errors, errors
             await browser.close()
