@@ -122,7 +122,7 @@ class LatestBoardSQL(LatestBoardFixture):
     async def test_generation_completion_and_commit_have_distinct_ownership(self):
         from app.storage.pipeline_generation import admit,completed,outcome
         with self.connect() as db:db.execute('TRUNCATE pipeline_generation')
-        self.reconcile()
+        self.reconcile_complete_boards()
         with self.connect() as db:
             generations=db.execute("SELECT * FROM pipeline_generation WHERE position('#result:' in game_key)=0").fetchall()
             self.assertEqual(len(generations),2)
@@ -713,7 +713,7 @@ class LatestBoardSQL(LatestBoardFixture):
 
     def reconcile_complete_boards(self):
         # A published game can still have pending units after a busy turn.
-        # Economics and reuse comparisons need two complete captures.
+        # Finish both games before asserting economics or unchanged reuse.
         with patch('app.storage.result_publication.MAX_TURN_SECONDS',float('inf')):
             result=self.reconcile()
         self.assertTrue(result['published'],result)
@@ -895,7 +895,7 @@ class LatestBoardSQL(LatestBoardFixture):
             self.assertEqual(prioritize_window_waiters(db,batches,window_at,observations_only=False)[0],retry['publication_events'])
 
     async def test_receipt_only_refresh_and_sibling_status_do_not_rebuild_quiet_games(self):
-        self.reconcile();before=self.rows()
+        _,before=self.reconcile_complete_boards()
         with self.connect() as db:
             db.execute("""UPDATE current_offer_storage s SET received_at=%s,received_order=s.received_order+1,
                 price_value=o.price_value,facts=o.facts,native_book_id=NULL,native_bid_outcome_id=NULL
