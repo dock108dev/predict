@@ -35,7 +35,7 @@ def native_dashboard_refresh_lead(venue):
 def exchange_expiry(binding, price_until):
     """A fresh exchange price cannot extend a separate terms or game clock."""
     for name in ('scheduled_start', 'terms_valid_until', 'lifecycle_valid_until',
-                 'identity_valid_until', 'phase_valid_until', 'fee_valid_until'):
+                 'identity_valid_until', 'phase_valid_until', 'fee_valid_until', 'depth_valid_until'):
         if limit := binding.get(name):
             price_until = min(price_until, stamp(limit))
     return price_until

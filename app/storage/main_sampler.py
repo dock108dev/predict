@@ -9,6 +9,7 @@ import psycopg
 from app.collection.native_trading_identity import expected, link
 from app.comparison import fee_mode, main_first, main_risk
 from app.comparison.native_evidence import native_book
+from app.comparison.source_clock import exchange_expiry
 from app.comparison.pregame_valuation import decimal_display
 from . import availability, main_decisions, native_trading, verified_paper
 from .native_trading_values import _reference_checked_at
@@ -109,12 +110,16 @@ def price(head, inputs, at, mode, controls, unavailable=None):
     if (role['role'] == 'alternate' and main_first.OPEN['alternate'] < start-at <= main_first.OPEN['main']):
         return dict(sample, reason='alternate_not_open'), None
     evidence = native_book(book, at=at, known_at=at)
-    if evidence['reason'] or not book.get('valid_until') or stamp(book['valid_until']) <= at:
+    try:
+        price_until = exchange_expiry(book, stamp(book['valid_until'])) if book.get('valid_until') else at
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return dict(sample, reason='depth_source_clock_invalid'), None
+    if evidence['reason'] or price_until <= at:
         return dict(sample, reason=evidence['reason'] or 'stale'), None
     depth = main_risk.evaluate(book, at=at, expected=expected(record), probability=ref['probability'],
                                fees_enabled=mode['enabled'])
     ev = depth['modeled_net_ev']
-    deadline = min(stamp(book['valid_until']), until, start, stamp(evidence['current_until']))
+    deadline = min(price_until, until, start, stamp(evidence['current_until']))
     row = {key:saved[key] for key in ('id','venue','game','league','family','period','side','line','kickoff',
            'selection_label','bet_id','native_source','canonical_game_id','revision','posted','times')}
     row.update(line_role=role['role'], liquidity=depth, calculation_until=deadline.isoformat(),

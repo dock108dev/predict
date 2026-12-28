@@ -261,3 +261,23 @@ def test_single_level_sizing_respects_minimum_and_checks_short_actual_book(venue
     assert not shortage['full_size_supported']
     assert shortage['intended_native_quantity'] == str(maximum)
     assert 'modeled_fills' not in shortage
+
+
+@pytest.mark.parametrize('field', ['terms_valid_until', 'fee_valid_until', 'identity_valid_until',
+                                   'phase_valid_until', 'depth_valid_until'])
+@pytest.mark.parametrize('limit', [None, '.43'])
+def test_price_clock_cannot_extend_an_expired_dependency(field, limit):
+    receipt = book('polymarket_us', ('.43', 500))
+    receipt[field] = '2026-11-27T23:50:00.000001Z'
+    assert price(receipt, limit=limit)['qualifies']
+    receipt[field] = AT
+    expired = price(receipt, limit=limit)
+    assert not expired['qualifies'] and expired['reason'] == 'stale'
+
+
+@pytest.mark.parametrize('levels', [[], [('.53', 55)]])
+def test_expired_peer_is_not_an_economic_rejection(levels):
+    frozen = dict(original(), paper_policy=main_risk.POLICY)
+    image = evidence(frozen, levels, fee_valid_until=CHECK.isoformat())
+    result = availability_result.assess(frozen, image, frozen['reference'], at=CHECK, trigger_at=CHECK)
+    assert result['disposition'] == 'inconclusive' and result['reason'] == 'stale'

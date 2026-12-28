@@ -7,6 +7,7 @@ from . import execution_contract, net_win
 from .cashflows import exact_wire as wire
 from .experiment_depth_execution import _execution_values, _native_fee_curve, _size_value
 from .main_first import POLICY
+from .source_clock import exchange_expiry
 from .pregame_valuation import american, under_budget
 
 VERSION = 'native-main-risk-1'
@@ -104,6 +105,11 @@ def evaluate(receipt, *, at, probability, expected, price_limit=None, fees_enabl
                   target_status='unknown', full_size_supported=False, modeled_net_ev=None,
                   eligible=False, supported_eligible=False, qualifies=False)
     try:
+        # An empty or above-limit book is a definitive rejection too. Never
+        # let an expired peer clear the way for another selection.
+        if receipt and not receipt.get('reason') and receipt.get('valid_until'):
+            if exchange_expiry(receipt, stamp(receipt['valid_until'])) <= at:
+                return dict(result, reason='stale')
         path = net_win.price_path(result, receipt, at, expected, price_limit, fees_enabled, RISK)
         if path is None:
             return result
