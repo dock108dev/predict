@@ -62,6 +62,36 @@ class MainFirst(LatestBoardFixture):
             game, = main_measurements.report(db, run, game='*')['games']
             self.assertEqual(game['windows']['both']['screening']['seen'], 3)
 
+    async def test_all_103_alternates_reach_the_board_and_independent_screen(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+
+        from app.storage import native_trading_dashboard as board
+        from tests.main_first_fixture import now, publish
+
+        with self.connect() as db:
+            kickoff = publish(db, price='.65', qty='1000', alternates=103)
+            game = db.execute("SELECT canonical_game_id FROM native_trading_offer LIMIT 1").fetchone()['canonical_game_id']
+            offers = board.raw_game_offers(db, game, availability.VENUES)
+            packet = board.dashboard(db, at=now(), until=kickoff+timedelta(minutes=1),
+                                     view='upcoming', live_projection=True, worktable=True)
+            expected = {head['view']['id']: head['view']['revision'] for head in offers}
+            assert len(expected) == 104
+            assert {row['id']: row['revision'] for row in packet['rows']} == expected
+            priced = []
+            price = main_sampler.price
+
+            def capture(*args):
+                sample, original = price(*args)
+                priced.append(sample)
+                return sample, original
+
+            with patch.object(main_sampler, 'price', capture):
+                main_sampler.sample_game(db, availability.active_run(db), game, kickoff)
+            assert {row['id']: row['revision'] for row in priced} == expected
+            assert sum(row['role'] == 'alternate' for row in priced) == 103
+            assert all(row['covered'] and row['ev'] is not None for row in priced)
+
     async def test_spawned_sampler_uses_the_same_database_and_preserves_both_roles(self):
         from concurrent.futures import ProcessPoolExecutor
         from multiprocessing import get_context

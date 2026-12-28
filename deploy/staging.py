@@ -110,7 +110,7 @@ def verify_run(run_id, sha, codeql=False):
         and run["head_repository"]["full_name"] == REPO
         and run["head_sha"] == sha
         and run["head_branch"] == "staging"
-        and run["event"] == "push"
+        and run["event"] == ("dynamic" if codeql else "push")
         and run["status"] == "completed"
         and run["conclusion"] == "success",
         "Expected successful staging push at the selected revision",
@@ -118,6 +118,7 @@ def verify_run(run_id, sha, codeql=False):
     if codeql:
         require(
             run["workflow_id"] == 358864193
+            and run["name"] == "Push on staging"
             and run["path"] == "dynamic/github-code-scanning/codeql",
             "Expected GitHub default CodeQL analysis",
         )
@@ -143,10 +144,12 @@ def verify_run(run_id, sha, codeql=False):
     if codeql:
         require(
             all(status == "success" for status in names.values())
-            and all(
-                any(lang in name.lower() for name in names)
-                for lang in ("actions", "javascript", "python")
-            ),
+            and {
+                "Analyze (actions)",
+                "Analyze (javascript-typescript)",
+                "Analyze (python)",
+            }
+            <= names.keys(),
             "Missing CodeQL languages",
         )
     else:

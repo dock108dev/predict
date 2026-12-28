@@ -687,10 +687,13 @@ def _dashboard_offer_scope(posted, reference, parameters):
 def raw_game_offers(db, game, venues):
     """Dashboard membership with the original book, independent of any EV calculation."""
     parameters = dict(game=game, venues=list(venues))
-    scope = _dashboard_offer_scope("(s.payload->'row'->'posted')", "(s.payload->'reference')", parameters)
+    # Extract the two exact inputs once per linked snapshot. Repeated JSON
+    # operators on the full toasted payload decompress it for every bound.
+    scope = _dashboard_offer_scope('''(saved."row"->'posted')''', "saved.reference", parameters)
     return db.execute(f"""SELECT o.active,o.book,o.record,o.game_link,
-            (s.payload->'row') - ARRAY['other_quotes','liquidity','display','calculation'] AS view
+            saved."row" - ARRAY['other_quotes','liquidity','display','calculation'] AS view
         FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON o.snapshot_id=s.id
+        CROSS JOIN LATERAL jsonb_to_record(s.payload) saved("row" jsonb,reference jsonb)
         WHERE o.canonical_game_id=%(game)s AND o.venue=ANY(%(venues)s) AND {scope}
         ORDER BY o.id""", parameters).fetchall()
 

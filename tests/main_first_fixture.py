@@ -20,36 +20,40 @@ from tests.test_availability_kalshi import fixture
 from tests.test_availability_sportsbook import body, detection
 
 
-def page(at, kickoff):
+def page(at, kickoff, alternates=1):
     data = json.loads(body(at,kickoff=kickoff,prices={k:("-120","+110") for k in ("fanduel","draftkings","prophetx")}))
     for odd in data['data'][0]['odds'].values():
         for book in odd['byBookmaker'].values():
             book.update(odds='-110',overUnder='7.5',lastUpdatedAt=at.isoformat())
-            book['altLines'][0].update(overUnder='8.5',lastUpdatedAt=at.isoformat())
+            book['altLines'] = [dict(book['altLines'][0], overUnder=f'{8+i}.5', lastUpdatedAt=at.isoformat())
+                                for i in range(alternates)]
     parsed = parse_page(json.dumps(data).encode(),at.isoformat())
     return replace(parsed, request_scope=dict(eventIDs='game',limit=1), received_at=at.isoformat())
 
 
-def publish(db, *, minutes=25, alternate=True, at=None, price='.48', qty='50', expire=25):
+def publish(db, *, minutes=25, alternate=True, at=None, price='.48', qty='50', expire=25, alternates=1):
     at = at or now()
     kickoff = at + timedelta(minutes=minutes)
-    initial = page(at,kickoff)
+    initial = page(at,kickoff,alternates)
     fee_mode.set_enabled(db, True)
     upsert_rows(db, prepare_page(initial))
     CurrentRowStore(db).upsert_records(current_rows(initial,initial.receipt_sha256)[0],now=at.isoformat())
     books = {}
-    for alt in ([False,True] if alternate else [False]):
+    for alt in range(1 + (alternates if alternate else 0)):
         frozen = detection(at)
         book, rec = frozen['book'], frozen['record']
         rec['event']['scheduled_start'] = book['contract']['starts_at'] = kickoff.isoformat()
         if alt:
-            book['contract']['signed_line'] = rec['selection']['signed_line'] = '17/2'
-            book['market_id'] = book['route'] = rec['quote']['source']['native_market_id'] = 'KXNBATOTAL-TEST-ALT'
+            book['contract']['signed_line'] = rec['selection']['signed_line'] = f'{15+2*alt}/2'
+            book['market_id'] = book['route'] = rec['quote']['source']['native_market_id'] = (
+                'KXNBATOTAL-TEST-ALT' if alt == 1 else f'KXNBATOTAL-TEST-ALT-{alt}')
         book.update(_record=rec, levels=[dict(price=price,quantity=qty)],source_at=at.isoformat(),
                     receipts=[dict(received_at=at.isoformat(),status=200,date=format_datetime(at,usegmt=True))],
                     valid_until=(at+timedelta(seconds=expire)).isoformat())
         books[book['market_id']] = book
-    assert native_trading.publish(db,books,at=now())['published'] == len(books)
+    for start in range(0, len(books), 24):
+        batch = dict(list(books.items())[start:start+24])
+        assert native_trading.publish(db,batch,at=now())['published'] == len(batch)
     return kickoff
 
 

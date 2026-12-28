@@ -172,6 +172,11 @@ def _purchase_counts(window, samples, phase, now):
             continue
         role = sample.get('role')
         if role not in ('main', 'alternate'):
+            # Reference lookup precedes classification. An absent exact pair
+            # explains an unknown role, never an eligible rejection.
+            cause = sample.get('reason') or 'classification_missing'
+            _count(counts.setdefault('unclassified_reasons', {}), cause)
+            _count(window['reasons'], cause)
             counts['unclassified'] += 1
             unresolved = True
             continue
@@ -256,6 +261,19 @@ def _unpack(payload):
     return json.loads(zlib.decompress(payload))
 
 
+def _pack(window):
+    """Preserve each interval's totals and charge omitted detail to its owner."""
+    packed = zlib.compress(encoded(window), 1)
+    earlier = window.get('earlier_window')
+    if earlier and len(packed) > WINDOW_LIMIT:
+        packed = zlib.compress(encoded(window), 9)
+    for interval in (window, earlier):
+        while len(packed) > WINDOW_LIMIT and interval and interval['lines']:
+            interval['omitted'] += interval['lines'].pop()['observations']
+            packed = zlib.compress(encoded(window), 9 if earlier else 1)
+    return packed
+
+
 def observe(db, run, game, kickoff, at, samples, *, exclusion=None, writes=None):
     """One ordinary snapshot. No durable scratch rows or replay of missed ticks."""
     phase = _phase((kickoff-at).total_seconds())
@@ -286,10 +304,7 @@ def observe(db, run, game, kickoff, at, samples, *, exclusion=None, writes=None)
     _summary(window, samples, phase, kickoff, at, gap=gap)
     if exclusion:
         _count(window['reasons'], exclusion)
-    packed = zlib.compress(encoded(window), 1)
-    while len(packed) > WINDOW_LIMIT and window['lines']:
-        window['omitted'] += window['lines'].pop()['observations']
-        packed = zlib.compress(encoded(window), 1)
+    packed = _pack(window)
     if len(packed) > WINDOW_LIMIT:
         return 'measurement_capacity'
     db.execute("""INSERT INTO public.main_paper_window AS w(run_id,game,phase,kickoff,measured_at,summary)

@@ -105,7 +105,8 @@ def test_codeql_requires_matching_successful_push_and_all_languages(monkeypatch)
         head_repository=dict(full_name=launcher.REPO),
         head_sha=HEAD,
         head_branch="staging",
-        event="push",
+        event="dynamic",
+        name="Push on staging",
         status="completed",
         conclusion="success",
         workflow_id=358864193,
@@ -133,6 +134,8 @@ def test_codeql_requires_matching_successful_push_and_all_languages(monkeypatch)
     for field, value in (
         ("head_branch", "main"),
         ("event", "pull_request"),
+        ("event", "push"),
+        ("name", "Push on main"),
         ("head_sha", TREE),
         ("conclusion", "failure"),
         ("workflow_id", 1),
@@ -141,6 +144,9 @@ def test_codeql_requires_matching_successful_push_and_all_languages(monkeypatch)
             patch.setitem(run, field, value)
             with pytest.raises(ValueError):
                 launcher.verify_run(76, HEAD, True)
+    jobs[-1]["name"] = "Analyze (actions-disabled)"
+    with pytest.raises(ValueError, match="CodeQL"):
+        launcher.verify_run(76, HEAD, True)
     jobs.pop()
     with pytest.raises(ValueError, match="CodeQL"):
         launcher.verify_run(76, HEAD, True)

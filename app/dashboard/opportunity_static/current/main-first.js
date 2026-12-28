@@ -92,11 +92,21 @@ function screening(games,decisions) {
     const missing=seen-evaluated;
     body.append(table(['Readings','Exchange stale','Evaluated','Rejected','Qualified'],
       [[seen,sum('stale'),evaluated,sum('rejected'),qualified].map(count)]));
-    body.append(note(count(missing)+' readings lacked usable evidence. '+count(sum('stale'))+
+    body.append(note(count(missing)+' eligible readings lacked usable evidence. '+count(sum('stale'))+
       ' had expired exchange books, '+count(sum('reference'))+' lacked sportsbook evidence and '+
       count(missing-sum('stale')-sum('reference'))+' had other gaps. Repeated readings can describe the same offer.'));
     if (sum('waiting')||sum('unclassified')) body.append(note('Outside eligible readings · '+
       count(sum('waiting'))+' alternates waiting to open · '+count(sum('unclassified'))+' with unknown line type.'));
+    if (sum('unclassified')) {
+      const causes=windows.flatMap(w=>Object.entries(w.screening.unclassified_reasons||{}));
+      const total=accept=>causes.reduce((n,[k,v])=>n+(accept(k)?v:0),0);
+      const missingPair=total(k=>k==='reference_exact_pair_unavailable');
+      const references=total(k=>k.startsWith('reference_'));
+      if (references) body.append(note('Of the unknown line types, '+count(references)+
+        ' lacked sportsbook evidence, including '+count(missingPair)+' without an exact pair.'));
+      if (total(()=>true)<sum('unclassified')||total(k=>k==='other'))
+        body.append(note('Some unknown line types have no retained cause.'));
+    }
     const unavailable=['inactive','stream_interrupted','occurrence_changed'].map(k=>windows.reduce((n,w)=>n+(w.screening[k]||0),0));
     if (unavailable.some(Boolean)) body.append(note(count(unavailable[0])+' inactive · '+count(unavailable[1])+
       ' interrupted · '+count(unavailable[2])+' changed game identity.'));
@@ -130,6 +140,9 @@ function history(data,game,decisions,tools) {
     body.append(bar);
   }
   body.append(screening([game],decisions));
+  const earlier=Object.values(game.windows).filter(w=>w.earlier_window);
+  for (const {earlier_window:w} of earlier) body.append(note('Earlier interval through '+when(w.last_at)+
+    ' · '+count(w.samples)+' samples · '+count(w.omitted)+' line readings without retained detail.'));
   body.append(node('h4','Observed windows'),note('Last sample '+when(game.last_at)+'. A missing window can be pending or unavailable. Counts describe samples only.'));
   body.append(table(['Before start','Covered / sampled','Gaps','Peak choices','First qualifying','Last qualifying'],
     Object.entries(phases).map(([key,name])=>{

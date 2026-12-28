@@ -135,6 +135,9 @@ def test_purchase_scope_excludes_closed_alternates_and_separates_pre_upgrade_his
     unknown = dict(rows[1], role='unknown', reason='reference_missing')
     partial = _summary({}, [rows[0],unknown], 'main', start, AT, gap=False)
     assert partial['max_qualifying'] is None and partial['purchase']['unclassified'] == 1
+    assert partial['purchase']['unclassified_reasons'] == {'reference_missing': 1}
+    assert partial['purchase']['seen'] == partial['purchase']['rejected'] == 1
+    assert partial['purchase']['reference'] == 0 and partial['reasons']['reference_missing'] == 1
     older = _summary({}, rows, 'both', start, AT, gap=False)
     del older['purchase']
     _summary(older, rows, 'main', start, AT+timedelta(seconds=30), gap=False)
@@ -161,3 +164,32 @@ def test_purchase_version_resets_peaks_gaps_and_line_history_without_discarding_
     _summary(window, [dict(row, reason=None), unknown], 'both', start, AT+timedelta(seconds=60), gap=False)
     assert window['max_qualifying'] == 1 and window['gaps'] == 2
     assert _summary({}, [row], 'both', start, AT, gap=True)['max_qualifying'] is None
+
+
+def test_version_upgrade_preserves_totals_when_legacy_detail_fills_the_row(monkeypatch):
+    from hashlib import sha256
+    from app.storage import main_measurements as measurements
+
+    start = AT + timedelta(minutes=45)
+    old = {}
+    for tick in range(3):
+        rows = [dict(id=sha256(str(i).encode()).hexdigest(), venue='kalshi', family='total',
+                     role='main', price=f'{50+i+tick}/100', reason='edge_below_threshold',
+                     revision=sha256(f'{i}/{tick}'.encode()).hexdigest()) for i in range(5)]
+        measurements._summary(old, rows, 'main', start, AT+timedelta(seconds=30*tick), gap=False)
+    del old['measurement_version'], old['purchase']
+    limit = len(measurements._pack(old))
+    monkeypatch.setattr(measurements, 'WINDOW_LIMIT', limit)
+    prior_end = old['last_at']
+    missing = dict(role='unknown', reason='reference_exact_pair_unavailable', covered=False)
+    measurements._summary(old, [missing], 'main', start, AT+timedelta(seconds=90), gap=False)
+    packed = measurements._pack(old)
+    assert len(packed) <= limit
+    new = measurements._unpack(packed)
+    earlier = new['earlier_window']
+    assert earlier['omitted'] > 0 and new['omitted'] == 0
+    assert earlier['last_at'] == prior_end and earlier['samples'] == 3
+    assert new['earlier_screening'] == measurements._screening(earlier)
+    assert new['earlier_screening']['seen'] == new['earlier_screening']['rejected'] == 15
+    assert new['max_qualifying'] is None and earlier['max_qualifying'] == 0
+    assert new['purchase']['unclassified_reasons'] == {'reference_exact_pair_unavailable': 1}

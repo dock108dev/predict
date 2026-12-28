@@ -1435,7 +1435,20 @@ class MainFirstStudy(LatestBoardFixture):
                                     covered=covered,
                                     reason=reason,
                                 )
-                            ],
+                            ]
+                            + (
+                                [
+                                    dict(
+                                        name=key,
+                                        id="missing",
+                                        role="unknown",
+                                        reason="reference_exact_pair_unavailable",
+                                        covered=False,
+                                    )
+                                ]
+                                if key == "Stale"
+                                else []
+                            ),
                         )
                 for width in (390, 1280):
                     await page.set_viewport_size(dict(width=width, height=900))
@@ -1458,6 +1471,9 @@ class MainFirstStudy(LatestBoardFixture):
                     )
                     await expect(stale).to_contain_text(
                         "Gaps leave other opportunities unknown"
+                    )
+                    await expect(stale).to_contain_text(
+                        "1 lacked sportsbook evidence, including 1 without an exact pair"
                     )
                     await expect(
                         stale.locator("table").first.locator("tbody td")
@@ -1528,6 +1544,11 @@ class MainFirstStudy(LatestBoardFixture):
                             )
                         )
                     stats = context["measurements"]
+                    stale_game = next(g for g in stats["games"] if g["game"] == "Stale")
+                    causes = stale_game["windows"]["main"]["screening"][
+                        "unclassified_reasons"
+                    ]
+                    assert causes == {"reference_exact_pair_unavailable": 1}
                     assert (
                         stats["unknown"],
                         stats["zero"],
