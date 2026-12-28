@@ -15,6 +15,7 @@ from fast_checks import (
     validation_jobs,
 )
 from lane_targets import required_browser_targets
+from offline_shards import PARTS
 from pr_sql import supplemental_sql
 from required_evidence import system_replay_evidence
 from selection import offline_clients, offline_modules
@@ -96,8 +97,12 @@ def verify_coverage(selection, nodes, optional_skips):
     """Require every selected node to belong to the lane Full just verified."""
     pending = {role: set(targets) for role, targets in selection["shared"].items()}
     exclusions = tuple(selection["excluded"])
+    extra = set(selection["supplemental_sql"])
+    expected = []
     for node, owner in nodes.items():
         targets = node_targets(node)
+        if targets & extra:
+            expected.append(node)
         for role, required in selection["shared"].items():
             overlap = targets.intersection(required)
             if not overlap or role == "portable" and node.startswith(exclusions):
@@ -115,6 +120,7 @@ def verify_coverage(selection, nodes, optional_skips):
                 pending[role].difference_update(overlap)
     if any(pending.values()):
         raise ValueError(f"Missing required Full cases for staging: {pending}")
+    return sorted(expected)
 
 
 def verified_selection(root, evidence, sha, attempt):
@@ -122,13 +128,21 @@ def verified_selection(root, evidence, sha, attempt):
     # SQL manifests, client logs, asset generation and replay have all passed.
     if any(row["attempt"] != int(attempt) for row in evidence.values()):
         raise ValueError("Staging requires every lane in the current attempt")
+    offline = root / evidence["ci-offline"]["artifact"]
+    parts = json.loads((offline / "part-attempts.json").read_text())
+    if parts != [int(attempt)] * PARTS or not all(
+        type(version) is int for version in parts
+    ):
+        raise ValueError("Staging requires every offline part in the current attempt")
     selection, _ = comparison()
     policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
     quality = root / evidence["ci-quality"]["artifact"] / "quality"
     nodes = validate_collection(
         ROOT, quality / "collected.txt", set(offline_modules().values()), policy
     )
-    verify_coverage(selection, nodes, policy["preflight_optional_skips"])
+    selection["supplemental_nodes"] = verify_coverage(
+        selection, nodes, policy["preflight_optional_skips"]
+    )
     sql = root / evidence["ci-browser"]["artifact"] / "workspace-sql"
     return dict(selection=selection, system_replay=system_replay_evidence(sql, sha))
 
@@ -152,6 +166,16 @@ def main():
             or [row["name"] for row in evidence] != selection["checks"]
         ):
             code = 1
+        else:
+            # Compare the realized SQL selection to Full's independent default
+            # collection when the launcher joins the two reports.
+            selection["supplemental_nodes"] = sorted(
+                node
+                for row in evidence[1:]
+                for node in json.loads(
+                    Path(row["report"]).with_suffix(".nodes.json").read_text()
+                )
+            )
     report = dict(
         schema=2,
         tested_sha=head,

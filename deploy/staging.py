@@ -137,6 +137,7 @@ def verify_run(run_id, sha, codeql=False):
         and all(
             item["run_id"] == run_id
             and item["head_sha"] == sha
+            and (codeql or item.get("run_attempt") == attempt)
             and item["status"] == "completed"
             for item in jobs["jobs"]
         ),

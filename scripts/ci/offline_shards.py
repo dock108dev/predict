@@ -104,7 +104,13 @@ def attempts(jobs):
     current = int(os.environ["GITHUB_RUN_ATTEMPT"])
     if current == 1:
         return [1] * PARTS
-    # A partial rerun can inherit only the successful jobs GitHub kept.
+    # Checked staging accepts only one complete attempt. The combined job
+    # must not turn retained results into an apparently fresh aggregate.
+    staging = (
+        os.environ.get("CI_COMBINED") == "true"
+        and os.environ.get("GITHUB_REF") == "refs/heads/staging"
+    )
+    # Other partial reruns can inherit only the successful jobs GitHub kept.
     response = json.loads(jobs.read_text())
     latest = response["jobs"]
     if response["total_count"] != len(latest):
@@ -118,7 +124,7 @@ def attempts(jobs):
             or job["status"] != "completed"
             or type(attempt) is not int
             or not 1 <= attempt <= current
-            or (attempt != current and job["conclusion"] != "success")
+            or (attempt != current and (staging or job["conclusion"] != "success"))
         ):
             raise ValueError("Offline job does not qualify for this rerun")
         if any(

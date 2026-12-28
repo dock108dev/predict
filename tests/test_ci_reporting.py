@@ -648,6 +648,18 @@ def test_offline_partial_rerun_requires_retained_success(tmp_path, monkeypatch):
     ]
     jobs[0]["run_attempt"] = 2
     path.write_text(json.dumps(dict(jobs=jobs, total_count=len(jobs))))
+    with monkeypatch.context() as context:
+        context.setenv("CI_COMBINED", "true")
+        context.setenv("GITHUB_REF", "refs/heads/main")
+        assert shards.attempts(path) == [2] + [1] * (shards.PARTS - 1)
+        context.setenv("GITHUB_REF", "refs/heads/staging")
+        with pytest.raises(ValueError, match="qualify"):
+            shards.attempts(path)
+        complete = [dict(row, run_attempt=2) for row in jobs]
+        path.write_text(json.dumps(dict(jobs=complete, total_count=len(complete))))
+        assert shards.attempts(path) == [2] * shards.PARTS
+        path.write_text(json.dumps(dict(jobs=jobs, total_count=len(jobs))))
+    monkeypatch.setenv("CI_COMBINED", "false")
     assert shards.attempts(path) == [2] + [1] * (shards.PARTS - 1)
     newer = tmp_path / "offline-part-44-2-2"
     newer.mkdir()

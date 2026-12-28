@@ -43,9 +43,11 @@ logs, generated assets, SQL tooling and signed-in replay. It then checks that
 each shared selection has a required case in the correct lane. Missing cases,
 wrong owners and earlier attempts fail staging. The [administrative launcher](../deploy/staging.py)
 requires identical plans, an exact ordered list of successful additional
-checks and evidence, and the replay for this revision. Dropping a batch from
+checks and evidence, the additional SQL case identities from Full discovery,
+and the replay for this revision. Dropping a batch from
 both lists cannot satisfy the independent plan. A failed staging attempt needs
-a full rerun. Main and PR retry policy is unchanged.
+a full rerun, including all 12 offline parts. The aggregate report and each
+component must come from that attempt. Main and PR retry policy is unchanged.
 
 Full and focused validation both gate a clean image build in a fresh runner.
 The workflow has no package or deployment credentials. It retains three images

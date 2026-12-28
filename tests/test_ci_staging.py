@@ -189,6 +189,7 @@ def test_missing_or_replayed_evidence_fails(monkeypatch, missing):
         base=launcher.MAIN,
         tree=TREE,
         clients=["generated", "test_api.cjs"],
+        supplemental_nodes=["tests/test_example.py::test_required"],
         checks=["proxy", "postgres-1", "postgres-2"],
     )
     ready["staging"] = dict(
@@ -214,6 +215,7 @@ def test_missing_or_replayed_evidence_fails(monkeypatch, missing):
         "stale",
         "missing",
         "clients",
+        "sql-nodes",
         "attempt",
     ):
         full, extra = deepcopy(ready), deepcopy(focused)
@@ -235,6 +237,8 @@ def test_missing_or_replayed_evidence_fails(monkeypatch, missing):
             del full["staging"]
         elif bad == "clients":
             extra["selection"]["clients"].pop()
+        elif bad == "sql-nodes":
+            extra["selection"]["supplemental_nodes"].pop()
         else:
             extra["run_attempt"] = "1"
         with pytest.raises(ValueError):
@@ -291,14 +295,18 @@ def test_staging_reuse_requires_exact_owner_and_nonoptional_case():
     obligations = dict(
         shared=dict(portable=[portable], postgres=[sql], browser=[browser]),
         excluded=[sql],
+        supplemental_sql=["tests/test_extra.py"],
     )
     required = sql + "::test_execution[0]"
     nodes = {
         portable + "::test_portable": "portable",
         required: "postgres",
         browser: "browser-sql",
+        "tests/test_extra.py::test_extra[1]": "da-separation",
     }
-    stage.verify_coverage(obligations, nodes, {})
+    assert stage.verify_coverage(obligations, nodes, {}) == [
+        "tests/test_extra.py::test_extra[1]"
+    ]
     for owner in ("deferred", "da-separation", "archival", "portable"):
         with pytest.raises(ValueError, match="does not own"):
             stage.verify_coverage(obligations, dict(nodes, **{required: owner}), {})
@@ -310,6 +318,17 @@ def test_staging_reuse_requires_exact_owner_and_nonoptional_case():
         )
     with pytest.raises(ValueError, match="current attempt"):
         stage.verified_selection(None, {"ci-browser": {"attempt": 1}}, HEAD, "2")
+
+
+def test_staging_rejects_old_parts_inside_fresh_offline_report(tmp_path):
+    stage = load("staging_checks")
+    fresh = {"ci-offline": dict(attempt=2, artifact="offline")}
+    offline = tmp_path / "offline"
+    offline.mkdir()
+    for versions in ([2] * 11 + [1], [2] * 11, [2] * 11 + [2.0]):
+        (offline / "part-attempts.json").write_text(json.dumps(versions))
+        with pytest.raises(ValueError, match="every offline part"):
+            stage.verified_selection(tmp_path, fresh, HEAD, "2")
 
 
 def test_staging_proxy_failure_blocks_even_without_extra_sql(tmp_path, monkeypatch):
