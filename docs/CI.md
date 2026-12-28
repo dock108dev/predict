@@ -1,6 +1,6 @@
 # Private beta CI and deployment
 
-Predict has one owner and one active working copy. Releases come from `main`. Normal CI protects
+Predict has one owner and one active working copy. Automated releases come from `main`. Staging uses a separate administrative handoff. Normal CI protects
 data, calculations and the personal server. It does not qualify a public launch,
 multiple users, onboarding, marketing or an enterprise release process.
 
@@ -13,6 +13,7 @@ multiple users, onboarding, marketing or an enterprise release process.
 | Local `affected.py` | Index, worktree and untracked paths plus optional merge base | Selected local behavior. `--plan` only previews commands. |
 | [Full validation](../.github/workflows/full-validation.yml) on PRs to main | GitHub test merge with both parents verified | Source, discovery, security, package, clients, offline, Chromium, system replay and four PostgreSQL shards. `CI readiness` binds successful execution to the PR and tested tree. |
 | [CI](../.github/workflows/ci.yml) on main push | Identical PR tree or fresh combined validation | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
+| [Checked staging](../.github/workflows/staging.yml) | Staging push, every changed path since main and a compatible installed ancestor | Full plus focused release checks and clean role archives. A separate trusted launcher requires CodeQL and verifies the host before any replacement. |
 | Manual Full validation | Dispatched SHA and run attempt | Standard suites with optional single-commit measurement. Cannot substitute for a PR run. |
 | Manual CI on main | Current main against a confirmed installed ancestor | Defaults to validation only. Choose publication, ordinary deployment or guarded maintenance explicitly. |
 | [Optional diagnostics](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Select health, audits, PostgreSQL, Compose, benchmarks or all. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
@@ -23,6 +24,52 @@ required one approving review, dismissed stale approvals and required
 for current rules. Release qualification is enforced in the workflow.
 The current PR workflow requests read-only permissions and no deployment credentials.
 The production environment still needs a separate main-only policy decision.
+
+## Checked staging
+
+The [staging workflow](../.github/workflows/staging.yml) invokes the same Full
+workflow on the exact pushed commit. In parallel it exercises the disposable proxy
+and [focused selection](../scripts/ci/staging_checks.py) on the union of paths
+touched since protected main. An intermediate release can have changes that
+were reverted before this push. The complete path set covers those changes too.
+The focused run includes the supplemental SQL obligations outside the four
+registered shards. The PR-specific SQL job remains separate on the final PR.
+
+Full and focused validation both gate a clean image build in a fresh runner.
+The workflow has no package or deployment credentials. It retains three images
+in one archive, their exact input fingerprints, image IDs, archive checksum
+and source tree. A successful build alone cannot install anything.
+Follow the [administrative procedure](hetzner.md#checked-staging-maintenance)
+to verify GitHub's CodeQL workflow, the reports and the images.
+
+### Where validation time goes
+
+In [PR 188](https://github.com/dock108dev/predict/actions/runs/52196917555), the
+critical path was 3 seconds queued, 146 seconds for quality, 2 seconds waiting
+for SQL, 672 seconds of supplemental SQL and 19 seconds through readiness.
+The slowest registered SQL job took 602 seconds and the browser took 389 in
+parallel. Total elapsed was 842 seconds, with about 91 runner-minutes.
+A separate CodeQL result took 273 seconds. Build, installation and first fresh
+receipts have their own clocks.
+
+Quality checks packaging, security, test discovery and the failure handling of
+the reports themselves. Discovery and reporting regressions now run concurrently
+with independent pytest caches. The step joins both and validates the complete
+collection even if either fails. The browser aggregate repeats the results of
+its grouped components, so count only the components plus the separate SQL
+journey. The historical 7,749 JUnit rows represented 7,747 distinct identities,
+2,420 subtests and three skips. Two LatestBoardSQL cases ran in both lanes.
+That overlap does not establish that focused and Full results are interchangeable.
+
+The supplemental SQL tests exercise publication, cold launch and repair against
+real PostgreSQL. LatestBoardSQL used about 401 seconds and PublicationRepairSQL
+134. Removing this job would leave the 602-second storage lane and would lose
+the extra SQL cases. A local replay fitted the four registered shards to the
+87 measured PR targets. Its slowest summed case time fell from 567 to 508
+seconds, but rose from 584 to 599 on the held-out
+[maintenance run](https://github.com/dock108dev/predict/actions/runs/52199991191).
+Keep the current weights. Refit only with stable timing evidence across runs.
+These are replay estimates, excluding runner setup and queueing.
 
 ## PR to deployment
 
@@ -327,7 +374,7 @@ workflow was removed.
 
 ## Personal release
 
-Only current `main` deploys to [the personal workspace](https://predict.dock108.dev/).
+Only current `main` deploys automatically to [the personal workspace](https://predict.dock108.dev/).
 The preparation job reuses content-identified role images and BuildKit layers
 and publishes pinned digests. Only the handoff step receives the restricted
 `hetzner` SSH credential. Publish-only runs can write to the registry without entering that environment.

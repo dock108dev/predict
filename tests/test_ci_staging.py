@@ -30,8 +30,7 @@ def test_no_staging_secrets_and_no_automatic_replacement():
     assert "uses: ./.github/workflows/full-validation.yml" in workflow
     assert "needs: [full, focused]" in workflow
     assert "python scripts/ci/staging_checks.py" in workflow
-    assert "persist-credentials: false" in workflow
-    assert "needs: [full, focused]" in workflow
+    assert workflow.count("persist-credentials: false") == 2
     assert not any(
         key in workflow
         for key in ("secrets.", "environment:", ": write", "ssh ", "docker push")
@@ -248,6 +247,7 @@ def test_pending_money_study_ownership_and_rollback_limits(tmp_path, monkeypatch
     )
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE sgo_object_reservation(status text)")
+        conn.execute("CREATE TABLE sgo_working_publication(singleton integer)")
         conn.execute("INSERT INTO sgo_object_reservation VALUES ('interrupted')")
         conn.commit()
         host.safe(snapshot, 1, dict(sha=HEAD))
@@ -260,6 +260,17 @@ def test_pending_money_study_ownership_and_rollback_limits(tmp_path, monkeypatch
         ):
             with pytest.raises(ValueError):
                 host.safe(snapshot | values, 1, dict(sha=launcher.MAIN))
+        conn.execute("INSERT INTO sgo_working_publication VALUES (1)")
+        conn.commit()
+        assert not host.paid_idle(drain=True)
+        assert (
+            host.paid_idle()
+        )  # settled page is independently recoverable after shutdown
+        for status in ("overrun", "unexpected"):
+            conn.execute("INSERT INTO sgo_object_reservation VALUES (?)", (status,))
+            conn.commit()
+            assert not host.paid_idle()
+            conn.execute("DELETE FROM sgo_object_reservation WHERE status=?", (status,))
         conn.execute("INSERT INTO sgo_object_reservation VALUES ('held')")
         conn.commit()
         with pytest.raises(ValueError, match="paid"):

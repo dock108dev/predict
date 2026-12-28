@@ -2427,3 +2427,80 @@ def test_busy_exchange_rechecks_same_receipt_exclusively_and_respects_stop():
 
     asyncio.run(replay(False))
     asyncio.run(replay(True))
+
+
+@pytest.mark.parametrize("lanes", [1, 2])
+def test_exchange_reads_overlap_only_one_previous_write_and_keep_venue_order(monkeypatch, lanes):
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        monkeypatch.setenv("PREDICT_EXCHANGE_WRITERS", str(lanes))
+        monkeypatch.setattr("app.collection.native_trading.TURN_PAUSE_SECONDS", 0)
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        trader = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        attempts, writes = [], []
+        first, second, release, finished = (asyncio.Event() for _ in range(4))
+        trader._book_plan = lambda *args: ({"side": {}}, {})
+
+        async def read(*args, **kwargs):
+            if len(attempts) == 2:
+                await asyncio.Future()
+            attempts.append(len(attempts) + 1)
+            if len(attempts) == 2:
+                second.set()
+            return {"side": dict(venue="kalshi", sequence=attempts[-1])}
+
+        async def publish(books):
+            writes.append(books["side"]["sequence"])
+            if len(writes) == 1:
+                first.set()
+                await release.wait()
+            else:
+                finished.set()
+            return True
+
+        trader.read_exchanges, trader.save = read, publish
+        task = asyncio.create_task(trader.books(None, None, "kalshi"))
+        try:
+            await asyncio.wait_for(first.wait(), 2)
+            if lanes == 2:
+                await asyncio.wait_for(second.wait(), 2)
+                queue = trader.progress["feed_activity"]["kalshi"]["publication_queue"]
+                assert queue["waiting_sides"] == 1 and queue["waiting_bytes"] > 0
+                assert queue["active_sides"] == 1 and queue["waiting_since"] == AT.isoformat()
+            else:
+                assert attempts == [1]
+            assert writes == [1]
+            release.set()
+            await asyncio.wait_for(finished.wait(), 2)
+            assert writes == [1, 2]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+
+    asyncio.run(exercise())
+
+
+def test_partial_stream_save_only_acknowledges_the_committed_side():
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        trader = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        selected = {key: dict(venue="polymarket_us", market_id=key) for key in ("saved", "missing")}
+        acknowledged = {}
+
+        async def read(*args, **kwargs):
+            return selected
+
+        trader.read_exchanges = read
+        trader.write = lambda batch, **kw: dict(state="deferred", reason="native_snapshot_capacity", published=1,
+            side_outcomes={"saved": dict(disposition="accepted", reason=None, revision="snapshot"),
+                           "missing": dict(disposition="deferred", reason="native_snapshot_capacity")})
+        stream = SimpleNamespace(acknowledge=acknowledged.update)
+        await trader.publish_exchange_books(None, stream, {}, {}, AT + timedelta(seconds=6))
+        assert acknowledged == {"saved": selected["saved"]}
+        assert trader.progress["feed_activity"]["polymarket_us"]["publication_outcomes"] == {"accepted": 1, "deferred": 1}
+
+    asyncio.run(exercise())

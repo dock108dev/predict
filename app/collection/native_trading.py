@@ -20,7 +20,7 @@ from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, exchange_ex
 from app.diagnostics import failure, failure_details
 from app.storage.native_trading_views import RANKED_PREFIX, RANKED_TTL
 from app.storage.native_trading_views import VIEW_CHANNEL, merge_view_deadlines, valid_view_ids
-from app.storage.store import connect, stamp
+from app.storage.store import connect, encoded, stamp
 
 from . import native_trading_pmus_priority as priority
 from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
@@ -60,6 +60,58 @@ REST_STALL_TURNS = 2
 # Match the publication owner's maximum number of active game anchors.
 # SQL remains authoritative if an event falls outside the hint buffer.
 MAX_REFERENCE_HINTS = 4096
+
+
+class VenueWriter:
+    """One active publication turn and at most the next bounded read per venue."""
+
+    def __init__(self, group, activity, now):
+        self.group, self.now = group, now
+        self.active = None
+        self.waiting = {}
+        self.queue = activity["publication_queue"] = dict(waiting_sides=0, waiting_bytes=0, active_sides=0)
+
+    def _measure(self):
+        # During one read the fallback and stream can both be waiting.
+        rows = self.waiting.values()
+        self.queue.update(waiting_sides=sum(row[0] for row in rows),
+                          waiting_bytes=sum(row[1] for row in rows),
+                          waiting_since=min((row[2] for row in rows), default=None),
+                          oldest_waiting_at=min((row[3] for row in rows), default=None))
+
+    async def drain(self, observations):
+        if self.active is None or not observations:
+            return
+        if self.active.done():
+            await self.active
+            return
+        # Measure the serialized waiting payload only on backpressure.
+        # The source page limits and MAX_BINDINGS bound an entire turn.
+        ticket = object()
+        now = self.now()
+        oldest = min((stamp(book['received_at']) for book in observations.values()
+                      if book.get("received_at")), default=now)
+        self.waiting[ticket] = (len(observations), sum(len(encoded(book)) for book in observations.values()),
+                                now.isoformat(), oldest.isoformat())
+        self._measure()
+        waiting = monotonic()
+        try:
+            await self.active
+        finally:
+            del self.waiting[ticket]
+            self._measure()
+            self.queue["last_wait_ms"] = round((monotonic() - waiting) * 1000, 3)
+
+    def start(self, publish, observations):
+        async def write():
+            started = monotonic()
+            self.queue.update(active_sides=len(observations), started_at=self.now().isoformat())
+            try:
+                await publish(observations)
+            finally:
+                self.queue.update(active_sides=0, last_service_ms=round((monotonic() - started) * 1000, 3))
+
+        self.active = self.group.create_task(write())
 
 
 def _merge_changed_events(waiting, incoming):
@@ -165,6 +217,7 @@ class NativeTrading:
         self.maintenance_operation = None
         self.maintenance_refusal = None
         self.maintenance_work = asyncio.Event()
+        self.storage_rotation = asyncio.Event()
         self.maintenance_work.set()
         self.reference_arrived = asyncio.Event()
         self.publication_turn = asyncio.Condition()
@@ -464,10 +517,16 @@ class NativeTrading:
                     accepted = {key: book for key, book in accepted.items()
                                 if key not in shared or shared[key] in current}
                 at = self.now()
+                expired = {key for key, book in accepted.items()
+                           if book.get("_retry_publication") and not book.get("reason")
+                           and book.get("valid_until") and exchange_expiry(book, stamp(book["valid_until"])) <= at}
+                for key in expired:
+                    del accepted[key]
                 write_started = monotonic()
                 prepared = {}
                 if observations and not accepted:
-                    result = deferred('native_stream_interrupted' if unpaused else 'native_source_paused')
+                    result = deferred('native_book_expired' if expired else
+                                      'native_stream_interrupted' if unpaused else 'native_source_paused')
                 else:
                     result = publish(db, accepted, at=at,
                                  **({"exchange": exchange} if exchange else {}),
@@ -476,7 +535,8 @@ class NativeTrading:
                                  **({'exact_quote': True} if exact_quote else {}))
                 for key in observations.keys() - accepted.keys():
                     result.setdefault('side_outcomes', {})[key] = dict(disposition='rejected',
-                        reason='native_stream_interrupted' if key in unpaused else 'native_source_paused')
+                        reason='native_book_expired' if key in expired else
+                        'native_stream_interrupted' if key in unpaused else 'native_source_paused')
                 commit_started = monotonic()
                 if timing is not None:
                     timing["commit_started_at"] = self.now().isoformat()
@@ -695,6 +755,8 @@ class NativeTrading:
                         self.view_requested = True
                         raise
                     if self.maintenance_operation == 'prune' and result:
+                        self.storage_rotation.set()
+                        self.storage_rotation = asyncio.Event()
                         # Release both the publication slot and SQL session
                         # locks before attempting optional space recovery.
                         from app.storage.receipt_audit import reclaim_empty
@@ -897,10 +959,33 @@ class NativeTrading:
                 if timing is not None:
                     timing['disposition'] = 'superseded_before_calculation'
                 return True
-            saved = await self._save_pending(tickets, observations, timing=timing, wait_for_sgo_turn=wait_for_sgo_turn, polls=polls)
-            reason = ('publication_outcome_unavailable' if saved else
-                      self.progress.get('reason') if self.enabled() else 'stopped')
-            return saved
+            pending = tickets
+            while True:
+                rotated = self.storage_rotation
+                saved = await self._save_pending(pending, observations, timing=timing,
+                                                 wait_for_sgo_turn=wait_for_sgo_turn, polls=polls)
+                reason = ('publication_outcome_unavailable' if saved else
+                          self.progress.get('reason') if self.enabled() else 'stopped')
+                if saved or reason != 'native_snapshot_capacity' or not wait_for_sgo_turn:
+                    return saved
+                # Reuse the original response if maintenance frees space before
+                # the next ordinary turn. Never hold a lock or reissue a GET.
+                pending = {key: book for key, book in pending.items()
+                           if book['venue'] in ('kalshi', 'polymarket_us') and book.get('received_at')
+                           and self.pending_publications.get(key) is book
+                           and polls.outcomes.get(key, {}).get('disposition', 'deferred') == 'deferred'}
+                if not pending:
+                    return False
+                self.maintenance_work.set()
+                try:
+                    async with asyncio.timeout(TURN_PAUSE_SECONDS):
+                        await rotated.wait()
+                except TimeoutError:
+                    return False
+                for book in pending.values():
+                    book["_retry_publication"] = True
+                if timing is not None:
+                    timing["capacity_retry_sides"] = len(pending)
         finally:
             for key, ticket in tickets.items():
                 if self.pending_publications.get(key) is ticket:
@@ -1071,11 +1156,7 @@ class NativeTrading:
                     if exclusive:
                         # The original clock still governs a retry, even on
                         # the first insert. A withdrawal always goes to SQL.
-                        checked = self.now()
-                        for key, book in list(batch.items()):
-                            if not book.get("reason") and book.get("valid_until") and stamp(book["valid_until"]) <= checked:
-                                polls.skipped(key, "rejected", "native_book_expired")
-                                del batch[key]
+                        batch = {key: dict(book, _retry_publication=True) for key, book in batch.items()}
                     if entries and not batch:
                         if timing is not None:
                             timing["disposition"] = "superseded_before_calculation"
@@ -2070,7 +2151,7 @@ class NativeTrading:
                  if book.get("reason") or stamp(book["valid_until"]) > max(at, written[cid])]
         return {cid: changed[cid] for cid in sorted(ready, key=priority)[:WRITE_BATCH]}
 
-    async def publish_exchange_books(self, native, stream, plan, stream_pmus, cutoff):
+    async def publish_exchange_books(self, native, stream, plan, stream_pmus, cutoff, *, writer=None):
         async def publish_ready(observations):
             if not observations:
                 return False
@@ -2112,13 +2193,26 @@ class NativeTrading:
                     return False
             return True
 
+        async def intermediate(books):
+            # read_exchanges can interleave stream batches and an in-flight
+            # fallback. The preceding turn must finish before either starts.
+            if writer:
+                await writer.drain(books)
+            return await publish_ready(books)
+
         # Preserve completed polls if a sibling read or stream publication
         # interrupts this bounded turn before it can reach save().
         completed = {}
         try:
             observations = await self.read_exchanges(
-                native, stream, plan, stream_pmus, cutoff, publish_ready=publish_ready, completed_polls=completed,
+                native, stream, plan, stream_pmus, cutoff, publish_ready=intermediate, completed_polls=completed,
             )
+            if writer:
+                completed.update(observations)
+                await writer.drain(observations)
+                if observations:
+                    writer.start(publish_ready, observations)
+                return
         except (Exception, asyncio.CancelledError):
             polls = PollResults()
             for row in observation_receipts(completed):
@@ -2542,6 +2636,18 @@ class NativeTrading:
 
     async def books(self, novig, native, venue, stream=None):
         activity = self.progress["feed_activity"].setdefault(venue, {})
+        if venue in ("kalshi", "polymarket_us") and self.exchange_writers == 2:
+            try:
+                async with asyncio.TaskGroup() as group:
+                    await self._book_turns(novig, native, venue, stream, activity,
+                                           VenueWriter(group, activity, self.now))
+            finally:
+                # TaskGroup joins the in-flight SQL write before audit flush.
+                await self.flush_receipts(venue)
+        else:
+            await self._book_turns(novig, native, venue, stream, activity, None)
+
+    async def _book_turns(self, novig, native, venue, stream, activity, writer):
         worker = self.progress["workers"].setdefault("native_books_" + venue, {})
         while True:
             if not self.enabled(venue):
@@ -2571,7 +2677,7 @@ class NativeTrading:
                     if results:
                         await self.save(results)
                 else:
-                    await self.publish_exchange_books(native, stream, plan, stream_pmus, cutoff)
+                    await self.publish_exchange_books(native, stream, plan, stream_pmus, cutoff, writer=writer)
             finally:
                 # A supervised restart may be the last turn for this source.
                 await self.flush_receipts(venue)

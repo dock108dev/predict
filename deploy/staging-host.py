@@ -122,7 +122,12 @@ def state():
     return json.loads(command)
 
 
-def paid_idle():
+def paid_idle(*, drain=False):
+    """Preserve historical interrupted exposure. Never clear or retry a paid hold.
+
+    Let the current owner finish a settled page before initiating maintenance.
+    A page staged during shutdown is recoverable by worker.initialize().
+    """
     ledger = Path("state/predict-odds/sportsgameodds-ledger.sqlite3").absolute()
     with closing(
         sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True, timeout=1)
@@ -130,7 +135,10 @@ def paid_idle():
         db.execute("PRAGMA trusted_schema=OFF")
         return (
             db.execute(
-                "SELECT 1 FROM sgo_object_reservation WHERE status IN ('held','overrun') LIMIT 1"
+                """SELECT 1 FROM sgo_object_reservation
+                   WHERE status IS NULL OR status NOT IN ('resolved','interrupted')
+                   UNION ALL SELECT 1 FROM sgo_working_publication WHERE ? LIMIT 1""",
+                (drain,),
             ).fetchone()
             is None
         )
@@ -449,6 +457,7 @@ def execute(request, packet, channel):
     require(incarnation == identity(before), "Incumbent changed")
     snapshot = state()
     safe(snapshot, 1, target)
+    require(paid_idle(drain=True), "Wait for retained sportsbook publication")
     # Bootstrap only after all preflight checks and the fresh online permit.
     CHANNEL.mkdir(mode=0o700, exist_ok=True)
     pin_channel(managed["atomic_write"])

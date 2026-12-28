@@ -3062,3 +3062,95 @@ class VenuePublicationSQL(PregameFixture):
         with self.connect() as db:
             self.assertEqual(db.execute("SELECT book FROM native_trading_offer").fetchone()["book"]["sequence"], 11)
             self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"], 1)
+
+    async def test_multirow_matches_ordered_heads_history_and_withdrawals(self):
+        books = {}
+        for number in range(native_trading.PUBLICATION_BATCH):
+            book = deepcopy(self.book)
+            book["market_id"] = book["_record"]["quote"]["source"]["native_market_id"] = f"ordered-{number}"
+            book["contract"].update(expected(book["_record"]))
+            books[number] = book
+        with self.connect() as db:
+            native_trading.publish(db, {"seed": books[0]}, at=self.now)
+            later = self.now + timedelta(seconds=1)
+            for number, book in books.items():
+                book.update(sequence=11, source_at=later.isoformat(), received_at=later.isoformat())
+                if number % 4 == 0:
+                    book.update(reason="native_market_withdrawn", levels=[])
+
+            def submit(exchange):
+                timing = {}
+                with db.transaction(force_rollback=True):
+                    result = native_trading.publish(db, books, at=later, timing=timing, exchange=exchange)
+                    snapshots = db.execute("SELECT id,payload_bytes,payload FROM native_trading_snapshot ORDER BY id").fetchall()
+                    heads = db.execute("SELECT * FROM native_trading_offer ORDER BY id").fetchall()
+                    self.assertEqual(len(heads), 24)
+                    self.assertEqual(sum(not row["active"] for row in heads), 6)
+                    self.assertEqual(len(snapshots), 25)
+                    self.assertEqual(timing.get("batched_rows"), 24 if exchange else None)
+                    self.assertEqual(len(result["side_outcomes"]), 24)
+                    return heads, snapshots, result
+
+            self.assertEqual(submit("kalshi"), submit(None))
+            with db.transaction(force_rollback=True):
+                timing = {}
+                newer = deepcopy(books[1])
+                newer.update(sequence=12, received_at=(later + timedelta(seconds=1)).isoformat())
+                newer["source_at"] = newer["received_at"]
+                newer["levels"][0]["price"] = ".54"
+                result = native_trading.publish(db, {"before": books[1], "after": newer},
+                                                at=stamp(newer["received_at"]), timing=timing, exchange="kalshi")
+                self.assertNotIn("batched_rows", timing)
+                self.assertEqual(result["published"], 2)
+                self.assertEqual(set(result["side_outcomes"]), {"before", "after"})
+                self.assertEqual(db.execute("SELECT book FROM native_trading_offer WHERE native_market_id='ordered-1'")
+                                 .fetchone()["book"]["sequence"], 12)
+
+    async def test_capacity_recovery_rechecks_expiry_and_pause_and_never_replays_a_commit(self):
+        original = self.writer.write
+        for action in ("recover", "pause", "expire", "withdraw"):
+            with self.subTest(action=action), self.connect() as db:
+                db.execute("TRUNCATE native_trading_offer,native_trading_snapshot,native_trading_sgo_game CASCADE")
+                self.now = stamp(AT)
+                self.writer.owner.service.paused_sources = set()
+                other = deepcopy(self.book)
+                other["market_id"] = other["_record"]["quote"]["source"]["native_market_id"] = "other-market"
+                other["contract"].update(expected(other["_record"]))
+                other["terms_valid_until"] = (self.now + timedelta(seconds=2)).isoformat()
+                if action == "withdraw":
+                    other.update(reason="native_market_withdrawn", levels=[])
+                with db.transaction(force_rollback=True):
+                    native_trading.publish(db, {"first": self.book}, at=self.now)
+                    budget = db.execute("SELECT sum(payload_bytes)::bigint n FROM native_trading_snapshot").fetchone()["n"]
+                calls = []
+
+                def bounded(batch, **options):
+                    calls.append(tuple(batch))
+                    if len(calls) <= 2:
+                        with patch.object(native_trading, "SNAPSHOT_BUDGET", budget):
+                            result = original(batch, **options)
+                        if result["published"]:
+                            self.now += timedelta(seconds=2)
+                            if action == "pause":
+                                self.writer.owner.service.paused_sources = {"kalshi"}
+                            asyncio_loop.call_soon_threadsafe(self.writer.storage_rotation.set)
+                        return result
+                    return original(batch, **options)
+
+                asyncio_loop = asyncio.get_running_loop()
+                self.writer.storage_rotation = asyncio.Event()
+                timing, outcomes, committed = {}, {}, {}
+                with patch.object(self.writer, "write", bounded):
+                    books = {"first": self.book, "second": other}
+                    if action == "recover":
+                        other["terms_valid_until"] = (self.now + timedelta(seconds=3)).isoformat()
+                    saved = await self.writer.save(books, timing=timing, committed=committed, outcomes=outcomes)
+                self.assertEqual(calls, [("first", "second"), ("first", "second"), ("second",)])
+                self.assertEqual(timing["capacity_retry_sides"], 1)
+                self.assertEqual(saved, action in ("recover", "withdraw"))
+                self.assertEqual(set(committed), set(books) if saved else {"first"})
+                self.assertEqual(outcomes["second"]["reason"], {
+                    "pause": "native_source_paused", "expire": "native_book_expired",
+                    "withdraw": "native_market_withdrawn", "recover": None}[action])
+                self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"],
+                                 2 if saved else 1)

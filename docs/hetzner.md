@@ -154,6 +154,78 @@ curl -sS -D - -o /dev/null https://predict.dock108.dev/my-bets
 curl -sS -D - -o /dev/null https://predict.dock108.dev/api/bet-journal
 ```
 
+## Checked staging maintenance
+
+This procedure applies to the owner-authorized staging evaluation starting
+from main `4303a277`. Only a trusted administrator selects a staging deployment.
+The ordinary GitHub environment retains its main restriction. No token, SSH
+key or password is passed to candidate jobs or copied from the Mac to the
+application. Use the existing verified `contabo` SSH alias as root. Check that
+no automatic release or maintenance is in flight. Leave explicit Stop, source
+pauses, provider holds, execution controls and all studies untouched.
+
+1. Independently review and pin the [launcher](../deploy/staging.py),
+   [host handler](../deploy/staging-host.py), Compose, build recipe and CI
+   files. Set `trusted` to the complete SHA of the reviewed tooling commit.
+   Keep a private copy of only
+   the trusted tools. Any change to the pinned inputs requires a new review.
+   Use a clean private directory, never an unverified script from a build.
+2. Set `candidate` to the exact checked staging tip and `incumbent` to the
+   confirmed installed SHA. Select the successful staging and CodeQL push
+   run IDs. Both must refer to that tip. Rerun the whole workflow after an
+   infrastructure failure if components were retained across attempts.
+
+```sh
+: "${trusted:?Specify the independently reviewed tooling commit}"
+tools=$(mktemp -d)
+for file in staging.py staging-host.py image-inputs.py managed-config.py
+do
+    git show "$trusted:deploy/$file" > "$tools/$file" || exit 1
+done
+python3 -I "$tools/staging.py" install --trusted "$trusted"     --candidate "$candidate" --incumbent "$incumbent" --run "$run" --codeql "$codeql"
+```
+
+3. The default command verifies the candidate, main, installed ancestry,
+   CodeQL jobs, Full reports, focused comparison, artifact digests, role inputs
+   and tree. Add `--apply` to hand off once. This rechecks the evidence.
+   The root handler takes the existing deploy lock, verifies all digests, schema,
+   service roles and configuration, checks the proxy and binds a single-use
+   15-minute challenge to the exact containers, request and images. The launcher
+   checks the online branch tips and validation attempts while this lock is held.
+   Pending commands, active studies, unresolved paid work and live execution
+   prevent replacement. The incumbent stops before the successor can start.
+4. The handler retains the verified main guard under
+   `/srv/predict/staging-channel/main-release.sh` and atomically disables the
+   automated handoff. Leave that refusal in place throughout staging, even
+   across rollback. Main images remain pinned independently of the prior
+   staging manifest. Automatic image cleanup is deferred during this interval.
+   Check the existing backup timer and the next capture separately.
+5. Check the receipt against actual running identities and
+   `/srv/predict/staging-channel/active.json`. The private
+   `/srv/predict/.staging-<nonce>/log` records stop/start milestones. If
+   the launcher disconnects, inspect this log and `receipt.json` after the
+   lock releases. Reconcile every role, runtime authority and provider
+   reservations before retrying. Verify new usable receipts on each open
+   game and signed-in Dashboard behavior separately.
+
+To rehearse rollback set `incumbent` to the confirmed installed staging SHA
+and use the current staging tip as `candidate`. The target is the separately
+pinned main image set with its own Compose. No migration or dump restore runs.
+If the older limits cannot safely accommodate the data, preserve the installed
+compatible images and reconcile storage first.
+
+```sh
+python3 -I "$tools/staging.py" rollback --trusted "$trusted"     --candidate "$candidate" --incumbent "$incumbent" --apply
+```
+
+Repeat the checked installation against the verified main incumbent to return
+to staging. Restore automatic main authority only after owner signoff and
+promotion through the protected PR. Reconcile the checked main release and
+staging data compatibility under the deploy lock before restoring the original
+guard. The normal handler expects registry digests. Return to a verified
+registry-backed compatible incumbent before using that handler. Never convert
+a local staging tag to a registry digest by renaming it.
+
 ## Releases
 
 An authorized push or merge to `main` can deploy automatically. [CI](CI.md)
@@ -712,7 +784,9 @@ previous_collector=$(sed -n 's/^PREDICT_COLLECTOR_IMAGE=//p' previous-images.env
 
 Create a private `postgres-bootstrap` file with a random password for a new
 cluster. The database uses a shared Unix socket and a persistent `predict_postgres`
-volume. Compose gives both services a 4.5 GiB SQL storage ceiling. PostgreSQL
+volume. The staging Compose profile gives web and collector a shared 16 GiB SQL
+allowance plus 8 GiB for Dashboard tables, including 4 GiB of logical snapshots.
+The pinned rollback profile uses 4.75 GiB, 512 MiB and 384 MiB respectively. PostgreSQL
 reclamation still starts at about 1.2 GiB, leaving room for rewrites under load.
 The 1 GiB free-disk floor and logical retention limits still apply. Source
 credentials live in `/srv/predict/provider-secrets` as mode 0600
