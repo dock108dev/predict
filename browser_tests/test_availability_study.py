@@ -1409,6 +1409,35 @@ class MainFirstStudy(LatestBoardFixture):
                         and run["paper_policy"] == "main-first-v1"
                     )
                     trade = await purchase(db)
+                    # The same occurrence was observed under its exchange ID
+                    # before the matched decision. Retain those original lines.
+                    from app.collection.native_trading_identity import source_game
+
+                    raw = db.execute(
+                        "SELECT record,starts_at FROM native_trading_offer WHERE venue='kalshi' LIMIT 1"
+                    ).fetchone()
+                    source = source_game(raw["record"]["event"])
+                    main_measurements.observe(
+                        db,
+                        run,
+                        source,
+                        raw["starts_at"],
+                        raw["starts_at"] - timedelta(hours=2),
+                        [
+                            dict(
+                                id="early-quote",
+                                name="Earlier title",
+                                venue="kalshi",
+                                role="unknown",
+                                family="total",
+                                side="under",
+                                line="7.5",
+                                period="full_game",
+                                reason="occurrence_changed",
+                                covered=False,
+                            )
+                        ],
+                    )
                     main_sampler.sample(db, {})
                     at = datetime.now(timezone.utc)
                     # A retained earlier interval spans the upgrade. Its
@@ -1520,6 +1549,10 @@ class MainFirstStudy(LatestBoardFixture):
                     await expect(panel.locator(".main-contender")).to_have_count(2)
                     await expect(panel).to_contain_text("Main takes priority")
                     await expect(panel).to_contain_text(
+                        "Exchange history before matching"
+                    )
+                    await expect(panel.locator(".study-pick")).to_have_count(4)
+                    await expect(panel).to_contain_text(
                         "A purchase already filled in this game"
                     )
                     await expect(panel).to_contain_text("Grade pending")
@@ -1529,6 +1562,7 @@ class MainFirstStudy(LatestBoardFixture):
                         "button", name="Show sampled lines"
                     ).first.click()
                     await expect(panel).to_contain_text("Omitted line samples")
+                    await expect(panel).to_contain_text("Before matching")
                     await check_layout(page, "main-decisions-" + str(width))
                     await panel.get_by_role("link", name="Open trade").click()
                     await page.locator(".portfolio-trade > summary").press("Enter")
@@ -1571,6 +1605,11 @@ class MainFirstStudy(LatestBoardFixture):
                             )
                         )
                     stats = context["measurements"]
+                    [matched] = [g for g in stats["games"] if g.get("source_history")]
+                    assert (
+                        matched["source_history"][source]["early"]["lines"][0]["id"]
+                        == "early-quote"
+                    )
                     stale_game = next(g for g in stats["games"] if g["game"] == "Stale")
                     causes = stale_game["windows"]["main"]["screening"][
                         "unclassified_reasons"

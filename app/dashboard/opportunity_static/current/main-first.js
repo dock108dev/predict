@@ -124,6 +124,11 @@ function screening(games,decisions) {
   return body;
 }
 
+function priorWindows(game) {
+  return Object.entries(game.source_history||{}).flatMap(([source,windows])=>
+    Object.entries(windows).map(([phase,w])=>[source.split(':')[1],phase,w]));
+}
+
 function history(data,game,decisions,tools) {
   const {api,url,when,title}=tools;
   const body=node('div',undefined,'study-history');
@@ -160,6 +165,11 @@ function history(data,game,decisions,tools) {
         w.gaps?(w.max_qualifying?'At least '+count(w.max_qualifying):'Unknown'):w.max_qualifying??'Unknown',when(w.first_qualified_at),when(w.last_qualified_at)]:
         [name,'No samples','—','—','—','—'];
     })));
+  const prior=priorWindows(game);
+  if (prior.length) body.append(node('h4','Exchange history before matching'),
+    note('These records belong to this game. Their samples can overlap, so they are shown separately from the matched totals.'),
+    table(['Exchange','Before start','Samples','Gaps','First sample','Last sample'],
+      prior.map(([venue,phase,w])=>[title(venue),phases[phase],count(w.samples),count(w.gaps),when(w.first_at),when(w.last_at)])));
   const exclusions=Object.entries(game.reasons).map(([reason,n])=>[mainLabel(reason,title),count(n)]);
   if (exclusions.length) body.append(table(['Recorded exclusions and gaps','Occurrences'],exclusions));
   const more=node('button','Show sampled lines');
@@ -170,11 +180,13 @@ function history(data,game,decisions,tools) {
       const current=await readJSON(api+'?'+new URLSearchParams({run:data.run.id,measured_game:game.game}),
         {signal:AbortSignal.timeout(15000)});
       const lines=[];
-      for (const [key,window] of Object.entries(current.windows)) {
+      const windows=[...Object.entries(current.windows).map(([key,w])=>[phases[key],w]),
+        ...priorWindows(current).map(([,key,w])=>[phases[key]+' · Before matching',w])];
+      for (const [label,window] of windows) {
         for (const line of window.lines) {
           const {open,last}=line;
           const range=line.ranges.ev?.map(pct).join(' to ')??'Unavailable';
-          lines.push([stack(selection(line),title(line.venue)+' · '+phases[key]),odds(open.price)+' → '+odds(last.price),
+          lines.push([stack(selection(line),title(line.venue)+' · '+label),odds(open.price)+' → '+odds(last.price),
             odds(open.probability)+' → '+odds(last.probability),point(open.anchor)+' → '+point(last.anchor),
             range,money(last.liquidity),last.age==null?'Unavailable':last.age+' s',
             stack(count(line.episodes),line.observed_seconds+' s'),last.reason?mainLabel(last.reason,title):'Qualified']);
@@ -182,7 +194,7 @@ function history(data,game,decisions,tools) {
       }
       more.replaceWith(note('First → last sample · Read through '+when(current.last_at)+'. Runs are qualifying episodes. Durations count adjacent qualifying samples with unchanged revisions only. Missing intervals are unknown.'),
         table(['Offer','Ask','Fair','Main','EV range','Last at ask','Quote age','Runs / time','Last state'],lines),
-        note('Omitted line samples · '+count(Object.values(current.windows).reduce((s,w)=>s+w.omitted,0))));
+        note('Omitted line samples · '+count(windows.reduce((s,[,w])=>s+w.omitted,0))));
     } catch {
       more.disabled=false;
       more.textContent='Retry sampled lines';

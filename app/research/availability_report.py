@@ -953,6 +953,6 @@ def measured_game(db, run_id, game):
 
     records = main_measurements.report(db, run_id, game=game)
     for item in records["games"]:
-        if item["game"] == game:
+        if item["game"] == game or game in item.get("source_history", {}):
             return item
     raise UnknownSelection("This game has no saved measurements.")
