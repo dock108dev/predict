@@ -22,6 +22,7 @@ CLOSE_LIMIT = 8 * KIB
 WINDOW_LIMIT = 1536
 LINE_LIMIT = 6
 PURCHASE_VERSION = 'eligible-roles-v2'
+SKIP_REASONS = ('edge_below_threshold', 'effective_odds_out_of_range', 'insufficient_displayed_size')
 ATTEMPT_LIMIT = 4
 CONTENDER_LIMIT = 16
 # Start in minutes to kickoff, sample spacing in seconds. Never poll a provider.
@@ -161,7 +162,7 @@ def _purchase_counts(window, samples, phase, now):
     if 'purchase' not in window:
         window['measurement_version'] = PURCHASE_VERSION
         window['purchase'] = dict(since=now, seen=0, evaluated=0, stale=0, qualified=0,
-                                  rejected=0, waiting=0, unclassified=0, reference=0)
+                                  skipped=0, rejected=0, waiting=0, unclassified=0, reference=0)
     counts = window['purchase']
     included = []
     unresolved = False
@@ -188,7 +189,9 @@ def _purchase_counts(window, samples, phase, now):
         reason = sample.get('reason')
         if sample.get('covered', True):
             counts['evaluated'] += 1
-            counts['rejected' if reason else 'qualified'] += 1
+            outcome = 'skipped' if reason in SKIP_REASONS else 'rejected' if reason else 'qualified'
+            if counts[outcome] is not None:
+                counts[outcome] += 1
         elif reason == 'stale':
             counts['stale'] += 1
         elif (reason or '').startswith('reference_'):
@@ -263,8 +266,29 @@ def _current(window):
     return 'purchase' in window and window.get('measurement_version') == PURCHASE_VERSION
 
 
+def _split_saved_skips(counts, reasons):
+    """Older windows counted policy skips as rejections, even for omitted lines."""
+    if not counts or 'skipped' in counts:
+        return
+    combined = counts['rejected']
+    skipped = sum(reasons.get(reason, 0) for reason in SKIP_REASONS)
+    # A bounded reason map can lose an entire category. Keep known totals
+    # intact without attributing an unknown remainder to either bucket.
+    incomplete = 'other' in reasons and not all(key in reasons for key in SKIP_REASONS)
+    if combined is None or skipped > combined or (incomplete and skipped < combined):
+        counts.update(skipped=None, rejected=None)
+    else:
+        counts.update(skipped=skipped, rejected=combined-skipped)
+
+
 def _unpack(payload):
-    return json.loads(zlib.decompress(payload))
+    window = json.loads(zlib.decompress(payload))
+    _split_saved_skips(window.get('purchase'), window['reasons'])
+    earlier = window.get('earlier_window')
+    if earlier:
+        _split_saved_skips(window.get('earlier_screening'), earlier['reasons'])
+        _split_saved_skips(earlier.get('purchase'), earlier['reasons'])
+    return window
 
 
 def _pack(window):
@@ -332,13 +356,13 @@ def _screening(window):
     seen = window['omitted'] + sum(line['observations'] for line in window['lines'])
     evaluated = window['candidates']
     reasons = window['reasons']
+    skipped = sum(reasons.get(key, 0) for key in SKIP_REASONS)
     rejected = sum(reasons.get(key, 0) for key in (
-        'insufficient_displayed_size', 'effective_odds_out_of_range', 'edge_below_threshold',
         'confirmed_empty', 'alternate_not_open', 'main_not_open', 'purchase_closed'))
     # Once the bounded reason map overflowed, omitted causes are unknowable.
     known = 'other' not in reasons
-    return dict(seen=seen, evaluated=evaluated, rejected=rejected if known else None,
-                qualified=evaluated-rejected if known else None,
+    return dict(seen=seen, evaluated=evaluated, skipped=skipped if known else None,
+                rejected=rejected if known else None, qualified=evaluated-skipped-rejected if known else None,
                 stale=reasons.get('stale', 0 if known else None))
 
 
@@ -508,7 +532,7 @@ def report(db, run, *, game=None):
     counts = next(iter(by_version.values()), {})
     summary = {key: counts.get(key, 0) if len(by_version) <= 1 else None for key in fields}
     sampled = sum(g['sampled_purchase'] for g in games.values())
-    return dict(games=list(games.values()), observed=len(games), sampled=sampled,
+    return dict(games=list(games.values()), observed=len(games), sampled=sampled, skip_reasons=list(SKIP_REASONS),
                 measurement_versions=sorted(by_version), by_version=by_version,
                 outside=len(games)-sampled, budget_bytes=BUDGET, used_bytes=_charge(db)+_windows(db),
                 **summary)

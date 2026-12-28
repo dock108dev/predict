@@ -113,7 +113,7 @@ def test_screening_counts_include_omitted_lines_but_not_group_refusals():
     window = dict(omitted=10, lines=[dict(observations=3)], candidates=5,
                   reasons=dict(stale=7, reference_missing=1, edge_below_threshold=2,
                                alternate_not_open=1, comparison_capacity=1))
-    assert _screening(window) == dict(seen=13, evaluated=5, rejected=3, qualified=2, stale=7)
+    assert _screening(window) == dict(seen=13, evaluated=5, skipped=2, rejected=1, qualified=2, stale=7)
     window['reasons']['other'] = 1
     assert _screening(window)['qualified'] is None
 
@@ -132,12 +132,12 @@ def test_purchase_scope_excludes_closed_alternates_and_separates_pre_upgrade_his
     w = _summary({}, rows, 'main', start, AT, gap=False)
     assert w['max_qualifying'] == 0 and not w['gaps']
     assert w['purchase'] == dict(since=AT.isoformat(), waiting=2, unclassified=0, seen=1,
-                                  evaluated=1, qualified=0, rejected=1, stale=0, reference=0)
+                                  evaluated=1, qualified=0, skipped=1, rejected=0, stale=0, reference=0)
     unknown = dict(rows[1], role='unknown', reason='reference_missing')
     partial = _summary({}, [rows[0],unknown], 'main', start, AT, gap=False)
     assert partial['max_qualifying'] is None and partial['purchase']['unclassified'] == 1
     assert partial['purchase']['unclassified_reasons'] == {'reference_missing': 1}
-    assert partial['purchase']['seen'] == partial['purchase']['rejected'] == 1
+    assert partial['purchase']['seen'] == partial['purchase']['skipped'] == 1
     assert partial['purchase']['reference'] == 0 and partial['reasons']['reference_missing'] == 1
     older = _summary({}, rows, 'both', start, AT, gap=False)
     del older['purchase']
@@ -191,7 +191,7 @@ def test_version_upgrade_preserves_totals_when_legacy_detail_fills_the_row(monke
     assert earlier['omitted'] > 0 and new['omitted'] == 0
     assert earlier['last_at'] == prior_end and earlier['samples'] == 3
     assert new['earlier_screening'] == measurements._screening(earlier)
-    assert new['earlier_screening']['seen'] == new['earlier_screening']['rejected'] == 15
+    assert new['earlier_screening']['seen'] == new['earlier_screening']['skipped'] == 15
     assert new['max_qualifying'] is None and earlier['max_qualifying'] == 0
     assert new['purchase']['unclassified_reasons'] == {'reference_exact_pair_unavailable': 1}
 
@@ -278,3 +278,32 @@ def test_repeated_fresh_sides_do_not_hide_misses_or_unclassified_venues():
     first, _, last = summary['by_game_venue_role']
     assert first['unique'] == first['fresh'] == 2 and first['ever_fresh'] == first['repeated'] == 1
     assert last['fresh'] is None and last['reasons'] == {'stream_interrupted':1}
+
+
+def test_saved_screening_splits_only_the_three_policy_skips_and_survives_restart():
+    from app.storage import main_measurements as m
+
+    reasons = dict(edge_below_threshold=2186, effective_odds_out_of_range=958,
+                   insufficient_displayed_size=174, confirmed_empty=2, comparison_capacity=8)
+    counts = dict(seen=3323, evaluated=3321, qualified=1, rejected=3320, stale=2)
+    saved = dict(reasons=reasons, purchase=counts, lines=[], omitted=3323,
+                 earlier_screening=dict(counts), earlier_window=dict(reasons=reasons, lines=[]))
+    loaded = m._unpack(m._pack(saved))
+    for key in ('purchase', 'earlier_screening'):
+        assert loaded[key] == dict(counts, skipped=3318, rejected=2)
+    assert m._unpack(m._pack(loaded)) == loaded
+    upcoming = [dict(role='main', reason=reason) for reason in (*m.SKIP_REASONS, 'confirmed_empty', None)]
+    m._purchase_counts(loaded, upcoming, 'both', AT.isoformat())
+    assert loaded['purchase'] == dict(counts, skipped=3321, rejected=3, qualified=2, seen=3328, evaluated=3326)
+    assert counts['rejected'] == 3320
+
+
+def test_saved_screening_with_unrecoverable_split_does_not_invent_rejections():
+    from app.storage import main_measurements as m
+
+    window = dict(reasons=dict(other=2, edge_below_threshold=1),
+                  purchase=dict(seen=5, evaluated=4, qualified=1, rejected=3), lines=[])
+    loaded = m._unpack(m._pack(window))
+    assert loaded['purchase'] == dict(seen=5, evaluated=4, qualified=1, skipped=None, rejected=None)
+    m._purchase_counts(loaded, [dict(role='main', reason='insufficient_displayed_size')], 'main', AT.isoformat())
+    assert loaded['purchase']['evaluated'] == 5 and loaded['purchase']['skipped'] is None

@@ -1460,6 +1460,26 @@ class MainFirstStudy(LatestBoardFixture):
                         VALUES (%s,'Single','main',%s,%s,%s)""",
                         (run["id"], kickoff, earlier, main_measurements._pack(old)),
                     )
+                    # A skip recorded before the window opens belongs only in the all-window column.
+                    main_measurements.observe(
+                        db,
+                        run,
+                        "Thin",
+                        at + timedelta(minutes=45),
+                        at - timedelta(hours=1),
+                        [
+                            dict(
+                                name="Thin",
+                                id="early",
+                                venue="kalshi",
+                                family="moneyline",
+                                side="away",
+                                period="full_game",
+                                role="main",
+                                reason="edge_below_threshold",
+                            )
+                        ],
+                    )
                     for key, reason, covered in (
                         ("Thin", "insufficient_displayed_size", True),
                         ("Stale", "stale", False),
@@ -1497,7 +1517,24 @@ class MainFirstStudy(LatestBoardFixture):
                                     )
                                 ]
                                 if key == "Stale"
-                                else []
+                                else [
+                                    dict(
+                                        name=key,
+                                        id=cause,
+                                        venue="kalshi",
+                                        family="moneyline",
+                                        side="away",
+                                        period="full_game",
+                                        role="main",
+                                        covered=True,
+                                        reason=cause,
+                                    )
+                                    for cause in (
+                                        "edge_below_threshold",
+                                        "effective_odds_out_of_range",
+                                    )
+                                    if key == "Thin"
+                                ]
                             ),
                         )
                 for width in (390, 1280):
@@ -1537,7 +1574,39 @@ class MainFirstStudy(LatestBoardFixture):
                     await (
                         panel.locator("summary").filter(has_text="Thin").press("Enter")
                     )
-                    await expect(panel).to_contain_text("Too little depth")
+                    thin = panel.locator(".study-pick").filter(has_text="Thin")
+                    await expect(
+                        thin.locator("table").first.locator("thead th")
+                    ).to_have_text(
+                        [
+                            "Readings",
+                            "Exchange stale",
+                            "Evaluated",
+                            "Skipped",
+                            "Qualified",
+                        ]
+                    )
+                    await expect(
+                        thin.locator("table").first.locator("tbody td")
+                    ).to_have_text(["3", "0", "3", "3", "0"])
+                    skipped = thin.locator("table").filter(has_text="All windows")
+                    await expect(skipped.locator("thead th")).to_have_text(
+                        ["Skipped", "Purchase windows", "All windows"]
+                    )
+                    for reason in (
+                        "EV below 3%",
+                        "After-fee odds outside −300 to +300",
+                        "Too little depth for the full $10 model",
+                    ):
+                        row = skipped.locator("tbody tr").filter(has_text=reason)
+                        await expect(row.locator("td")).to_have_text(
+                            [reason, "1", "2" if reason == "EV below 3%" else "1"]
+                        )
+                    await expect(thin).not_to_contain_text("Rejected")
+                    await thin.get_by_role("button", name="Show sampled lines").click()
+                    await expect(
+                        thin.locator("td[data-label='Last state'] strong")
+                    ).to_have_text(["Skipped"] * 4)
                     await (
                         panel.locator("summary")
                         .filter(has_text="Purchased")
@@ -1610,6 +1679,9 @@ class MainFirstStudy(LatestBoardFixture):
                         matched["source_history"][source]["early"]["lines"][0]["id"]
                         == "early-quote"
                     )
+                    thin_game = next(g for g in stats["games"] if g["game"] == "Thin")
+                    screening = thin_game["windows"]["main"]["screening"]
+                    assert screening["skipped"] == 3 and screening["rejected"] == 0
                     stale_game = next(g for g in stats["games"] if g["game"] == "Stale")
                     causes = stale_game["windows"]["main"]["screening"][
                         "unclassified_reasons"

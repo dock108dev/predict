@@ -79,24 +79,30 @@ function screening(games,decisions) {
   const phases=games.flatMap(game=>[game.windows.main,game.windows.both]).filter(Boolean);
   const windows=phases.filter(w=>w.screening);
   const prior=phases.flatMap(w=>w.earlier_screening?[w.earlier_screening]:[]);
-  const sum=key=>windows.length&&windows.every(w=>w.screening?.[key]!=null)
-    ?windows.reduce((total,w)=>total+w.screening[key],0):null;
+  const total=(rows,key)=>rows.length&&rows.every(row=>row[key]!=null)
+    ?rows.reduce((sum,row)=>sum+row[key],0):null;
+  const coverage=(label,rows)=>{
+    const columns=[[label,'seen'],['Exchange stale','stale'],['Evaluated','evaluated'],['Skipped','skipped']];
+    if (total(rows,'rejected')!==0) columns.push(['Rejected','rejected']);
+    columns.push(['Qualified','qualified']);
+    return table(columns.map(([name])=>name),[columns.map(([,key])=>count(total(rows,key)))]);
+  };
+  const current=windows.map(w=>w.screening);
+  const sum=key=>total(current,key);
   const body=node('div',undefined,'study-history');
   const seen=sum('seen'),evaluated=sum('evaluated'),qualified=sum('qualified');
   body.append(node('h4','Purchase window coverage'));
+  if (sum('skipped')||total(prior,'skipped')) body.append(note('Skipped readings fell below 3% EV, had after-fee odds outside −300 to +300 or lacked depth for the full $10 model.'));
   if (prior.length) {
-    const total=key=>prior.every(w=>w[key]!=null)?prior.reduce((n,w)=>n+w[key],0):null;
     body.append(note('Earlier readings included alternates before they could be bought. These totals are separate.'),
-      table(['Earlier readings','Exchange stale','Evaluated','Rejected','Qualified'],
-        [['seen','stale','evaluated','rejected','qualified'].map(key=>count(total(key)))]));
+      coverage('Earlier readings',prior));
     if (windows.length) body.append(note('Window-specific counts since '+
       new Date(Math.min(...windows.map(w=>Date.parse(w.screening.since)))).toLocaleString()+'.'));
   }
   if (seen==null && !prior.length) body.append(note('No screening totals available for the purchase windows yet.'));
   if (seen!=null) {
     const missing=seen-evaluated;
-    body.append(table(['Readings','Exchange stale','Evaluated','Rejected','Qualified'],
-      [[seen,sum('stale'),evaluated,sum('rejected'),qualified].map(count)]));
+    body.append(coverage('Readings',current));
     body.append(note(count(missing)+' eligible readings lacked usable evidence. '+count(sum('stale'))+
       ' had expired exchange books, '+count(sum('reference'))+' lacked sportsbook evidence and '+
       count(missing-sum('stale')-sum('reference'))+' had other gaps. Repeated readings can describe the same offer.'));
@@ -170,7 +176,18 @@ function history(data,game,decisions,tools) {
     note('These records belong to this game. Their samples can overlap, so they are shown separately from the matched totals.'),
     table(['Exchange','Before start','Samples','Gaps','First sample','Last sample'],
       prior.map(([venue,phase,w])=>[title(venue),phases[phase],count(w.samples),count(w.gaps),when(w.first_at),when(w.last_at)])));
-  const exclusions=Object.entries(game.reasons).map(([reason,n])=>[mainLabel(reason,title),count(n)]);
+  const skipReasons=new Set(data.measurements.skip_reasons);
+  const purchase=[game.windows.main,game.windows.both].filter(Boolean);
+  const occurrences=(windows,reason)=>windows.some(w=>w.reasons.other&&w.reasons[reason]==null)
+    ?'Unknown':count(windows.reduce((n,w)=>n+(w.reasons[reason]||0),0));
+  const skipped=[],exclusions=[];
+  for (const [reason,n] of Object.entries(game.reasons)) {
+    if (skipReasons.has(reason)) {
+      skipped.push([mainLabel(reason,title),purchase.length?occurrences(purchase,reason):'—',
+        occurrences(Object.values(game.windows),reason)]);
+    } else exclusions.push([mainLabel(reason,title),count(n)]);
+  }
+  if (skipped.length) body.append(table(['Skipped','Purchase windows','All windows'],skipped));
   if (exclusions.length) body.append(table(['Recorded exclusions and gaps','Occurrences'],exclusions));
   const more=node('button','Show sampled lines');
   const read=async()=>{
@@ -185,11 +202,12 @@ function history(data,game,decisions,tools) {
       for (const [label,window] of windows) {
         for (const line of window.lines) {
           const {open,last}=line;
+          const outcome=last.reason?mainLabel(last.reason,title):'Qualified';
           const range=line.ranges.ev?.map(pct).join(' to ')??'Unavailable';
           lines.push([stack(selection(line),title(line.venue)+' · '+label),odds(open.price)+' → '+odds(last.price),
             odds(open.probability)+' → '+odds(last.probability),point(open.anchor)+' → '+point(last.anchor),
             range,money(last.liquidity),last.age==null?'Unavailable':last.age+' s',
-            stack(count(line.episodes),line.observed_seconds+' s'),last.reason?mainLabel(last.reason,title):'Qualified']);
+            stack(count(line.episodes),line.observed_seconds+' s'),skipReasons.has(last.reason)?stack('Skipped',outcome):outcome]);
         }
       }
       more.replaceWith(note('First → last sample · Read through '+when(current.last_at)+'. Runs are qualifying episodes. Durations count adjacent qualifying samples with unchanged revisions only. Missing intervals are unknown.'),
