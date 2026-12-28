@@ -1,6 +1,6 @@
 // No document, timers or mutable controller state are required to select a page.
 import assert from 'node:assert/strict';
-import {mergeCommittedOffers} from '../app/dashboard/opportunity_static/current/dashboard-committed.js';
+import {dashboardQuotes, mergeCommittedOffers} from '../app/dashboard/opportunity_static/current/dashboard-committed.js';
 import {afterFeeOdds, savedNovigFeeBasis} from '../app/dashboard/opportunity_static/current/dashboard-price-evidence.js';
 import {
   currentArrival, hasLiveEV, resolvePinned, visibleQuote,
@@ -114,6 +114,14 @@ const focused = {...packet, worktable: false, rows: [], ranked_offers: [peer, ex
 assert.deepEqual(selectPage(focused, options).map(r => r.id), ['extra']);
 assert.deepEqual(selectPage(focused, {...options, offset: 1}), []);
 const quiet = {...observed, other_quotes: [], native_source: {provider: 'novig'}};
+// Explicit removal is different from a missing result in a partial update.
+const removal = {id: quiet.id, venue: quiet.venue, bet_id: quiet.bet_id,
+  outside_odds_filter: true, eligibility_reason: 'outside_odds_filter'};
+const retired = mergeCommittedOffers({...packet, rows: [quiet], positive_offers: [quiet], ranked_offers: [quiet]}, {
+  update_scope: {sport: 'other'}, tracked_offers: [removal], positive_offers: [], ranked_offers: [],
+}, {pins: new Set([quiet.id]), snapshotPins: new Set(), displayedRows: [quiet], now, resolvePinned});
+assert.deepEqual(dashboardQuotes(retired.snapshot), []);
+assert.equal(retired.snapshot.rows.length, 0);
 const refreshed = mergeCommittedOffers({...packet, rows: [quiet]}, {
   confirmed_venue_books: {venues: [{venue: 'novig', confirmed_priced_markets: 0}]},
   tracked_offers: [quiet], positive_offers: [quiet],

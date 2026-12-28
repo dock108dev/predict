@@ -14,6 +14,27 @@ from tests.test_native_trading_sql import native_book
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardFocusSQL(PregameFixture):
+    async def test_only_alternate_spreads_and_totals_have_an_outer_price_limit(self):
+        from app.storage.native_trading_dashboard import _dashboard_offer_scope
+
+        with self.connect() as db:
+            params = {}
+            scope = _dashboard_offer_scope("jsonb_build_object('native_price_probability',o.ask)", "NULL::jsonb", params)
+            rows = db.execute(f"""SELECT o.family,o.line_role,o.ask FROM
+                (VALUES ('spread'),('total'),('moneyline')) f(family)
+                CROSS JOIN (VALUES ('main'),('alternate'),('unknown')) r(line_role)
+                CROSS JOIN (VALUES ('1/6'),('5/6'),('0.16666666666666666'),('0.83333333333333334'),
+                                   ('0.5'),(NULL)) p(ask)
+                CROSS JOIN LATERAL (SELECT f.family,r.line_role,p.ask) o
+                WHERE {scope}""", params)
+            kept = {(r['family'], r['line_role'], r['ask']) for r in rows}
+            self.assertEqual(len(kept), 54 - 4)
+            for family in ('spread','total'):
+                for ask in ('0.16666666666666666','0.83333333333333334'):
+                    self.assertNotIn((family, 'alternate', ask), kept)
+                    self.assertIn(('moneyline', 'alternate', ask), kept)
+                    self.assertIn((family, 'main', ask), kept)
+
     async def test_capacity_counts_qualifying_heads_and_keeps_out_of_range_pin(self):
         at = stamp(AT)
         with self.connect() as db, db.transaction(force_rollback=True):

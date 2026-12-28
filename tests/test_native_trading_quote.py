@@ -14,6 +14,20 @@ KICKOFF = AT + timedelta(minutes=10)
 FEE_MODE = dict(enabled=True)
 
 
+def test_dashboard_alternate_limit_configuration(monkeypatch):
+    from app.storage.native_trading_dashboard import _alternate_odds_limit
+
+    key = 'PREDICT_DASHBOARD_ALT_ODDS_LIMIT'
+    monkeypatch.delenv(key, raising=False)
+    assert _alternate_odds_limit() == 500
+    monkeypatch.setenv(key, '400')
+    assert _alternate_odds_limit() == 400
+    for invalid in ('-500', '99', '100001', '500.5', 'all'):
+        monkeypatch.setenv(key, invalid)
+        with pytest.raises(ValueError, match=key):
+            _alternate_odds_limit()
+
+
 def offer(family, side, signed_line, *, main=None):
     event = dict(id="novig-event", home="home-team", away="away-team", scheduled_start=KICKOFF.isoformat())
     return record("novig", event, "market", side, "buy", family, side, signed_line, settlement={}, main=main)

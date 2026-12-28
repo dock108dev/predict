@@ -245,6 +245,29 @@ order and fill IDs to the wallet debits for cost and fee. The Paper panel shows
 the saved fill details when the current connection can reopen the order.
 [Novig order and fills API](https://docs.novig.com/api-reference/execution/place-an-order)
 
+## Dashboard alternate odds
+
+Set `PREDICT_DASHBOARD_ALT_ODDS_LIMIT` to a positive integer from 100 through
+100000. The default is `500`. For example, `400` keeps alternate spread and
+total asks from −400 through +400 inclusive. Use the same environment value
+for the app and data processes before startup. The managed Compose configuration
+passes one value to both. Apply changes on the next coordinated restart,
+preferably between studies so their coverage periods remain comparable.
+
+The [Dashboard offer query](../app/storage/native_trading_dashboard.py)
+compares the exact posted ask before fees and rounding. At 500 the range is
+1/6 through 5/6 of payout. A 16¢ alternate on a $1 contract is outside, and
+17¢ is inside. Check each side separately. Moneylines, main lines, unknown
+roles and missing asks bypass this cutoff. The exchange role takes precedence.
+If absent, the Dashboard uses complete paired sportsbook evidence.
+
+The same selection feeds Dashboard pages, live updates and new main-first
+readings. An excluded pin receives a removal notice without a price.
+Changing the visible odds filter cannot restore excluded alternates. Other
+ranking, purchase, fee and verification rules still apply. Raw feeds continue
+so an ask can return on its next update. The cutoff does not reduce SGO object
+charges or rewrite prior readings, receipts or decisions.
+
 ## Calculation settings
 
 Dashboard uses the posted-price model. In `/admin?section=calculations`,
