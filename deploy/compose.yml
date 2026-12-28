@@ -55,7 +55,6 @@ services:
         required: false
     environment:
       <<: *runtime-environment
-      PREDICT_DASHBOARD_ALT_ODDS_LIMIT: &alt-odds-limit ${PREDICT_DASHBOARD_ALT_ODDS_LIMIT:-500}
       PREDICT_DB_ROLE: ${PREDICT_WEB_DB_ROLE:-prediction_arb}
       PREDICT_DB_PASSWORD_FILE: /run/predict-db-password
       PREDICT_PREPARED_VIEWS: /predict/prepared
@@ -103,7 +102,6 @@ services:
     command: [python, -m, app.collection.data_runtime, --current-config, /predict/.local/predict-current-config.json]
     environment:
       <<: *runtime-environment
-      PREDICT_DASHBOARD_ALT_ODDS_LIMIT: *alt-odds-limit
       PREDICT_DB_ROLE: ${PREDICT_COLLECTOR_DB_ROLE:-prediction_arb}
       PREDICT_DB_PASSWORD_FILE: /run/predict-db-password
       PREDICT_SECRET_DIRECTORY: /run/predict-secrets

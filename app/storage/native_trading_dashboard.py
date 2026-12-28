@@ -644,7 +644,15 @@ def _sportsbook_line_role(reference):
 
 
 def _alternate_odds_limit():
-    raw = os.environ.get("PREDICT_DASHBOARD_ALT_ODDS_LIMIT", "500")
+    from .store import ROOT
+
+    raw = os.environ.get("PREDICT_DASHBOARD_ALT_ODDS_LIMIT")
+    if raw is None:
+        # Web and collection already share this read-only configuration path.
+        try:
+            raw = (ROOT / ".local" / "dashboard-alt-odds-limit").read_text(encoding="ascii").strip()
+        except FileNotFoundError:
+            raw = "500"
     if not raw.isascii() or not raw.isdecimal() or not 100 <= int(raw) <= 100_000:
         raise ValueError("PREDICT_DASHBOARD_ALT_ODDS_LIMIT must be an integer from 100 to 100000")
     return int(raw)
