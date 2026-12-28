@@ -211,16 +211,21 @@ class DashboardMarketStream:
                     and image['receipt']['subscription_id'] == proof['subscription_id']
                     and self.covers(book))
 
+    def release_removal(self, book):
+        # A new removal can arrive while SQL decides the previous one.
+        proof = book['receipts'][0]
+        key = proof['market_slug'], book['native_side']
+        removal = self.withdrawals.get(key)
+        if removal and removal['receipt'] == proof:
+            del self.withdrawals[key]
+
     def acknowledge(self, observations):
         for cid, book in observations.items():
             proofs = book.get('receipts') or ()
             if proofs and proofs[0].get('source') == PMUS_STREAM:
                 proof = proofs[0]
                 self.offered[cid] = self._cursor(proof, book)
-                key = proof['market_slug'], book['native_side']
-                removal = self.withdrawals.get(key)
-                if removal and removal['receipt'] == proof:
-                    del self.withdrawals[key]
+                self.release_removal(book)
                 current = self.images.get(proof['market_slug'])
                 if current and current['receipt'] == proof:
                     current['acknowledged'] = True

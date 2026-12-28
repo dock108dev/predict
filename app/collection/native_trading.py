@@ -519,6 +519,7 @@ class NativeTrading:
                 at = self.now()
                 expired = {key for key, book in accepted.items()
                            if book.get("_retry_publication") and not book.get("reason")
+                           and (book.get("levels") or not book.get("complete"))
                            and book.get("valid_until") and exchange_expiry(book, stamp(book["valid_until"])) <= at}
                 for key in expired:
                     del accepted[key]
@@ -994,6 +995,9 @@ class NativeTrading:
                     polls.skipped(key, 'superseded', 'replaced_before_calculation')
             for key, book in observations.items():
                 outcome = polls.outcomes.setdefault(key, dict(disposition="deferred", reason=reason))
+                if outcome.get("superseding_revision") and self.stream is not None:
+                    # Release only the stale barrier, never mark it committed.
+                    self.stream.release_removal(book)
                 if committed is not None and (outcome["disposition"] in ("accepted", "unchanged", "withdrawn")
                                               or outcome["reason"] == "native_revision_already_published"):
                     committed[key] = book

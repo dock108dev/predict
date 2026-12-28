@@ -2999,7 +2999,7 @@ class VenuePublicationSQL(PregameFixture):
                 native_trading.publish(db, dict(list(books.items())[:6]), at=self.now)
                 budget = db.execute("SELECT sum(payload_bytes)::bigint n FROM native_trading_snapshot").fetchone()["n"]
             committed, outcomes, timing = {}, {}, {}
-            with patch.object(native_trading, 'SNAPSHOT_BUDGET', budget):
+            with patch.object(native_trading, 'SNAPSHOT_BUDGET', budget + 2 * native_trading.MAX_SNAPSHOT_BYTES):
                 self.assertFalse(await self.writer.save(books, committed=committed, outcomes=outcomes, timing=timing))
             self.assertEqual(timing["exclusive_retry"], native_trading.SERIAL_REQUIRED)
             self.assertEqual(list(committed), list(books)[:6])
@@ -3108,7 +3108,7 @@ class VenuePublicationSQL(PregameFixture):
 
     async def test_capacity_recovery_rechecks_expiry_and_pause_and_never_replays_a_commit(self):
         original = self.writer.write
-        for action in ("recover", "pause", "expire", "withdraw"):
+        for action in ("recover", "pause", "expire", "withdraw", "empty"):
             with self.subTest(action=action), self.connect() as db:
                 db.execute("TRUNCATE native_trading_offer,native_trading_snapshot,native_trading_sgo_game CASCADE")
                 self.now = stamp(AT)
@@ -3119,6 +3119,8 @@ class VenuePublicationSQL(PregameFixture):
                 other["terms_valid_until"] = (self.now + timedelta(seconds=2)).isoformat()
                 if action == "withdraw":
                     other.update(reason="native_market_withdrawn", levels=[])
+                elif action == "empty":
+                    other.update(complete=True, levels=[])
                 with db.transaction(force_rollback=True):
                     native_trading.publish(db, {"first": self.book}, at=self.now)
                     budget = db.execute("SELECT sum(payload_bytes)::bigint n FROM native_trading_snapshot").fetchone()["n"]
@@ -3127,7 +3129,7 @@ class VenuePublicationSQL(PregameFixture):
                 def bounded(batch, **options):
                     calls.append(tuple(batch))
                     if len(calls) <= 2:
-                        with patch.object(native_trading, "SNAPSHOT_BUDGET", budget):
+                        with patch.object(native_trading, "SNAPSHOT_BUDGET", budget + 2 * native_trading.MAX_SNAPSHOT_BYTES):
                             result = original(batch, **options)
                         if result["published"]:
                             self.now += timedelta(seconds=2)
@@ -3147,10 +3149,99 @@ class VenuePublicationSQL(PregameFixture):
                     saved = await self.writer.save(books, timing=timing, committed=committed, outcomes=outcomes)
                 self.assertEqual(calls, [("first", "second"), ("first", "second"), ("second",)])
                 self.assertEqual(timing["capacity_retry_sides"], 1)
-                self.assertEqual(saved, action in ("recover", "withdraw"))
+                self.assertEqual(saved, action in ("recover", "withdraw", "empty"))
                 self.assertEqual(set(committed), set(books) if saved else {"first"})
                 self.assertEqual(outcomes["second"]["reason"], {
                     "pause": "native_source_paused", "expire": "native_book_expired",
-                    "withdraw": "native_market_withdrawn", "recover": None}[action])
+                    "withdraw": "native_market_withdrawn", "recover": None, "empty": None}[action])
                 self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"],
                                  2 if saved else 1)
+
+    async def test_newer_committed_price_releases_stale_removal_without_advancing_cursor(self):
+        import json
+
+        from app.collection.native_trading_pmus_stream import DashboardMarketStream
+
+        with self.connect() as db:
+            binding = exchange_book(db, self.now, "polymarket_us")
+        binding.update(route="line", native_side="Long", reason=None,
+                       scheduled_start=(self.now + timedelta(minutes=25)).isoformat(),
+                       terms_valid_until=(self.now + timedelta(minutes=1)).isoformat())
+        binding.pop("sequence")
+        identity = tuple(binding[k] for k in ("event_id", "market_id", "outcome_id", "opposite_outcome_id"))
+        scope = {"side": binding}
+        stream = self.writer.stream = DashboardMarketStream(now=lambda: self.now, allowed=lambda: True)
+        stream.wanted_markets["line"] = identity
+
+        def post(price):
+            self.now += timedelta(seconds=1)
+            offers = [] if price is None else [dict(px=dict(currency="USD", value=price), qty="10")]
+            frame = dict(marketSlug="line", state="MARKET_STATE_OPEN", transactTime=self.now.isoformat(),
+                         bids=[], offers=offers)
+            stream._image(frame, json.dumps(frame).encode(), AT, subscription_id="request", market_identity=identity)
+            return stream.ready(scope, None, new_only=False)
+
+        first = post("0.50")
+        stream.acknowledge(first)
+        cursor = stream.offered.copy()
+        stale = post(None)
+        concurrent = post("0.49")
+        latest = post("0.48")
+        self.assertEqual(stream.ready(scope, None, new_only=True), stale)
+        self.assertTrue(await self.writer.save(concurrent))
+        committed, outcomes = {}, {}
+        self.assertTrue(await self.writer.save(stale, committed=committed, outcomes=outcomes))
+        self.assertFalse(committed)
+        self.assertEqual(outcomes["side"]["reason"], "native_book_not_adopted")
+        self.assertEqual(stream.offered, cursor)
+        self.assertEqual(stream.ready(scope, None, new_only=True), latest)
+        self.assertTrue(await self.writer.save(latest, committed=committed))
+        self.assertEqual(committed, latest)
+        with self.connect() as db:
+            book = db.execute("SELECT book FROM native_trading_offer").fetchone()["book"]
+            self.assertEqual(book["levels"], latest["side"]["levels"])
+            self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"], 2)
+        newer_removal = post(None)
+        self.assertTrue(await self.writer.save(stale))
+        self.assertEqual(stream.ready(scope, None, new_only=True), newer_removal)
+
+    async def test_queued_book_uses_reference_generation_after_lock_acquisition(self):
+        from app.storage.native_trading_sgo_publication import queue_page
+
+        async_loop = asyncio.get_running_loop()
+        waiting = asyncio.Event()
+        original = self.writer.write
+
+        def announce(*args, **kwargs):
+            async_loop.call_soon_threadsafe(waiting.set)
+            return original(*args, **kwargs)
+
+        with self.connect() as db:
+            event = db.execute("SELECT native_event_id FROM current_event WHERE provider='sportsgameodds'").fetchone()
+
+            def change(number):
+                queue_page(db, [dict(event_id=event["native_event_id"], material=True, kind="confirmed")],
+                           received_at=self.now, receipt_sha256=str(number).zfill(64))
+                return db.execute("SELECT revision FROM native_trading_reference_pending WHERE event_id=%s",
+                                  (event["native_event_id"],)).fetchone()["revision"]
+
+            with db.transaction():
+                before = change(205)
+                self.assertEqual(native_trading.publish(db, {"seed": self.book}, at=self.now)["published"], 1)
+            self.now += timedelta(seconds=1)
+            book = dict(self.book, sequence=11, source_at=self.now.isoformat(), received_at=self.now.isoformat())
+            with patch.object(self.writer, "write", announce):
+                with db.transaction():
+                    db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                    pending = asyncio.create_task(self.writer.save({"incoming": book}))
+                    await asyncio.wait_for(waiting.wait(), 2)
+                    after = change(206)
+                    self.assertFalse(pending.done())
+                self.assertTrue(await asyncio.wait_for(pending, 3))
+            self.assertNotEqual(before, after)
+            head = db.execute("""SELECT o.game_link->>'reference_delivery_revision' AS active,
+                s.payload->>'reference_delivery_revision' AS frozen FROM native_trading_offer o
+                JOIN native_trading_snapshot s ON o.snapshot_id=s.id""").fetchone()
+            self.assertEqual(head, dict(active=after, frozen=after))
+            self.assertEqual(db.execute("""SELECT count(*) n FROM native_trading_snapshot
+                WHERE payload->>'reference_delivery_revision'=%s""", (before,)).fetchone()["n"], 1)

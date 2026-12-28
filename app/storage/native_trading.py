@@ -14,7 +14,10 @@ from app.collection.native_trading_identity import link, expected
 from app.comparison import current_pregame as math
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.native_evidence import native_book, sportsbook_reference, sportsbook_side
-from app.comparison.native_observation import IDENTITY, WITHDRAWALS, adopt, clock, material_revision, quote_lane, revision
+from app.comparison.native_observation import (
+    IDENTITY, PMUS_STREAM_LANE, WITHDRAWALS, adopt, clock, direct_confirmation,
+    material_revision, quote_lane, revision,
+)
 from app.comparison.sgo_native_binding import pregame_subject_roles
 from app.comparison.source_clock import CURRENT_DESK_MAX_AGE_SECONDS
 from . import sgo_native_catalog
@@ -488,12 +491,12 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                  at - DASHBOARD_EVIDENCE_AGE, at - DASHBOARD_LAST_SEEN),
             ).fetchall()
             retained -= sum(row["payload_bytes"] for row in expired)
-        # One independently serialized Novig pair may overlap one ordinary
-        # native batch. Reserve that whole batch conservatively; never run
-        # eviction on the deadline-bearing quote transaction.
-        margin = PUBLICATION_BATCH * MAX_SNAPSHOT_BYTES if exact_quote else 0
+        # A slow exact transaction can overlap several successive ordinary
+        # transactions. Even an exclusive fallback leaves the entire pair
+        # room to commit. Two disjoint venues also reserve each other's turn.
+        margin = (PUBLICATION_BATCH if exact_quote else 2) * MAX_SNAPSHOT_BYTES
         if exchange:
-            margin = (PUBLICATION_BATCH + 2) * MAX_SNAPSHOT_BYTES
+            margin += PUBLICATION_BATCH * MAX_SNAPSHOT_BYTES
         available = min(runway, SNAPSHOT_BUDGET - retained) - margin
         if available <= 0:
             return deferred("native_snapshot_capacity")
@@ -715,6 +718,20 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         reported["received_at"]
                     ) < stamp(receipt["received_at"]):
                         note_input(reported, cid, "excluded", "native_book_not_adopted", "admission")
+                        # A queued removal must precede the re-entry, unless
+                        # that exact side has already moved past it in SQL.
+                        # An admission failure alone proves no such ordering.
+                        if (not invalid and quote_lane(reported) == PMUS_STREAM_LANE
+                                and not reported.get("levels") and reported.get("source_at")
+                                and all(receipt.get(key) == reported.get(key) for key in IDENTITY)):
+                            try:
+                                head_clock = clock(receipt)
+                                if proof := direct_confirmation(receipt):
+                                    head_clock = max(head_clock or 0, exact_time(proof["confirmed_at"]))
+                                if head_clock is not None and head_clock >= clock(reported):
+                                    side_outcomes[submission]["superseding_revision"] = prior["snapshot_id"]
+                            except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+                                pass  # Unproven ordering must leave the barrier intact.
                         remember(cid, prior["reference_valid_until"], receipt, prior["reference"], prior["line_role"])
                         continue
                     record = prior["record"]
