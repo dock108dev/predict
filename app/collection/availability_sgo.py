@@ -4,6 +4,7 @@ The caller owns cohort membership and per-observation timing. This module
 never joins an earlier request, retries, or publishes into ordinary prices.
 """
 import asyncio
+from collections import deque
 from datetime import timedelta
 import re
 from uuid import uuid4
@@ -80,14 +81,25 @@ def _check_worker(worker, league, start, deadline, *, entering=False, evidence=N
     ):
         if active:
             flags.append(name)
-    scheduled = {}
+    scheduled, schedule_state = {}, {}
+    # A due turn always wins. For future starts, use the slowest recent
+    # paid verification (including metering and retention), plus the same
+    # handoff margin used below. Cold starts keep the conservative gate.
+    recent = getattr(worker, 'verification_turn_seconds', ())
+    required = max(recent) + HANDOFF_SECONDS if recent else None
     for name, due in (('discovery', worker.metrics.get('next_refresh_at')),
                       ('working', worker.quote_lane.get('next_working_check_at'))):
         if due:
             due = stamp(due)
             scheduled[name] = due.isoformat()
+            schedule_state[name] = 'due' if due <= now else 'future'
             if due <= deadline:
-                flags.append(name + '_due')
+                if required is None or (min(due, start) - now).total_seconds() <= required:
+                    flags.append(name + '_due')
+                elif evidence is not None:
+                    evidence['before_scheduled_turn'] = dict(
+                        checked_at=now.isoformat(), scheduled=scheduled, required_seconds=required,
+                        deadline=deadline.isoformat(), stage='entry' if entering else 'recheck')
     ordinary = bool(flags)
     checkpoint = worker.experiment_late_waiting or late_protection_until(worker, at=now)
     if checkpoint:
@@ -124,7 +136,8 @@ def _check_worker(worker, league, start, deadline, *, entering=False, evidence=N
         evidence['reader_gate'] = dict(
             checked_at=now.isoformat(), deadline=deadline.isoformat(),
             remaining_ms=round((deadline - now).total_seconds() * 1000, 3),
-            stage='entry' if entering else 'recheck', flags=flags, scheduled=scheduled, reason=reason)
+            stage='entry' if entering else 'recheck', flags=flags, scheduled=scheduled,
+            schedule_state=schedule_state, required_seconds=required, reason=reason)
     raise Blocked(reason)
 
 
@@ -239,7 +252,8 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
 
     async def eligible(_):
         _check_worker(worker, league, start, deadline, evidence=evidence)
-        _admit(worker, worker.now(), recovered='initial_reader_gate' in evidence)
+        _admit(worker, worker.now(), recovered=('initial_reader_gate' in evidence
+                                                or 'before_scheduled_turn' in evidence))
         return True
 
     async def authority(check):
@@ -315,10 +329,18 @@ async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watc
         await _enter(worker, league, start, deadline, evidence)
         async with worker.request_lock:
             worker.availability_in_progress = worker.page_in_progress = True
+            loop = asyncio.get_running_loop()
+            entered = loop.time()
             try:
                 page = await _read(worker, event_id, league, start, deadline, allowed, evidence, freeze)
+                if not hasattr(worker, 'verification_turn_seconds'):
+                    worker.verification_turn_seconds = deque(maxlen=TRACE_LIMIT)
             finally:
                 worker.availability_in_progress = worker.page_in_progress = False
+                if evidence.get('request_id') and hasattr(worker, 'verification_turn_seconds'):
+                    duration = loop.time() - entered
+                    worker.verification_turn_seconds.append(duration)
+                    evidence['turn_seconds'] = duration
         return dict(evidence, status='received'), page
     except asyncio.CancelledError as exc:
         raise Interrupted(evidence) from exc

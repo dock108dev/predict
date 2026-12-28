@@ -66,6 +66,44 @@ async def test_paid_event_scope_receipt_and_no_dashboard_publication(tmp_path):
     assert 'test-key' not in json.dumps(evidence)
 
 
+@pytest.mark.parametrize('schedule', ['working', 'discovery', 'already_due', 'no_slack', 'moves_under_lock'])
+@run_async
+async def test_independent_request_only_uses_measured_whole_turn_slack(tmp_path, schedule):
+    worker, args, usage = await setup(tmp_path)
+    first, _ = await sgo.fetch(worker.service, **args)
+    usage['used'] += 1
+    args['deadline'] = now() + timedelta(seconds=5)
+    due = now() + timedelta(seconds=4)
+    if schedule == 'discovery':
+        worker.metrics['next_refresh_at'] = due.isoformat()
+    else:
+        if schedule == 'already_due':
+            due = now() - timedelta(milliseconds=655)
+        elif schedule == 'no_slack':
+            due = now() + timedelta(milliseconds=100)
+        worker.quote_lane['next_working_check_at'] = due.isoformat()
+    if schedule == 'moves_under_lock':
+        async def freeze():
+            assert worker.request_lock.locked()
+            worker.quote_lane['next_working_check_at'] = now().isoformat()
+        args['freeze'] = freeze
+    proof, page = await sgo.fetch(worker.service, **args)
+    if schedule in ('working', 'discovery'):
+        assert page and proof['request_id'] != first['request_id']
+        slot = proof['before_scheduled_turn']
+        assert slot['stage'] == 'recheck' and slot['scheduled'][schedule] == due.isoformat()
+        assert slot['deadline'] == args['deadline'].isoformat()
+        assert slot['required_seconds'] == first['turn_seconds'] + sgo.HANDOFF_SECONDS
+        assert worker.transport.fetch.await_count == 2
+    else:
+        assert not page and proof['reason'] == 'sgo_ordinary_busy'
+        gate = proof['reader_gate']
+        assert gate['schedule_state']['working'] == ('future' if schedule == 'no_slack' else 'due')
+        assert gate['stage'] == ('recheck' if schedule == 'moves_under_lock' else 'entry')
+        assert not worker.ledger.holds(worker.window_id)
+        worker.transport.fetch.assert_awaited_once()
+
+
 @pytest.mark.parametrize(('change', 'reason'), [
     ('stopped', 'stopped'), ('pause', 'source_paused'), ('cutoff', 'deadline_expired'),
     ('not_scheduled', 'sgo_game_started'), ('scope', 'sgo_out_of_scope'), ('queued', 'sgo_ordinary_busy'),
