@@ -2992,6 +2992,43 @@ class VenuePublicationSQL(PregameFixture):
             self.book = exchange_book(db, self.now, "kalshi")
             self.book["scheduled_start"] = (self.now + timedelta(minutes=25)).isoformat()
 
+    async def test_cleanup_yields_and_rechecks_authority_without_moving_the_horizon(self):
+        at = self.now
+        with self.connect() as db:
+            self.assertTrue(await self.writer.save({"first": self.book}))
+            db.execute("""INSERT INTO native_trading_snapshot
+                SELECT 'expired-' || n, 'old', %s::timestamptz, 2, '{}'::jsonb
+                FROM generate_series(1,3) n""", (at,))
+            self.now = at + native_trading.DASHBOARD_EVIDENCE_AGE
+            cutoff = self.now
+            with patch.object(native_trading, "SNAPSHOT_PRUNE_BATCH", 2):
+                first = self.writer._write_maintenance()
+                self.assertEqual(first['retired'], 2)
+                self.assertTrue(first['prune_pending'])
+                self.assertIsNone(self.writer.last_pruned)
+                # Another owner of the slot can make progress before the next deletion.
+                with db.transaction():
+                    db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                    self.assertIs(self.writer._write_maintenance(), False)
+                self.writer.owner.service.globally_stopped = True
+                self.assertIs(self.writer._write_maintenance(), False)
+                self.writer.owner.service.globally_stopped = False
+                self.now += timedelta(seconds=2)
+                db.execute("""INSERT INTO native_trading_snapshot
+                    VALUES ('next-pass','old',%s,2,'{}')""", (at + timedelta(seconds=1),))
+                with patch('app.storage.native_trading_sgo_publication.drain_references',
+                           return_value=dict(published=1)) as reference:
+                    self.assertEqual(self.writer._write_maintenance()['published'], 1)
+                    self.assertEqual(self.writer.snapshot_prune_at, cutoff)
+                    self.assertEqual(self.writer._write_maintenance()['retired'], 1)
+                    reference.assert_called_once()
+                self.assertEqual(self.writer.last_pruned, self.now)
+                self.assertIsNone(self.writer.snapshot_prune_at)
+                rows = db.execute("""SELECT id FROM native_trading_snapshot
+                    WHERE id NOT IN (SELECT snapshot_id FROM native_trading_offer)""").fetchall()
+                self.assertEqual(rows, [dict(id='next-pass')])
+                self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_offer").fetchone()['n'], 1)
+
     async def test_partial_capacity_assigns_each_side_and_retries_only_the_suffix(self):
         from app.storage.current_rows import contract_id
 

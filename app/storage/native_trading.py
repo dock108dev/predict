@@ -380,6 +380,23 @@ def _write_heads(db, rows):
     return {row["id"]: row["payload_bytes"] for row in db.execute(_head_statement(len(rows)), params)}
 
 
+SNAPSHOT_PRUNE_BATCH = 1024
+
+
+def prune_snapshots(db, at):
+    """One turn under the exclusive publication lock. Preserve every current link."""
+    rows = db.execute(
+        """WITH expired AS MATERIALIZED (
+            SELECT s.id FROM public.native_trading_snapshot s
+            WHERE s.created_at<=%s AND NOT EXISTS (
+                SELECT 1 FROM public.native_trading_offer o WHERE o.snapshot_id=s.id)
+            ORDER BY s.created_at, s.id LIMIT %s
+        ) DELETE FROM public.native_trading_snapshot s USING expired e WHERE s.id=e.id""",
+        (at - DASHBOARD_EVIDENCE_AGE, SNAPSHOT_PRUNE_BATCH),
+    ).rowcount
+    return dict(state="ready", published=0, retired=rows, prune_pending=rows == SNAPSHOT_PRUNE_BATCH)
+
+
 def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None,
             identity_only=False, exact_quote=False, poll_outcomes=None, exchange=None):
     """One ordered current observation per exact native selection across restarts."""
@@ -444,12 +461,9 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 "DELETE FROM public.native_trading_offer WHERE starts_at<=%s",
                 (at - PAST_OFFER_AGE,),
             )
-            db.execute(
-                """DELETE FROM public.native_trading_snapshot s
-                WHERE created_at<=%s AND NOT EXISTS (SELECT 1 FROM public.native_trading_offer o
-                    WHERE o.snapshot_id=s.id)""",
-                (at - DASHBOARD_EVIDENCE_AGE,),
-            )
+            cleanup = prune_snapshots(db, at)
+            if not observations:
+                return cleanup
         if not observations:
             return dict(state="ready", published=0)
         runway = max(0, (BOARD_SQL_BYTE_CAP - board_sql_usage(db)) // 2)

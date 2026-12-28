@@ -205,6 +205,8 @@ class NativeTrading:
         self.novig_attempts = None
         self.novig_catalog_after = {}
         self.last_pruned = None
+        self.snapshot_prune_at = None
+        self.yield_after_prune = False
         self.last_identity_policy_check = None
         self.reference_rotation = {}
         self.reference_turns_since_identity = 0
@@ -616,7 +618,7 @@ class NativeTrading:
         return self.maintenance_refusal is None
 
     def _write_maintenance(self):
-        from app.storage.native_trading import PUBLICATION_LOCK, publish
+        from app.storage.native_trading import PUBLICATION_LOCK, publish, prune_snapshots
         from app.storage.native_trading_sgo_publication import drain_identity, drain_references
         from .runtime_status import AUTHORITY_LOCK
 
@@ -643,13 +645,18 @@ class NativeTrading:
                 at = self.now()
                 prune = self.last_pruned is None or at - self.last_pruned >= PUBLICATION_MAINTENANCE_INTERVAL
                 allowed = self.enabled('sportsgameodds') and not source_paused('sportsgameodds', paused)
+                if self.snapshot_prune_at:
+                    # Give normal material, identity and reference work the
+                    # next turn, even if an entire retention horizon is due.
+                    prune = not (allowed and self.yield_after_prune)
                 identity_due = self.reference_turns_since_identity >= 8
                 rotation = self.reference_rotation
                 result = None
                 # A new view or committed receipt can advance one exact turn.
                 # The existing resume and material_due flags then require
                 # repayment even through renewed wakes or a blocked head.
-                if (allowed and rotation.get('foreground_requested') and not rotation.get('material_due')
+                if (allowed and not (prune and self.snapshot_prune_at)
+                        and rotation.get('foreground_requested') and not rotation.get('material_due')
                         and (prune or identity_due or rotation.get('resume'))):
                     self.maintenance_operation = 'foreground_probe'
                     result = drain_references(db, at=at, paused=paused, rotation=rotation, foreground_only=True)
@@ -657,12 +664,10 @@ class NativeTrading:
                 if result is not None:
                     self.reference_turns_since_identity += 1
                     prune = False
-                elif prune:
-                    # Capacity-based eviction stays with the book writer.
-                    # Routine retention gets its own transaction boundary.
+                elif prune and self.snapshot_prune_at is None:
                     self.maintenance_operation = 'prune'
                     result = publish(db, {}, at=at, prune=True)
-                elif allowed:
+                elif not prune and allowed:
                     check_policy = (self.last_identity_policy_check is None
                                     or at - self.last_identity_policy_check >= PUBLICATION_MAINTENANCE_INTERVAL)
                     # A persistent reference refusal must not starve schedule
@@ -682,12 +687,23 @@ class NativeTrading:
                             self.maintenance_operation = 'identity'
                             result = drain_identity(db, at=at, paused=paused, check_policy=check_policy)
                             self.reference_turns_since_identity = 0
-                else:
+                elif not prune:
                     self.maintenance_refusal = 'sportsgameodds_paused'
                     return None
+                if result is None and self.snapshot_prune_at:
+                    self.maintenance_operation = 'prune_snapshots'
+                    result = prune_snapshots(db, self.snapshot_prune_at)
+                    prune = True
+            self.yield_after_prune = prune
             if prune:
-                self.last_pruned = at
-            elif check_policy:
+                # Rejoin the ordinary writer queue between chunks. Freeze
+                # this pass's horizon so new expiries cannot keep it open.
+                if result.get('prune_pending'):
+                    self.snapshot_prune_at = self.snapshot_prune_at or at
+                else:
+                    self.last_pruned = at
+                    self.snapshot_prune_at = None
+            if check_policy:
                 self.last_identity_policy_check = at
             return result
 
@@ -755,13 +771,17 @@ class NativeTrading:
                         self.maintenance_work.set()
                         self.view_requested = True
                         raise
-                    if self.maintenance_operation == 'prune' and result:
+                    if self.maintenance_operation in ('prune', 'prune_snapshots') and result:
+                        sample.update(retired=result.get('retired', 0), prune_pending=result.get('prune_pending', False))
+                        if result.get('prune_pending'):
+                            delay = 0
                         self.storage_rotation.set()
                         self.storage_rotation = asyncio.Event()
                         # Release both the publication slot and SQL session
                         # locks before attempting optional space recovery.
-                        from app.storage.receipt_audit import reclaim_empty
-                        sample['reclaimed_tables'] = await owned_thread(reclaim_empty, self.connector)
+                        if self.maintenance_operation == 'prune':
+                            from app.storage.receipt_audit import reclaim_empty
+                            sample['reclaimed_tables'] = await owned_thread(reclaim_empty, self.connector)
                     if result is not None:
                         self.maintenance_work.set()
                     # A useful turn proves there may be more debt. After a
@@ -822,7 +842,7 @@ class NativeTrading:
                 # or during identity pacing. Interrupt only that idle wait.
                 # Never shorten a storage or lock backoff.
                 if delay and (self.maintenance_refusal == SGO_MONITOR_ADMISSION_PENDING
-                              or self.maintenance_operation in ('prune', 'identity') and not sample.get('reason')):
+                              or self.maintenance_operation in ('prune', 'prune_snapshots', 'identity') and not sample.get('reason')):
                     try:
                         async with asyncio.timeout(delay):
                             await self.reference_arrived.wait()
