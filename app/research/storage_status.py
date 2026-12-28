@@ -1,5 +1,11 @@
 """Read the current collection budgets and the two archive queues."""
-from app.collection.current_storage_policy import SQL_BYTE_CAP, disk_capacity, sql_usage
+from datetime import timedelta
+from math import ceil
+
+from app.collection.current_storage_policy import (
+    BOARD_SNAPSHOT_BYTE_CAP, BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, board_sql_usage, disk_capacity, sql_usage,
+)
+from app.storage.native_trading_values import DASHBOARD_EVIDENCE_AGE
 from app.storage.acquisition_snapshot import ORDINARY_PAGE_LEASE
 from app.storage.odds_archive_export import retention_status as odds_archive_status
 from app.storage.store import ROOT
@@ -7,7 +13,52 @@ from app.storage.store import ROOT
 from . import experiment, records
 
 
-def report(db, at):
+def board_status(db, at, previous=None):
+    # Use a short, read-only sample. Infer removals by byte balance. Late and
+    # out-of-order commits can distort the estimate, never the write guard.
+    elapsed = (at - previous[0]).total_seconds() if previous else 0
+    paired = 3 <= elapsed <= 90
+    since = previous[0] if paired else at - timedelta(seconds=60)
+    value = db.execute("""WITH inventory AS (
+        SELECT s.created_at, s.payload_bytes,
+               NOT EXISTS (SELECT 1 FROM public.native_trading_offer o
+                           WHERE o.snapshot_id=s.id) AS retired
+        FROM public.native_trading_snapshot s
+    ) SELECT COALESCE(sum(payload_bytes),0) AS logical_bytes,
+        COALESCE(sum(payload_bytes) FILTER (WHERE created_at>%s AND created_at<=%s),0) AS incoming,
+        COALESCE(sum(payload_bytes) FILTER (WHERE retired AND created_at<=%s),0) AS reclaimable_bytes,
+        min(created_at) FILTER (WHERE retired) AS earliest,
+        pg_database_size(current_database()) AS database_bytes FROM inventory""",
+        (since, at, at - DASHBOARD_EVIDENCE_AGE)).fetchone()
+    used = value['logical_bytes']
+    first = value.pop('earliest')
+    cleanup = max(0, ceil((first + DASHBOARD_EVIDENCE_AGE - at).total_seconds())) if first else None
+    incoming = round(value.pop('incoming') / (elapsed if paired else 60))
+    retired = max(0, round(incoming - (used - previous[1]) / elapsed)) if paired else None
+    free = max(0, BOARD_SNAPSHOT_BYTE_CAP - used)
+    seconds = ceil(free / incoming) if incoming else None
+    physical = board_sql_usage(db)
+    runtime = db.execute("""SELECT heartbeat_at, state,
+        status#>'{background_work,progress,dashboard_depth,feed_activity}' AS feeds
+        FROM public.data_runtime WHERE singleton""").fetchone()
+    lanes = {}
+    if runtime:
+        for venue, feed in (runtime['feeds'] or {}).items():
+            queue = feed.get('publication_queue')
+            if queue is not None:
+                counts = feed.get('publication_outcomes', {})
+                lanes[venue] = dict(queue, deferred=counts.get('deferred', 0), rejected=counts.get('rejected', 0))
+    return dict(value, physical_bytes=physical, physical_cap_bytes=BOARD_SQL_BYTE_CAP,
+                logical_cap_bytes=BOARD_SNAPSHOT_BYTE_CAP, protected_bytes=used - value['reclaimable_bytes'],
+                incoming_bytes_per_second=incoming, retired_bytes_per_second=retired,
+                seconds_without_cleanup=seconds, ordinary_cleanup_seconds=cleanup,
+                pressure=physical >= BOARD_SQL_BYTE_CAP or not free or (
+                    seconds is not None and seconds < (cleanup if first else DASHBOARD_EVIDENCE_AGE.total_seconds())),
+                lanes=lanes, worker_state=runtime['state'] if runtime else None,
+                heartbeat=runtime['heartbeat_at'].isoformat() if runtime else None)
+
+
+def report(db, at, previous=None):
     used = records.retention_usage(db, protect_late=True, at=at)
     imminent = experiment.late_storage_commitments(
         db, at=at, horizon=ORDINARY_PAGE_LEASE, include_holds=True)
@@ -33,7 +84,9 @@ def report(db, at):
         FROM public.market_pull_evidence e LEFT JOIN public.market_evidence_archive a USING(pull_id)''').fetchone()
     odds = odds_archive_status(db)
     optional = max(0, records.TOTAL_BYTE_CAP - used['total'] - used['reserved'])
+    board = board_status(db, at, previous)
     return dict(
+        board=board, recovery_margin_bytes=disk_free - 2 * board['database_bytes'],
         ordinary_page_bytes=page, ordinary_leased_bytes=used.get('market_page_reserved_bytes', 0),
         due_capture_bytes=imminent['capacity_bytes'], scheduled_capture_bytes=used.get('late_capacity_bytes', 0),
         ordinary_blocker=lane(page), due_capture_blocker=lane(protected),

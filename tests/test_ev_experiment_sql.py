@@ -639,6 +639,25 @@ class ExperimentSQL(LatestBoardFixture):
                 charged = records.retention_usage(db)
                 self.assertLessEqual(charged['total'] + charged['reserved'], cap)
 
+    async def test_storage_warns_before_first_cleanup_and_accounts_for_retired_bytes(self):
+        from app.research import storage_status
+
+        with self.connect() as db, patch.object(storage_status, "BOARD_SNAPSHOT_BYTE_CAP", 384 * 1024**2):
+            db.execute("""INSERT INTO native_trading_snapshot VALUES
+                ('recent','fixture',%s,20000000,'{}'), ('aged','fixture',%s,360000000,'{}')""",
+                (self.now, self.now - timedelta(seconds=180)))
+            board = storage_status.board_status(db, self.now)
+            self.assertTrue(board['pressure'])
+            self.assertLess(board['seconds_without_cleanup'], board['ordinary_cleanup_seconds'])
+            self.assertEqual(board['protected_bytes'], 380000000)
+            self.assertIsNone(board['retired_bytes_per_second'])
+            later = self.now + timedelta(seconds=180)
+            self.assertEqual(storage_status.board_status(db, later)['reclaimable_bytes'], 360000000)
+            db.execute("DELETE FROM native_trading_snapshot WHERE id='aged'")
+            sample = storage_status.board_status(db, later + timedelta(seconds=60), (later, 380000000))
+            self.assertEqual(sample['retired_bytes_per_second'], 6000000)
+            self.assertFalse(sample['pressure'])
+
     async def test_storage_status_distinguishes_ordinary_capacity_from_study_forecast(self):
         from app.research import storage_status
 

@@ -222,7 +222,10 @@ def mount(app, provider):
         value = await joined_thread(__name__, 'quote_feed_status_after_cancellation', read)
         return web.json_response(dict(quote_lanes=value, provider_requests=0))
 
+    last_inventory = None
+
     async def storage(request):
+        nonlocal last_inventory
         if request.query:
             raise PublicRequestError('Storage status takes no filters.')
         from app.research.storage_status import report
@@ -232,9 +235,12 @@ def mount(app, provider):
                 db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
                 db.execute("SET LOCAL statement_timeout='3s'")
                 db.execute("SET LOCAL jit='off'")
-                return report(db, datetime.now(timezone.utc))
+                at = datetime.now(timezone.utc)
+                return at, report(db, at, last_inventory)
 
-        value = await joined_thread(__name__, 'storage_status_after_cancellation', read)
+        at, value = await joined_thread(__name__, 'storage_status_after_cancellation', read)
+        if last_inventory is None or (at - last_inventory[0]).total_seconds() >= 3:
+            last_inventory = (at, value['board']['logical_bytes'])
         return web.json_response(value)
 
     async def controls(request):
