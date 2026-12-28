@@ -259,6 +259,7 @@ class SavedCalculations(unittest.TestCase):
             for r in SegmentedReader(j.folder).rows(allow_interrupted=True):v.feed(r)
             self.assertEqual(v.derived_health_books,report['replay']['derived_health_books'])
             self.assertEqual(sum(sum(g['exact_native_books'].values()) for g in v.result().values()),6)
+            self.assertEqual(v.result()['_legacy']['exact_native_books'], {'kalshi': 4, 'polymarket_us': 2})
             self.assertTrue(any(g['gaps'] for g in v.result().values()))
 
 
