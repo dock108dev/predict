@@ -758,6 +758,9 @@ class DashboardWinTarget(PregameFixture):
             .replace("2026-11-17T21:00:00Z", (at + timedelta(hours=1)).isoformat())
         )
         with self.connect() as db:
+            # The disposable database is shared across this test class.
+            # A stopped study from a prior journey still leaves a run row.
+            db.execute("TRUNCATE availability_run CASCADE")
             db.execute(
                 "TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot"
             )

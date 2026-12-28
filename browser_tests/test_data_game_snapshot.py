@@ -508,7 +508,11 @@ class DataGameSnapshot(PregameFixture):
     ):
         with TemporaryDirectory() as root:
             prepared = PreparedViews(root)
-            app, reads = self.workspace(prepared)
+            # The unrelated Dashboard publishers periodically use the same
+            # connector. Keep the actual catalog and prepared-history routes
+            # under the strict no-SQL assertion regardless of journey length.
+            with patch.object(research_api, "DashboardWorktable", autospec=True):
+                app, reads = self.workspace(prepared)
             empty = market_history.build_market_history(self.connect)
             assert empty["rows"] == []
             with self.connect() as db:
