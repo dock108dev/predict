@@ -354,10 +354,17 @@ def main_section(data):
     ]
     m = data.get("measurements")
     if m:
-        out.append(f"<p>{int(m['observed'])} games observed · {int(m['eligible'])} sampled in a purchase window. "
-                   "Peak simultaneous qualifying offers per game before independent checks follow.</p>")
+        # Older exports counted unsampled games as unknown. Use retained
+        # window identities and comparisons, never today's working prices.
+        sampled = [g for g in m["games"] if g.get("sampled_purchase",
+                   g["attempts"] or {"main", "both"}.intersection(g.get("windows", {})))]
+        peaks = [g["max_qualifying"] for g in sampled]
+        versions = ", ".join(m.get("measurement_versions", ["legacy"])) or "No purchase windows"
+        out.append(f"<p>{int(m['observed'])} games observed · {len(sampled)} sampled in a purchase window. "
+                   f"Measurement definitions · {escape(versions)}. "
+                   "Peaks with missing competitors are lower bounds. Earlier readings are separate.</p>")
         out.append(table("Sampled games", ["None observed", "One", "Multiple", "Unknown"],
-                         [[m[k] for k in ("zero", "one", "multiple", "unknown")]]))
+                         [[peaks.count(0), peaks.count(1), sum((p or 0)>1 for p in peaks), peaks.count(None)]]))
         missed = sum(g["max_qualifying"] is not None and g["max_qualifying"] > 0 and not g["attempts"]
                      for g in m["games"])
         out.append(f"<p>{missed} of {int(m['one']) + int(m['multiple'])} games with qualifying samples had no comparison group. "

@@ -33,12 +33,7 @@ def classify(record, ref, inputs, at):
     # Multiple bets can share a book and market. Only the book's main
     # strikes need full reciprocal-price validation when finding the anchor.
     mains = {}
-    for (venue, market, line), events in inputs.groups.items():
-        if (venue, market) != (book, family):
-            continue
-        sides = events.get(ref['event_id'], {})
-        if not sides.get(side) or sides[side].get('alternate') is not False:
-            continue
+    for line in inputs.main_lines.get((book, family, ref['event_id'], side), ()):
         pairs = reference_candidates(inputs, family=family, side=side, line=line,
                                      start=record['event']['scheduled_start'], at=at, books=(book,))
         if not pairs or pairs[0]['event_id'] != ref['event_id']:

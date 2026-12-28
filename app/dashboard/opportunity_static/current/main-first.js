@@ -95,9 +95,12 @@ function screening(games,decisions) {
     body.append(note(count(missing)+' readings lacked usable evidence. '+count(sum('stale'))+
       ' had expired exchange books, '+count(sum('reference'))+' lacked sportsbook evidence and '+
       count(missing-sum('stale')-sum('reference'))+' had other gaps. Repeated readings can describe the same offer.'));
-    if (sum('waiting')||sum('unclassified')) body.append(note('Excluded during the main-only window · '+
+    if (sum('waiting')||sum('unclassified')) body.append(note('Outside eligible readings · '+
       count(sum('waiting'))+' alternates waiting to open · '+count(sum('unclassified'))+' with unknown line type.'));
-    if (qualified===0&&missing>0) body.append(note('No observed qualifier. Gaps leave other opportunities unknown.'));
+    const unavailable=['inactive','stream_interrupted','occurrence_changed'].map(k=>windows.reduce((n,w)=>n+(w.screening[k]||0),0));
+    if (unavailable.some(Boolean)) body.append(note(count(unavailable[0])+' inactive · '+count(unavailable[1])+
+      ' interrupted · '+count(unavailable[2])+' changed game identity.'));
+    if (qualified===0&&(missing>0||windows.some(w=>w.gaps))) body.append(note('No observed qualifier. Gaps leave other opportunities unknown.'));
   }
   const compared=decisions.reduce((n,d)=>n+d.contenders,0);
   body.append(note('Contenders '+count(compared)+' · Comparison groups '+count(decisions.length)+
@@ -192,7 +195,7 @@ export function gameDecisions(data,tools) {
     const summary=node('summary');
     const heading=node('span',undefined,'study-pick-name');
     heading.append(node('strong',game.name||game.game),node('small',when(game.kickoff)));
-    summary.append(heading,metric('Window',state(data,game,decisions)),metric('Peak choices',game.max_qualifying??(game.sampled_purchase===false?'Not sampled':'Unknown')),
+    summary.append(heading,metric('Window',state(data,game,decisions)),metric('Peak choices',game.peak_incomplete&&game.max_qualifying>0?'At least '+game.max_qualifying:game.max_qualifying??(game.sampled_purchase===false?'Not sampled':'Unknown')),
       metric('Comparisons',decisions.length),metric('Sample gaps',game.gaps));
     item.append(summary);
     item.ontoggle=()=>{
@@ -214,6 +217,7 @@ export function gameDecisions(data,tools) {
     block('Simultaneous qualifying offers',table(['None observed','One','Multiple','Unknown'],[[m.zero,m.one,m.multiple,m.unknown]]),
       note('Peak per game before independent checks. '+count(m.outside||0)+' games had no purchase-window sample and are excluded. '+
         'Unknown means an open window had incomplete evidence and no observed qualifier. '+
+        (m.incomplete_positive?count(m.incomplete_positive)+' games had observed choices with incomplete coverage. Their peaks are lower bounds. ':'')+
         (m.one+m.multiple?missed+' of '+(m.one+m.multiple)+' games with qualifying samples had no saved comparison group. ':'')+
         'Actual missed fills are unknown.'),
       note(!attempts.length?'No completed comparisons yet.':comparisons.length+' of '+attempts.length+' decisions had multiple verified candidates. '+mixed.length+' included both a main and an alternate. '+

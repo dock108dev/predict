@@ -15,6 +15,35 @@ from .native_trading_values import _reference_checked_at
 from .store import connect, hashed, stamp
 
 
+ORIGINAL_RETRY = 'posted-quantity-v1'
+SURPLUS_RETRY = 'required-quantity-v2'
+
+
+def retry_key(original, policy=ORIGINAL_RETRY):
+    """Only called for eligible, sized orders. Never edit the captured book."""
+    row = original['row']
+    role = original['classification']
+    terms = availability.terms(original)
+    identity = [verified_paper.selection_key(row), role['role'], role['anchor'], terms]
+    if policy == ORIGINAL_RETRY:
+        return hashed(identity)
+    if policy != SURPLUS_RETRY:
+        raise ValueError('unknown_main_retry_policy')
+    depth = row['liquidity']
+    # Completeness is for the posted ask. Deeper levels beyond the
+    # price limit cannot contribute to this order or certify its size.
+    if (depth.get('full_size_supported') is not True or depth.get('availability_is_lower_bound') is not False
+            or depth.get('price_limit_policy') != 'posted_ask' or depth.get('reason')
+            or original['book'].get('reason') or terms['quantity'] is None):
+        raise ValueError('retry_depth_unverified')
+    available = F(terms['quantity'])
+    required = F(depth['modeled_native_quantity'])
+    if not (available == F(depth['best_level_quantity']) and available >= required > 0):
+        raise ValueError('retry_size_unverified')
+    terms['quantity'] = str(min(available, required))
+    return hashed([policy, original['fee_mode']['revision'], *identity])
+
+
 def current_game(db, original, at, anchors=None):
     old = original['game_link']
     if old.get('status') != 'matched':
@@ -135,8 +164,7 @@ def _read(db, run, game, kickoff, at, writes):
         # updated receipt id or clock, can start another comparison.
         for o in originals:
             o['evaluated_at'] = admission['evaluated_at'].isoformat()
-            o['economic_key'] = hashed([verified_paper.selection_key(o['row']),o['classification']['role'],
-                                       o['classification']['anchor'],availability.terms(o)])
+            o['economic_key'] = retry_key(o, run.get('retry_policy') or ORIGINAL_RETRY)
         opportunity = hashed(sorted({o['economic_key'] for o in originals}))
         for o in originals:
             o['opportunity'] = opportunity

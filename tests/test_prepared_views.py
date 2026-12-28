@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from app.dashboard.prepared_views import MAX_INDEX_BYTES, VIEW_TTL, PreparedViews
-from app.dashboard.dashboard_worktable import DashboardWorktable
+from app.dashboard.dashboard_worktable import DashboardWorktable, ALTERNATE_ODDS_LIMIT
 from app.dashboard.dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
 
 
@@ -34,7 +34,7 @@ def test_restart_does_not_restore_a_withdrawn_novig_quote_from_the_saved_page(tm
     # The last wide read preceded the withdrawals. Their narrow overlay
     # was only in memory. A healthy venue alone cannot confirm either side.
     primary, alternate, peer = quote('home', 'novig'), quote('away', 'novig'), quote('peer', 'kalshi')
-    saved = dict(worktable=True, snapshot_version='a' * 32, snapshot_built_at=NOW.isoformat(),
+    saved = dict(worktable=True, alternate_odds_limit=ALTERNATE_ODDS_LIMIT, snapshot_version='a' * 32, snapshot_built_at=NOW.isoformat(),
                  read_at=NOW.isoformat(), quote_recheck_at=primary['quote_authority']['book_valid_until'],
                  rows=[dict(primary, other_quotes=[peer]), alternate], total=2,
                  positive_offers=[primary, alternate, peer],
@@ -637,7 +637,7 @@ def test_old_prepared_dashboard_drops_unverifiable_coverage_while_rebuilding(tmp
     worktable = DashboardWorktable(prepared, None)
     packet = dict(
         rows=[quote], positive_offers=[], read_at=built_at.isoformat(), snapshot_built_at=built_at.isoformat(),
-        worktable=True, snapshot_version='a' * 32, valuation_coverage=dict(priced=255),
+        worktable=True, alternate_odds_limit=ALTERNATE_ODDS_LIMIT, snapshot_version='a' * 32, valuation_coverage=dict(priced=255),
         confirmed_venue_books=dict(venues=[dict(venue='novig', confirmed_priced_markets=255)]),
         venue_books=[dict(venue='novig', expiries=[dict(at=quote['kickoff'], count=255)])],
     )
@@ -1317,7 +1317,7 @@ def test_restart_waits_for_default_depth_instead_of_serving_the_old_ranked_popul
     with prepared.producer_lock('dashboard'):
         prepared.publish('dashboard', dict(
             rows=[], read_at=NOW.isoformat(), snapshot_built_at=NOW.isoformat(),
-            worktable=True, snapshot_version='a'*32, filters=dict(min_depth_usd='25'),
+            worktable=True, alternate_odds_limit=ALTERNATE_ODDS_LIMIT, snapshot_version='a'*32, filters=dict(min_depth_usd='25'),
         ), at=NOW)
     with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
         response = worktable.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
@@ -1396,3 +1396,22 @@ def test_sportsbook_commit_rechecks_interruption_even_if_the_board_finishes_firs
                 await scenario()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('saved_limit,current_limit', [(None, 500), (500, 400), (400, 500)])
+def test_restart_rebuilds_incompatible_alternate_population(tmp_path, saved_limit, current_limit):
+    prepared = PreparedViews(tmp_path)
+    row = dict(id='away', venue='kalshi', league='NBA', family='spread', line_role='alternate',
+               posted=dict(native_price_probability='17/100'), book_status='fresh',
+               kickoff=(NOW + timedelta(minutes=20)).isoformat())
+    packet = dict(rows=[row], total=1, worktable=True, snapshot_version='a'*32,
+                  read_at=NOW.isoformat(), snapshot_built_at=NOW.isoformat())
+    if saved_limit is not None:
+        packet['alternate_odds_limit'] = saved_limit
+    with prepared.producer_lock('dashboard'):
+        prepared.publish('dashboard', packet, at=NOW)
+    board = DashboardWorktable(prepared, None)
+    with (patch('app.dashboard.dashboard_worktable.utc', return_value=NOW),
+          patch('app.dashboard.dashboard_worktable.ALTERNATE_ODDS_LIMIT', current_limit)):
+        response = board.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
+    assert json.loads(response.body) == dict(worktable=True, snapshot_state='preparing')

@@ -36,6 +36,7 @@ class ReferenceInputs:
 
     def __init__(self, observations, *, books=BEST_BOOKS):
         self.groups = {}
+        self.main_lines = {}
         for event_id, rows in observations.items():
             for entry in rows:
                 original = entry["facts"]
@@ -53,6 +54,10 @@ class ReferenceInputs:
                     line = target(q["market"], q["side"], q["line"])
                 except (KeyError, ValueError, TypeError, ArithmeticError):
                     continue
+                # Index candidates only. The ordinary pair validator still
+                # rejects duplicates, incomplete sides and ambiguous events.
+                if q.get("alternate") is False:
+                    self.main_lines.setdefault((q["venue"], q["market"], event_id, q["side"]), set()).add(line)
                 by_event = self.groups.setdefault((q["venue"], q["market"], line), {})
                 sides = by_event.setdefault(event_id, {})
                 sides[q["side"]] = (

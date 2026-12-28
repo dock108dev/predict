@@ -140,3 +140,24 @@ def test_purchase_scope_excludes_closed_alternates_and_separates_pre_upgrade_his
     _summary(older, rows, 'main', start, AT+timedelta(seconds=30), gap=False)
     assert older['earlier_screening']['seen'] == 3 and older['earlier_screening']['stale'] == 1
     assert older['purchase']['seen'] == 1 and older['purchase']['stale'] == 0
+
+
+def test_purchase_version_resets_peaks_gaps_and_line_history_without_discarding_prior():
+    from app.storage.main_measurements import _summary, PURCHASE_VERSION
+
+    start = AT + timedelta(minutes=20)
+    row = dict(role='main', reason='edge_below_threshold', id='first')
+    window = _summary({}, [row], 'both', start, AT, gap=False)
+    window.pop('measurement_version')
+    assert window['max_qualifying'] == 0
+    unknown = dict(row, role='unknown', reason='reference_missing', covered=False)
+    _summary(window, [unknown], 'both', start, AT+timedelta(seconds=30), gap=False)
+    assert window['measurement_version'] == PURCHASE_VERSION
+    assert window['earlier_window']['max_qualifying'] == 0
+    assert window['earlier_window']['lines'][0]['id'] == 'first'
+    assert window['max_qualifying'] is None and not window['eligible']
+    assert window['samples'] == window['gaps'] == window['purchase']['unclassified'] == 1
+    assert not window['lines'] and window['purchase']['seen'] == 0
+    _summary(window, [dict(row, reason=None), unknown], 'both', start, AT+timedelta(seconds=60), gap=False)
+    assert window['max_qualifying'] == 1 and window['gaps'] == 2
+    assert _summary({}, [row], 'both', start, AT, gap=True)['max_qualifying'] is None

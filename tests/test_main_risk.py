@@ -154,3 +154,49 @@ def test_weekly_cohort_replay_and_grade_correction():
     corrupt = dict(main, main_decision=json.dumps(dict(decision, winner='o2')))
     with pytest.raises(ValueError, match='ranking'):
         weekly_paper.evaluate([corrupt, alt], meta)
+
+
+def test_memphis_under_matched_size_and_distinct_dashboard_target():
+    image = book('polymarket_us', ('.43', 500))
+    probability = F(588, 1171)
+    risk = price(image, probability)
+    size = F('21.88')
+    cost = size * F('.43') + F('.59')
+    assert cost == F('9.9984') and independent('polymarket_us', 43, 1, 2189)[0] > 100000
+    expected = size * probability - cost
+    assert F(risk['modeled_expected_profit_usd']) == expected
+    matched = net_win.evaluate(image, at=AT, probability=probability, expected=None, target=size-cost)
+    for result in (risk, matched):
+        assert F(result['modeled_native_quantity']) == size
+        assert F(result['modeled_fee_usd']) == F('.59')
+        assert F(result['modeled_stake_usd']) == cost
+        assert F(result['modeled_net_ev']) == expected/cost
+    dashboard = net_win.evaluate(image, at=AT, probability=probability, expected=None)
+    assert F(dashboard['modeled_native_quantity']) == F('46.04')
+    assert F(dashboard['modeled_fee_usd']) == F('1.24')
+    assert round(100*F(dashboard['modeled_net_ev']), 4) == F('9.8924')
+
+
+def test_only_full_posted_orders_can_ignore_surplus_for_retry():
+    from app.storage.main_sampler import retry_key, SURPLUS_RETRY
+
+    def order(quantity):
+        image = book('kalshi', ('.24', quantity))
+        depth = price(image)
+        row = dict(venue='kalshi', canonical_game_id='game', period='full_game', family='total',
+                   side='under', line='209.5', posted=dict(native_price_probability='.24'), liquidity=depth)
+        return dict(row=row, book=image, classification=dict(role='alternate', anchor='220.5'),
+                    reference=dict(probability='.55'), fee_mode=dict(revision='frozen'))
+
+    a, b = order('1700'), order('1850')
+    assert retry_key(a) != retry_key(b)
+    assert retry_key(a, SURPLUS_RETRY) == retry_key(b, SURPLUS_RETRY)
+    assert a['book']['levels'][0]['quantity'] == '1700'
+    assert retry_key(a, SURPLUS_RETRY) != retry_key(dict(a, fee_mode=dict(revision='new')), SURPLUS_RETRY)
+    with pytest.raises(ValueError):
+        retry_key(order('35'), SURPLUS_RETRY)
+    for changes in (dict(availability_is_lower_bound=True), dict(reason='withdrawn'),
+                    dict(full_size_supported=False)):
+        invalid = dict(a, row=dict(a['row'], liquidity=dict(a['row']['liquidity'], **changes)))
+        with pytest.raises(ValueError):
+            retry_key(invalid, SURPLUS_RETRY)

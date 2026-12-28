@@ -13,7 +13,7 @@ from aiohttp import web
 from app.diagnostics import failure
 from app.owned_work import joined_thread
 from app.storage.native_trading_dashboard import (
-    DASHBOARD_LIVE_MAX_HEADS, DASHBOARD_REFRESH_SECONDS as REFRESH_SECONDS, NOVIG_HEAD_BATCH,
+    ALTERNATE_ODDS_LIMIT, DASHBOARD_LIVE_MAX_HEADS, DASHBOARD_REFRESH_SECONDS as REFRESH_SECONDS, NOVIG_HEAD_BATCH,
 )
 from app.storage.native_trading_values import DASHBOARD_MIN_DEPTH_USD
 from app.storage.store import hashed, stamp
@@ -192,7 +192,8 @@ class DashboardWorktable:
     @staticmethod
     def finish(snapshot, started):
         built_at = utc()
-        snapshot.packet.update(worktable=True, snapshot_built_at=built_at.isoformat(), snapshot_version=uuid4().hex,
+        snapshot.packet.update(worktable=True, alternate_odds_limit=ALTERNATE_ODDS_LIMIT,
+                               snapshot_built_at=built_at.isoformat(), snapshot_version=uuid4().hex,
                                board_build_ms=round((monotonic() - started) * 1000, 3))
         # Retained rows keep the original ready clock when a later overlay
         # updates a different offer. Do not attribute them to its wake.
@@ -268,6 +269,7 @@ class DashboardWorktable:
             # membership or ordering for this default after a restart.
             basis = (saved.get('filters') or {}).get('min_depth_usd')
             if (saved.get('worktable') and saved.get('snapshot_version')
+                    and saved.get('alternate_odds_limit') == ALTERNATE_ODDS_LIMIT
                     and basis in (None, DASHBOARD_MIN_DEPTH_USD)):
                 packet = saved
         overdue = page.started is not None and monotonic() - page.started >= SLOW_BUILD_SECONDS
@@ -311,6 +313,7 @@ class DashboardWorktable:
         live = snapshot is not None and not historical
         eligibility = snapshot.eligibility_revision(at, options['horizon']) if live else None
         etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()},
+                                   'alternate_odds_limit': ALTERNATE_ODDS_LIMIT,
                                    'availability': availability_revision, 'pending': pending_heads, 'eligibility': eligibility,
                                    'quote_expiry': snapshot.quote_expiry_revision(at) if live else 0})
         headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': f'worktable;dur={(monotonic() - started) * 1000:.3f}'}
