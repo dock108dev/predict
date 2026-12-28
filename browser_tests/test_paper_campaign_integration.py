@@ -132,10 +132,12 @@ class LiveExperimentIntegration(LatestBoardFixture):
             database_roles.enable(db)
         provider = InjectedTestProvider()
         provider.status = lambda: {}
-        today = (
-            paper_campaigns.experiment.utc().astimezone(paper_campaigns.EASTERN).date()
-        )
-        start, end = str(today), str(today + timedelta(days=7))
+        # create_live opens the next game day ten minutes before Eastern
+        # midnight. Pick that already-open day so starting Chromium across
+        # midnight cannot leave the form with yesterday's date.
+        eastern = paper_campaigns.experiment.utc().astimezone(paper_campaigns.EASTERN)
+        day = (eastern + timedelta(minutes=10)).date()
+        start, end = str(day), str(day + timedelta(days=7))
         name = "Live Win $25 fixture"
         async with (
             TestServer(create_app(provider, owner())) as server,
