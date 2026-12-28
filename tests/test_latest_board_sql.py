@@ -39,6 +39,13 @@ def decoded_board(*args,**kwargs):
 
 @skipUnless(SOCKET,'Explicit maintained disposable DA PostgreSQL lane required')
 class LatestBoardSQL(LatestBoardFixture):
+    def reconcile(self):
+        # These board snapshots exercise publication, reuse and failure states.
+        # Don't let runner load add a partial turn to the scenario. Bounded
+        # turn rotation is exercised separately in ResultDependenciesSQL.
+        with patch('app.storage.result_publication.MAX_TURN_SECONDS',float('inf')):
+            return super().reconcile()
+
     async def test_observation_merge_prepares_before_ingress_lock(self):
         from app.storage import selected_frame
         self.fresh_sources();self.reconcile();self.changed_first()
@@ -714,8 +721,7 @@ class LatestBoardSQL(LatestBoardFixture):
     def reconcile_complete_boards(self):
         # A published game can still have pending units after a busy turn.
         # Finish both games before asserting economics or unchanged reuse.
-        with patch('app.storage.result_publication.MAX_TURN_SECONDS',float('inf')):
-            result=self.reconcile()
+        result=self.reconcile()
         self.assertTrue(result['published'],result)
         self.assertFalse(result['errors'])
         boards=self.rows()
@@ -1074,7 +1080,7 @@ class LatestBoardSQL(LatestBoardFixture):
 
     async def test_slow_estimate_completes_identical_newer_pending_observations(self):
         from psycopg.types.json import Jsonb
-        self.reconcile();evaluated=self.rows()
+        _,evaluated=self.reconcile_complete_boards()
         with self.connect() as db:
             status=db.execute('SELECT facts FROM latest_board_status').fetchone()['facts']
             # Author this delayed completion across the whole fixture snapshot;
