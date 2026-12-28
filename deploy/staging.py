@@ -9,6 +9,7 @@ import runpy
 import secrets
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from zipfile import ZipFile
 
@@ -308,6 +309,91 @@ def images(bundle, sha, tree, suffix, fingerprints):
     }
 
 
+def bind_manifests(archive, roles, sha):
+    """Bridge classic Docker config IDs to the installed OCI manifest IDs.
+
+    Only parse the checked archive. Never unpack its paths into a host directory.
+    The remote loader checks the same archive hash before loading any tag.
+    """
+    with tarfile.open(archive, "r:gz") as data:
+        members = {}
+        for member in data:
+            require(member.name not in members, "Duplicate archive member")
+            members[member.name] = member
+
+        def read(name, digest=None):
+            member = members.get(name)
+            require(
+                member and member.isfile() and member.size <= 2 * 1024**2,
+                "Invalid OCI metadata",
+            )
+            raw = data.extractfile(member).read()
+            require(
+                digest is None or "sha256:" + sha256(raw).hexdigest() == digest,
+                "OCI digest mismatch",
+            )
+            return json.loads(raw)
+
+        def blob(descriptor):
+            digest = descriptor["digest"]
+            require(re.fullmatch("sha256:[a-f0-9]{64}", digest), "Invalid OCI digest")
+            path = "blobs/sha256/" + digest[7:]
+            value = read(path, digest)
+            require(members[path].size == descriptor["size"], "OCI size mismatch")
+            return value
+
+        index = read("index.json")
+        entries = index["manifests"]
+        require(
+            index["schemaVersion"] == 2 and len(entries) == len(roles),
+            "Unexpected OCI role count",
+        )
+        bound = {}
+        for role, identity in roles.items():
+            tag = identity["tag"]
+            matches = [
+                entry
+                for entry in entries
+                if entry.get("annotations", {}).get("io.containerd.image.name")
+                == "docker.io/library/" + tag
+            ]
+            require(len(matches) == 1, "Missing or ambiguous OCI image tag")
+            descriptor = matches[0]
+            require(
+                descriptor["mediaType"] == "application/vnd.oci.image.manifest.v1+json",
+                "Unexpected OCI type",
+            )
+            manifest = blob(descriptor)
+            config = manifest["config"]
+            require(
+                manifest["schemaVersion"] == 2
+                and identity["id"] in (config["digest"], descriptor["digest"]),
+                "Build identity missing from OCI manifest",
+            )
+            image = blob(config)
+            require(
+                image["os"] == "linux" and image["architecture"] == "amd64",
+                "Unexpected staging platform",
+            )
+            labels = image["config"]["Labels"]
+            require(
+                labels["dev.dock108.predict.role"] == role
+                and labels["dev.dock108.predict.inputs"] == identity["inputs"]
+                and labels["org.opencontainers.image.revision"] == sha,
+                "Unexpected staging image labels",
+            )
+            bound[role] = dict(
+                identity,
+                build_id=identity["id"],
+                config=config["digest"],
+                id=descriptor["digest"],
+            )
+        require(
+            len({x["id"] for x in bound.values()}) == len(roles), "Shared OCI manifest"
+        )
+        return bound
+
+
 def qualify(args, directory):
     sha = args.candidate
     verify_source(args.trusted, sha, args.incumbent)
@@ -363,7 +449,7 @@ def qualify(args, directory):
         fingerprints(git("ls-tree", "-rz", "--full-tree", sha)),
     )
     return request | dict(
-        images=data,
+        images=bind_manifests(directory / "roles.tar.gz", data, sha),
         checksum=bundle["checksum"].split()[0],
         run=args.run,
         attempt=attempt,

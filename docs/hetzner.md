@@ -187,7 +187,12 @@ python3 -I "$tools/staging.py" install --trusted "$trusted"     --candidate "$ca
 
 3. The default command verifies the candidate, main, installed ancestry,
    CodeQL jobs, Full reports, focused comparison, artifact digests, role inputs
-   and tree. Add `--apply` to hand off once. This rechecks the evidence.
+   and tree. Classic Docker may identify an image by its configuration digest.
+   On this host the image ID is the OCI manifest digest. The launcher checks
+   the exact tag in the digest-checked workflow archive, hashes its manifest and
+   configuration, and verifies the platform, role, revision and inputs. Each
+   role retains both digests. The installed container must match the manifest
+   ID and the same labels. Add `--apply` to hand off once. This rechecks the evidence.
    The root handler takes the existing deploy lock, verifies all digests, schema,
    service roles and configuration, checks the proxy and binds a single-use
    15-minute challenge to the exact containers, request and images. The launcher

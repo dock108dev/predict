@@ -340,3 +340,70 @@ def test_incompatible_migration_and_interrupted_launcher_refuse(tmp_path, monkey
     assert not (tmp_path / "consumed").exists()
     with pytest.raises(FileExistsError):
         host.permit({}, {}, "packet", io.StringIO())
+
+
+def test_runner_config_and_host_manifest_must_resolve_to_one_checked_tag(tmp_path):
+    from hashlib import sha256
+    import io
+    import tarfile
+
+    path = tmp_path / "roles.tar.gz"
+    tag = "predict-staging:web-candidate"
+    files = {}
+
+    def blob(body):
+        data = json.dumps(body).encode()
+        digest = sha256(data).hexdigest()
+        files["blobs/sha256/" + digest] = data
+        return {"digest": "sha256:" + digest, "size": len(data)}
+
+    config = blob(
+        {
+            "architecture": "amd64",
+            "os": "linux",
+            "config": {
+                "Labels": {
+                    "dev.dock108.predict.role": "web",
+                    "dev.dock108.predict.inputs": "a" * 64,
+                    "org.opencontainers.image.revision": HEAD,
+                }
+            },
+        }
+    )
+    manifest = blob({"schemaVersion": 2, "config": config})
+    manifest.update(
+        mediaType="application/vnd.oci.image.manifest.v1+json",
+        annotations={"io.containerd.image.name": "docker.io/library/" + tag},
+    )
+    files["index.json"] = json.dumps(
+        dict(schemaVersion=2, manifests=[manifest])
+    ).encode()
+
+    def save():
+        with tarfile.open(path, "w:gz") as output:
+            for name, data in files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                output.addfile(member, io.BytesIO(data))
+
+    save()
+    for candidate in (config, manifest):
+        item = {"id": candidate["digest"], "tag": tag, "inputs": "a" * 64}
+        web = launcher.bind_manifests(path, {"web": item}, HEAD)["web"]
+        assert web["id"] == manifest["digest"]
+        assert web["config"] == config["digest"]
+        assert web["build_id"] == item["id"]
+    with pytest.raises(ValueError, match="Build identity"):
+        launcher.bind_manifests(
+            path, {"web": dict(item, id="sha256:" + "e" * 64)}, HEAD
+        )
+    with pytest.raises(ValueError, match="image tag"):
+        launcher.bind_manifests(path, {"web": dict(item, tag="other")}, HEAD)
+    with pytest.raises(ValueError, match="image labels"):
+        launcher.bind_manifests(path, {"web": item}, "d" * 40)
+    with pytest.raises(ValueError, match="image labels"):
+        launcher.bind_manifests(path, {"web": dict(item, inputs="c" * 64)}, HEAD)
+    files["blobs/sha256/" + config["digest"][7:]] += b" "
+    save()
+    with pytest.raises(ValueError, match="digest mismatch"):
+        launcher.bind_manifests(path, {"web": item}, HEAD)
