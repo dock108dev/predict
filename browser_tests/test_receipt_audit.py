@@ -474,8 +474,12 @@ class ArchiveHealthBrowser(LatestBoardFixture):
                 await expect(page.locator("#archive-history")).to_contain_text(
                     "1 skipped"
                 )
-                await expect(page.locator("#collection-runway")).to_contain_text("Logical snapshots")
-                await expect(page.locator("#collection-runway")).to_contain_text("Earliest ordinary cleanup")
+                await expect(page.locator("#collection-runway")).to_contain_text(
+                    "Logical snapshots"
+                )
+                await expect(page.locator("#collection-runway")).to_contain_text(
+                    "Earliest ordinary cleanup"
+                )
                 progress = page.locator("#archive-progress")
                 await expect(progress).to_contain_text(record["id"][:12])
                 await expect(progress).to_contain_text(f"{record['bytes']} bytes")
