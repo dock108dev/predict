@@ -267,12 +267,15 @@ def test_committed_synchronized_kalshi_delta_at_same_source_tick_changes_exact_d
     assert material_revision(gap) == material_revision(delta)
 
 
-def test_polymarket_dashboard_keeps_quiet_stream_authority_until_continuity_is_lost():
+@pytest.mark.parametrize("minutes,renew", [(120, False), (10, True)])
+def test_polymarket_quiet_display_and_purchase_renewal_until_continuity_is_lost(minutes, renew):
+    from email.utils import format_datetime
+
     from app.collection.native_trading_pmus_stream import DashboardMarketStream
 
     at = stamp("2026-11-27T23:50:00Z")
     now = [at]
-    start = at + timedelta(minutes=10)
+    start = at + timedelta(minutes=minutes)
     binding = dict(book(), venue="polymarket_us", route="exact-slug", native_side="Long",
                    scheduled_start=start.isoformat(), terms_valid_until=start.isoformat(), reason=None,
                    sequence=None)
@@ -287,8 +290,10 @@ def test_polymarket_dashboard_keeps_quiet_stream_authority_until_continuity_is_l
             assert batch and pace_polymarket and dashboard
             if pending:
                 requests.append(set(pending))
+            proof = dict(status=200, requested_at=now[0].isoformat(), received_at=now[0].isoformat(),
+                         headers=dict(date=format_datetime(now[0], usegmt=True)))
             return {cid: dict(row, source_at=now[0].isoformat(), received_at=now[0].isoformat(),
-                              sequence=None, levels=[dict(price="0.49", quantity="20")],
+                              sequence=None, receipts=[proof], levels=[dict(price="0.49", quantity="20")],
                               valid_until=(now[0]+timedelta(seconds=30)).isoformat())
                     for cid, row in pending.items()}
 
@@ -306,14 +311,29 @@ def test_polymarket_dashboard_keeps_quiet_stream_authority_until_continuity_is_l
             assert requests == []
             now[0] += timedelta(seconds=60)
             stream._image(frame, b"repeated", at.isoformat(), subscription_id='first')
-            assert await trader.read_exchanges(REST(), stream, plan, plan, start) == {}
-            assert requests == []
+            # The replay did not renew either the frame or its execution
+            # deadline. Outside the window there is no forced purchase GET.
+            cutoff = now[0] + timedelta(seconds=6)
+            renewed = await trader.read_exchanges(REST(), stream, plan, plan, cutoff)
+            assert await stream.read(plan, cutoff) == observations
+            assert stamp(original['valid_until']) == at + timedelta(seconds=30)
+            assert not stream.checkpoint_books(plan, cutoff)
+            if renew:
+                assert requests == [{"side"}]
+                current = renewed["side"]
+                assert current["levels"] == [dict(price="0.49", quantity="20")]
+                assert adopt(original, current, confirm_http=True, dashboard=True) is current
+                assert adopt(current, original, dashboard=True) is current
+            else:
+                assert renewed == {} and requests == []
+                current = original
+            now[0] += timedelta(seconds=1)
             size = dict(frame, transactTime=now[0].isoformat(), offers=[
                 dict(px=dict(value="0.50", currency="USD"), qty="0"), frame['offers'][1]])
             stream._image(size, b"remove-first", at.isoformat(), subscription_id='first')
             updated = (await trader.read_exchanges(REST(), stream, plan, plan, start))['side']
             assert updated['levels'] == [dict(price='13/25', quantity='12')]
-            assert adopt(original, updated, dashboard=True) is updated
+            assert adopt(current, updated, dashboard=True) is updated
             now[0] += timedelta(seconds=1)
             closed = dict(size, transactTime=now[0].isoformat(), offers=[])
             stream._image(closed, b"empty", at.isoformat(), subscription_id='first')
@@ -324,11 +344,17 @@ def test_polymarket_dashboard_keeps_quiet_stream_authority_until_continuity_is_l
             stream._lose_images()
             assert stream.pending_gaps == {'first'}
             rest = (await trader.read_exchanges(REST(), stream, plan, plan, start))['side']
-            assert requests == [{"side"}]
+            assert requests == [{"side"}] * (1 + renew)
             gap = dict(empty, reason=STREAM_GAP, continuity_lost_at=now[0].isoformat())
             assert adopt(empty, gap, dashboard=True) is gap
             assert adopt(gap, rest, dashboard=True) is gap
+            now[0] += timedelta(seconds=1)
+            later = (await trader.read_exchanges(REST(), stream, plan, plan, start))['side']
+            assert adopt(gap, later, confirm_http=True, dashboard=True) is later
             stream._image(frame, b"old", now[0].isoformat(), subscription_id='next')
+            assert not stream.images
+            stream._image(dict(closed, offers=frame['offers']), b"conflict", now[0].isoformat(),
+                          subscription_id='next')
             assert not stream.images
             requested = now[0].isoformat()
             now[0] += timedelta(seconds=1)

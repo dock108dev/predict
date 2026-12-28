@@ -173,12 +173,13 @@ def physical(source, proof, *, observations=(), reason=None, event=None, market=
 
 
 class PollResults:
-    """Close both sides of an HTTP poll together, even if only one reached SQL."""
+    """Close a physical HTTP response once, across all its publication batches."""
 
     def __init__(self):
         self.rows = []
         self.destinations = {}
         self.committed = {}
+        self.outcomes = {}
 
     def collect(self, row):
         self.rows.append(row)
@@ -187,6 +188,7 @@ class PollResults:
                 self.destinations[target['offer_id']] = target
 
     def skipped(self, key, disposition, reason):
+        self.outcomes.setdefault(key, dict(disposition=disposition, reason=reason))
         target = self.destinations.get(key)
         if target and target['disposition'] in ('pending', 'withdrawn'):
             target.update(disposition=disposition, reason=reason, last_stage='selection')
@@ -201,7 +203,12 @@ class PollResults:
                     if result := self.committed.get(key):
                         target.update(result)
                     elif target['disposition'] in ('pending', 'withdrawn'):
-                        target.update(disposition='interrupted', reason=reason, last_stage=stage)
+                        outcome = self.outcomes.get(key[1], {})
+                        if outcome.get("disposition") in ("deferred", "rejected", "superseded"):
+                            target.update(last_stage=stage)
+                            target.update(outcome)
+                        else:
+                            target.update(disposition='interrupted', reason=reason, last_stage=stage)
                 if sides:
                     states = {target['disposition'] for target in sides}
                     reasons = {target['reason'] for target in sides}
@@ -209,5 +216,9 @@ class PollResults:
                     item.update(disposition=next(iter(states)) if len(states) == 1 else 'mixed',
                                 reason=next(iter(reasons)) if len(reasons) == 1 else 'mixed_outcomes',
                                 last_stage=next(iter(stages)) if len(stages) == 1 else 'mixed')
-                    row.update(admission_disposition=item['disposition'], last_stage=item['last_stage'])
+            if row['items']:
+                states = {item['disposition'] for item in row['items']}
+                stages = {item['last_stage'] for item in row['items']}
+                row.update(admission_disposition=next(iter(states)) if len(states) == 1 else 'mixed',
+                           last_stage=next(iter(stages)) if len(stages) == 1 else 'mixed')
             yield row

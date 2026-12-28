@@ -3,10 +3,13 @@
 from datetime import timedelta
 from decimal import Decimal
 from fractions import Fraction as F
+from functools import lru_cache
 from time import monotonic
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from app.collection.current_storage_policy import BOARD_SNAPSHOT_BYTE_CAP
 from app.collection.native_trading_identity import link, expected
 from app.comparison import current_pregame as math
 from app.comparison.cashflows import exact_wire as wire
@@ -59,9 +62,13 @@ PUBLICATION_BATCH = 24
 DASHBOARD_UPDATES_CHANNEL = "predict_native_dashboard"
 REFERENCE_AGE = timedelta(seconds=CURRENT_DESK_MAX_AGE_SECONDS)
 MAX_SNAPSHOT_BYTES = 512 * 1024
-SNAPSHOT_BUDGET = 384 * 1024 * 1024
+SNAPSHOT_BUDGET = BOARD_SNAPSHOT_BYTE_CAP
 SUPERSEDED_PRESSURE_AGE = timedelta(minutes=2)
 PAST_OFFER_AGE = timedelta(hours=2)
+
+
+class ExclusivePublicationRequired(Exception):
+    """Roll back the venue lane before attempting a shared or dependent write."""
 
 
 def anchors(db, at, *, novig_events=(), novig_starts=()):
@@ -337,6 +344,39 @@ def _publication_strikes(batch, priors):
     return strikes
 
 
+@lru_cache(maxsize=PUBLICATION_BATCH)
+def _head_statement(count):
+    """Only the placeholder count varies. All fields remain bound parameters."""
+    if not 1 <= count <= PUBLICATION_BATCH:
+        raise ValueError("native_publication_batch_bound")
+
+    def values(width):
+        row = sql.SQL("({})").format(sql.SQL(",").join([sql.Placeholder()] * width))
+        return sql.SQL(",").join([row] * count)
+
+    return sql.SQL("""WITH snapshot AS (
+        INSERT INTO public.native_trading_snapshot(id,offer_id,created_at,payload_bytes,payload)
+        VALUES {} ON CONFLICT DO NOTHING RETURNING id,payload_bytes
+    ), admitted AS (
+        INSERT INTO public.native_trading_offer AS old
+        (id,venue,native_event_id,native_market_id,native_outcome_id,canonical_game_id,league,family,line_role,
+         starts_at,discovered_at,published_at,snapshot_id,book,record,game_link,book_valid_until,
+         reference_valid_until,net_ev,active)
+        VALUES {}
+        ON CONFLICT(id) DO UPDATE SET canonical_game_id=excluded.canonical_game_id,
+         starts_at=excluded.starts_at,published_at=excluded.published_at,snapshot_id=excluded.snapshot_id,
+         book=excluded.book,record=excluded.record,game_link=excluded.game_link,
+         book_valid_until=excluded.book_valid_until,reference_valid_until=excluded.reference_valid_until,
+         net_ev=excluded.net_ev,active=excluded.active,line_role=excluded.line_role
+    ) SELECT id,payload_bytes FROM snapshot""").format(values(5), values(20)).as_string()
+
+
+def _write_heads(db, rows):
+    params = [value for row in rows for value in row[:5]]
+    params.extend(value for row in rows for value in row[5:])
+    return {row["id"]: row["payload_bytes"] for row in db.execute(_head_statement(len(rows)), params)}
+
+
 def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None,
             identity_only=False, exact_quote=False, poll_outcomes=None, exchange=None):
     """One ordered current observation per exact native selection across restarts."""
@@ -346,6 +386,11 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
     from app.collection.odds_http import BudgetStop
     from .store import ROOT
     from . import paper_t10_trail, pregame_clock, receipt_audit, sgo_receipt_audit
+
+    def deferred(reason):
+        return dict(state="deferred", reason=reason, published=0,
+                    side_outcomes={key: dict(disposition="deferred", reason=reason)
+                                   for key in observations})
 
     setup_started = monotonic()
     with db.transaction():
@@ -363,7 +408,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             from .availability import active_run
             from app.comparison.main_first import POLICY
             if (run := active_run(db)) and run["paper_policy"] != POLICY:
-                return dict(state="deferred", reason=SERIAL_REQUIRED, published=0)
+                return deferred(SERIAL_REQUIRED)
         elif exact_quote:
             identities = {(book.get('venue'), book.get('event_id'), book.get('market_id'))
                           for book in observations.values()}
@@ -406,7 +451,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             return dict(state="ready", published=0)
         runway = max(0, (BOARD_SQL_BYTE_CAP - board_sql_usage(db)) // 2)
         if runway < MAX_SNAPSHOT_BYTES:
-            return dict(state="deferred", reason="native_storage_capacity", published=0)
+            return deferred("native_storage_capacity")
         retained = db.execute(
             "SELECT COALESCE(sum(payload_bytes),0) n FROM public.native_trading_snapshot"
         ).fetchone()["n"]
@@ -417,7 +462,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         # Admission reserves a whole peer batch and the independent Novig
         # pair. Only an exclusive writer may rotate superseded snapshots.
         if exchange and min(runway, SNAPSHOT_BUDGET - retained) < pressure_bytes:
-            return dict(state="deferred", reason=SERIAL_REQUIRED, published=0)
+            return deferred(SERIAL_REQUIRED)
         if not exact_quote and SNAPSHOT_BUDGET - retained < pressure_bytes:
             # Preserve potential ranked rows and their successor clocks. A
             # placeholder without an earlier eligible image can rotate sooner.
@@ -451,14 +496,12 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             margin = (PUBLICATION_BATCH + 2) * MAX_SNAPSHOT_BYTES
         available = min(runway, SNAPSHOT_BUDGET - retained) - margin
         if available <= 0:
-            return dict(
-                state="deferred", reason="native_snapshot_capacity", published=0
-            )
+            return deferred("native_snapshot_capacity")
         try:
             append = pressure_bytes if exchange else min(available, len(observations) * MAX_SNAPSHOT_BYTES)
             require_disk_space(ROOT / '.local/postgres', append * 2)
         except BudgetStop as error:
-            return dict(state="deferred", reason=str(error), published=0)
+            return deferred(str(error))
         novig_events = {
             item["event_id"]
             for item in observations.values()
@@ -516,12 +559,21 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 saved(market_id text,pull_id text,bet_id text,kickoff text,times jsonb,display jsonb,
                       posted jsonb,eligible_until text,reference_as_of text,liquidity jsonb) ON true
             WHERE o.id=ANY(%s) ORDER BY o.id FOR UPDATE OF o"""
-        batch = [(contract_id(book["_record"]), book) for book in observations.values()
-                 if book.get("_record") and book.get("contract")]
+        # A caller can supply two successive versions of the same selection.
+        # Account by submission key, not just by the resulting contract ID.
+        keys = [key for key, book in observations.items() if book.get("_record") and book.get("contract")]
+        batch = [(contract_id(observations[key]["_record"]), observations[key]) for key in keys]
+        side_outcomes = {key: dict(disposition="rejected", reason="native_binding_missing")
+                         for key in observations if key not in keys}
         ids = [cid for cid, _ in batch]
         # Distinct selections can share the prior read. Repeated identities
         # in an ordinary batch still see the earlier write to that same head.
         bulk_priors = reference_only or len(ids) == len(set(ids))
+        # Use a single statement only for distinct ordinary venue keys.
+        # Pressure, repeated keys, exact quotes, reference changes and
+        # recovery keep the ordered path, including per-row capacity checks.
+        staged = [] if (exchange and bulk_priors and len(batch) > 1
+                        and available >= len(batch) * MAX_SNAPSHOT_BYTES) else None
         prior_ids = list(observations) if reference_only else ids
         priors = ({row["id"]: row for row in db.execute(prior_sql, (prior_ids,))}
                   if bulk_priors and prior_ids else {})
@@ -552,6 +604,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         exact_outcomes = {} if exact_quote and timing is not None else None
 
         def note_input(reported, cid, disposition, reason, stage, *, snapshot_id=None):
+            side_outcomes.setdefault(submission, dict(disposition=disposition, reason=reason,
+                                                      revision=snapshot_id, last_stage=stage))
             if reference_only or not reported.get("market_id"):
                 return
             if exact_outcomes is not None:
@@ -562,10 +616,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 if proof.get("failure") or (reported.get("reason") == "native_book_invalid"
                                             and receipt_id not in physical_memberships):
                     continue
-                if poll_outcomes is not None and reported["venue"] == "polymarket_us" and proof.get("status") == 200:
+                if poll_outcomes is not None and reported["venue"] in EXCHANGE_LOCKS and proof.get("status") == 200:
                     # The collector combines these decisions with sides displaced
                     # before SQL. Only its successful commit can finish the poll.
-                    poll_outcomes.setdefault((receipt_id, cid), dict(disposition=disposition, reason=reason,
+                    poll_outcomes.setdefault((receipt_id, submission), dict(disposition=disposition, reason=reason,
                                                                       last_stage=stage, revision=snapshot_id))
                     continue
                 locator = proof.get("market_slug") or reported["market_id"]
@@ -584,7 +638,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     market_id=reported["market_id"], side=reported.get("native_side"),
                     disposition=disposition, reason=reason))
 
-        for cid, incoming in batch:
+        for submission, (cid, incoming) in zip(keys, batch, strict=True):
             physical_memberships = {
                 proof["receipt_id"]: proof["_audit_members"] for proof in incoming.get("receipts", ())
                 if proof.get("receipt_id") and "_audit_members" in proof
@@ -628,7 +682,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             elif not receipt.get("reason") and not receipt.get("levels") and not receipt.get("complete"):
                 receipt = dict(receipt, reason="book_unobserved")
             admitted_at = at
-            poll = (poll_outcomes is not None and receipt["venue"] == "polymarket_us"
+            poll = (poll_outcomes is not None and receipt["venue"] in EXCHANGE_LOCKS
                     and any(proof.get("status") == 200 for proof in receipt.get("receipts", ())))
             if prior and reference_only:
                 # Reuse the existing native image and its original authority.
@@ -703,6 +757,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             if identity_only and prior_link and not prior_link.get("reference_publication_reason") and all(
                 prior_link.get(key) == game_link.get(key) for key in (*_DASHBOARD_OCCURRENCE, "status", "reason")
             ):
+                side_outcomes[submission] = dict(disposition="excluded", reason="native_identity_unchanged")
                 continue
             eid = game_link.get("sgo_event_id")
             source_start = stamp(game_link["sgo_start"]) if game_link.get("sgo_start") else None
@@ -855,9 +910,16 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 deferred_reason = "native_snapshot_capacity"
                 if exact_outcomes is not None:
                     note_input(incoming, cid, "rejected", deferred_reason, "publication")
+                for key in keys:
+                    side_outcomes.setdefault(key, dict(disposition="deferred", reason=deferred_reason))
                 break
             writes_started = monotonic() if timing is not None else None
             if game_link["status"] == "matched" and eid not in registered:
+                if exchange:
+                    # An earlier selection in this batch may already have
+                    # written a head. Returning here would commit that prefix
+                    # and then retry it. Unwind the whole transaction instead.
+                    raise ExclusivePublicationRequired
                 db.execute(
                     """INSERT INTO public.native_trading_sgo_game(sgo_event_id,canonical_game_id)
                     VALUES (%s,%s) ON CONFLICT (sgo_event_id) DO NOTHING""",
@@ -866,58 +928,36 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 registered.add(eid)
             source = record["quote"]["source"]
             value = payload["row"]
-            saved = db.execute(
-                """WITH snapshot AS (
-                    INSERT INTO public.native_trading_snapshot(id,offer_id,created_at,payload_bytes,payload)
-                    VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING payload_bytes
-                ), admitted AS (
-                INSERT INTO public.native_trading_offer AS old
-                (id,venue,native_event_id,native_market_id,native_outcome_id,canonical_game_id,league,family,line_role,
-                 starts_at,discovered_at,published_at,snapshot_id,book,record,game_link,book_valid_until,
-                 reference_valid_until,net_ev,active)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                ON CONFLICT(id) DO UPDATE SET canonical_game_id=excluded.canonical_game_id,
-                 starts_at=excluded.starts_at,published_at=excluded.published_at,snapshot_id=excluded.snapshot_id,
-                 book=excluded.book,record=excluded.record,game_link=excluded.game_link,
-                 book_valid_until=excluded.book_valid_until,reference_valid_until=excluded.reference_valid_until,
-                 net_ev=excluded.net_ev,active=excluded.active,line_role=excluded.line_role
-                ) SELECT COALESCE((SELECT payload_bytes FROM snapshot),0) AS bytes""",
-                (
-                    snapshot, cid, at, size, Jsonb(payload, dumps=lambda _, body=body: body),
-                    cid,
-                    receipt["venue"],
-                    source["native_event_id"],
-                    source["native_market_id"],
-                    source["native_outcome_id"],
-                    game_link["canonical_game_id"],
-                    event_league(record),
-                    value["family"],
-                    value["line_role"],
-                    value["kickoff"],
-                    at,
-                    at,
-                    snapshot,
-                    Jsonb(receipt),
-                    Jsonb(record),
-                    Jsonb(head_link),
-                    stamp(book_deadline),
-                    reference_until,
-                    net_ev,
-                    receipt.get("reason") not in WITHDRAWALS,
-                ),
-            ).fetchone()
+            values = (
+                snapshot, cid, at, size, Jsonb(payload, dumps=lambda _, body=body: body),
+                cid, receipt["venue"], source["native_event_id"], source["native_market_id"],
+                source["native_outcome_id"], game_link["canonical_game_id"], event_league(record),
+                value["family"], value["line_role"], value["kickoff"], at, at, snapshot,
+                Jsonb(receipt), Jsonb(record), Jsonb(head_link), stamp(book_deadline), reference_until,
+                net_ev, receipt.get("reason") not in WITHDRAWALS,
+            )
+            if staged is not None:
+                staged.append(values)
+                # The full worst-case reservation covers every staged input.
+                # All provisional results below are discarded on a mismatch.
+                inserted = size
+            else:
+                inserted = _write_heads(db, [values]).get(snapshot, 0)
             if receipt["venue"] in ("kalshi", "polymarket_us"):
                 study_updates.append(payload)
-            if poll and not saved["bytes"]:
+            if not inserted:
                 note_input(incoming, cid, "excluded", "native_revision_already_published", "admission",
                            snapshot_id=snapshot)
-            if saved["bytes"]:
+            if inserted:
                 disposition = ("withdrawn" if receipt.get("reason") in WITHDRAWALS else
                                "rejected" if receipt.get("reason") else
                                "accepted" if changed_book else "unchanged")
                 if receipt is not (prior or {}).get("book"):
                     note_input(receipt, cid, disposition, receipt.get("reason"), "publication",
                                snapshot_id=snapshot)
+                else:
+                    side_outcomes.setdefault(submission, dict(disposition="excluded",
+                        reason="native_prior_book_revalued", revision=snapshot))
                 receipt_ids = sorted({used["receipt_id"] for used in receipt_audit.inputs(
                     receipt, ref, payload.get("sgo_delivery")) if used.get("receipt_id")})
                 if len(receipt_ids) > 64:
@@ -925,7 +965,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 elif receipt_ids:
                     audit_uses.append(dict(revision=snapshot, published_at=at.isoformat(),
                                            source=receipt["venue"], receipts=receipt_ids))
-            available -= saved["bytes"]
+            available -= inserted
             count += 1
             remember(cid, reference_until, receipt, ref, value["line_role"])
             scope = receipt["venue"], event_league(record), value["family"]
@@ -984,6 +1024,16 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         "last_committed_receipt_at", ""):
                     quote_lane_publications[lane] = dict(last_committed_receipt_at=received,
                         last_committed_confirmation_at=evidence["confirmed_at"], latest_revision=snapshot, offer_id=cid)
+        if staged:
+            writes_started = monotonic()
+            inserted_ids = _write_heads(db, staged)
+            if inserted_ids != {row[0]: row[3] for row in staged}:
+                # Re-visiting a retained revision changes byte and receipt
+                # accounting. Re-evaluate in order after releasing all locks.
+                raise ExclusivePublicationRequired
+            writes_seconds += monotonic() - writes_started
+            if timing is not None:
+                timing["batched_rows"] = len(staged)
         receipt_audit.record_publication(db, audit_uses, list(audit_outcomes.values()))
         pregame_clock.record(db, pregame_clocks)
         if trail_offers:
@@ -1021,11 +1071,9 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             from .availability import capture, guarded_capture
 
             guarded_capture(db, capture, study_updates, at)
+        result = dict(state="ready", published=count, references=refs, reference_main_lines=reference_main_lines,
+                      priced_expiries=priced_expiries, side_outcomes=side_outcomes,
+                      feed_publications=feed_publications, quote_lane_publications=quote_lane_publications)
         if deferred_reason:
-            return dict(state="deferred", reason=deferred_reason, published=count,
-                        references=refs, reference_main_lines=reference_main_lines,
-                        priced_expiries=priced_expiries, feed_publications=feed_publications,
-                        quote_lane_publications=quote_lane_publications)
-        return dict(state="ready", published=count, references=refs, reference_main_lines=reference_main_lines,
-                    priced_expiries=priced_expiries,
-                    feed_publications=feed_publications, quote_lane_publications=quote_lane_publications)
+            result.update(state="deferred", reason=deferred_reason)
+        return result

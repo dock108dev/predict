@@ -614,9 +614,36 @@ class NativeTradingSQL(PregameFixture):
         with self.connect() as predecessor, predecessor.transaction():
             predecessor.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
             self.assertIsNone(worker._stream_gap_rows({}, startup=True, runtime_id='fixture'))
+        with self.connect() as predecessor, predecessor.transaction():
+            predecessor.execute("SELECT pg_advisory_xact_lock_shared(%s)", (native_trading.PUBLICATION_LOCK,))
+            predecessor.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.EXCHANGE_LOCKS['polymarket_us'],))
+            self.assertIsNone(worker._stream_gap_rows({'old': stamp(AT)}, startup=False, runtime_id='fixture'))
         self.assertEqual(scanned, [])
         self.assertEqual(worker._stream_gap_rows({}, startup=True, runtime_id='fixture'), {})
         self.assertEqual(scanned, [True])
+
+    async def test_gap_before_snapshot_fences_only_the_replaced_subscription(self):
+        from app.storage.availability import interrupted_images
+        from app.comparison.native_observation import PMUS_STREAM
+
+        at = stamp(AT)
+        activity = {'lost_stream_subscriptions': ['retired']}
+        depth = dict(feed_activity={'polymarket_us': activity})
+        status = dict(background_work=dict(progress=dict(dashboard_depth=depth)))
+        payloads = [dict(book=dict(venue='polymarket_us', received_at=at.isoformat(),
+                                   receipts=[dict(source=source, subscription_id=subscription)]))
+                    for source, subscription in ((PMUS_STREAM, 'retired'), (PMUS_STREAM, 'live'),
+                                                 (None, 'retired'))]
+        with self.connect() as db, db.transaction(force_rollback=True):
+            db.execute("""INSERT INTO data_runtime
+                (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,
+                 status,fingerprint,paused_sources,global_stopped)
+                VALUES ('depth-gap',1,%s,%s,'running','{}','{}',true,%s,'fixture','[]',false)""",
+                (at, at, Jsonb(status)))
+            self.assertEqual(interrupted_images(db, payloads, at), {0})
+            activity['last_stream_gap_at'] = at.isoformat()
+            db.execute("UPDATE data_runtime SET status=%s WHERE singleton", (Jsonb(status),))
+            self.assertEqual(interrupted_images(db, payloads, at), {0, 1})
 
     async def test_exact_line_role_uses_book_flags_even_at_standard_juice(self):
         def pair(book, alternate):
@@ -2938,3 +2965,100 @@ class NativeTradingSQL(PregameFixture):
                     "SELECT id,revision FROM public.sgo_quote_revision ORDER BY id,revision"
                 ).fetchall(),
             )
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class VenuePublicationSQL(PregameFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.now = stamp(AT)
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(), runtime_id="fixture")
+        self.writer = NativeTrading(SimpleNamespace(service=service), connector=self.connect, now=lambda: self.now)
+        with self.connect() as db:
+            db.execute("TRUNCATE native_trading_offer,native_trading_snapshot,native_trading_sgo_game CASCADE")
+            self.ingest(db, page())
+            self.book = exchange_book(db, self.now, "kalshi")
+            self.book["scheduled_start"] = (self.now + timedelta(minutes=25)).isoformat()
+
+    async def test_partial_capacity_assigns_each_side_and_retries_only_the_suffix(self):
+        from app.storage.current_rows import contract_id
+
+        books = {}
+        markets = [f"capacity-{n}" for n in range(26)]
+        proof = dict(receipt_id="kalshi:capacity", status=200, sha256="f" * 64, received_at=AT,
+                     _audit_members=markets, _audit_member_count=len(markets))
+        for market in markets:
+            book = deepcopy(self.book)
+            book["receipts"] = [proof]
+            book["market_id"] = book["_record"]["quote"]["source"]["native_market_id"] = market
+            book["contract"].update(expected(book["_record"]))
+            books[contract_id(book["_record"])] = book
+
+        with self.connect() as db:
+            with db.transaction(force_rollback=True):
+                native_trading.publish(db, dict(list(books.items())[:6]), at=self.now)
+                budget = db.execute("SELECT sum(payload_bytes)::bigint n FROM native_trading_snapshot").fetchone()["n"]
+            committed, outcomes, timing = {}, {}, {}
+            with patch.object(native_trading, 'SNAPSHOT_BUDGET', budget):
+                self.assertFalse(await self.writer.save(books, committed=committed, outcomes=outcomes, timing=timing))
+            self.assertEqual(timing["exclusive_retry"], native_trading.SERIAL_REQUIRED)
+            self.assertEqual(list(committed), list(books)[:6])
+            self.assertEqual({key for key, row in outcomes.items() if row["disposition"] == "accepted"}, set(committed))
+            pending = {key: books[key] for key, row in outcomes.items() if row["disposition"] == "deferred"}
+            self.assertEqual(set(pending), set(books) - set(committed))
+            self.assertEqual({outcomes[key]["reason"] for key in pending}, {"native_snapshot_capacity"})
+            self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"], 6)
+            await self.writer.flush_receipts("kalshi")
+            items = db.execute("""SELECT locator,disposition,reason FROM receipt_audit_item
+                                   WHERE receipt_id='kalshi:capacity'""").fetchall()
+            self.assertEqual({i['locator'] for i in items if i['disposition'] == 'accepted'}, set(markets[:6]))
+            self.assertEqual({i['locator'] for i in items if i['disposition'] == 'deferred'}, set(markets[6:]))
+            self.assertTrue(await self.writer.save(pending, committed=committed))
+            self.assertEqual(set(committed), set(books))
+            self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"], 26)
+
+    async def test_conflict_releases_session_and_reads_new_head_before_retry(self):
+        from psycopg.errors import SerializationFailure
+        from app.collection.runtime_status import AUTHORITY_LOCK
+
+        worker = self.writer
+        publish = native_trading.publish
+        calls = []
+        original = self.book
+        newer = deepcopy(original)
+        later = self.now + timedelta(seconds=1)
+        newer.update(sequence=11, source_at=later.isoformat(), received_at=later.isoformat())
+        newer['levels'][0]['price'] = '.55'
+
+        def conflict(db, observations, **options):
+            calls.append((db.info.backend_pid, options.get("exchange")))
+            if len(calls) == 1:
+                # Leave a real uncommitted change for rollback to remove.
+                db.execute("INSERT INTO native_trading_sgo_game VALUES ('rolled-back', 'never-visible')")
+                raise SerializationFailure("simulated simultaneous registration")
+            return publish(db, observations, **options)
+
+        write = worker.write
+
+        def intervening(batch, **options):
+            if calls:
+                with self.connect() as probe:
+                    with probe.transaction():
+                        for lock in (native_trading.PUBLICATION_LOCK, native_trading.EXCHANGE_LOCKS["kalshi"], AUTHORITY_LOCK):
+                            self.assertTrue(probe.execute("SELECT pg_try_advisory_xact_lock(%s) ok", (lock,)).fetchone()["ok"])
+                        self.assertFalse(probe.execute("SELECT 1 FROM native_trading_sgo_game").fetchone())
+                    self.now = later
+                    publish(probe, {"fresh": newer}, at=later)
+            return write(batch, **options)
+
+        committed, outcomes, timing = {}, {}, {}
+        with patch.object(native_trading, "publish", side_effect=conflict), patch.object(worker, "write", intervening):
+            self.assertTrue(await worker.save({"late": original}, committed=committed, outcomes=outcomes, timing=timing))
+        self.assertEqual([item[1] for item in calls], ["kalshi", None])
+        self.assertNotEqual(calls[0][0], calls[1][0])
+        self.assertEqual(timing["exclusive_retry"], "native_publication_serialization_conflict")
+        self.assertEqual(outcomes["late"]["reason"], "native_book_not_adopted")
+        self.assertFalse(committed)
+        with self.connect() as db:
+            self.assertEqual(db.execute("SELECT book FROM native_trading_offer").fetchone()["book"]["sequence"], 11)
+            self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_snapshot").fetchone()["n"], 1)

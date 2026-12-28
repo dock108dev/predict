@@ -433,7 +433,9 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
 
     async def exercise():
         trader = NativeTrading(None, now=lambda: AT)
-        streamed = dict(venue="polymarket_us", event_id="game", market_id="stream", reason=None)
+        streamed = dict(venue="polymarket_us", event_id="game", market_id="stream", reason=None,
+                        scheduled_start=(AT + timedelta(minutes=20)).isoformat(),
+                        valid_until=(AT + timedelta(seconds=30)).isoformat())
         rest = dict(venue="polymarket_us", event_id="game", market_id="rest", reason=None)
         rest_started, stream_published = asyncio.Event(), asyncio.Event()
         writes, acknowledged = [], []
@@ -451,11 +453,13 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
             await stream_published.wait()
             return {"rest": rest}
 
-        async def save(observations):
+        async def save(observations, *, committed):
             writes.append(set(observations))
             if "stream" in observations:
                 await rest_started.wait()
                 stream_published.set()
+                if stream_committed:
+                    committed.update(observations)
                 return stream_committed
             return True
 
@@ -590,7 +594,8 @@ def test_pmus_stream_keeps_delivering_across_rest_rotation_with_six_fallback_slo
         trader.stream = stream
         monkeypatch.setattr(trader, 'synchronized', lambda *_a, **_kw: {})
 
-        async def save(observations):
+        async def save(observations, *, committed):
+            committed.update(observations)
             turns.append(observations)
             return True
 

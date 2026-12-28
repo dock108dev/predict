@@ -455,8 +455,9 @@ def test_later_writer_batch_uses_new_image_without_moving_source_or_terms_clocks
         watched = {i: binding(f"line-{i}", hours=.25) for i in range(WRITE_BATCH + 1)}
         writes = []
 
-        async def save(books):
+        async def save(books, *, committed):
             nonlocal now
+            committed.update(books)
             writes.append(books)
             if len(writes) == 1:
                 now += timedelta(seconds=8)
@@ -521,8 +522,9 @@ def test_busy_writer_renews_expiring_live_prices_between_background_batches():
         trader.bindings.update(watched)
         writes = []
 
-        async def save(books):
+        async def save(books, *, committed):
             nonlocal now
+            committed.update(books)
             writes.append(books)
             if len(writes) == 1:
                 now += timedelta(seconds=23)
@@ -561,7 +563,8 @@ def test_due_http_reply_enters_writer_before_entire_stream_finishes():
         async def poll(*args, **kwargs):
             return fallback
 
-        async def save(books):
+        async def save(books, *, committed):
+            committed.update(books)
             writes.append(set(books))
             if "quiet" in books:
                 entered.set()
@@ -628,3 +631,95 @@ def test_waiting_stream_ticket_uses_the_new_frame_at_the_actual_writer_turn():
             await stream.close()
 
     asyncio.run(asyncio.wait_for(run(), 4))
+
+
+def test_replacing_future_group_keeps_live_frames_during_unsubscribe_and_fences_old_ids():
+    class ChangingSocket(MarketSocket):
+        def __init__(self):
+            super().__init__()
+            self.requests = {}
+            self.retired = []
+
+        async def send(self, wire):
+            command = json.loads(wire)
+            if 'subscribe' in command:
+                await super().send(wire)
+                for slug in self.command['marketSlugs']:
+                    self.requests[slug] = self.command['requestId']
+                return
+            retired = command['unsubscribe']['requestId']
+            self.retired.append(retired)
+            # A sibling update arrives before the removal acknowledgement.
+            for request, price in [(self.requests['live'], '0.47'), (retired, '0.03')]:
+                await self.images.put(json.dumps(dict(requestId=request,
+                    subscriptionType='SUBSCRIPTION_TYPE_MARKET_DATA', marketData=dict(
+                        marketSlug='live', state='MARKET_STATE_OPEN', transactTime=AT.isoformat(), bids=[],
+                        offers=[dict(px=dict(currency='USD', value=price), qty='50')]))))
+            await self.images.put(json.dumps(dict(requestId=retired, unsubscribed=True)))
+
+    async def exercise():
+        socket = ChangingSocket()
+
+        async def transport(_):
+            return socket
+
+        stream = DashboardMarketStream(now=lambda: AT, allowed=lambda: True, transport=transport,
+            credentials=lambda: SimpleNamespace(check=lambda _: None))
+        scope = {'a': binding('live', hours=.25), 'b': binding('upcoming', hours=1.5)}
+        try:
+            cutoff = AT + timedelta(seconds=6)
+            original = await stream.read(scope, cutoff, new_only=True)
+            first, future = (original[k]['receipts'][0]['subscription_id'] for k in ('a', 'b'))
+            assert first != future
+            added = dict(scope, c=binding('added', hours=.25))
+            assert set(await stream.read(added, cutoff, new_only=True)) == {'c'}
+            assert not stream.pending_gaps and not socket.retired
+            added['b'] = binding('replacement', hours=1.5)
+            update = await stream.read(added, cutoff, new_only=True)
+            assert set(update) == {'a', 'b'}
+            assert update['a']['receipts'][0]['subscription_id'] == first
+            assert update['a']['levels'] == [dict(price='47/100', quantity='50')]
+            assert socket.retired == [future] and stream.pending_gaps == {future}
+            assert not stream.accepts(original['b']) and stream.accepts(update['a'])
+            assert stream.full_gap_at is None
+        finally:
+            await stream.close()
+        assert first in stream.pending_gaps and stream.full_gap_at == AT
+        assert not stream.images and not stream.withdrawals
+
+    asyncio.run(exercise())
+
+
+def test_stream_keeps_removal_before_reentry_and_accounts_for_superseded_images():
+    now = AT
+    audit = {}
+    stream = DashboardMarketStream(now=lambda: now, allowed=lambda: True,
+        receipt_observer=lambda row: audit.update({row['receipt_id']: row}))
+    identity = '27', 'line', 'Long', 'Short'
+    stream.wanted_markets['line'] = identity
+    scope = {'a': binding('line', hours=.25)}
+
+    def post(price):
+        nonlocal now
+        now += timedelta(seconds=1)
+        offers = [] if price is None else [dict(px=dict(currency='USD', value=price), qty='10')]
+        frame = dict(marketSlug='line', state='MARKET_STATE_OPEN', transactTime=now.isoformat(),
+                     bids=[], offers=offers)
+        stream._image(frame, json.dumps(frame).encode(), AT.isoformat(),
+                      subscription_id='request', market_identity=identity)
+        return stream.images['line']['receipt']['receipt_id']
+
+    original = post('0.50')
+    post('0.51')
+    assert audit[original]['items'][0]['disposition'] == 'superseded'
+    assert {row['side'] for row in audit[original]['items'][0]['destinations']} == {'Long', 'Short'}
+    post(None)
+    latest = post('0.49')
+    removal = stream.ready(scope, None, new_only=True)
+    assert removal['a']['complete'] and not removal['a']['levels']
+    stream.acknowledge(removal)
+    current = stream.ready(scope, None, new_only=True)
+    assert current['a']['levels'] == [dict(price='49/100', quantity='10')]
+    stream._lose_images()
+    assert audit[latest]['items'][0]['disposition'] == 'interrupted'
+    assert not stream.accepts(current['a'])

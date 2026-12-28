@@ -84,6 +84,14 @@ def identity(receipt):
     return own
 
 
+def discovery_only(book):
+    """An exchange binding can schedule a read but has no book to order yet."""
+    return (book.get("venue") in REST_LANES and bool(book.get("market_id")) and not book.get("reason")
+            and not book.get("receipts") and not book.get("received_at")
+            and not book.get("source_at") and not book.get("valid_until")
+            and not book.get("levels") and not book.get("complete"))
+
+
 def revision(receipt):
     """Local retries and valuation times are not native market revisions."""
     return hashed({key: receipt[key] for key in MATERIAL if key in receipt})
@@ -220,6 +228,12 @@ def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False, dashb
         return previous
     if incoming.get("reason") and incoming["reason"] not in WITHDRAWALS:
         return previous
+    if dashboard and discovery_only(incoming):
+        return previous
+    if dashboard and discovery_only(previous):
+        # Also handle a raw binding already waiting when the first book
+        # arrives. It has no receipt clock or expiry to compare against.
+        return incoming
     if (dashboard and incoming.get("catalog_only") and not previous.get("catalog_only", False)
             and not previous.get("reason")):
         # A newer exact catalog image replaces the old ask and size together.

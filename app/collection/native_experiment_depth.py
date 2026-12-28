@@ -23,7 +23,7 @@ from app.comparison.native_observation import direct_confirmation
 from app.comparison.snapshot_polymarket_fee import NOVEMBER_25_CUTOVER, NOVEMBER_25_TIERS
 from app.comparison.sgo_reference import OPPOSITE
 from app.comparison.snapshot_fee_outcome import reviews
-from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, exchange_expiry
 from app.dashboard.current_contract import price
 from app.dashboard.session_projection import stable
 from app.fees.product_schedules import PMUS_STRAIGHT_TERMS_SHA256, for_offer, read_all
@@ -393,8 +393,9 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
         if not clocks:
             continue
         confirmed = max(clocks)
-        expires = min(confirmed+timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS),
-                      stamp(b['scheduled_start']), stamp(b['terms_valid_until']))
+        if not b.get('terms_valid_until'):
+            continue
+        expires = exchange_expiry(b, confirmed+timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS))
         if not confirmed <= received <= at <= cutoff:
             continue
         # An expired active Polymarket image must not consume a scheduled
@@ -1075,11 +1076,7 @@ class NativeExperimentDepth:
         headers = evidence['headers']
         earliest = min(received-timedelta(seconds=int(headers.get('age', '0'))),
             parsedate_to_datetime(headers['date']), stamp(source_at) if source_at else received)
-        expiry = earliest+lifetime
-        if binding.get('scheduled_start'):
-            expiry = min(expiry, stamp(binding['scheduled_start']))
-        if binding.get('terms_valid_until'):
-            expiry = min(expiry, stamp(binding['terms_valid_until']))
+        expiry = exchange_expiry(binding, earliest+lifetime)
         return dict(received_at=evidence['received_at'], valid_until=expiry.isoformat())
 
     def _pending_kalshi_books(self):

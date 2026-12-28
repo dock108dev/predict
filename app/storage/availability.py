@@ -60,7 +60,8 @@ def control(db, action, expected_run):
 
 def active_run(db):
     # Never hold a control lock over HTTP.
-    return db.execute("""SELECT id,started_at,pressure,settings->>'paper_policy' AS paper_policy FROM public.availability_run
+    return db.execute("""SELECT id,started_at,pressure,settings->>'paper_policy' AS paper_policy,
+        settings->>'retry_policy' AS retry_policy FROM public.availability_run
         WHERE stopped_at IS NULL""").fetchone()
 
 
@@ -129,13 +130,15 @@ def interrupted_images(db, payloads, at):
     from .native_trading_dashboard import _stream_interrupted
 
     images = [dict(pos=i, venue=p['book']['venue'], received=p['book']['received_at'],
+                   subscription=(p['book'].get('receipts') or [{}])[0].get('subscription_id'),
                    source=(p['book'].get('receipts') or [{}])[0].get('source'))
               for i, p in enumerate(payloads)]
     if not any(image['source'] for image in images):
         return set()
     return {r['pos'] for r in db.execute(f"""SELECT i.pos FROM jsonb_to_recordset(%s) AS i(
-        pos int,venue text,received timestamptz,source text)
-        WHERE {_stream_interrupted('i.source', 'i.venue', 'i.received', at='%s')}""", (Jsonb(images), at))}
+        pos int,venue text,received timestamptz,source text,subscription text)
+        WHERE {_stream_interrupted('i.source', 'i.venue', 'i.received', subscription='i.subscription', at='%s')}""",
+                                        (Jsonb(images), at))}
 
 
 def _identity(payload, controls, prior, at):

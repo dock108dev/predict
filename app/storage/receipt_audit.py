@@ -129,6 +129,20 @@ def record_native(db, receipts):
         ON CONFLICT(receipt_id) DO NOTHING''', (Jsonb(rows),))
     if items:
         _insert_items(db, items)
+        # The stream can advance after the preceding diagnostic flush.
+        # Only close an unresolved validation item. A concurrent publisher
+        # can still supply its actual outcome, in either commit order.
+        retired = [item for item in items if item.get('reason') in
+                   ('stream_image_superseded', 'stream_subscription_ended')]
+        if retired:
+            db.execute('''UPDATE public.receipt_audit_item prior
+                SET disposition=j.disposition,reason=j.reason,
+                    game_id=j.game_id,destinations=j.destinations
+                FROM jsonb_to_recordset(%s) AS j(receipt_id text,locator text,game_id text,
+                    disposition text,reason text,destinations jsonb)
+                WHERE prior.receipt_id=j.receipt_id AND prior.locator=j.locator
+                  AND prior.last_stage='validation' AND prior.disposition='pending'
+                  AND prior.reason='awaiting_book_use' ''', (Jsonb(retired),))
 
 
 def inputs(book, reference, trigger=None, *, include_revision=False):

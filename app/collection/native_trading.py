@@ -5,6 +5,7 @@ from collections import Counter, defaultdict, deque
 from contextlib import aclosing, asynccontextmanager
 from datetime import timedelta
 from itertools import count, islice
+from os import environ
 from threading import Event
 from time import monotonic
 from uuid import uuid4
@@ -13,9 +14,9 @@ from app.comparison import main_first
 from app.comparison.native_evidence import native_book
 from app.comparison.native_observation import (
     PMUS_STREAM, PMUS_STREAM_LANE, REST_LANES, STREAM_GAP, SYNCHRONIZED_STREAM, WITHDRAWALS,
-    adopt, confirmed_after_lane_interruption, identity, quote_lane, stream_witness,
+    adopt, confirmed_after_lane_interruption, discovery_only, identity, quote_lane, stream_witness,
 )
-from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, native_dashboard_refresh_lead
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, exchange_expiry, native_dashboard_refresh_lead
 from app.diagnostics import failure, failure_details
 from app.storage.native_trading_views import RANKED_PREFIX, RANKED_TTL
 from app.storage.native_trading_views import VIEW_CHANNEL, merge_view_deadlines, valid_view_ids
@@ -82,7 +83,8 @@ def _covered(stream, binding, at, expiry):
     # Continuity suffices for display. A quiet subscription must yield a
     # normal refresh slot before its executable evidence runs out.
     through = at + timedelta(seconds=READ_SECONDS)
-    if (expiry is None or expiry <= through) and _purchase_window(stamp(binding['scheduled_start']), at):
+    if (_purchase_window(stamp(binding['scheduled_start']), at)
+            and (expiry is None or exchange_expiry(binding, expiry) <= through)):
         return stream.covers(binding, through=through)
     return stream.covers(binding)
 
@@ -166,6 +168,9 @@ class NativeTrading:
         self.maintenance_work.set()
         self.reference_arrived = asyncio.Event()
         self.publication_turn = asyncio.Condition()
+        self.exchange_writers = int(environ.get("PREDICT_EXCHANGE_WRITERS", "2"))
+        if self.exchange_writers not in (1, 2):
+            raise ValueError("PREDICT_EXCHANGE_WRITERS must be 1 or 2")
         self.exact_publication_turn = asyncio.Lock()
         self.publication_active = False
         self.active_exchanges = set()
@@ -184,6 +189,7 @@ class NativeTrading:
         self.last_writer_retry = {}
         self.progress = dict(
             state="starting",
+            exchange_writers=self.exchange_writers,
             source_authority="official_venue_apis",
             access_gaps={"prophetx": "production_market_data_key_required"},
             league_access_gaps={"prophetx": {}},
@@ -437,14 +443,12 @@ class NativeTrading:
                 paused = self._publication_pauses(db)
                 if paused is None:
                     return deferred("native_runtime_authority_changed")
-                accepted = {
+                unpaused = {
                     key: value
                     for key, value in observations.items()
                     if self.enabled(value["venue"]) and not source_paused(value["venue"], paused)
-                    and self._stream_valid(value)
                 }
-                if observations and not accepted:
-                    return deferred("native_source_paused")
+                accepted = {key: value for key, value in unpaused.items() if self._stream_valid(value)}
                 shared = {key: witness["book_id"] for key, book in accepted.items()
                           if book.get("reason") != STREAM_GAP and (witness := stream_witness(book))
                           and witness["source"] == SYNCHRONIZED_STREAM}
@@ -461,14 +465,18 @@ class NativeTrading:
                                 if key not in shared or shared[key] in current}
                 at = self.now()
                 write_started = monotonic()
-                if observations and not accepted:
-                    return deferred('native_source_paused')
                 prepared = {}
-                result = publish(db, accepted, at=at,
+                if observations and not accepted:
+                    result = deferred('native_stream_interrupted' if unpaused else 'native_source_paused')
+                else:
+                    result = publish(db, accepted, at=at,
                                  **({"exchange": exchange} if exchange else {}),
                                  **({"poll_outcomes": prepared} if polls is not None else {}),
                                  **({'timing': timing} if timing is not None else {}),
                                  **({'exact_quote': True} if exact_quote else {}))
+                for key in observations.keys() - accepted.keys():
+                    result.setdefault('side_outcomes', {})[key] = dict(disposition='rejected',
+                        reason='native_stream_interrupted' if key in unpaused else 'native_source_paused')
                 commit_started = monotonic()
                 if timing is not None:
                     timing["commit_started_at"] = self.now().isoformat()
@@ -840,10 +848,10 @@ class NativeTrading:
             record_native(db, list(observation_receipts(observations)))
             record_publication(db, [], list(outcomes.values()))
 
-    async def save(self, observations, *, timing=None, wait_for_sgo_turn=True):
+    async def save(self, observations, *, timing=None, wait_for_sgo_turn=True, committed=None, outcomes=None):
         polls = PollResults()
         for row in observation_receipts(observations):
-            if row and row['lane'] == 'http_fallback':
+            if row and (row['lane'] == 'http_fallback' or row['source'] == 'kalshi'):
                 polls.collect(row)
             else:
                 self.note_receipt(row)
@@ -870,9 +878,7 @@ class NativeTrading:
             # Discovery queues a binding for every selection before submitting
             # its first chunk. A binding has no depth clock. Give it the same
             # status as the SQL publisher so it cannot shadow an actual book.
-            if (book["venue"] == "polymarket_us" and not book.get("reason")
-                    and not book.get("receipts") and not book.get("received_at")
-                    and not book.get("levels") and not book.get("complete")):
+            if discovery_only(book):
                 book = dict(book, reason="book_unobserved")
             if previous := self.pending_publications.get(key):
                 try:
@@ -901,6 +907,18 @@ class NativeTrading:
                     del self.pending_publications[key]
                 else:
                     polls.skipped(key, 'superseded', 'replaced_before_calculation')
+            for key, book in observations.items():
+                outcome = polls.outcomes.setdefault(key, dict(disposition="deferred", reason=reason))
+                if committed is not None and (outcome["disposition"] in ("accepted", "unchanged", "withdrawn")
+                                              or outcome["reason"] == "native_revision_already_published"):
+                    committed[key] = book
+                if book["venue"] in ("kalshi", "polymarket_us"):
+                    activity = self.progress["feed_activity"].setdefault(book["venue"], {})
+                    counts = activity.setdefault("publication_outcomes", {})
+                    state = outcome["disposition"]
+                    counts[state] = counts.get(state, 0) + 1
+            if outcomes is not None:
+                outcomes.update(polls.outcomes)
             for row in polls.finish(reason or 'publication_deferred'):
                 self.note_receipt(row)
 
@@ -1001,7 +1019,7 @@ class NativeTrading:
     async def _save_pending(self, tickets, observations, *, timing, wait_for_sgo_turn, polls):
         from psycopg.errors import DeadlockDetected, LockNotAvailable, QueryCanceled, SerializationFailure
 
-        from app.storage.native_trading import EXCHANGE_LOCKS, SERIAL_REQUIRED
+        from app.storage.native_trading import EXCHANGE_LOCKS, SERIAL_REQUIRED, ExclusivePublicationRequired
 
         from .bulk_checkpoint import owned_thread
 
@@ -1039,7 +1057,7 @@ class NativeTrading:
                     for _, book in entries
                 )
                 exchange = None
-                if window_book and not (independent or due or exclusive):
+                if self.exchange_writers == 2 and window_book and not (independent or due or exclusive):
                     venues = {book["venue"] for _, book in entries}
                     if len(venues) == 1 and venues <= EXCHANGE_LOCKS.keys():
                         exchange = next(iter(venues))
@@ -1050,6 +1068,14 @@ class NativeTrading:
                     # A newer receipt can only replace a waiting ticket.
                     batch = {key: ticket for key, ticket in entries
                              if self.pending_publications.get(key) is ticket}
+                    if exclusive:
+                        # The original clock still governs a retry, even on
+                        # the first insert. A withdrawal always goes to SQL.
+                        checked = self.now()
+                        for key, book in list(batch.items()):
+                            if not book.get("reason") and book.get("valid_until") and stamp(book["valid_until"]) <= checked:
+                                polls.skipped(key, "rejected", "native_book_expired")
+                                del batch[key]
                     if entries and not batch:
                         if timing is not None:
                             timing["disposition"] = "superseded_before_calculation"
@@ -1067,9 +1093,11 @@ class NativeTrading:
                                 **({"polls": polls} if polls.destinations else {}),
                                 **({"timing": sample} if sample is not None else {}),
                                 **({'exact_quote': True} if independent else {}))
-                            if updates and result.get("state") == "ready":
+                            if updates and (result.get("state") == "ready" or result.get("published")):
                                 # Acknowledge the actual image on success only.
                                 observations.update(updates)
+                        except ExclusivePublicationRequired:
+                            result = dict(state='deferred', reason=SERIAL_REQUIRED)
                         except (SerializationFailure, DeadlockDetected):
                             result = dict(state='deferred', reason='native_publication_serialization_conflict')
                         except (LockNotAvailable, QueryCanceled) as error:
@@ -1132,9 +1160,12 @@ class NativeTrading:
                         continue
                 if reason != SGO_MONITOR_ADMISSION_PENDING:
                     break
+            outcomes = result.pop("side_outcomes", {})
+            polls.outcomes.update(outcomes)
             if skipped := len(entries) - len(batch):
                 self.progress["pending_publications_replaced"] = self.progress.get("pending_publications_replaced", 0) + skipped
             if sample is not None:
+                sample["outcome_counts"] = dict(Counter(row["disposition"] for row in outcomes.values()))
                 sample.update(submitted_at=submitted, monitor_wait_ms=round(monitor_wait * 1000, 3),
                               local_publication_queue_ms=round(publication_turn_wait * 1000, 3),
                               save_batch_ms=round((monotonic() - batch_started) * 1000, 3))
@@ -1249,7 +1280,7 @@ class NativeTrading:
                 or self.stream is not None and self.stream.accepts(book))
 
     def _stream_gap_rows(self, subscriptions, *, startup, runtime_id):
-        from app.storage.native_trading import PUBLICATION_LOCK
+        from app.storage.native_trading import EXCHANGE_LOCKS, PUBLICATION_LOCK
 
         with self.connector() as db:
             # A frame already entering the writer commits ahead of this read.
@@ -1260,6 +1291,12 @@ class NativeTrading:
             with db.transaction():
                 if not db.execute("SELECT pg_try_advisory_xact_lock_shared(%s) acquired",
                                   (PUBLICATION_LOCK,)).fetchone()["acquired"]:
+                    return None
+                # The shared publication barrier alone doesn't fence a
+                # Polymarket writer running alongside the Kalshi writer.
+                if (startup or subscriptions) and not db.execute(
+                        "SELECT pg_try_advisory_xact_lock(%s) acquired",
+                        (EXCHANGE_LOCKS["polymarket_us"],)).fetchone()["acquired"]:
                     return None
             at = self.now()
             rows = db.execute(
@@ -1302,8 +1339,11 @@ class NativeTrading:
                     pass
                 stream.gap_signal.clear()
             pending = {key: stream.gaps[key] for key in stream.pending_gaps}
+            activity = self.progress["feed_activity"].setdefault("polymarket_us", {})
+            if stream.full_gap_at:
+                self._note_feed_time("polymarket_us", "last_stream_gap_at", stream.full_gap_at)
             if pending:
-                self._note_feed_time("polymarket_us", "last_stream_gap_at", max(pending.values()))
+                activity["lost_stream_subscriptions"] = sorted(pending)
             if not self.enabled():
                 await asyncio.sleep(1)
                 continue
@@ -1312,10 +1352,17 @@ class NativeTrading:
             if rows is None or (rows and not await self.save(rows)):
                 await asyncio.sleep(1)
                 continue
+            if (startup or pending) and any(
+                    stream_witness(row)["source"] == PMUS_STREAM for row in rows.values()):
+                # A newer ticket can supersede a gap but fail to commit.
+                # Confirm no interrupted heads remain before clearing status.
+                await asyncio.sleep(1)
+                continue
             startup = False
             stream.pending_gaps.difference_update(pending)
             for subscription in pending:
                 stream.gaps.pop(subscription, None)
+            activity.pop("lost_stream_subscriptions", None)
 
     def _restart_hints(self, at, venues, leagues, families):
         """Read only the schedules and venue event IDs needed to request live catalogs."""
@@ -1926,9 +1973,10 @@ class NativeTrading:
         pending = {}
         for cid, binding in bindings.items():
             book = results.get(cid)
-            if book and (book.get("reason") or not book.get("valid_until")
+            if book and (book.get("reason") in WITHDRAWALS
                          or not _purchase_window(stamp(binding["scheduled_start"]), at)
-                         or stamp(book["valid_until"]) > cutoff):
+                         or book.get("valid_until") and not book.get("reason")
+                         and exchange_expiry(binding, stamp(book["valid_until"])) > cutoff):
                 continue
             if stream is not None and cid in stream_pmus and _covered(
                     stream, binding, at, self.priced_expiries.get(cid)):
@@ -1976,7 +2024,14 @@ class NativeTrading:
                     fallback.cancel()
                 await asyncio.gather(fallback, return_exceptions=True)
         if pending:
-            results.update(await self._read_ordinary_rest(native, pending, cutoff, completed_polls=completed_polls))
+            for cid, reply in (await self._read_ordinary_rest(
+                    native, pending, cutoff, completed_polls=completed_polls)).items():
+                if cid in results:
+                    # A one-shot caller has no separate SQL publisher to
+                    # reconcile fallback failure or an out-of-order reply.
+                    results[cid] = adopt(results[cid], reply, confirm_http=True, dashboard=True)
+                else:
+                    results[cid] = reply
         return results
 
     def _stream_bindings(self, scope, keys):
@@ -2025,16 +2080,19 @@ class NativeTrading:
             written = {}
 
             async def commit(batch):
-                if not await self.save(batch):
-                    return False
-                stream.acknowledge(batch)
-                for cid, book in batch.items():
+                # A batch can commit a prefix, or return ready while every
+                # ticket was superseded. Only advance the committed cursors.
+                committed = {}
+                ready = await self.save(batch, committed=committed)
+                if committed:
+                    stream.acknowledge(committed)
+                for cid, book in committed.items():
                     if (cid in stream_pmus and book.get("receipts")
                             and book["receipts"][0].get("source") == PMUS_STREAM and not book.get("reason")):
                         written[cid] = stamp(book["valid_until"])
                 if len(self.receipt_evidence["polymarket_us"]) >= RECEIPT_FLUSH:
                     await self.flush_receipts("polymarket_us")
-                return True
+                return ready
 
             pending = iter(observations)
             while keys := list(islice(pending, WRITE_BATCH)):

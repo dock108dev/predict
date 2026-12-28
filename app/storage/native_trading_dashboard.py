@@ -132,15 +132,19 @@ def novig_availability(db, *, at=None):
     return value
 
 
-def _stream_interrupted(source, venue, received, *, at="%(at)s"):
-    # The Polymarket US collector clears all of its stream images on a gap.
-    # Its status can commit before capacity permits per-offer gap snapshots.
+def _stream_interrupted(source, venue, received, *, subscription, at="%(at)s"):
+    # Status can commit before capacity permits per-offer gap snapshots.
+    # Connection loss applies to the entire stream. A replaced request on
+    # a continuous socket only invalidates the images it supplied.
+    feed = "status#>'{background_work,progress,dashboard_depth,feed_activity,polymarket_us}'"
     return f"""(COALESCE(({source}) IN
       ('polymarket_us_market_stream','synchronized_native_book'),false) AND (
        (({source})='polymarket_us_market_stream' AND ({venue})='polymarket_us'
-        AND COALESCE(({received}) <= (
-          SELECT (status#>>'{{background_work,progress,dashboard_depth,feed_activity,polymarket_us,last_stream_gap_at}}')::timestamptz
-          FROM public.data_runtime WHERE singleton),false))
+        AND (COALESCE(({received}) <= (
+          SELECT (({feed})->>'last_stream_gap_at')::timestamptz
+          FROM public.data_runtime WHERE singleton),false)
+        OR COALESCE((SELECT ({feed})->'lost_stream_subscriptions'
+          FROM public.data_runtime WHERE singleton) ? ({subscription}),false)))
        OR EXISTS (
         SELECT 1 FROM public.data_runtime runtime WHERE runtime.singleton AND (
           runtime.global_stopped OR runtime.paused_sources ? ({venue})
@@ -990,7 +994,8 @@ def _current_market_heads(
         novig_gap = _novig_interrupted("o.venue", "book.received_at::timestamptz", "o.snapshot_id")
         interrupted = f"({interrupted} OR {novig_gap})"
     if not observed and not worktable:
-        stream_gap = _stream_interrupted("book.receipt_source", "o.venue", "book.received_at::timestamptz")
+        stream_gap = _stream_interrupted("book.receipt_source", "o.venue", "book.received_at::timestamptz",
+                                         subscription="o.book#>>'{receipts,0,subscription_id}'")
         interrupted = f"({interrupted} OR {stream_gap})"
     if priced_only:
         priced_filter = """WHERE book.priced IS DISTINCT FROM false AND book.reason IS NULL
@@ -2112,7 +2117,9 @@ def _priced_level(level):
 def _venue_book_facts(db, *, at, until, sport, family, include_known, observed=False):
     # The projection and offer are committed together. Source closure,
     # schedule and stream authority are evaluated at this read's timestamp.
-    interrupted = _stream_interrupted("o.receipt_source", "o.venue", "o.received_at::timestamptz")
+    interrupted = _stream_interrupted("o.receipt_source", "o.venue", "o.received_at::timestamptz",
+        subscription="""SELECT current_offer.book#>>'{receipts,0,subscription_id}'
+            FROM public.native_trading_offer current_offer WHERE current_offer.id=o.offer_id""")
     qualified = (
         "o.active AND o.reason IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true)"
         " AND (source_event.scheduled_start IS NULL"
@@ -2228,7 +2235,8 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
     schedule_changed = _schedule_changed("o.game_link")
     receipt_source = "book.receipts#>>'{0,source}'"
     execution = _execution_deadline_sql('o.book', receipt_source, valid_until='book.valid_until')
-    stream_gap = _stream_interrupted(receipt_source, 'book.venue', 'book.received_at')
+    stream_gap = _stream_interrupted(receipt_source, 'book.venue', 'book.received_at',
+                                     subscription="book.receipts#>>'{0,subscription_id}'")
     http_gap = _http_pause_gap(receipt_source, 'book.venue', 'book.received_at')
     novig_gap = _novig_interrupted('book.venue', 'book.received_at', 'o.snapshot_id',
                                    confirmation="(snap.book_evidence->>'confirmed_at')::timestamptz")
