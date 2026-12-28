@@ -3,7 +3,7 @@ name: predict
 x-runtime: &runtime
   environment: &runtime-environment
     PREDICT_DB_SOCKET: /run/predict-postgres
-    PREDICT_DATABASE_CAP_GIB: '4.75'
+    PREDICT_DATABASE_CAP_GIB: '16'
   security_opt:
     - no-new-privileges:true
   cap_drop: [ALL]
@@ -102,6 +102,7 @@ services:
     command: [python, -m, app.collection.data_runtime, --current-config, /predict/.local/predict-current-config.json]
     environment:
       <<: *runtime-environment
+      PREDICT_EXCHANGE_WRITERS: ${PREDICT_EXCHANGE_WRITERS:-2}
       PREDICT_DB_ROLE: ${PREDICT_COLLECTOR_DB_ROLE:-prediction_arb}
       PREDICT_DB_PASSWORD_FILE: /run/predict-db-password
       PREDICT_SECRET_DIRECTORY: /run/predict-secrets

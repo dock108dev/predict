@@ -211,6 +211,7 @@
     "tests/test_ci_image_advisories.py",
     "tests/test_ci_reporting.py",
     "tests/test_ci_deploy.py",
+    "tests/test_ci_staging.py",
     "tests/test_ci_environment.py",
     "tests/test_ci_affected.py",
     "tests/test_ci_dependencies.py",

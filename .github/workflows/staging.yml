@@ -1,0 +1,87 @@
+name: Checked staging
+
+on:
+  push:
+    branches: [staging]
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    name: Validate staging
+    uses: ./.github/workflows/full-validation.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      combined: true
+
+  focused:
+    name: Staging release checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          browser: 'true'
+      - uses: ./.github/actions/replay-proxy
+        id: proxy
+      - name: Install the focused browser engine
+        run: python -m playwright install --with-deps chromium
+      - name: Check the proxy, changed paths and supplemental SQL
+        env:
+          CADDY_BIN: ${{ steps.proxy.outputs.binary }}
+          PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
+        run: |
+          bash deploy/smoke-proxy.sh
+          python scripts/ci/staging_checks.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: staging-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/staging/
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: Build staging images
+    needs: [full, focused]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build all roles in a clean checkout without registry or deployment credentials
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir bundle
+          python3 deploy/image-inputs.py > bundle/inputs
+          images=()
+          while read -r role inputs; do
+            tag="predict-staging:$role-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            docker build --target "$role" --tag "$tag" \
+              --label "dev.dock108.predict.role=$role" \
+              --label "dev.dock108.predict.inputs=$inputs" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.source=https://github.com/dock108dev/predict" .
+            docker image inspect --format '{{.Id}}' "$tag" >> bundle/ids
+            images+=("$tag")
+          done < bundle/inputs
+          test "${#images[@]}" = 3
+          docker save "${images[@]}" | gzip -1 > bundle/roles.tar.gz
+          cd bundle
+          sha256sum roles.tar.gz > checksum
+          git rev-parse 'HEAD^{tree}' > tree
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: bundle/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

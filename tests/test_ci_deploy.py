@@ -849,10 +849,11 @@ def test_failed_migration_command_after_commit_cannot_restart_older_roles(releas
     assert installed.read_text() == image_env(previous)
 
 
-def test_guarded_release_accepts_shared_bounded_sql_increase(release_host):
+@pytest.mark.parametrize("cap", ["4.5", "4.75", "16"])
+def test_guarded_release_accepts_shared_bounded_sql_increase(release_host, cap):
     _, _, installed, _, run = release_host
     result, commands = run(
-        changed={"web", "collector"}, managed_changed=True, database_caps=("4.5", "4.5")
+        changed={"web", "collector"}, managed_changed=True, database_caps=(cap, cap)
     )
     assert result.returncode == 0, result.stderr
     assert (installed.parent / "compose.yml").read_text() == "candidate-compose\n"
@@ -861,7 +862,9 @@ def test_guarded_release_accepts_shared_bounded_sql_increase(release_host):
     )
 
 
-@pytest.mark.parametrize("caps", [("4", "4.5"), ("5", "5")])
+@pytest.mark.parametrize(
+    "caps", [("4", "4.5"), ("5", "5"), ("16", "4.75"), ("17", "17")]
+)
 def test_guarded_release_rejects_mismatched_or_unbounded_sql_guard(release_host, caps):
     previous, _, installed, image_env, run = release_host
     result, _ = run(changed={"web", "collector"}, database_caps=caps)
