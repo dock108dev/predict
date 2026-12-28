@@ -43,6 +43,7 @@ def test_successful_pull_restores_only_the_completed_dump(tmp_path):
     module = snapshot_tool()
 
     def completed(*args, stdout, **kwargs):
+        assert args[:4] == ("ssh", "-o", "BatchMode=yes", "contabo")
         stdout.write(b"completed dump")
 
     with (

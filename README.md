@@ -65,4 +65,4 @@ before resuming work.
 Use the [development guide](docs/development.md) for locked tools, affected
 tests, frontend sources and disposable fixtures. Pushes to `main` can deploy
 through the private [release workflow](docs/CI.md#personal-release).
-[Hetzner runbook](docs/hetzner.md) · [Architecture](docs/architecture.md)
+[Server runbook](docs/hetzner.md) · [Architecture](docs/architecture.md)

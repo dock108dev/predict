@@ -5,7 +5,7 @@ configured read-only acquisition, Stop controls and separate saved-session reade
 It has no application accounts, tenant isolation, public webhooks, or order
 execution. Browser protections do not authenticate other local processes.
 
-In the managed Hetzner configuration, Caddy terminates TLS, checks the browser
+In the managed server configuration, Caddy terminates TLS, checks the browser
 Origin and forwards over a permissioned Unix socket to the hosted web process.
 The web process authenticates every public page, API, asset and download with the
 existing owner login. It strips Authorization and Cookie before dispatch to
@@ -18,7 +18,7 @@ password-file revision and server-enforced 30-day expiry per session across
 normal web replacement. The owner can revoke an individual session. Replacing
 the active password file invalidates its previous sessions immediately.
 Only the web process reads the private bcrypt file. Protected responses remain
-private and uncached. The [Hetzner runbook](hetzner.md) covers rollout and recovery.
+private and uncached. The [Server runbook](hetzner.md) covers rollout and recovery.
 
 ## HTTP and browser boundary
 

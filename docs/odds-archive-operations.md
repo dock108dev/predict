@@ -348,7 +348,7 @@ directory fsync, and read-after-write from the collector host. Use a server-side
 durable export and backup policy. NFS authentication, routing and any mount
 credentials belong to the host, outside Compose and the provider secret mount.
 
-On the Hetzner server, create and persist the mount using the actual server and
+On the application server, create and persist the mount using the actual server and
 export. Use the following values in the host's mount unit or fstab.
 
 ```sh

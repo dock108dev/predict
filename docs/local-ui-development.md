@@ -12,7 +12,7 @@ export PREDICT_PG_BIN="$(pg_config --bindir)"
 ```
 
 Without an override, the helper uses the standard Apple Silicon Homebrew
-PostgreSQL 16 directory. Configure an SSH alias named `hetzner`
+PostgreSQL 16 directory. Configure an SSH alias named `contabo`
 for your development server before using `pull`; that account must be able to
 run the database container's `pg_dump` through Docker. For an ordinary local
 database instead, use the [quickstart](../README.md#requirements-and-quickstart).
@@ -43,7 +43,7 @@ Stop the running snapshot app with Ctrl-C, then:
 
 `pull` keeps an interrupted download as a private `.dump.partial` file and only
 renames it to a restore-ready `.dump` after a successful transfer. It reads a
-consistent custom-format `pg_dump` through the existing `hetzner`
+consistent custom-format `pg_dump` through the existing `contabo`
 SSH alias. It does not stop or reconfigure server collection. It restores into a
 new private local cluster using PostgreSQL 16 tools, checks applied migration
 hashes against this checkout, and atomically selects it in

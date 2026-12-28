@@ -29,7 +29,7 @@ def pull():
             "ssh",
             "-o",
             "BatchMode=yes",
-            "hetzner",
+            "contabo",
             "docker exec predict-db-1 pg_dump -h /run/predict-postgres -p 55432 "
             "-U prediction_arb -d prediction_arb -Fc --no-owner --no-acl",
             stdout=output,

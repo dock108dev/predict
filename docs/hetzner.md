@@ -1,4 +1,20 @@
-# Predict on Hetzner
+# Predict on Contabo
+
+Use `ssh contabo` from the Mac for the Contabo VPS. The separate `hetzner` SSH
+alias still identifies the original server. Keep collection on one host only.
+The GitHub environment and variable names below retain their original names
+so the deployment keeps its branch protections and restricted SSH key.
+At cutover, set the environment host and pinned host key together while
+deployments are paused. Verify both against the new server before resuming.
+
+On this VPS, `/srv/predict-storage/odds-archive` is a local bind mount at
+`/srv/predict/odds-archive`. Confirm the mount with `findmnt`, compare its
+`.predict-archive-id` with `archive.env`, and verify `predict-r2-upload.timer`
+and the last upload report. The local archive shares the system disk. R2
+provides the separate off-host copy. The uploader uses Python 3.14 for
+`compression.zstd` through the `50-runtime.conf` systemd drop-in. On Ubuntu
+24.04 keep that runtime under `/opt/predict-python` when updating the host.
+Check the effective command with `systemctl cat predict-r2-upload.service`.
 
 Predict runs as `web`, `collector`, and `db` in a dedicated Docker Compose project.
 The `archive` service exports odds history to a persistent destination with no TTL.
@@ -98,7 +114,7 @@ For intentionally tunneled SSH access, forward to the permissioned Unix
 socket and authenticate with the owner password:
 
 ```sh
-ssh -N -L 127.0.0.1:8784:/run/predict-owner-proxy/web.sock hetzner
+ssh -N -L 127.0.0.1:8784:/run/predict-owner-proxy/web.sock contabo
 ```
 
 A host still on the prior Compose and Caddy release uses the legacy tunnel
@@ -111,8 +127,8 @@ release script and the proxy once. Keep `/etc/caddy/Caddyfile` importing
 emergency proxy-only repair from the checkout:
 
 ```sh
-scp deploy/predict.Caddyfile hetzner:predict.Caddyfile
-ssh hetzner '
+scp deploy/predict.Caddyfile contabo:predict.Caddyfile
+ssh contabo '
   set -eu
   sudo install -o root -g caddy -m 0640 predict.Caddyfile /etc/caddy/predict.Caddyfile
   sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
@@ -730,7 +746,7 @@ The Mac's private `.env` is for optional local acquisition, not hosted operation
 Leave it private and out of Git. While this server owns acquisition, keep
 `.local/predict-remote-collection-owner` present: it prevents accidentally starting
 a second local collector. Read-only [snapshot development](local-ui-development.md)
-continues to work with the existing `hetzner` SSH alias and PostgreSQL tools.
+continues to work with the `contabo` SSH alias and PostgreSQL tools.
 Do not remove the marker to resolve a local startup error; acquisition ownership
 requires transferring the latest state and accounting deliberately.
 
