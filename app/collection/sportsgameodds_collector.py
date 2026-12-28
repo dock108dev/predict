@@ -44,7 +44,7 @@ PARSE_FAILURE_STAGES = {
     'odd shape': 'market', 'odd identity mismatch': 'market',
     'book shape or limit': 'bookmaker', 'book availability': 'bookmaker',
     'alternate-line type': 'alternate_type',
-    'alternate-line limit': 'alternate_bounds', 'alternate availability': 'alternate_shape',
+    'alternate availability': 'alternate_shape',
     'invalid identity': 'field_identity', 'invalid number': 'field_number',
     'invalid source time': 'field_timestamp', 'timezone required': 'field_timestamp',
 }

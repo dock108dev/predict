@@ -2398,3 +2398,27 @@ def test_exchange_main_total_requires_two_complete_exact_pairs_with_a_fresh_cons
     assert F(ref["probability"]) == F(5, 11) / (F(5, 11) + F(11, 21))
     rows[2]["facts"]["price_american"] = "-130"
     assert native_trading.reference(quoted, game, rows, at=AT)[0]["book"] == "fanduel"
+
+
+def test_busy_exchange_rechecks_same_receipt_exclusively_and_respects_stop():
+    from app.collection.native_trading import NativeTrading
+    from app.storage.native_trading import SERIAL_REQUIRED
+
+    async def replay(stop):
+        worker = NativeTrading(None, now=lambda: AT)
+        calls = []
+        worker.enabled = lambda *_: not stop or not calls
+
+        def write(batch, *, exchange=None, timing=None):
+            calls.append((exchange, batch['side']['received_at']))
+            return dict(state='deferred', reason=SERIAL_REQUIRED) if exchange else dict(state='ready', published=1)
+
+        worker.write = write
+        book = dict(venue='kalshi', scheduled_start=(AT+timedelta(minutes=25)).isoformat(),
+                    received_at=AT.isoformat(), valid_until=(AT+timedelta(seconds=30)).isoformat())
+        assert await worker.save({'side': book}) == (not stop)
+        assert calls == [('kalshi', AT.isoformat())] + ([] if stop else [(None, AT.isoformat())])
+        assert not worker.publication_active and not worker.active_exchanges
+
+    asyncio.run(replay(False))
+    asyncio.run(replay(True))

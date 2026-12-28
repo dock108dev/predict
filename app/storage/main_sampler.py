@@ -65,6 +65,10 @@ def price(head, inputs, at, mode, controls, unavailable=None):
     except ValueError as error:
         return dict(sample, reason=str(error)), None
     sample.update(role=role['role'], anchor=role['anchor'])
+    # A known alternate cannot compete in the main-only window. Keep its
+    # timing count without running exchange sizing or classifying it stale.
+    if (role['role'] == 'alternate' and main_first.OPEN['alternate'] < start-at <= main_first.OPEN['main']):
+        return dict(sample, reason='alternate_not_open'), None
     evidence = native_book(book, at=at, known_at=at)
     if evidence['reason'] or not book.get('valid_until') or stamp(book['valid_until']) <= at:
         return dict(sample, reason=evidence['reason'] or 'stale'), None

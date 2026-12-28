@@ -1133,7 +1133,7 @@ class SportsGameOddsWorker:
                         # never the prior receipt or any prior market data.
                         scheduled = dict(event, working_poll_at=previous.get(
                             'working_poll_at', previous['received_at']))
-                        for field in ('last_polled_at', 'working_main_only', 'working_retry_main'):
+                        for field in ('last_polled_at', 'working_main_only'):
                             if field in previous:
                                 scheduled[field] = previous[field]
                     elif requested and not params.get('includeAltLines'):

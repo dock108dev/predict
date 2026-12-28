@@ -155,6 +155,37 @@ def _line(line, sample, now, previous, continuous):
             line['observed_seconds'] += (stamp(now)-stamp(previous)) // timedelta(seconds=1)
 
 
+def _purchase_counts(window, samples, phase, now):
+    """Keep the policy denominator independent of retained per-line detail."""
+    if 'purchase' not in window:
+        # Pre-upgrade windows counted every role. Omitted detail makes a
+        # retroactive split impossible. Preserve their original counters.
+        if window['samples']:
+            window['earlier_screening'] = _screening(window)
+        window['purchase'] = dict(since=now, seen=0, evaluated=0, stale=0, qualified=0,
+                                  rejected=0, waiting=0, unclassified=0, reference=0)
+    counts = window['purchase']
+    included = []
+    unresolved = False
+    for sample in samples:
+        if phase == 'main' and sample.get('role') != 'main':
+            waiting = sample.get('role') == 'alternate'
+            counts['waiting' if waiting else 'unclassified'] += 1
+            unresolved |= not waiting
+            continue
+        included.append(sample)
+        counts['seen'] += 1
+        reason = sample.get('reason')
+        if sample.get('covered', True):
+            counts['evaluated'] += 1
+            counts['rejected' if reason else 'qualified'] += 1
+        elif reason == 'stale':
+            counts['stale'] += 1
+        elif (reason or '').startswith('reference_'):
+            counts['reference'] += 1
+    return included, unresolved
+
+
 def _summary(window, samples, phase, kickoff, at, *, gap):
     now = at.isoformat()
     if not window:
@@ -162,18 +193,23 @@ def _summary(window, samples, phase, kickoff, at, *, gap):
         window.update(first_at=now, kickoff=kickoff.isoformat(), late_seconds=(at-start)//timedelta(seconds=1),
                       samples=0, covered_samples=0, gaps=0, candidates=0, reasons={}, lines=[],
                       max_qualifying=None, omitted=0, episodes=0, eligible=False)
+    if samples:
+        window['name'] = samples[0].get('name')
+    unresolved = False
+    if phase in ('main','both'):
+        samples, unresolved = _purchase_counts(window, samples, phase, now)
     previous = window.get('last_at')
     window.update(last_at=now, samples=window['samples']+1)
     candidates = [s for s in samples if s.get('covered', True)]
     qualifying = sum(not s.get('reason') for s in candidates)
-    if not samples or len(candidates) != len(samples) or gap:
+    if unresolved or not samples or len(candidates) != len(samples) or gap:
         window['gaps'] += 1
     if candidates:
         window['covered_samples'] += 1
         window['candidates'] += len(candidates)
         if phase in ('main','both'):
             window['eligible'] = True
-            if qualifying or len(candidates) == len(samples):
+            if qualifying or not unresolved and len(candidates) == len(samples):
                 window['max_qualifying'] = max(window['max_qualifying'] or 0, qualifying)
     if qualifying:
         window.setdefault('first_qualified_at', now)
@@ -192,8 +228,6 @@ def _summary(window, samples, phase, kickoff, at, *, gap):
             continue
         _line(lines.setdefault(key, {}), sample, now, previous, not gap)
     window['lines'] = list(lines.values())
-    if samples:
-        window['name'] = samples[0].get('name')
     return window
 
 
@@ -273,7 +307,10 @@ def report(db, run, *, game=None):
             WHERE w.run_id=%s ORDER BY w.kickoff,w.game,w.measured_at""", (rid,)):
         window = _unpack(row['summary'])
         if row['phase'] in ('main','both'):
-            window['screening'] = _screening(window)
+            if 'purchase' in window:
+                window['screening'] = window.pop('purchase')
+            else:
+                window['earlier_screening'] = _screening(window)
         if game not in ('*',row['game']):
             window.pop('lines')
         item = games.setdefault(row['game'], dict(game=row['game'], name=window.get('name'),
@@ -310,9 +347,11 @@ def report(db, run, *, game=None):
         if phase not in item['windows']:
             item['gaps'] += 1
             item['reasons']['measurement_missing'] += 1
-    peaks = [item['max_qualifying'] for item in games.values()]
+    for item in games.values():
+        item['sampled_purchase'] = bool(item['attempts'] or {'main','both'}.intersection(item['windows']))
+    peaks = [item['max_qualifying'] for item in games.values() if item['sampled_purchase']]
     return dict(games=list(games.values()), observed=len(games), eligible=sum(g['eligible'] for g in games.values()),
-                unknown=peaks.count(None), zero=peaks.count(0), one=peaks.count(1), multiple=sum((p or 0)>1 for p in peaks),
+                outside=len(games)-len(peaks), unknown=peaks.count(None), zero=peaks.count(0), one=peaks.count(1), multiple=sum((p or 0)>1 for p in peaks),
                 budget_bytes=BUDGET, used_bytes=_charge(db)+_windows(db))
 
 

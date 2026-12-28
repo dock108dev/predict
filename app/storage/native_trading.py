@@ -52,6 +52,8 @@ from .native_trading_values import (
 PUBLICATION_LOCK = 901128
 EXACT_MARKET_LOCK = 901129
 EXACT_QUOTE_LOCK = 901130
+EXCHANGE_LOCKS = {"kalshi": 901133, "polymarket_us": 901134}
+SERIAL_REQUIRED = "native_exclusive_publication_required"
 # Ordinary native publication is limited to this many selections per turn.
 PUBLICATION_BATCH = 24
 DASHBOARD_UPDATES_CHANNEL = "predict_native_dashboard"
@@ -336,7 +338,7 @@ def _publication_strikes(batch, priors):
 
 
 def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None,
-            identity_only=False, exact_quote=False, poll_outcomes=None):
+            identity_only=False, exact_quote=False, poll_outcomes=None, exchange=None):
     """One ordered current observation per exact native selection across restarts."""
     at = stamp(at)
     from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, board_sql_usage, require_disk_space
@@ -349,7 +351,20 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
     with db.transaction():
         if len(observations) > PUBLICATION_BATCH:
             raise ValueError('native_publication_batch_bound')
-        if exact_quote:
+        if exchange is not None:
+            if (exchange not in EXCHANGE_LOCKS or not observations or prune or exact_quote or reference_only
+                    or identity_only or sgo_delivery is not None
+                    or any(book["venue"] != exchange for book in observations.values())):
+                raise ValueError("native_exchange_publication_scope")
+            # The caller acquired both session locks before its repeatable read.
+            # Never upgrade in place. An exclusive retry needs a new snapshot.
+            db.execute("SELECT pg_advisory_xact_lock_shared(%s)", (PUBLICATION_LOCK,))
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (EXCHANGE_LOCKS[exchange],))
+            from .availability import active_run
+            from app.comparison.main_first import POLICY
+            if (run := active_run(db)) and run["paper_policy"] != POLICY:
+                return dict(state="deferred", reason=SERIAL_REQUIRED, published=0)
+        elif exact_quote:
             identities = {(book.get('venue'), book.get('event_id'), book.get('market_id'))
                           for book in observations.values()}
             if (len(observations) > 2 or len(identities) != 1 or prune or reference_only
@@ -399,6 +414,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         # Start rotation while the ordinary writer can still fit, so a small
         # batch cannot strand the next pair below that admission margin.
         pressure_bytes = (len(observations) + PUBLICATION_BATCH + 2) * MAX_SNAPSHOT_BYTES
+        # Admission reserves a whole peer batch and the independent Novig
+        # pair. Only an exclusive writer may rotate superseded snapshots.
+        if exchange and min(runway, SNAPSHOT_BUDGET - retained) < pressure_bytes:
+            return dict(state="deferred", reason=SERIAL_REQUIRED, published=0)
         if not exact_quote and SNAPSHOT_BUDGET - retained < pressure_bytes:
             # Preserve potential ranked rows and their successor clocks. A
             # placeholder without an earlier eligible image can rotate sooner.
@@ -428,13 +447,16 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         # native batch. Reserve that whole batch conservatively; never run
         # eviction on the deadline-bearing quote transaction.
         margin = PUBLICATION_BATCH * MAX_SNAPSHOT_BYTES if exact_quote else 0
+        if exchange:
+            margin = (PUBLICATION_BATCH + 2) * MAX_SNAPSHOT_BYTES
         available = min(runway, SNAPSHOT_BUDGET - retained) - margin
         if available <= 0:
             return dict(
                 state="deferred", reason="native_snapshot_capacity", published=0
             )
         try:
-            require_disk_space(ROOT / '.local/postgres', min(available, len(observations) * MAX_SNAPSHOT_BYTES) * 2)
+            append = pressure_bytes if exchange else min(available, len(observations) * MAX_SNAPSHOT_BYTES)
+            require_disk_space(ROOT / '.local/postgres', append * 2)
         except BudgetStop as error:
             return dict(state="deferred", reason=str(error), published=0)
         novig_events = {

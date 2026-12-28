@@ -228,6 +228,25 @@ later pages. Refresh returns to the current first page with the same
 selection. Grading remains independent of the observation cutoff. A new
 download can include later grade corrections.
 
+### Reading purchase coverage
+
+Only sample times inside a purchase window contribute to its peak counts.
+During the first half hour of a game’s window, only identified mains count.
+Show waiting alternates and unresolved line types separately. An unresolved
+role prevents a sample from proving that no main qualified. From 30 to 5
+minutes before start, both roles are open. Stale means an expired exchange
+book. Report missing sportsbook evidence and other gaps separately.
+Earlier summaries without complete role counts retain their original totals.
+The change applies from the first new sample, including within a running study.
+
+Kalshi and Polymarket US can publish separate batches concurrently during
+open windows. Each venue locks its own offers in order. Both share the
+publication lock, so a paid sportsbook update or maintenance still has
+exclusive access. Limited storage headroom or a legacy study sends the same
+receipt back through exclusive admission. This never refreshes its timestamp.
+SGO ladders use the response byte limit and per-entry validation. A valid
+101st alternate belongs to the same event and the same object charge.
+
 ## Frozen replay
 
 Open saved capture and quote bookmarks in Data. For a dated paper run, use

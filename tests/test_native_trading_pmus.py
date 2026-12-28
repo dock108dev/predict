@@ -442,16 +442,17 @@ def test_quiet_stream_yields_a_refresh_only_with_expiring_purchase_evidence():
     trader = NativeTrading(None, now=lambda: AT)
     stream = pmus.DashboardMarketStream(now=lambda: AT, allowed=lambda: True)
     cutoff = AT + timedelta(seconds=6)
-    for key, age, seconds in [('quiet', 25, 5), ('current', 2, 28), ('renewed', 45, 24), ('halt', 40, -10)]:
+    for key, age, seconds in [('quiet', 25, 5), ('unset', 36, None), ('current', 2, 28), ('renewed', 45, 24), ('halt', 40, -10)]:
         for side in ('Long', 'Short'):
             trader.bindings[key, side] = binding(key, hours=.5, side=side)
-            trader.priced_expiries[key, side] = AT + timedelta(seconds=seconds)
+            if seconds is not None:
+                trader.priced_expiries[key, side] = AT + timedelta(seconds=seconds)
         identity = '27', key, 'Long', 'Short'
         stream.wanted_markets[key] = identity
         stream.images[key] = dict(market_identity=identity, source_at=(AT-timedelta(seconds=age)).isoformat(),
                                   reason='native_market_halted' if key == 'halt' else None)
     plan, desired = trader._book_plan('polymarket_us', stream)
-    assert set(plan) == {('quiet', 'Long'), ('quiet', 'Short')}
+    assert set(plan) == {(key, side) for key in ('quiet','unset') for side in ('Long','Short')}
 
     async def no_update(*args, **kwargs):
         return {}

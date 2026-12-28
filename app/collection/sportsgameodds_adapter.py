@@ -377,8 +377,8 @@ def parse_page(body, received_at, *, leagues=LEAGUES, venues=None, validation=No
                 alternatives = book.get('altLines', [])
                 if not isinstance(alternatives, list):
                     raise AlternateLineError('alternate-line type', event_row)
-                if len(alternatives) > 100:
-                    raise AlternateLineError('alternate-line limit', event_row)
+                # The physical page is byte-bounded. A deep ladder must not
+                # revoke unrelated strikes or the main pair for this game.
                 alternate_rows += len(alternatives)
                 book_quotes = {}
                 conflicts = set()

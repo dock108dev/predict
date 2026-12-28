@@ -43,12 +43,13 @@ class MainMeasurements(LatestBoardFixture):
             capture(1600,[sample(covered=False,reason='no_reference')],'missing')
             capture(1600,[sample(reason='price_moved')],'zero')
             capture(1600,[sample()],'one')
+            capture(7200,[sample(reason='main_not_open')],'future')
             with self.assertRaises(RuntimeError), db.transaction():
                 capture(299,[sample()],'rolled-back')
                 raise RuntimeError('shutdown')
         with self.connect() as db:
             report = measures.report(db, self.run['id'],game='game')
-            assert [report[k] for k in ('observed','eligible','unknown','zero','one','multiple')] == [4,3,1,1,1,1]
+            assert [report[k] for k in ('observed','eligible','unknown','zero','one','multiple','outside')] == [5,3,1,1,1,1,1]
             game = next(g for g in report['games'] if g['game']=='game')
             assert list(game['windows']) == ['early','main','both','closing']
             window = game['windows']['both']

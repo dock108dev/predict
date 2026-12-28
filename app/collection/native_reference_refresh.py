@@ -177,10 +177,6 @@ class NativeReferenceRefresh:
         if not due_events:
             return [], False
         _, first, near_start = due_events[0]
-        # One bounded alternate rejection must not starve the main market.
-        # Retry only at the next ordinary turn, with the same budget guards.
-        if worker.events[first].get('working_retry_main'):
-            return [first], False
         # A distant event repeatedly at the front of a main-only batch
         # otherwise never gets alternate prices. Use its own paid turn
         # when the previous duration fits the existing single-object pace.
@@ -307,8 +303,6 @@ class NativeReferenceRefresh:
         except Exception as exc:
             failure(__name__, 'sgo_event_rejection', exc)
             return False
-        if error.stage == 'alternate_bounds':
-            self.worker.events[key] = dict(prior, working_retry_main=True)
         lane = self.worker.quote_lane
         lane.setdefault('rejected_events', {})[key] = dict(reason=error.stage, received_at=event['received_at'])
         lane.update(state='quiet', phase='schedule', reason='sgo_event_rejected')

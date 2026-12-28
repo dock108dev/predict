@@ -1148,19 +1148,19 @@ def test_distant_main_only_turn_gets_alternates_in_order_when_pacing_permits():
     assert lane.plan(at, None, expand_distant=True) == (['e3'], True)
 
 
-def test_rejected_ladder_recovers_main_prices_once_at_next_due_turn():
+def test_full_ladder_remains_scheduled_after_discovery():
     from app.collection.native_reference_refresh import NativeReferenceRefresh
 
     service = SimpleNamespace(config=deepcopy(DEFAULT), activity_mode_enabled=True)
     worker = SportsGameOddsWorker(service, transport=SimpleNamespace(), now=lambda: NOW)
     lane = NativeReferenceRefresh(worker)
     item = dict(event(1), starts_at=(NOW+timedelta(hours=1)).isoformat())
-    worker.events = {'e1': dict(item, working_retry_main=True)}
+    worker.events = {'e1': item}
     lane.attempted['e1'] = NOW
     page = Page((item,), (), None)
     _, _, worker.events, _ = worker._page_admission(page, {'leagueID': 'NFL'})
     assert lane.plan(NOW, None) == ([], False)
-    assert lane.plan(NOW+timedelta(minutes=3), None, expand_distant=True) == (['e1'], False)
+    assert lane.plan(NOW+timedelta(minutes=3), None, expand_distant=True) == (['e1'], True)
     later = dict(item, received_at=(NOW+timedelta(minutes=3)).isoformat())
     _, _, worker.events, _ = worker._page_admission(replace(page, events=(later,)), {'eventIDs': 'e1'})
     assert lane.plan(NOW+timedelta(minutes=6), None, expand_distant=True) == (['e1'], True)

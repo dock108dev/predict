@@ -115,3 +115,28 @@ def test_screening_counts_include_omitted_lines_but_not_group_refusals():
     assert _screening(window) == dict(seen=13, evaluated=5, rejected=3, qualified=2, stale=7)
     window['reasons']['other'] = 1
     assert _screening(window)['qualified'] is None
+
+
+def test_purchase_scope_excludes_closed_alternates_and_separates_pre_upgrade_history():
+    from app.storage.main_measurements import _summary
+
+    rows = [dict(role='main', reason='edge_below_threshold', covered=True),
+            dict(role='alternate', reason='stale', covered=False),
+            dict(role='alternate', reason='edge_below_threshold', covered=True)]
+    for i, row in enumerate(rows):
+        row.update(name='Game', id=str(i), venue='kalshi', family='total', period='full_game',
+                   side='over', line=str(i), price='1/2', probability=None, ev=None, liquidity=None,
+                   age=0, anchor=None, revision='a')
+    start = AT+timedelta(minutes=45)
+    w = _summary({}, rows, 'main', start, AT, gap=False)
+    assert w['max_qualifying'] == 0 and not w['gaps']
+    assert w['purchase'] == dict(since=AT.isoformat(), waiting=2, unclassified=0, seen=1,
+                                  evaluated=1, qualified=0, rejected=1, stale=0, reference=0)
+    unknown = dict(rows[1], role='unknown', reason='reference_missing')
+    partial = _summary({}, [rows[0],unknown], 'main', start, AT, gap=False)
+    assert partial['max_qualifying'] is None and partial['purchase']['unclassified'] == 1
+    older = _summary({}, rows, 'both', start, AT, gap=False)
+    del older['purchase']
+    _summary(older, rows, 'main', start, AT+timedelta(seconds=30), gap=False)
+    assert older['earlier_screening']['seen'] == 3 and older['earlier_screening']['stale'] == 1
+    assert older['purchase']['seen'] == 1 and older['purchase']['stale'] == 0

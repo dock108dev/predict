@@ -1443,6 +1443,8 @@ class MainFirstStudy(LatestBoardFixture):
                     panel = page.locator(".experiment-analytics")
                     await expect(panel).to_contain_text("4 games observed")
                     await expect(panel).to_contain_text("Purchase window coverage")
+                    await expect(panel).to_contain_text("Exchange stale")
+                    await expect(panel).to_contain_text("lacked sportsbook evidence")
                     await expect(panel).to_contain_text(
                         "Contenders 2 · Comparison groups 1 · Paper purchases 1"
                     )

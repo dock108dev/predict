@@ -102,6 +102,43 @@ def exchange_book(db, at, venue, *, price=".25", size="1000"):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_independent_exchange_batches_share_only_the_reader_fence(self):
+        from threading import Barrier
+        from app.storage.native_trading import PUBLICATION_LOCK, EXCHANGE_LOCKS, SERIAL_REQUIRED
+
+        at = stamp(AT)
+        with self.connect() as db:
+            self.ingest(db, page())
+            books = {venue: exchange_book(db, at, venue) for venue in EXCHANGE_LOCKS}
+            for book in books.values():
+                book['scheduled_start'] = (at+timedelta(minutes=25)).isoformat()
+            worker = NativeTrading(None, connector=self.connect, now=lambda: at)
+            worker.enabled = lambda *args: True
+            worker._publication_pauses = lambda db: set()
+            # Both transactions must enter before either returns. A competing
+            # maintenance writer and either same-venue writer must stay out.
+            together = Barrier(2, timeout=5)
+            publish = native_trading.publish
+            def overlap(connection, observations, **options):
+                if options.get('exchange'):
+                    together.wait()
+                    with self.connect() as probe, probe.transaction():
+                        for key in (PUBLICATION_LOCK, *EXCHANGE_LOCKS.values()):
+                            self.assertFalse(probe.execute(
+                                'SELECT pg_try_advisory_xact_lock(%s) acquired', (key,)).fetchone()['acquired'])
+                    together.wait()
+                return publish(connection, observations, **options)
+
+            with patch.object(native_trading, 'publish', side_effect=overlap):
+                self.assertTrue(all(await asyncio.gather(*(worker.save({v:b}) for v,b in books.items()))))
+            self.assertEqual({r['venue'] for r in db.execute("SELECT venue FROM native_trading_offer")}, set(books))
+            self.assertFalse(worker.active_exchanges)
+            with patch.object(native_trading, 'SNAPSHOT_BUDGET', 1):
+                result = worker.write({'kalshi':books['kalshi']}, exchange='kalshi')
+                self.assertEqual(result['reason'], SERIAL_REQUIRED)
+            with self.assertRaisesRegex(ValueError, "exchange_publication_scope"):
+                publish(db, books, at=at, exchange='kalshi')
+
     async def test_restart_reads_only_in_scope_active_pregame_windows_not_stored_books(self):
         at = stamp(AT)
         with self.connect() as db:

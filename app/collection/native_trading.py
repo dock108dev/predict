@@ -82,7 +82,7 @@ def _covered(stream, binding, at, expiry):
     # Continuity suffices for display. A quiet subscription must yield a
     # normal refresh slot before its executable evidence runs out.
     through = at + timedelta(seconds=READ_SECONDS)
-    if expiry and expiry <= through and _purchase_window(stamp(binding['scheduled_start']), at):
+    if (expiry is None or expiry <= through) and _purchase_window(stamp(binding['scheduled_start']), at):
         return stream.covers(binding, through=through)
     return stream.covers(binding)
 
@@ -168,6 +168,7 @@ class NativeTrading:
         self.publication_turn = asyncio.Condition()
         self.exact_publication_turn = asyncio.Lock()
         self.publication_active = False
+        self.active_exchanges = set()
         self.last_slot_maintenance = False
         self.promoted_book = None
         self.repay_ordinary = False
@@ -364,10 +365,10 @@ class NativeTrading:
             return None
         return set(runtime["paused_sources"]) if runtime else set()
 
-    def write(self, observations, *, timing=None, exact_quote=False, polls=None):
+    def write(self, observations, *, timing=None, exact_quote=False, polls=None, exchange=None):
         from psycopg.errors import LockNotAvailable
 
-        from app.storage.native_trading import EXACT_MARKET_LOCK, EXACT_QUOTE_LOCK, PUBLICATION_LOCK, publish
+        from app.storage.native_trading import EXACT_MARKET_LOCK, EXACT_QUOTE_LOCK, EXCHANGE_LOCKS, PUBLICATION_LOCK, publish
         from .runtime_status import AUTHORITY_LOCK
 
         monitor_idle = self.monitor_admission_idle()
@@ -413,6 +414,11 @@ class NativeTrading:
                         return dict(deferred('native_publication_lock_timeout'), retry_market=True)
                     if timing is not None:
                         timing['lock_stage'] = 'authority'
+                elif exchange:
+                    # Different venues have disjoint offer keys. Exclusive
+                    # maintenance and paid SGO writes still fence both lanes.
+                    db.execute("SELECT pg_advisory_lock_shared(%s)", (PUBLICATION_LOCK,))
+                    db.execute("SELECT pg_advisory_lock(%s)", (EXCHANGE_LOCKS[exchange],))
                 else:
                     db.execute("SELECT pg_advisory_lock(%s)", (PUBLICATION_LOCK,))
                 if timing is not None:
@@ -459,6 +465,7 @@ class NativeTrading:
                     return deferred('native_source_paused')
                 prepared = {}
                 result = publish(db, accepted, at=at,
+                                 **({"exchange": exchange} if exchange else {}),
                                  **({"poll_outcomes": prepared} if polls is not None else {}),
                                  **({'timing': timing} if timing is not None else {}),
                                  **({'exact_quote': True} if exact_quote else {}))
@@ -898,7 +905,7 @@ class NativeTrading:
                 self.note_receipt(row)
 
     @asynccontextmanager
-    async def _publication_slot(self, *, due, independent=False, maintenance=False, window_book=False):
+    async def _publication_slot(self, *, due, independent=False, maintenance=False, window_book=False, exchange=None):
         if independent:
             async with self.exact_publication_turn:
                 yield
@@ -928,9 +935,16 @@ class NativeTrading:
             try:
                 # Give queued work the next transaction boundary even if the
                 # preceding writer is ready to submit another catalog chunk.
-                await turn.wait_for(lambda: not self.publication_active and waiters[0] is ticket
-                                    and (due or not self.due_publications))
+                def available():
+                    if waiters[0] is not ticket or (not due and self.due_publications):
+                        return False
+                    return not self.publication_active or bool(
+                        exchange and self.active_exchanges and exchange not in self.active_exchanges)
+
+                await turn.wait_for(available)
                 self.publication_active = True
+                if exchange:
+                    self.active_exchanges.add(exchange)
                 if not due:
                     self.last_slot_maintenance = maintenance
                     if not maintenance:
@@ -946,7 +960,9 @@ class NativeTrading:
             yield
         finally:
             async with turn:
-                self.publication_active = False
+                if exchange:
+                    self.active_exchanges.remove(exchange)
+                self.publication_active = bool(self.active_exchanges)
                 # A paid wake can arrive while this maintenance ticket is
                 # already behind catalog chunks. Promote at the boundary,
                 # preserving due quotes and at least one intervening writer.
@@ -983,7 +999,9 @@ class NativeTrading:
         return updates
 
     async def _save_pending(self, tickets, observations, *, timing, wait_for_sgo_turn, polls):
-        from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
+        from psycopg.errors import DeadlockDetected, LockNotAvailable, QueryCanceled, SerializationFailure
+
+        from app.storage.native_trading import EXCHANGE_LOCKS, SERIAL_REQUIRED
 
         from .bulk_checkpoint import owned_thread
 
@@ -997,6 +1015,7 @@ class NativeTrading:
             monitor_wait = publication_turn_wait = market_wait = 0.0
             retried = False
             market_retries = 0
+            exclusive = False
             sample = {} if timing is not None or any(book.get("_record") for _, book in entries) else None
             while True:
                 if not self.enabled():
@@ -1019,7 +1038,13 @@ class NativeTrading:
                     and (book.get("reason") or book.get("valid_until") and stamp(book["valid_until"]) > now)
                     for _, book in entries
                 )
-                async with self._publication_slot(due=due, independent=independent, window_book=window_book):
+                exchange = None
+                if window_book and not (independent or due or exclusive):
+                    venues = {book["venue"] for _, book in entries}
+                    if len(venues) == 1 and venues <= EXCHANGE_LOCKS.keys():
+                        exchange = next(iter(venues))
+                async with self._publication_slot(due=due, independent=independent,
+                                                  window_book=window_book, exchange=exchange):
                     publication_turn_wait += monotonic() - waiting_for_turn
                     # Once selected, the batch stays fixed through commit.
                     # A newer receipt can only replace a waiting ticket.
@@ -1038,13 +1063,14 @@ class NativeTrading:
                             updates = self._refresh_queued_images(batch)
                             batch.update(updates)
                             result = await owned_thread(self.write, batch,
+                                **({"exchange": exchange} if exchange else {}),
                                 **({"polls": polls} if polls.destinations else {}),
                                 **({"timing": sample} if sample is not None else {}),
                                 **({'exact_quote': True} if independent else {}))
                             if updates and result.get("state") == "ready":
                                 # Acknowledge the actual image on success only.
                                 observations.update(updates)
-                        except SerializationFailure:
+                        except (SerializationFailure, DeadlockDetected):
                             result = dict(state='deferred', reason='native_publication_serialization_conflict')
                         except (LockNotAvailable, QueryCanceled) as error:
                             # Exact Novig and optional catalog timeouts must
@@ -1060,6 +1086,14 @@ class NativeTrading:
                     sample.pop('notice_witnesses', None)
                     sample.pop('exact_outcomes', None)
                 reason = result.get('reason')
+                if exchange and reason in (SERIAL_REQUIRED, 'native_publication_serialization_conflict'):
+                    # Retry this receipt under exclusive admission, outside
+                    # the shared transaction. Recheck ownership and Stop.
+                    exclusive = True
+                    if sample is not None:
+                        sample.clear()
+                        sample['exclusive_retry'] = reason
+                    continue
                 # Never spend another read turn retrying a busy publication.
                 retry_budget = not independent or monotonic() - batch_started < READ_SECONDS
                 if independent and result.pop('retry_market', False):
