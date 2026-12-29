@@ -5,6 +5,7 @@ from datetime import timedelta
 from hashlib import sha256
 from math import ceil
 from multiprocessing import get_context
+from statistics import median
 from time import monotonic
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from app.storage.store import connect, stamp
 from . import availability_kalshi, availability_poly, availability_sgo
 from .bulk_checkpoint import owned_thread
 from .dashboard_pmus import DOCUMENT_BYTES
+from .market_capacity import ordinary_forecast
 from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter, budget_fits, request_endpoint
 from .pmus_dispatch import TURN_SECONDS
 from .shutdown import cancel_and_join
@@ -32,7 +34,7 @@ class Refused(Exception):
     pass
 
 
-def _ordinary_reserve(window, budget, slots, now, limit, *, evidence=None, protect_listing=False):
+def _ordinary_reserve(window, budget, slots, now, limit, *, evidence=None, protect_listing=False, markets=False):
     """Protect the remaining ordinary readers even under sustained study load."""
     # One serial verifier shares the pool. Hold the other slots' share for
     # the remaining fraction of the hour. Ordinary traffic has no such cap.
@@ -42,10 +44,40 @@ def _ordinary_reserve(window, budget, slots, now, limit, *, evidence=None, prote
     fraction = remaining * (slots - 1) / slots
     requests = max(1, ceil(budget['request_limit'] * fraction))
     size = max(DOCUMENT_BYTES, ceil(budget['byte_limit'] * fraction))
+    if markets:
+        forecast, volume = ordinary_forecast(window, now, SOURCE_WINDOW_SECONDS)
+        requests, size = max(requests, forecast), max(size, volume)
+    if markets and evidence is not None:
+        evidence.update(ordinary_requests=requests, ordinary_bytes=size)
     if protect_listing:
         requests += 1
         size += DOCUMENT_BYTES
     return budget_fits(window, budget, limit, now, requests=requests, size=size, evidence=evidence)
+
+
+def capacity_snapshot(native):
+    """Copy reader state on the owning loop. SQL may refuse but cannot spend it."""
+    budget = getattr(native, 'ordinary_budget', None)
+    if not budget:
+        return None
+    now, at = asyncio.get_running_loop().time(), native.now()
+    snapshot = {}
+    for venue in VENUES:
+        window = budget['usage'].get(venue)
+        if window and window['until'] <= now:
+            window = None
+        estimate = {}
+        fits = _ordinary_reserve(window, budget, native.concurrency, now, 512 * 1024,
+                                 protect_listing=True, markets=True, evidence=estimate)
+        requests = budget['request_limit'] - (window or {}).get('requests', 0)
+        delay = (native.blocked_until.get(venue, at) - at).total_seconds()
+        if venue == 'polymarket_us':
+            delay = max(delay, native.pmus.next_book(at) - now, native.pmus.next_start(at) - now,
+                        native.last_study_dispatch + PMUS_CHECKPOINT_REQUEST_INTERVAL - now)
+        service = (window or {}).get('study_seconds')
+        snapshot[venue] = dict(requests=max(0, requests-estimate['ordinary_requests']) if fits else 0,
+                               delay=max(0., delay), service=median(service) if service else 0.)
+    return snapshot
 
 
 class DirectReads:
@@ -58,7 +90,16 @@ class DirectReads:
         self.stage = None
         self.cooldown = None
         self.budget_stop = {}
+        self.forecast = {}
+        self.markets = bool(job.get('original', {}).get('markets'))
         self.consumer = 'paper_execution' if job.get('paper_execution') else 'availability'
+
+    def _ordinary_waiting(self):
+        return self.markets and any(
+            item['venue'] == self.job['venue'] and 'requested_at' not in item
+            and not task.done() and not task.cancelling()
+            for task, item in self.native.attempts.items()
+        )
 
     async def _allowed(self):
         if self.job.get('paper_execution'):
@@ -95,14 +136,17 @@ class DirectReads:
                     native.pmus.counts['availability_pause_waits'] += 1
                     await asyncio.sleep(delay)
         loop = asyncio.get_running_loop()
+        if self._ordinary_waiting():
+            raise Refused('ordinary_collection_due')
         waiter = ReadWaiter(asyncio.current_task(), until, False, False, budget)
         async with native._slot(venue, [waiter], endpoint=self.stage,
-                                study_check=self._allowed if pmus else None) as (_, reason, _):
+                                study_check=self._allowed if pmus or self.markets else None,
+                                opportunistic=self.markets) as (_, reason, _):
             if reason == 'throttled':
                 self._blocked()
             if reason:
                 raise Refused(reason)
-            if not pmus and (reason := await self._allowed()):
+            if not pmus and not self.markets and (reason := await self._allowed()):
                 raise Refused(reason)
             sent = window = None
             limit = DOCUMENT_BYTES if '/events?' in url else 512 * 1024
@@ -125,15 +169,22 @@ class DirectReads:
                     raise Refused('execution_pre_decision')
                 if sent >= until:
                     raise Refused('cutoff_passed')
+                if self._ordinary_waiting():
+                    raise Refused('ordinary_collection_due')
                 usage = budget['usage'].get(venue)
                 if not _ordinary_reserve(usage, budget, native.concurrency, loop.time(), limit,
-                                         evidence=self.budget_stop, protect_listing=protect_listing):
+                                         evidence=self.forecast, markets=self.markets,
+                                         protect_listing=protect_listing or (self.markets and self.stage == 'book')):
+                    self.budget_stop = self.forecast
                     reset = sent + timedelta(seconds=self.budget_stop['reset_in_seconds'])
                     self.budget_stop.update(checked_at=sent.isoformat(), reset_at=reset.isoformat())
                     raise Refused('provider_budget')
                 window, deferred = native._reserve_dashboard_read(venue, limit, budget)
                 if deferred:
                     raise Refused('provider_budget')
+                if self.markets:
+                    evidence['capacity'] = dict(self.forecast)
+                window['study_requests'] = window.get('study_requests', 0) + 1
                 evidence['requested_at'] = sent.isoformat()
                 native.requests[venue] += 1
                 self.requests.append(evidence)
@@ -184,6 +235,13 @@ class DirectReads:
                 if window is not None:
                     window['reserved'] -= limit
                     window['bytes'] += size
+                    window['study_bytes'] = window.get('study_bytes', 0) + size
+                    if self.markets and evidence.get('status') == 200:
+                        seconds = (native.now() - sent).total_seconds()
+                        if seconds > 0:
+                            samples = window.setdefault('study_seconds', [])
+                            samples.append(seconds)
+                            del samples[:-16]
 
 
 class _PendingReads:
@@ -245,7 +303,7 @@ def _peer_timeout(first, peer, pending):
         return 0
     budget = native.ordinary_budget
     if not budget or not _ordinary_reserve(budget['usage'].get(first.job['venue']), budget,
-            native.concurrency, loop.time(), 512 * 1024, protect_listing=True):
+            native.concurrency, loop.time(), 512 * 1024, protect_listing=True, markets=first.markets):
         return 0
     return min(TURN_SECONDS + PMUS_CHECKPOINT_REQUEST_INTERVAL,
                remaining - 2 * PMUS_CHECKPOINT_REQUEST_INTERVAL)
@@ -436,7 +494,9 @@ async def verify_event(db, native, service, group, watch=None):
         else:
             proof, page = await availability_sgo.fetch(
                 service, event_id=event['sgo_event_id'], league=latest['original']['row']['league'],
-                starts_at=event['sgo_start'], deadline=deadline, allowed=allowed, watch=watch, freeze=freeze)
+                starts_at=event['sgo_start'], deadline=deadline, allowed=allowed, watch=watch, freeze=freeze,
+                markets=bool(latest['original'].get('markets')),
+                weak_only=not any(job['original'].get('markets', {}).get('purchase_range') for job in group))
         for job in group:
             started = native.now()
             result = await owned_thread(availability_sportsbook.verify, job['original'], page,
@@ -501,9 +561,11 @@ class AvailabilityWorker:
                                 await owned_thread(grade_batch, db)
                                 from app.storage.main_measurements import retain_close
                                 await owned_thread(retain_close, db)
+                            from app.storage import market_opportunities
+                            active = await owned_thread(market_opportunities.maintain, db, capacity_snapshot(self.native))
                             await owned_thread(main_sampler.sample, db, sampled,
                                                connector=self.connector, maintain=jobs.maintain, pool=pool)
-                            await asyncio.sleep(1)
+                            await asyncio.sleep(.2 if active else 1)
                         elif venue == 'sportsgameodds':
                             if group := await owned_thread(checks.claim_event, db):
                                 await verify_event(db, self.native, self.service, group, self.reader_watch)
@@ -514,7 +576,8 @@ class AvailabilityWorker:
                             # A continuing burst must not consume every turn
                             # until already verified purchases expire. Alternate
                             # one ready execution with one verification group.
-                            if (venue == 'polymarket_us' and job.get('paper_policy') in (verified_paper.POLICY, main_first.POLICY)
+                            if ((venue == 'polymarket_us' or job['original'].get('markets'))
+                                    and job.get('paper_policy') in (verified_paper.POLICY, main_first.POLICY)
                                     and (ready := await owned_thread(verified_paper.claim, db, venue))):
                                 await _verify_one(db, self.native, ready)
                         elif job := await owned_thread(verified_paper.claim, db, venue):

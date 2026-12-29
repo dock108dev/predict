@@ -119,8 +119,24 @@ def price(head, inputs, at, mode, controls, unavailable=None):
     sample['fresh'] = True
     depth = main_risk.evaluate(book, at=at, expected=expected(record), probability=ref['probability'],
                                fees_enabled=mode['enabled'])
-    ev = depth['modeled_net_ev']
     deadline = min(price_until, until, start, stamp(evidence['current_until']))
+    original = candidate(head, role, ref, mode, depth, at, deadline)
+    row = original['row']
+    ev = depth['modeled_net_ev']
+    reason = availability.unavailable(original, at, controls)
+    sample.update(ev=ev, covered=reason in (None, 'insufficient_displayed_size', 'effective_odds_out_of_range',
+                  'edge_below_threshold', 'confirmed_empty'), reason=reason or main_first.window(start-at,role['role']))
+    if sample['reason']:
+        return sample, None
+    row['calculation_until'] = min(deadline,start-main_first.CLOSE).isoformat()
+    return sample, original
+
+
+def candidate(head, role, ref, mode, depth, at, deadline):
+    """Freeze strategy terms alongside unmodified Markets evidence."""
+    saved = head['view']
+    book, record, game = head['book'], head['record'], head['game_link']
+    ev = depth['modeled_net_ev']
     row = {key:saved[key] for key in ('id','venue','game','league','family','period','side','line','kickoff',
            'selection_label','bet_id','native_source','canonical_game_id','revision','posted','times')}
     row.update(line_role=role['role'], liquidity=depth, calculation_until=deadline.isoformat(),
@@ -131,13 +147,7 @@ def price(head, inputs, at, mode, controls, unavailable=None):
     original = dict(row=row, book=book, record=record, game_link=game, reference=ref, fee_mode=mode,
                     paper_policy=main_first.POLICY, classification=role, verification='combined',
                     cutoff=at.isoformat(), version=main_risk.VERSION)
-    reason = availability.unavailable(original, at, controls)
-    sample.update(ev=ev, covered=reason in (None, 'insufficient_displayed_size', 'effective_odds_out_of_range',
-                  'edge_below_threshold', 'confirmed_empty'), reason=reason or main_first.window(start-at,role['role']))
-    if sample['reason']:
-        return sample, None
-    row['calculation_until'] = min(deadline,start-main_first.CLOSE).isoformat()
-    return sample, original
+    return original
 
 
 def price_game(db, game, at):
@@ -189,7 +199,7 @@ def _read(db, run, game, kickoff, at, writes):
     if not admission:
         return
     refusal = None
-    if originals:
+    if originals and not run.get('markets'):
         # Only economic changes (including a newly open member), never an
         # updated receipt id or clock, can start another comparison.
         for o in originals:

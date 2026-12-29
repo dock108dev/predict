@@ -29,7 +29,7 @@ def claim_event(db, *, extend=None):
         # One sportsbook reader. SKIP LOCKED also lets a finishing exchange
         # release its row without blocking unrelated events or Stop.
         rows = db.execute("""WITH candidates AS MATERIALIZED (
-                SELECT o.id
+                SELECT o.id, coalesce(o.original#>>'{markets,purchase_range}','false') AS priority
                 FROM public.availability_observation o
                 JOIN public.availability_run r ON r.id=o.run_id
                 WHERE o.disposition IN ('pending','checking') AND r.stopped_at IS NULL
@@ -37,7 +37,7 @@ def claim_event(db, *, extend=None):
                   AND NOT (COALESCE(o.result,'{}') ? 'sportsbook_claimed_at')
             ), anchor AS (
                 SELECT run_id, original FROM public.availability_observation
-                WHERE id=COALESCE(%s, (SELECT min(id) FROM candidates))
+                WHERE id=COALESCE(%s, (SELECT id FROM candidates ORDER BY priority DESC,id LIMIT 1))
             ), batch AS (
                 SELECT o.id FROM public.availability_observation o
                 JOIN candidates c ON c.id=o.id

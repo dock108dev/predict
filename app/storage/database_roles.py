@@ -127,6 +127,18 @@ def _grant_policy(db):
     if db.execute("SELECT to_regclass('public.main_paper_budget') IS NOT NULL AS present").fetchone()['present']:
         grant_updates(db, 'public', 'main_paper_budget', ('generation',), COLLECTOR)
         grant(db, 'INSERT, UPDATE', 'public', ('main_paper_game', 'main_paper_window'), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.market_opportunity_revision') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT', 'public', ('market_opportunity_revision', 'market_grade_history'), COLLECTOR)
+        grant_updates(db, 'public', 'market_opportunity_revision', ('status', 'closed_at', 'close_reason'), COLLECTOR)
+        grant(db, 'USAGE', 'public', ('market_opportunity_revision_id_seq', 'market_grade_history_id_seq'),
+              COLLECTOR, kind='SEQUENCE')
+    if db.execute("SELECT to_regclass('public.market_delivery') IS NOT NULL AS present").fetchone()['present']:
+        for role in (WEB, COLLECTOR):
+            grant(db, 'INSERT', 'public', ('market_delivery', 'market_delivery_gap'), role)
+            grant(db, 'USAGE', 'public', ('market_delivery_id_seq',), role, kind='SEQUENCE')
+            grant(db, 'INSERT, UPDATE', 'public', ('market_delivery_cursor',), role)
+        grant(db, 'UPDATE, DELETE', 'public', ('market_delivery',), COLLECTOR)
+        grant(db, 'INSERT, UPDATE, DELETE', 'public', ('market_delivery_timer',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.ev_experiment_depth') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('ev_experiment_depth',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.ev_experiment_checkpoint_commit') IS NOT NULL AS present").fetchone()['present']:

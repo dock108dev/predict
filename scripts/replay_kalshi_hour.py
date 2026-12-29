@@ -30,11 +30,11 @@ def study(path, hour):
                 yield delta, "first" if row["first"] == "True" else "other"
 
 
-def simulate(demand, *, paper, ordinary, size, confirmations=True):
+def simulate(demand, *, paper, ordinary, size, confirmations=True, markets=False):
     """Two serial GETs per dedicated check. Charge actual fixture bytes on completion."""
     if not 0 <= size <= READ or not 0 <= ordinary <= BUDGET["request_limit"]:
         raise ValueError("invalid fixture demand")
-    usage = dict(until=HOUR, requests=0, bytes=0, reserved=0)
+    usage = dict(until=HOUR, requests=0, bytes=0, reserved=0, study_requests=0, study_bytes=0)
     counts = Counter()
     events = []
     finishes = []
@@ -66,7 +66,9 @@ def simulate(demand, *, paper, ordinary, size, confirmations=True):
             counts["censored"] += 1
             continue
         while finishes and finishes[0][0] <= start:
-            _, used = heappop(finishes)
+            _, used, study_request = heappop(finishes)
+            if study_request:
+                usage["study_bytes"] += used
             usage["reserved"] -= READ
             usage["bytes"] += used
         if kind == "ordinary":
@@ -79,15 +81,17 @@ def simulate(demand, *, paper, ordinary, size, confirmations=True):
             if last is not None:
                 gaps.append(start - last)
             last = start
-        elif not _ordinary_reserve(usage, BUDGET, 3, start, READ):
+        elif not _ordinary_reserve(usage, BUDGET, 3, start, READ, markets=markets,
+                                   protect_listing=markets and stage == 1):
             counts[kind + "_blocked"] += 1
             continue
         counts[kind + "_sent"] += 1
         usage["reserved"] += READ
         usage["requests"] += 1
         delay = 0.2
-        heappush(finishes, (start + delay, size if kind == "ordinary" else 8192))
+        heappush(finishes, (start + delay, size if kind == "ordinary" else 8192, kind != "ordinary"))
         if kind != "ordinary":
+            usage["study_requests"] += 1
             free = start + delay
             # A timely start consumes a request even if completion is late.
             if free >= HOUR:
@@ -100,7 +104,7 @@ def simulate(demand, *, paper, ordinary, size, confirmations=True):
                 counts[kind + "_complete"] += 1
                 if kind == "first" and confirmations:
                     submit(free + 0.2, "execution", free + 0.2, 1)
-    used = usage["bytes"] + sum(amount for _, amount in finishes)
+    used = usage["bytes"] + sum(amount for _, amount, _ in finishes)
     assert usage["requests"] <= BUDGET["request_limit"] and used <= BUDGET["byte_limit"]
     return dict(
         counts,

@@ -114,6 +114,10 @@ def allowed(db, job, *, saving=False):
     if not mode['enabled'] or mode['revision'] != job['original']['fee_mode']['revision']:
         return 'fee_mode_changed'
     if job['original'].get('paper_policy') == main_first.POLICY:
+        if job['original'].get('markets'):
+            from .market_opportunities import current
+            if reason := current(db, job, at, execution=True):
+                return reason
         from .main_sampler import can_execute
         return can_execute(db, job['original'], at)
     return None
@@ -129,7 +133,7 @@ def decision_book(job):
     trigger, saved = job['observed_at'], job['committed_at']
     if (original.get('verification') != 'combined' or not result.get('timely')
             or result['disposition'] != 'confirmed' or not trigger < saved <= trigger + WINDOW
-            or original['row']['liquidity']['size_status'] != 'full_size'):
+            or (not original.get('markets') and original['row']['liquidity']['size_status'] != 'full_size')):
         return None
     exchange, sports = result['exchange'], result['sportsbook']
     if (exchange['disposition'] != 'confirmed' or sports['status'] != 'confirmed'

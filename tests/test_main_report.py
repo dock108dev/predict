@@ -116,3 +116,86 @@ def test_weekly_rejects_mutated_losing_candidate(field, wrong):
     first.update(main_decision=json.dumps(decision))
     with pytest.raises(ValueError, match="inconsistent main-first"):
         _decision(first, [first, second])
+
+
+def test_all_positive_coverage_includes_blocked_and_requires_both_sends_on_the_stronger_revision():
+    from app.research import market_opportunities as report
+
+    def revision(i, **overrides):
+        value = dict(
+            id=str(i),
+            opportunity_id=str(i),
+            run_id="run",
+            game="game",
+            name="Home at Away",
+            offer_id=str(i),
+            selection_key=str(i),
+            observed_at=NOW.isoformat(),
+            close_reason=None,
+            venue="kalshi",
+            family="total",
+            side="under",
+            line=str(i),
+            selection_label="Under",
+            status="verification_capacity",
+            purchase_range=False,
+        )
+        return dict(value, **overrides)
+
+    def check(revision, **overrides):
+        row = dict(
+            id=revision,
+            market_revision_id=revision,
+            exchange_sent_at=NOW.isoformat(),
+            sportsbook_requested_at=NOW.isoformat(),
+            disposition="inconclusive",
+            sportsbook_credits=1,
+            sportsbook_request_id="shared",
+            episode="group",
+            reason="timeout",
+            main_decision=None,
+            paper_status="contender",
+        )
+        return report.attempt(dict(row, **overrides))
+
+    # The only two-leg check was on revision 1. The subsequent stronger
+    # revision didn't get past the sportsbook guard. No attempt or receipt
+    # on either revision can cover the other.
+    rows = [revision(i) for i in range(1, 21)]
+    rows.append(revision(21, opportunity_id="1", offer_id="1", purchase_range=True))
+    attempts = [
+        check("1"),
+        check(
+            "21",
+            sportsbook_requested_at=None,
+            sportsbook_request_id=None,
+            sportsbook_reason="sgo_ordinary_busy",
+        ),
+    ]
+    result = report.summarize(rows, attempts, [])
+    assert result["counts"]["revisions"] == 21
+    assert result["metrics"] == {
+        "discovery_completeness": dict(numerator=None, denominator=None),
+        "verification_coverage": dict(numerator=1, denominator=20),
+        "purchase_range_verification_coverage": dict(numerator=0, denominator=1),
+        "verification_conclusiveness": dict(numerator=0, denominator=1),
+        "execution_success": dict(numerator=0, denominator=0),
+    }
+    assert result["rows"][0]["reason"] == "sgo_ordinary_busy"
+    assert result["counts"]["blocked"] == 20
+    assert result["attempt_outcomes"] == {"inconclusive": 1, "blocked": 1}
+
+    checks = [
+        check("1", disposition="edge_below_threshold"),
+        check("2", disposition="insufficient_depth"),
+    ]
+    result = report.summarize(
+        [revision(1), revision(2, venue="polymarket_us")], checks, []
+    )
+    assert result["counts"]["verified"] == result["counts"]["skipped"] == 2
+    assert (
+        result["counts"]["known_credits"]
+        == result["counts"]["sportsbook_requests"]
+        == 1
+    )
+    assert result["counts"]["groups"] == 1

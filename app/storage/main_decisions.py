@@ -75,7 +75,7 @@ def resolve(db):
                 db.execute("SELECT pg_notify('predict_availability',%s)", (selected['venue'],))
 
 
-def enroll(db, run, game, at: datetime, originals):
+def enroll(db, run, game, at: datetime, originals, *, capacity=None):
     """Serialize via the active run and the budget counter in repeatable read.
 
     No attempt can be retried while one cohort lacks a terminal paper verdict.
@@ -99,7 +99,7 @@ def enroll(db, run, game, at: datetime, originals):
         finished = {o['episode']:o['finished_at'] for o in previous if o['status'] in ('abstained','unfilled')}
         if any(o['episode'] not in finished for o in previous):
             return 'comparison_pending'
-        if at < max(finished.values()) + main_first.COOLDOWN:
+        if not run.get('markets') and at < max(finished.values()) + main_first.COOLDOWN:
             return 'comparison_cooldown'
         # A disappeared peer or a different ticker alone cannot reopen a
         # game. Retest a previously successful but unselected peer against
@@ -113,6 +113,11 @@ def enroll(db, run, game, at: datetime, originals):
         if omitted:
             originals = [o for o in originals if o['economic_key'] not in failures]
             originals[0] = dict(originals[0], unchanged_failures=omitted)
+    if run.get('markets'):
+        from app.collection.market_capacity import group_blocker
+        until = min(stamp(o['row']['calculation_until']) for o in originals)
+        if reason := group_blocker(originals, min(5, (until-at).total_seconds()), capacity):
+            return reason
     if reason := reserve(db, run, game, originals):
         return reason
     episode = uuid4()
@@ -123,4 +128,8 @@ def enroll(db, run, game, at: datetime, originals):
             VALUES (%s,%s,%s,%s,%s,%s,'main_first',%s,%s)""",
             (run['id'], hashed([row['venue'],row['bet_id']]),episode,row['venue'],row['revision'],
              Jsonb(original),stamp(row['calculation_until']),at))
+    if run.get('markets'):
+        db.execute("""UPDATE public.market_opportunity_revision SET status='checking'
+            WHERE run_id=%s AND id=ANY(%s)""",
+            (run['id'], [o['markets']['revision_id'] for o in originals]))
     db.execute("SELECT pg_notify('predict_availability','cohort')")

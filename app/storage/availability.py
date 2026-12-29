@@ -30,14 +30,14 @@ def control(db, action, expected_run):
         prior = db.execute("""SELECT id::text,stopped_at FROM public.availability_run
             ORDER BY started_at DESC LIMIT 1 FOR UPDATE""").fetchone()
         active = prior and prior['stopped_at'] is None
-        if (prior and prior['id']) != expected_run or action not in ('start', 'start_paper', 'start_main', 'stop'):
+        if (prior and prior['id']) != expected_run or action not in ('start', 'start_paper', 'start_main', 'start_markets', 'stop'):
             raise SelectionError('Study changed. Refresh before changing the run.')
-        if action in ('start', 'start_paper', 'start_main') and not active:
+        if action in ('start', 'start_paper', 'start_main', 'start_markets') and not active:
             run = str(uuid4())
             settings = SETTINGS
             if action == 'start_paper':
                 settings = dict(SETTINGS, paper_policy=verified_paper.POLICY, execution_window_ms=5000)
-            elif action == 'start_main':
+            elif action in ('start_main', 'start_markets'):
                 from app.comparison import main_risk
                 from .main_sampler import ORIGINAL_RETRY
                 settings = dict(version='availability-2', paper_policy=main_first.POLICY, retry_policy=ORIGINAL_RETRY,
@@ -45,7 +45,17 @@ def control(db, action, expected_run):
                     observation_hours=24, main_minutes=60, alternate_minutes=30, stop_minutes=5,
                     cooldown_seconds=int(main_first.COOLDOWN.total_seconds()), execution_window_ms=5000,
                     dispatch_target_ms=1000, result_window_ms=5000, reference='sportsgameodds', venues=list(VENUES))
-            db.execute('INSERT INTO public.availability_run(id,settings) VALUES (%s,%s)', (run, Jsonb(settings)))
+                if action == 'start_markets':
+                    from .main_sampler import SURPLUS_RETRY
+                    from .native_trading_dashboard import ALTERNATE_ODDS_LIMIT
+                    settings.update(version='markets-1', retry_policy=SURPLUS_RETRY, cooldown_seconds=0,
+                                    discovery='positive_after_fees', net_win_usd='25',
+                                    alternate_odds_limit=ALTERNATE_ODDS_LIMIT, admission='markets_first')
+            created = db.execute('INSERT INTO public.availability_run(id,settings) VALUES (%s,%s) RETURNING started_at',
+                                 (run, Jsonb(settings))).fetchone()
+            if action == 'start_markets':
+                from .market_delivery import start
+                start(db, run, created['started_at'])
         elif action == 'stop' and active:
             run = prior['id']
             db.execute('UPDATE public.availability_run SET stopped_at=clock_timestamp() WHERE id=%s', (run,))
@@ -61,7 +71,8 @@ def control(db, action, expected_run):
 
 def active_run(db):
     # Never hold a control lock over HTTP.
-    return db.execute("""SELECT id,started_at,pressure,settings->>'paper_policy' AS paper_policy,
+    return db.execute("""SELECT id,started_at,stopped_at,pressure,settings->>'version'='markets-1' AS markets,
+        settings->'alternate_odds_limit' AS alternate_odds_limit,settings->>'paper_policy' AS paper_policy,
         settings->>'retry_policy' AS retry_policy FROM public.availability_run
         WHERE stopped_at IS NULL""").fetchone()
 
@@ -91,7 +102,7 @@ def rejected(sgo, payload):
                               (payload.get('row') or {}).get('reference_checked_at'))
 
 
-def unavailable(payload, at, controls):
+def unavailable(payload, at, controls, *, check_strategy=True):
     row, book = payload['row'], payload['book']
     paused, pauses, sgo = controls
     venue = book['venue']
@@ -111,7 +122,7 @@ def unavailable(payload, at, controls):
         return 'reference_missing'
     if not (payload.get('fee_mode') or {}).get('enabled'):
         return 'fees_disabled'
-    if not row['liquidity'].get('qualifies'):
+    if check_strategy and not row['liquidity'].get('qualifies'):
         return row['calculation'].get('reason') or 'outside_rule'
     return None
 

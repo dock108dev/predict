@@ -11,12 +11,16 @@ from uuid import uuid4
 
 from app.comparison.sgo_reference import BEST_BOOKS
 from app.diagnostics import failure
+from app.storage.availability import WINDOW
 from app.storage.store import stamp
 
-from .activity_collector import ActivityBudgetDelayed, budget_admit
+from .activity_collector import ActivityBudgetDelayed, budget_admit, daily_shares
 from .current_policy import aggregate_provider, aggregate_scope
 from .experiment_acquisition import late_protection_until
-from .native_reference_refresh import DISTANT_EVENT_BATCH
+from .market_capacity import weak_turn_available
+from .native_reference_refresh import (
+    DISTANT_EVENT_BATCH, REQUEST_SPACING, NativeReferenceRefresh, working_due_at,
+)
 from .shutdown import cancel_and_join
 from .sportsgameodds_adapter import matches_single_event
 from .sportsgameodds_collector import AccountAdmissionDelayed, GuardedPageCollector, InvalidProviderPage
@@ -46,13 +50,61 @@ def _protected(worker):
     return objects + max(worker.page_limit, DISTANT_EVENT_BATCH), requests + 1
 
 
-def _admit(worker, at, *, recovered=False):
+def _scheduled_objects(worker, at):
+    """Forecast the next operating cycle from the same event clocks as Markets."""
+    until = at + timedelta(minutes=15)
+    count = 0
+    for event in worker.events.values():
+        start = stamp(event['starts_at'])
+        if start <= at or not worker.event_in_scope(event, at):
+            continue
+        last = stamp(event.get('working_poll_at') or event['received_at'])
+        if event.get('last_polled_at'):
+            last = max(last, stamp(event['last_polled_at']))
+        due = max(at, working_due_at(last, start))
+        while due < min(until, start):
+            count += 1
+            due = working_due_at(due, start)
+    # Distant turns can return multiple objects. Reserve those as well.
+    return min(count, DISTANT_EVENT_BATCH * ((until - at) // REQUEST_SPACING))
+
+
+def _markets_room(worker, at, objects, evidence):
+    """Only use accrued working credits after due work, exposure and reserves."""
+    plan = worker.ordinary_planning_snapshot(at)
+    if plan.get('reason'):
+        raise Blocked(plan['reason'])
+    discovery = worker.ledger.rolling_objects(worker.window_id, since=operating_day_start(at),
+                                               include_since=True, category='discovery')
+    _, working = daily_shares(plan['daily_allowance'])
+    plan.update(working_objects_per_day=working, observed_at=at.isoformat(), discovery_day_exposure=discovery)
+    accrued = NativeReferenceRefresh._accrued(plan, at)
+    scheduled = _scheduled_objects(worker, at)
+    walk = worker.metrics.get('ordinary_poll_plan') or {}
+    due = worker.metrics.get('next_refresh_at')
+    next_walk = walk.get('discovery_walk_objects', 0) if due and stamp(due) <= at + timedelta(minutes=15) else 0
+    # Protected includes one ordinary page. Do not count that same page twice.
+    reserve = objects + max(0, scheduled + next_walk - max(worker.page_limit, DISTANT_EVENT_BATCH))
+    if evidence is not None:
+        evidence['capacity'] = dict(accrued=accrued, available=plan['available'], scheduled=scheduled,
+                                    discovery=next_walk, reserve=reserve)
+    if accrued <= scheduled or plan['available'] <= reserve:
+        raise Blocked('sgo_ordinary_headroom')
+
+
+def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evidence=None):
     """Apply study-only ceilings inside the shared slot, before reservation."""
     ledger, window = worker.ledger, worker.window_id
     objects, requests = _protected(worker)
     budget_admit(ledger, window, 1 + objects, at)
-    if ledger.request_capacity(window, now=at)['available'] < 1 + requests:
+    rate = ledger.request_capacity(window, now=at)
+    if rate['available'] < 1 + requests:
         raise Blocked('sgo_request_headroom')
+    if markets:
+        _markets_room(worker, at, objects, evidence)
+        if weak_only and not weak_turn_available(rate, requests, at, WINDOW.total_seconds()):
+            raise Blocked('sgo_purchase_headroom')
+        return
     cycle = ledger.rolling_objects(window, since=at - timedelta(minutes=15), lane=LANE)
     # An extra turn recovered from contention leaves the last study credit
     # for an ordinary first attempt. Uncertain reservations count as used.
@@ -242,7 +294,7 @@ def _check_event(page, event_id, league, start):
         raise Blocked('sgo_event_unavailable')
 
 
-async def _read(worker, event_id, league, start, deadline, allowed, evidence, freeze):
+async def _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only):
     params = worker.params(event_ids=[event_id], include_alternates=True)
     params['bookmakerID'] = ','.join(BEST_BOOKS)
     protected = _protected(worker)
@@ -252,8 +304,9 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
 
     async def eligible(_):
         _check_worker(worker, league, start, deadline, evidence=evidence)
-        _admit(worker, worker.now(), recovered=('initial_reader_gate' in evidence
-                                                or 'before_scheduled_turn' in evidence))
+        _admit(worker, worker.now(), markets=markets, weak_only=weak_only, evidence=evidence,
+               recovered=('initial_reader_gate' in evidence
+                          or 'before_scheduled_turn' in evidence))
         return True
 
     async def authority(check):
@@ -313,7 +366,8 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
     return page
 
 
-async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watch=None, freeze=None):
+async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watch=None, freeze=None,
+                markets=False, weak_only=False):
     """Return JSON-safe transport evidence and a parsed Page or None."""
     evidence = dict(status='unverified', reason=None, event_id=event_id, request_id=None,
                     requested_at=None, received_at=None, receipt_sha256=None, credits=0)
@@ -332,7 +386,7 @@ async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watc
             loop = asyncio.get_running_loop()
             entered = loop.time()
             try:
-                page = await _read(worker, event_id, league, start, deadline, allowed, evidence, freeze)
+                page = await _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only)
                 if not hasattr(worker, 'verification_turn_seconds'):
                     worker.verification_turn_seconds = deque(maxlen=TRACE_LIMIT)
             finally:

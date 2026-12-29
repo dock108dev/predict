@@ -172,7 +172,18 @@ def _decision(attempt, cohort):
     return decision
 
 
-def main_coverage(rows):
+def _market_origin(row):
+    # The positive Markets test and provisional $10 purchase test have
+    # different sizes. Only verification and execution need qualified terms.
+    try:
+        return bool(row["opportunity_id"] and int(row["market_revision_id"]) > 0
+                    and F(row["markets_ev"]) > 0
+                    and row["purchase_range"] == str(_priced(row, "original_")))
+    except (KeyError, TypeError, ArithmeticError, ValueError):
+        return False
+
+
+def main_coverage(rows, *, markets=False):
     """One comparison per episode, at most one purchase per game across retries."""
     groups = group(rows, "episode")
     counts = Counter({"Decision cohorts": len(groups), "Contenders": len(rows)})
@@ -180,7 +191,8 @@ def main_coverage(rows):
     for episode, cohort in groups.items():
         game = cohort[0]["canonical_game_id"]
         if (not game or episode == "unknown"
-                or any(r["canonical_game_id"] != game or not _priced(r, "original_") for r in cohort)):
+                or any(r["canonical_game_id"] != game or not (
+                    _market_origin(r) if markets else _priced(r, "original_")) for r in cohort)):
             raise ValueError("invalid main-first cohort")
         picked = [r for r in cohort if r["paper_pick"]]
         if len(picked) > 1 or any(r["paper_status"] == "filled" and not r["paper_pick"] for r in cohort):
@@ -424,7 +436,13 @@ def evaluate(rows, meta, prior=None):
     start, end = validate(rows, meta)
     policy = meta["run"]["settings"]["paper_policy"]
     if policy == main_first.POLICY:
-        counts, attempts, decisions = main_coverage(rows)
+        markets = meta["run"]["settings"].get("version") == "markets-1"
+        counts, attempts, decisions = main_coverage(rows, markets=markets)
+        if markets:
+            ledger = meta["market_opportunities"]
+            if ledger["counts"]["attempts"] != len(rows) or ledger["counts"]["groups"] != counts["Decision cohorts"]:
+                raise ValueError("inconsistent Markets membership")
+            counts["Positive opportunities"] = ledger["counts"]["opportunities"]
         saved = (meta.get("paper") or {}).get("decisions")
         if saved is not None:
             csv_decisions = {r["episode"]: json.loads(r["main_decision"]) for r in attempts}

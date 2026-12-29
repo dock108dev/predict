@@ -482,3 +482,117 @@ class Recovery(PregameFixture):
             recovered = db.execute('SELECT disposition FROM availability_observation').fetchall()
             assert len(recovered) == 2 and all(r['disposition'] == 'interrupted' for r in recovered)
             assert db.execute('SELECT ended_at FROM availability_gap').fetchone()['ended_at']
+
+
+class MarketsDelivery(PregameFixture):
+    """A disconnected consumer must see each accepted change after reconnect."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        with self.connect() as db:
+            db.execute("TRUNCATE availability_run,native_trading_offer,native_trading_snapshot CASCADE")
+
+    def _start(self, db):
+        availability.control(db, 'start_markets', None)
+        return availability.active_run(db)
+
+    async def test_baseline_ordered_reentry_and_ack_rollback(self):
+        from app.storage import market_delivery
+        from tests.main_first_fixture import now, publish
+
+        with self.connect() as db:
+            publish(db, minutes=55, alternate=False, price='.42')
+            run = self._start(db)
+            head = db.execute("SELECT book,record FROM native_trading_offer").fetchone()
+            at = now()
+            books = {}
+            for i, price in enumerate(('.42', '.66', '.42')):
+                observed = (at + timedelta(seconds=i)).isoformat()
+                books[i] = dict(head['book'], _record=head['record'], sequence=100+i, source_at=observed,
+                                received_at=observed, levels=[dict(price=price, quantity='50')],
+                                receipts=[dict(status=200, received_at=observed,
+                                               date=format_datetime(stamp(observed), usegmt=True))])
+            at += timedelta(seconds=3)
+            with db.transaction(force_rollback=True):
+                native_trading.publish(db, books, at=at)
+            assert len(db.execute("SELECT id FROM market_delivery").fetchall()) == 1
+            result = native_trading.publish(db, books, at=at)
+            assert result['published'] == 3, result
+            native_trading.prune_snapshots(db, at + timedelta(hours=1))
+        with self.connect() as db:
+            with db.transaction(force_rollback=True):
+                assert market_delivery.drain(db, run, at)
+            assert market_delivery.pending(db, run['id'])
+            assert not db.execute("SELECT 1 FROM market_opportunity_revision").fetchone()
+            assert market_delivery.drain(db, run, at)
+            assert market_delivery.drain(db, run, at)
+            rows = db.execute("SELECT * FROM market_opportunity_revision ORDER BY id").fetchall()
+            assert len(rows) == len({r['opportunity_id'] for r in rows}) == 2
+            assert rows[0]['close_reason'] == 'nonpositive'
+            assert rows[1]['closed_at'] is None
+            assert not market_delivery.pending(db, run['id'])
+
+    async def test_no_ticks_open_and_close_with_expired_execution_quote(self):
+        from app.storage import market_delivery
+        from tests.main_first_fixture import publish
+
+        with self.connect() as db:
+            kickoff = publish(db, minutes=61, alternate=False, expire=25, price='.42')
+            run = self._start(db)
+            assert market_delivery.drain(db, run, kickoff)
+            [row] = db.execute("SELECT * FROM market_opportunity_revision").fetchall()
+            assert row['observed_at'] == kickoff - timedelta(minutes=60)
+            assert row['closed_at'] == kickoff - timedelta(minutes=5)
+            assert row['close_reason'] == 'purchase_closed'
+
+    async def test_pressure_cannot_roll_back_markets_or_certify_delivery(self):
+        from unittest.mock import patch
+        from app.storage import market_delivery
+        from tests.main_first_fixture import publish, now
+
+        with self.connect() as db:
+            run = self._start(db)
+            with patch.object(market_delivery, 'DELIVERY_LIMIT', 1):
+                publish(db, minutes=55, price='.41')
+            assert db.execute("SELECT count(*) n FROM native_trading_offer").fetchone()['n'] == 2
+            assert market_delivery.blocked(db, run['id'])
+            assert not market_delivery.drain(db, run, now())
+            assert db.execute("SELECT reason FROM availability_gap").fetchone()['reason'] == 'delivery_capacity'
+
+    async def test_superseded_sportsbook_positive_and_fee_correction_without_a_book_tick(self):
+        from app.comparison import fee_mode
+        from app.storage import market_delivery
+        from tests.main_first_fixture import now, publish
+        from tests.test_availability_sportsbook import body
+
+        with self.connect() as db:
+            kickoff = publish(db, minutes=55, alternate=False, price='.51')
+            run = self._start(db)
+            for pair in [('-150', '+150'), ('-110', '-110'), ('-150', '+150')]:
+                at = now()
+                data = json.loads(body(at, kickoff=kickoff))
+                for odd in data['data'][0]['odds'].values():
+                    for book in odd['byBookmaker'].values():
+                        book.update(odds=pair[odd['sideID'] == 'under'], overUnder='7.5',
+                                    lastUpdatedAt=at.isoformat(), altLines=[])
+                receipt = parse_page(json.dumps(data).encode(), at.isoformat())
+                rows = prepare_page(receipt)
+                with db.transaction():
+                    changes = []
+                    upsert_rows(db, rows, dashboard_changes=changes)
+                    queue_page(db, [item for item, _ in changes], received_at=at,
+                               receipt_sha256=receipt.receipt_sha256)
+            # Only one mutable display generation survived. No worker, browser,
+            # exchange refresh or dashboard projection ran during these pages.
+            assert db.execute("SELECT count(*) n FROM native_trading_reference_pending").fetchone()['n'] == 1
+            fee_mode.set_enabled(db, False)
+            fee_mode.set_enabled(db, True)
+            assert market_delivery.drain(db, run, now())
+            records = db.execute("SELECT cause,original,close_reason FROM market_opportunity_revision ORDER BY id").fetchall()
+            assert [r['close_reason'] for r in records] == ['nonpositive', 'fees_disabled', None]
+            assert [r['cause'].split(':')[0] for r in records] == ['sportsbook', 'sportsbook', 'fee']
+            assert all(F(r['original']['reference']['probability']) == F(3, 5) for r in records)
+            with db.transaction():
+                drain_references(db, at=now())
+            assert market_delivery.drain(db, run, now())
+            assert db.execute("SELECT count(*) n FROM market_opportunity_revision").fetchone()['n'] == 3

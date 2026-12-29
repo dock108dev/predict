@@ -576,7 +576,7 @@ class NativeExperimentDepth:
             return at, 'throttled', None
         return at, None, live
 
-    async def _admit_start(self, venue, waiters, permits, study_check, endpoint):
+    async def _admit_start(self, venue, waiters, permits, study_check, endpoint, opportunistic):
         pmus = venue == 'polymarket_us'
         study = study_check is not None
         loop = asyncio.get_running_loop()
@@ -597,6 +597,11 @@ class NativeExperimentDepth:
                         self.pmus.counts['book_window_deferred'] += 1
                         return at, 'capacity_unavailable', None
                     if delay > 0:
+                        if opportunistic:
+                            # A future experiment start never owns an ordinary turn.
+                            await turns.aclose()
+                            await asyncio.sleep(delay)
+                            continue
                         await asyncio.sleep(delay)
                 if pmus:
                     await turns.enter_async_context(self.pmus.turn(study))
@@ -616,8 +621,27 @@ class NativeExperimentDepth:
                     if delay >= (max(w.cutoff for w in waiters) - sent).total_seconds():
                         return sent, 'cutoff_passed', None
                     if delay > 0:
+                        if opportunistic:
+                            # A future experiment start never owns an ordinary turn.
+                            await turns.aclose()
+                            await asyncio.sleep(delay)
+                            continue
                         await asyncio.sleep(delay)
                 semaphore = self.semaphores[venue]
+                if opportunistic:
+                    # Recheck authority outside transport and dispatch locks.
+                    # Any intervening ordinary start invalidates the forecast.
+                    prior = self.pmus.last
+                    await turns.aclose()
+                    if reason := await study_check():
+                        return self.now(), reason, None
+                    if pmus and (recovery is not self.pmus.cooldown or prior != self.pmus.last
+                                 or not self.pmus.ready.is_set() or self.pmus.start.locked()):
+                        continue
+                    if semaphore.locked() or semaphore is not self.semaphores[venue]:
+                        return self.now(), 'ordinary_collection_due', None
+                    await permits.enter_async_context(semaphore)
+                    return self._admission(venue, waiters)
                 await permits.enter_async_context(semaphore)
                 sent, reason, waiter = self._admission(venue, waiters)
                 # A refusal can arrive and its pause can expire while a
@@ -652,7 +676,7 @@ class NativeExperimentDepth:
             await permits.aclose()
 
     @asynccontextmanager
-    async def _slot(self, venue, waiters, *, endpoint, study_check=None):
+    async def _slot(self, venue, waiters, *, endpoint, study_check=None, opportunistic=False):
         """Pace actual starts. Retain only the transport permit during I/O."""
         async with AsyncExitStack() as permits:
             sent, reason, waiter = self._admission(venue, waiters)
@@ -662,7 +686,8 @@ class NativeExperimentDepth:
                 timeout = (waiter.cutoff - sent).total_seconds() if study_check else None
                 try:
                     async with asyncio.timeout(timeout):
-                        sent, reason, waiter = await self._admit_start(venue, waiters, permits, study_check, endpoint)
+                        sent, reason, waiter = await self._admit_start(
+                            venue, waiters, permits, study_check, endpoint, opportunistic)
                 except TimeoutError:
                     reason = 'capacity_unavailable'
             # No suspension before the caller's synchronous reservation.

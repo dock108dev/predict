@@ -545,6 +545,13 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         links, timing_links, pregame_clocks = {}, {}, {}
         registered = {game["event"]["id"] for game in games if game["registered"]}
         count = 0
+        from .availability import active_run
+        markets = None
+        if any(b.get('venue') in EXCHANGE_LOCKS for b in observations.values()):
+            markets = active_run(db)
+            if markets and not markets.get('markets'):
+                markets = None
+        deliveries = []
         refs, reference_main_lines, priced_expiries = {}, {}, {}
         notices, confirmations, quote_lane_publications = {}, {}, {}
         study_updates = []
@@ -794,7 +801,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             source_start = stamp(game_link["sgo_start"]) if game_link.get("sgo_start") else None
             if (eid, source_start) not in cached:
                 rows = (read_event(db, eid, bookmakers=CURRENT_BOOKS.union(math.BEST_BOOKS), dashboard=True,
-                                   strikes=strikes, novig_outcomes=novig_outcomes)
+                                   strikes=strikes, novig_outcomes=novig_outcomes, include_mains=bool(markets))
                         if eid else [])
                 if source_start is not None:
                     rows = [row for row in rows if stamp(row["facts"]["starts_at"]) == source_start]
@@ -976,6 +983,15 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 inserted = _write_heads(db, [values]).get(snapshot, 0)
             if receipt["venue"] in ("kalshi", "polymarket_us"):
                 study_updates.append(payload)
+            if markets and receipt["venue"] in EXCHANGE_LOCKS:
+                # The SGO admission packet already covers a deferred board
+                # projection. Clock-only book renewals do not create work.
+                validity = ("reason", "continuity_lost_at", "fee_valid_until",
+                            "terms_valid_until", "phase_valid_until", "identity_valid_until")
+                if (changed_book or prior_link != game_link or prior["record"] != record
+                        or prior["fee_mode"] != mode or not prior["active"]
+                        or any(receipt.get(k) != prior["book"].get(k) for k in validity)):
+                    deliveries.append(payload)
             if not inserted:
                 note_input(incoming, cid, "excluded", "native_revision_already_published", "admission",
                            snapshot_id=snapshot)
@@ -1104,7 +1120,11 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         if study_updates:
             from .availability import capture, guarded_capture
 
-            guarded_capture(db, capture, study_updates, at)
+            if deliveries:
+                from .market_delivery import exchange as deliver
+                deliver(db, markets, at, deliveries, cached, mode, exchange)
+            if not markets:
+                guarded_capture(db, capture, study_updates, at)
         result = dict(state="ready", published=count, references=refs, reference_main_lines=reference_main_lines,
                       priced_expiries=priced_expiries, side_outcomes=side_outcomes,
                       feed_publications=feed_publications, quote_lane_publications=quote_lane_publications)

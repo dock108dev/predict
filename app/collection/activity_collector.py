@@ -55,6 +55,12 @@ def check_monitor_window(run, page):
             raise ValueError("returned_event_outside_collection_window")
 
 
+def daily_shares(allowance):
+    """Unspent discovery credits never belong to an independent reader."""
+    discovery = allowance // 4
+    return discovery, allowance - discovery
+
+
 def budget_admit(ledger, window_id, requested, at):
     """Read exposure, never alter or release a reservation/hold to fit a mode."""
     if ledger is None or window_id is None:
@@ -237,8 +243,7 @@ class ActivityCollector:
         walk_objects = sum(league_objects.values())
         # Actual consumption and outstanding holds from every lane are
         # accounted for by the shared ledger before dispatch.
-        ordinary = plan['daily_allowance']
-        discovery = ordinary // 4
+        discovery, working = daily_shares(plan['daily_allowance'])
         interval = status['settings']['monitor_interval_seconds']
         spent = self.worker.ledger.rolling_objects(self.worker.window_id, since=operating_day_start(at),
                                                  include_since=True, category='discovery')
@@ -248,7 +253,7 @@ class ActivityCollector:
         turn_objects = discovery_available if full_walk_fits else min(
             discovery_available, max(1, ceil(discovery * interval / 86400)))
         plan.update(observed_at=at.isoformat(), discovery_walk_objects=walk_objects, discovery_objects_per_day=discovery,
-                    working_objects_per_day=ordinary-discovery,
+                    working_objects_per_day=working,
                     discovery_pace_seconds=pace, discovery_league_objects=league_objects,
                     discovery_day_exposure=spent, discovery_full_walk_fits=full_walk_fits,
                     discovery_turn_objects=turn_objects)

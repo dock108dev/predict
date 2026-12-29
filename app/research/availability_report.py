@@ -18,7 +18,7 @@ from app.storage.availability import SETTINGS, WINDOW
 from app.storage.store import hashed, stamp
 from app.storage.verified_paper import POLICY
 from app.comparison.main_first import POLICY as MAIN_POLICY
-from . import exchange_checks, paper_diagnostics, verified_portfolio, verified_report
+from . import exchange_checks, market_opportunities, paper_diagnostics, verified_portfolio, verified_report
 from .workspace import UnknownSelection
 
 PAGE_SIZE = 25
@@ -196,6 +196,9 @@ _CURRENT_GRADE = """
 _ROWS = """
 SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.revision, o.change_reason,
        o.original#>>'{row,id}' AS offer_id, o.original#>>'{game_link,sgo_start}' AS sportsbook_start,
+       o.original#>>'{markets,revision_id}' AS market_revision_id,
+       o.original#>>'{markets,ev}' AS markets_ev,
+       (o.original#>>'{markets,purchase_range}')::bool AS purchase_range,
        o.original->'classification' AS main_classification, o.result->'decision' AS main_decision,
        o.original->>'evaluated_at' AS evaluated_at, o.deadline AS quote_deadline,
        c.sportsbook->>'pricing_started_at' AS sportsbook_pricing_started_at,
@@ -338,6 +341,9 @@ def _records(db, run_id, through, *, export=False, paper=False):
     with db.cursor(name="study_report") as cursor:
         cursor.execute(_ROWS, (export, export, export, paper, run_id, through, through))
         for record in cursor:
+            if record["market_revision_id"] is None:
+                for key in ("market_revision_id", "markets_ev", "purchase_range"):
+                    del record[key]
             if not export:
                 del record["original_input_prices"], record["checked_input_prices"]
                 del record["sportsbook_attempted_prices"]
@@ -456,11 +462,11 @@ def _matches(row, filters):
 
 
 def _bands(row):
-    price = F(row["original_best_price"])
+    price = F(row["original_best_price"] or 0)
     ev = (
         F(row["original_modeled_net_ev_pct"]) / 100
         if row["original_modeled_net_ev_pct"]
-        else F(row["original_modeled_net_ev"])
+        else F(row["original_modeled_net_ev"] or 0)
     )
     lead = stamp(row["kickoff"]) - stamp(row["committed_at"]) if row["kickoff"] else None
     latency = row["result_ms"]
@@ -472,12 +478,14 @@ def _bands(row):
         family=row["family"],
         line_role=row.get("line_role") or "unknown",
         sportsbook_line_role=row.get("sportsbook_line_role") or "unknown",
-        odds="−500 to −200"
+        odds="Unavailable" if not price else "Shorter than −500" if price > F(5, 6)
+        else "Longer than +500" if price < F(1, 6) else "−500 to −200"
         if price >= F(2, 3)
         else "Between −200 and +200"
         if price > F(1, 3)
         else "+200 to +500",
-        ev="3% to <5%"
+        ev="Unavailable" if row["original_modeled_net_ev"] is None
+        else "Below 3%" if ev < F(3, 100) else "3% to <5%"
         if ev < F(1, 20)
         else "5% to <10%"
         if ev < F(1, 10)
@@ -556,15 +564,15 @@ def _observe(group, row):
     # Records arrive newest first. For a tied high, show when it first appeared.
     ev = row["original_modeled_net_ev"]
     group["first_at"] = row["committed_at"]
-    exact = F(ev)
-    if exact >= F(group["high"]):
+    exact = F(ev) if ev is not None else None
+    if exact is not None and (group["high"] is None or exact >= F(group["high"])):
         group.update(
             high=ev,
             high_pct=row["original_modeled_net_ev_pct"],
             high_at=row["committed_at"],
             high_venue=row["venue"],
         )
-    if exact < F(group["low"]):
+    if exact is not None and (group["low"] is None or exact < F(group["low"])):
         group.update(low=ev, low_pct=row["original_modeled_net_ev_pct"])
     if row.get("paper_status"):
         paper = group.setdefault("paper", Counter())
@@ -763,7 +771,7 @@ def _csv_value(value):
     return value
 
 
-def _export(records, filters, *, paper=False):
+def _export(records, filters, *, paper=False, origins=None):
     columns = COLUMNS
     odds = {}
     if paper:
@@ -774,6 +782,8 @@ def _export(records, filters, *, paper=False):
             for stage in ("original", "checked", "execution")
             for name, source in (("average", "modeled_average_price"), ("fair", "fair_probability"))
         }
+    if origins is not None:
+        columns += market_opportunities.ATTEMPT_COLUMNS
     output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
     try:
         line = StringIO(newline="")
@@ -781,6 +791,8 @@ def _export(records, filters, *, paper=False):
         writer.writerow((*columns, *odds))
         for row in records:
             if _matches(row, filters):
+                if origins is not None:
+                    row["opportunity_id"] = origins[row["market_revision_id"]]
                 writer.writerow([
                     *(_csv_value(row[key]) for key in columns),
                     *(verified_report.american_price(row[key]) for key in odds.values()),
@@ -827,6 +839,7 @@ def read(
     through=None,
     history_key=None,
     full_measurements=False,
+    opportunity_filters=None,
 ):
     runs = db.execute("""SELECT id::text,started_at,stopped_at,settings,worker_at,pressure
         FROM public.availability_run ORDER BY started_at DESC""").fetchall()
@@ -844,7 +857,11 @@ def read(
     if history_key:
         return history(records, history_key, page=page, filters=filters or {})
     if export:
-        return _export(records, filters or {}, paper=paper)
+        origins = None
+        if run and run["settings"].get("version") == "markets-1":
+            origins = {row["id"]: row["opportunity_id"] for row in db.execute(
+                "SELECT id::text, opportunity_id::text FROM public.market_opportunity_revision WHERE run_id=%s", (run_id,))}
+        return _export(records, filters or {}, paper=paper, origins=origins)
     # The first query fixes the report snapshot, which can include a heartbeat
     # committed after BEGIN. Sample health before processing the full run.
     at = db.execute("SELECT clock_timestamp() AS at").fetchone()["at"]
@@ -867,7 +884,14 @@ def read(
     )
     fills = []
     window = (run["started_at"], run["stopped_at"] or at, through, gaps) if paper else None
+    markets = bool(run and run["settings"].get("version") == "markets-1")
+    if markets:
+        records = list(records)
     report = summarize(records, page=page, filters=filters, paper=paper, fills=fills, window=window)
+    if markets and through is None:
+        report["market_opportunities"] = market_opportunities.read(
+            db, run, at, [market_opportunities.attempt(row) for row in reversed(records)], gaps,
+            page=page, size=PAGE_SIZE, filters=opportunity_filters, full=full_measurements)
     main = bool(run and run["settings"].get("paper_policy") == MAIN_POLICY)
     if main:
         from app.storage import main_measurements
@@ -928,17 +952,25 @@ def detail(db, observation_id):
     return row
 
 
-def snapshot(db, run_id):
+def snapshot(db, run_id, *, cut=None):
     """Export membership, current corrections and closing proofs in one read-only snapshot."""
     from shutil import copyfileobj
     from zipfile import ZipFile, ZIP_DEFLATED
     from .workspace import SelectionError
 
     report = read(db, run_id=run_id, full_measurements=True)
+    ledger = report.get("market_opportunities")
+    if cut and (not ledger or ledger["cut"] != cut):
+        raise SelectionError("This run changed. Refresh Opportunities before exporting a new snapshot.")
     if not report["paper"]:
         raise SelectionError("Choose a verified paper run.")
     with SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b") as output:
         with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+            if ledger:
+                market_opportunities.archive_tables(archive, db, report, _csv_value)
+                # The normalized files carry the full population.
+                ledger.pop("rows")
+                ledger.pop("decisions")
             archive.writestr("context.json", json.dumps(report, ensure_ascii=False, allow_nan=False))
             with archive.open("opportunities.csv", "w") as sink, read(
                 db, run_id=run_id, export=True
