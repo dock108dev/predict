@@ -1343,7 +1343,7 @@ def main_grade(db, trade, state):
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
-class MainFirstStudy(LatestBoardFixture):
+class MarketsStudy(LatestBoardFixture):
     async def asyncSetUp(self):
         with self.connect() as db:
             database_roles.enable(db)
@@ -1460,6 +1460,13 @@ class MainFirstStudy(LatestBoardFixture):
                         evaluate(members, context)
                 assert not errors
             await browser.close()
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class MainFirstStudy(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            database_roles.enable(db)
 
     async def test_review_choice_stop_history_correction_and_weekly_snapshot(self):
         from fractions import Fraction as F

@@ -186,7 +186,7 @@ def _snapshot(db, run_id, at, source, events):
     args = (list(availability.VENUES), at, *([list(events)] if events else []))
     mode = fee_mode.read(db)
     games = trading.anchors(db, at)
-    cache = {}
+    cache, identities = {}, {}
     with db.cursor(name='market_delivery_seed') as cursor:
         cursor.execute(f"""SELECT o.book,o.record,o.active,o.game_link,
             (s.payload->'row') - ARRAY['other_quotes','liquidity','display','calculation'] AS view
@@ -199,7 +199,11 @@ def _snapshot(db, run_id, at, source, events):
                 event = old.get('sgo_event_id')
                 if not event:
                     continue
-                current = trading.link(head['record']['event'], games, prior=old)
+                native = head['record']['event']
+                key = trading.hashed([native, old])
+                if key not in identities:
+                    identities[key] = trading.link(native, games, prior=old)
+                current = identities[key]
                 if any(old.get(k) != current.get(k) for k in (*trading._DASHBOARD_OCCURRENCE, 'status')):
                     head['reason'] = 'occurrence_changed'
                 if event not in cache:
@@ -213,10 +217,17 @@ def revalue(db, at, source, events=None):
 
 def start(db, run_id, at):
     """Called inside Start under exclusive publication admission."""
+    from app.collection.runtime_status import AUTHORITY_LOCK
+    db.execute("SELECT pg_advisory_xact_lock_shared(%s)", (AUTHORITY_LOCK,))
     db.execute("""INSERT INTO public.market_delivery_cursor
         SELECT %s,lane,endpoint,0 FROM unnest(%s::text[]) lanes(lane)
         CROSS JOIN unnest(ARRAY['published','consumed']) endpoints(endpoint)""", (run_id, list(LANES)))
-    _snapshot(db, run_id, stamp(at), 'start', None)
+    try:
+        _snapshot(db, run_id, stamp(at), 'start', None)
+        _check_budget(db)
+    except (DeliveryFault, BudgetStop, ValueError, OSError) as error:
+        from app.research.workspace import SelectionError
+        raise SelectionError('Cannot start the study. Check evidence storage and Markets inputs.') from error
 
 
 def frontier(db, run_id):
@@ -270,10 +281,13 @@ def _observe(db, run, state, at, cause):
             reason = 'reference_interrupted'
     if at >= end:
         reason = expired
-    observe(db, run, head, inputs, at, mode, cause, reason=reason)
+    excluded = observe(db, run, head, inputs, at, mode, cause, reason=reason)
     if reason or at >= end:
         return None
-    return min([end, *(start - lead for lead in main_first.OPEN.values() if at < start - lead)])
+    if excluded in ('main_not_open', 'alternate_not_open'):
+        opening = start - main_first.OPEN[excluded.removesuffix('_not_open')]
+        return opening if opening < end else None
+    return None if excluded else end
 
 
 def _save_timer(db, run_id, offer, state, due, origin, prior=None):
@@ -287,7 +301,8 @@ def _save_timer(db, run_id, offer, state, due, origin, prior=None):
     _, (end, expired) = _expiry(state['head'])
     venue = state['head']['book']['venue']
     data, digest = _pack({'close': expired} if due == end else state)
-    db.execute("""INSERT INTO public.market_delivery_timer VALUES(%s,%s,%s,%s,%s,%s,%s)
+    db.execute("""INSERT INTO public.market_delivery_timer
+        (run_id,offer_id,venue,due_at,origin,witness,digest) VALUES(%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT(run_id,offer_id) DO UPDATE SET venue=excluded.venue,due_at=excluded.due_at,
         origin=excluded.origin,witness=excluded.witness,digest=excluded.digest""",
         (run_id, offer, venue, due, origin, data, digest))
@@ -373,7 +388,7 @@ def _read(db, run, at):
     if positions != dict(frontier(db, run_id)):
         if len(packets) < TURN:
             raise DeliveryFault('delivery_missing_predecessor')
-        _check_budget(db, run_id)
+        _check_budget(db)
         return False
     if gap := db.execute("SELECT * FROM public.market_delivery_gap WHERE run_id=%s", (run_id,)).fetchone():
         availability.gap(db, run, 'all', gap['reason'], since=gap['observed_at'])
@@ -390,7 +405,7 @@ def _read(db, run, at):
             db.execute('DELETE FROM public.market_delivery_timer WHERE run_id=%s AND offer_id=%s',
                        (run_id, timer['offer_id']))
     if timers or packets:
-        _check_budget(db, run_id)
+        _check_budget(db)
     if len(timers) == TURN * BATCH:
         return False
     if stopped or gap:
@@ -398,11 +413,11 @@ def _read(db, run, at):
     return not gap
 
 
-def _check_budget(db, run_id):
+def _check_budget(db):
     from .market_opportunities import full
 
     _capacity(db, 0)
-    if full(db, run_id):
+    if full(db):
         raise DeliveryFault('decision_capacity')
 
 

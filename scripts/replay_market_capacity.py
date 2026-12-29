@@ -50,13 +50,19 @@ def waves(games, policy, *, service_ms=200):
     waits, dispatch = [], []
     prior = {}
     free = [0, 0]
+    last_turn = [-1] * games
     paid = 0
     first = None
     sgo_free = 0
     for second, ev in WAVES:
         arrival = second * 1000
         # Select one open group per exchange. SGO is a shared serial reader.
-        for game in range(games):
+        pending = set(range(games))
+        while pending:
+            def order(game):
+                return max(arrival, free[game % 2]), last_turn[game], game
+            game = min(pending, key=order)
+            pending.remove(game)
             lane = game % 2
             ready = max(arrival, free[lane])
             if ready >= arrival + 12_000:
@@ -70,6 +76,7 @@ def waves(games, policy, *, service_ms=200):
                     reasons['comparison_cooldown'] += 1
                     continue
             groups[game] += 1
+            last_turn[game] = ready
             waits.append(ready - arrival)
             # PMUS has a minimum half-second gap between all study starts.
             spacing = max(service_ms, round(BOOK_INTERVAL * 1000) if lane else 0)

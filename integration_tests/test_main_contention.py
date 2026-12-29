@@ -133,6 +133,46 @@ class MainContention(LatestBoardFixture):
                 assert db.execute('SELECT status,reason FROM verified_paper_attempt').fetchall() == [
                     dict(status='abstained',reason='comparison_incomplete')]
 
+    async def test_markets_oversized_checks_preserve_dispatch_and_stop(self):
+        from app.storage import main_measurements, market_opportunities
+
+        with self.connect() as db:
+            prior = self.run
+            for first, oversized, stop in [('exchange', 'sportsbook', False),
+                                            ('sportsbook', 'exchange', False),
+                                            ('exchange', 'sportsbook', True),
+                                            ('sportsbook', 'sportsbook', False)]:
+                availability.control(db, 'stop', prior)
+                prior = availability.control(db, 'start_markets', prior)['run_id']
+                market_opportunities.maintain(db)
+                job = jobs.claim(db, K)
+                sports_job, = checks.claim_event(db)
+                sent = now().isoformat()
+                values = dict(
+                    exchange=dict(availability_result.unknown('timeout'), sent_at=sent,
+                                  requests=[dict(receipt_id='native', requested_at=sent, endpoint='book')]),
+                    sportsbook=dict(status='unverified', reason='timeout', request_id='paid',
+                                    requested_at=sent, credits=1))
+                values[oversized]['payload'] = 'x' * main_measurements.RESULT_LIMIT
+                second = 'sportsbook' if first == 'exchange' else 'exchange'
+                claims = dict(exchange=job, sportsbook=sports_job)
+                checks.save(db, claims[first], first, values[first])
+                if stop:
+                    availability.control(db, 'stop', prior)
+                checks.save(db, claims[second], second, values[second])
+                row = db.execute('SELECT disposition,result FROM availability_observation WHERE id=%s',
+                                 (job['id'],)).fetchone()
+                result = row['result']
+                assert row['disposition'] == ('stopped' if stop else 'inconclusive')
+                assert result['reason'] == ('owner_stop' if stop else 'verification_capacity')
+                assert result['exchange']['sent_at'] == result['sportsbook']['requested_at'] == sent
+                assert result['requests'][0]['receipt_id'] == 'native'
+                assert result['sportsbook']['request_id'] == 'paid' and result['sportsbook']['credits'] == 1
+                assert 'payload' not in result[oversized]
+                assert not paper.claim(db, K)
+                if stop:
+                    prior = availability.control(db, 'start_main', prior)['run_id']
+
     async def test_lost_claim_reconciles_before_cooldown_and_changed_retry(self):
         with self.connect() as db:
             main_sampler.sample(db,{})

@@ -25,7 +25,9 @@ def reject_reference(db, event, reason):
     """Keep the receipt barrier across later successes for unrelated games and restarts."""
     from .sportsgameodds_reference import notify_dashboard_reference_change
     from .store import hashed, stamp
+    from . import market_delivery, native_trading
 
+    db.execute('SELECT pg_advisory_xact_lock(%s)', (native_trading.PUBLICATION_LOCK,))
     row = db.execute("""SELECT state FROM public.current_row_state
         WHERE kind='source' AND identity='sportsgameodds' FOR UPDATE""").fetchone()
     if not row or row['state'].get('state') != 'available':
@@ -39,6 +41,8 @@ def reject_reference(db, event, reason):
     barriers[key] = dict(received_at=event['received_at'], starts_at=event['starts_at'], reason=reason)
     db.execute("""UPDATE public.current_row_state SET state=jsonb_set(state,'{rejected_events}',%s)
         WHERE kind='source' AND identity='sportsgameodds'""", (Jsonb(barriers),))
+    market_delivery.revalue(db, db.execute("SELECT clock_timestamp() AS at").fetchone()['at'],
+                            'reference_rejected', [key])
     notify_dashboard_reference_change(db, [event['league']], hashed([key, event['received_at'], reason]))
     return True
 

@@ -5,6 +5,7 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 from app.comparison import main_first
+from app.comparison.source_clock import exchange_expiry
 from .store import encoded, hashed, stamp
 
 
@@ -22,6 +23,22 @@ def _candidate(o):
                 effective_odds=terms.get('effective_odds'), reason=reason)
 
 
+def _known_alternate(member):
+    original = member['original']
+    prior = original['classification']
+    if prior['role'] != 'alternate':
+        return False
+    if not original.get('markets'):
+        return True
+    # A book may move its main line between discovery and verification.
+    # A missing exchange result is harmless only when the independent
+    # sportsbook evidence still establishes the lower-ranked role.
+    sports = (member['result'] or {}).get('sportsbook') or {}
+    current = sports.get('classification') or {}
+    return (sports.get('status') == 'confirmed' and sports.get('timely') is True
+            and all(k in current and current[k] == prior[k] for k in ('role', 'anchor', 'strike')))
+
+
 def comparison(rows):
     candidates = [_candidate(o) for o in rows]
     winner, reason = main_first.choose(candidates)
@@ -30,7 +47,11 @@ def comparison(rows):
     for candidate, o in zip(candidates, rows, strict=True):
         if o['disposition'] in ('confirmed','price_moved','insufficient_depth','edge_below_threshold'):
             continue
-        if winner and winner['role'] == 'main' and candidate['role'] == 'alternate':
+        known = _known_alternate(o)
+        if o['original'].get('markets') and candidate['role'] == 'alternate':
+            # An interrupted verifier may append its receipt after selection.
+            candidate['alternate_confirmed'] = known
+        if winner and winner['role'] == 'main' and known:
             continue
         winner, reason = None, 'comparison_incomplete'
         break
@@ -55,12 +76,26 @@ def resolve(db):
             HAVING count(p.observation_id)=0 AND bool_and(o.persisted_at IS NOT NULL)
             ORDER BY min(o.id)""", (run['id'],)).fetchall()
         for item in ready:
-            rows = db.execute("""SELECT id,original,result,disposition,venue FROM public.availability_observation
+            rows = db.execute("""SELECT id,original,result,disposition,venue,deadline,persisted_at FROM public.availability_observation
                 WHERE run_id=%s AND episode=%s ORDER BY id FOR UPDATE""",
                 (run['id'], item['episode'])).fetchall()
             decision = comparison(rows)
             selected = next((o for o in rows if o['original']['row']['id'] == decision['winner']), rows[0])
             game = selected['original']['row']['canonical_game_id']
+            if decision['winner'] and selected['original'].get('markets'):
+                from .availability import WINDOW
+                # The first response can expire while another reader is still working.
+                # Only an alternate is unable to displace a verified main.
+                main = selected['original']['classification']['role'] == 'main'
+                until = selected['persisted_at'] + WINDOW
+                for peer in rows:
+                    if main and peer['original']['classification']['role'] == 'alternate':
+                        continue
+                    book = peer['result']['exchange']['book']
+                    until = min(until, peer['deadline'], exchange_expiry(book, stamp(book['valid_until'])))
+                decision['valid_until'] = until.isoformat()
+                if db.execute("SELECT clock_timestamp() >= %s expired", (until,)).fetchone()['expired']:
+                    decision.update(winner=None, reason='comparison_expired')
             if len(encoded(dict(selected['result'], decision=decision))) > RESULT_LIMIT:
                 decision = dict(winner=None, reason='decision_capacity', cutoff=decision['cutoff'])
             db.execute("""UPDATE public.availability_observation SET result=result || %s
@@ -110,7 +145,10 @@ def enroll(db, run, game, at: datetime, originals, *, capacity=None):
         failures = {o['economic_key']: str(o['id']) for o in previous
                     if o['disposition'] != 'confirmed' or o['winner']}
         omitted = [failures[key] for key in sorted(current.intersection(failures))]
-        if omitted:
+        # A changed Markets comparison needs fresh proof for every potential
+        # winner. Suppress a wholly unchanged cohort above, never drop a
+        # previously inconclusive main from a new comparison.
+        if omitted and not run.get('markets'):
             originals = [o for o in originals if o['economic_key'] not in failures]
             originals[0] = dict(originals[0], unchanged_failures=omitted)
     if run.get('markets'):

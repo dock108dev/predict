@@ -90,7 +90,7 @@ def allowed(db, job, *, dispatch=False, sportsbook=False):
     if (job['venue'] in paused or 'sportsgameodds' in paused
             or pauses.get(job['venue'], job['detected_at']) > job['detected_at']):
         return 'source_paused'
-    if dispatch and job.get('original', {}).get('markets'):
+    if job.get('original', {}).get('markets'):
         from .market_opportunities import current
         if reason := current(db, job, at):
             return reason

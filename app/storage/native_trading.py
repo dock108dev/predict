@@ -551,6 +551,9 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             markets = active_run(db)
             if markets and not markets.get('markets'):
                 markets = None
+        if markets:
+            from app.collection.runtime_status import LATEST_HTTP_PAUSES_SQL
+            pauses = {r['source']: r['paused_at'] for r in db.execute(LATEST_HTTP_PAUSES_SQL)}
         deliveries = []
         refs, reference_main_lines, priced_expiries = {}, {}, {}
         notices, confirmations, quote_lane_publications = {}, {}, {}
@@ -988,7 +991,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 # projection. Clock-only book renewals do not create work.
                 validity = ("reason", "continuity_lost_at", "fee_valid_until",
                             "terms_valid_until", "phase_valid_until", "identity_valid_until")
-                if (changed_book or prior_link != game_link or prior["record"] != record
+                pause = pauses.get(receipt["venue"])
+                restored = (pause and prior and stamp(prior["book"]["received_at"]) <= pause
+                            < stamp(receipt["received_at"]))
+                if (changed_book or restored or prior_link != game_link or prior["record"] != record
                         or prior["fee_mode"] != mode or not prior["active"]
                         or any(receipt.get(k) != prior["book"].get(k) for k in validity)):
                     deliveries.append(payload)

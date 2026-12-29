@@ -1,5 +1,7 @@
 # Paper portfolios and backtests
 
+See the [Markets paper experiment](markets-experiment.md) for positive opportunities, independent checks and purchase-range coverage.
+
 Open **Experiments** to see committed T−10 paper tickets and their sporting
 grades. The ledger compares realized and expected P&L for the same graded
 tickets. Data retains protected checkpoints and original responses. Existing

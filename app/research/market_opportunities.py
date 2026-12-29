@@ -6,10 +6,10 @@ from io import TextIOWrapper
 import json
 
 from app.storage.store import hashed
+from . import verified_grades
 from .workspace import SelectionError
 
 CONCLUSIVE = {"confirmed", "price_moved", "insufficient_depth", "edge_below_threshold"}
-SETTLED = {"win", "loss", "push", "void"}
 ATTEMPT_COLUMNS = ("market_revision_id", "opportunity_id", "markets_ev", "purchase_range")
 REVISION_COLUMNS = ("id", "run_id", "opportunity_id", "game", "offer_id", "selection_key", "cause",
                     "observed_at", "purchase_range", "status", "closed_at", "close_reason", "original")
@@ -23,15 +23,10 @@ GRADE_COLUMNS = ("id", "observation_id", "recorded_at", "grade")
 def revisions(db, run_id, *, full=False):
     # The export carries the original witnesses. Do not deserialize full L2 books
     # or duplicate their bytes in the ordinary report.
-    columns = """original#>'{markets}' AS markets, original#>'{row,liquidity}' AS terms,
-        original#>>'{row,game}' AS name, original#>>'{row,venue}' AS venue,
+    columns = """original#>>'{row,game}' AS name, original#>>'{row,venue}' AS venue,
         original#>>'{row,selection_label}' AS selection_label,
         original#>>'{row,family}' AS family, original#>>'{row,line}' AS line,
-        original#>>'{row,period}' AS period, original#>>'{row,side}' AS side,
-        original#>>'{row,revision}' AS revision, original#>>'{book,received_at}' AS received_at,
-        original#>>'{book,source_at}' AS source_at, original#>>'{book,levels,0,quantity}' AS quantity,
-        original#>>'{book,levels,0,price}' AS price, original->'reference' AS reference,
-        original#>>'{classification,role}' AS role"""
+        original#>>'{row,side}' AS side"""
     with db.cursor(name="markets_revisions") as cursor:
         cursor.execute("""SELECT id::text, run_id::text, opportunity_id::text, game, offer_id,
             selection_key, cause, observed_at, purchase_range, status, closed_at, close_reason, """
@@ -42,6 +37,22 @@ def revisions(db, run_id, *, full=False):
                 if record[clock]:
                     record[clock] = record[clock].isoformat()
             yield record
+
+
+def _page_evidence(db, run_id, rows):
+    # Fetch terms for the visible page only. Exports stream complete original
+    # evidence separately, without decoding it again for the summary.
+    wanted = {int(r["id"]): r for item in rows for r in item["revisions"]}
+    if not wanted:
+        return
+    for record in db.execute("""SELECT id, original->'markets' AS markets,
+        original#>'{row,liquidity}' AS terms, original#>>'{row,period}' AS period,
+        original#>>'{row,revision}' AS revision, original#>>'{book,received_at}' AS received_at,
+        original#>>'{book,source_at}' AS source_at, original#>>'{book,levels,0,quantity}' AS quantity,
+        original#>>'{book,levels,0,price}' AS price, original->'reference' AS reference,
+        original#>>'{classification,role}' AS role
+        FROM public.market_opportunity_revision WHERE run_id=%s AND id=ANY(%s)""", (run_id, list(wanted))):
+        wanted[record.pop("id")].update(record)
 
 
 def _frontier(db, run_id, at):
@@ -77,7 +88,9 @@ def attempt(row):
     selected = bool(decision.get("winner") and decision["winner"] == row["offer_id"])
     conclusive = both and disposition in CONCLUSIVE
     paper = row["paper_status"]
-    if disposition in ("checking", "pending"):
+    if disposition == "stopped":
+        outcome = "stopped"
+    elif disposition in ("checking", "pending"):
         outcome = "pending"
     elif not both:
         outcome = "blocked"
@@ -109,7 +122,9 @@ def _outcome(last, attempts):
         member = last["attempts"][-1]
         return member["outcome"], member["explanation"]
     status = last["status"]
-    if status in ("queued", "checking", "comparison_pending"):
+    if status == "checking":
+        return "inconclusive", "missing_verification_attempt"
+    if status in ("queued", "comparison_pending"):
         return "pending", status
     if status in ("superseded", "stopped", "already_filled", "purchase_closed"):
         return status, last["close_reason"] or status
@@ -172,7 +187,8 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
         if filters.get("outcome") and filters["outcome"] != outcome:
             continue
         search = filters.get("search", "").casefold().strip()
-        if search and not any(search in str(value).casefold() for value in interval.values()):
+        if search and not any(search in str(interval[k]).casefold() for k in
+                              ("name", "selection_label", "family", "line", "side", "reason", "opportunity_id")):
             continue
         summaries.append(interval)
     summaries.sort(key=lambda s: int(s["latest_revision_id"]), reverse=True)
@@ -192,13 +208,34 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
                   blocked=outcomes["blocked"], inconclusive=outcomes["inconclusive"],
                   sportsbook_requests=len(requests), known_credits=sum(n or 0 for n in requests.values()),
                   unknown_charges=sum(n is None for n in requests.values()))
+    totals = verified_grades.summary(dict(
+        status=m["paper_status"], venue=m["venue"],
+        grade={k.removeprefix("grade_"): v for k,v in m.items() if k.startswith("grade_")}
+    ) for m in checked if m["selected"])["overall"]
+    counts.update(settled=totals["graded"]+totals["pushes"]+totals["voids"], pending_results=totals["pending"],
+                  unresolved=totals["unresolved"])
     metrics = dict(
         discovery_completeness=_ratio(None, None),
         verification_coverage=_ratio(counts["covered"], counts["opportunities"]),
         purchase_range_verification_coverage=_ratio(counts["range_covered"], counts["purchase_range"]),
         verification_conclusiveness=_ratio(counts["conclusive"], counts["both"]),
-        execution_success=_ratio(counts["filled"], counts["selected"]),
+        execution_success=_ratio(sum(m["paper_status"] == "filled" for m in checked),
+                                 sum(m["selected"] for m in checked)),
     )
+    # Group by occurrence, not game label. A single venue-wide number
+    # can hide a game with no timely purchase-range checks.
+    splits = []
+    for field in ("game", "venue"):
+        grouped = {}
+        for item in summaries:
+            key = item[field]
+            group = grouped.setdefault(key, dict(dimension=field, key=key,
+                label=item["name"] if field=="game" else key, opportunities=0, covered=0,
+                purchase_range=0, range_covered=0))
+            group["opportunities"] += 1
+            for measure in ("covered", "purchase_range", "range_covered"):
+                group[measure] += item[measure]
+        splits.extend(grouped.values())
     start = (page - 1) * size
     rows = summaries if full else summaries[start:start+size]
     decisions = {}
@@ -207,7 +244,8 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
         for m in members[item["opportunity_id"]]:
             if m["episode"] in groups:
                 decisions[m["episode"]] = groups[m["episode"]]
-    return dict(counts=counts, outcomes=outcomes, metrics=metrics, rows=rows, decisions=decisions,
+    return dict(counts=counts, outcomes=outcomes, metrics=metrics, rows=rows, decisions=decisions, results=totals, splits=splits,
+                uncovered_reasons=Counter(s["reason"] for s in summaries if not s["covered"]),
                 attempt_outcomes=Counter(m["outcome"] for m in checked), page=page,
                 has_next=start+size < len(summaries), filters=filters)
 
@@ -222,6 +260,8 @@ def read(db, run, at, attempts, gaps, **options):
                   [[r["id"], r["status"], r["closed_at"], r["close_reason"]] for r in changes],
                   attempts])
     report = summarize(changes, attempts, grades, **options)
+    if not options["full"]:
+        _page_evidence(db, run["id"], report["rows"])
     report.update(frontier=frontier, cut=cut)
     return report
 
@@ -264,7 +304,7 @@ def archive_tables(archive, db, report, csv_value):
                 for provider, phase, rid, sent, credits in calls:
                     if not sent:
                         continue
-                    request = requests.setdefault((provider, rid or mid, phase, sent),
+                    request = requests.setdefault((provider, rid or (mid, phase, sent)),
                         dict(provider=provider, phase=phase, request_id=rid, requested_at=sent,
                              credits=credits, members=[]))
                     request["members"].append(mid)

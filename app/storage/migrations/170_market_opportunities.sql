@@ -55,3 +55,23 @@ $$;
 CREATE TRIGGER market_grade_version AFTER UPDATE OF grade ON public.verified_paper_attempt
     FOR EACH ROW WHEN (NEW.grade IS NOT NULL AND NEW.grade IS DISTINCT FROM OLD.grade)
     EXECUTE FUNCTION public.market_grade_version();
+
+-- The first deferred INSERT trigger samples the group's admission clock.
+-- Later members share its exact timestamp. Existing policies still use
+-- their individual deferred clock. No writer supplies this timestamp.
+CREATE INDEX market_comparison_members ON public.availability_observation(run_id,episode,id)
+    WHERE original ? 'markets';
+
+CREATE OR REPLACE FUNCTION public.availability_commit_clock() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    admission timestamptz;
+BEGIN
+    IF NEW.original ? 'markets' THEN
+        SELECT committed_at INTO admission FROM public.availability_observation
+        WHERE run_id=NEW.run_id AND episode=NEW.episode AND id<NEW.id AND original ? 'markets'
+        ORDER BY id LIMIT 1;
+    END IF;
+    UPDATE public.availability_observation SET committed_at=coalesce(admission,clock_timestamp()) WHERE id=NEW.id;
+    RETURN NULL;
+END;
+$$;

@@ -60,6 +60,7 @@ def ordinary_forecast(window, now, horizon):
     size = window['bytes'] - window.get('study_bytes', 0)
     return requests, ceil(requests * size / ordinary)
 
+
 def weak_turn_available(rate, protected, at, window_seconds):
     """Pace weak-only checks until the oldest charged request rolls off.
 

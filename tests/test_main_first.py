@@ -33,6 +33,33 @@ def test_ranking():
             assert policy.choose(order)[0] == expected
 
 
+def test_unresolved_alternate_requires_fresh_role_in_markets_comparison():
+    from app.storage.main_decisions import comparison
+
+    def member(ident, role, status):
+        row = dict(id=ident, revision='r', venue='kalshi', family='total', side='over', line='8.5')
+        classification = dict(role=role, anchor='7.5', strike='8.5', distance='1')
+        original = dict(markets=dict(revision_id=ident), row=row, classification=classification, cutoff='cut')
+        return dict(id=ident, original=original, disposition=status,
+                    result=dict(liquidity=dict(modeled_net_ev='.04')))
+
+    main = member(1, 'main', 'confirmed')
+    peer = member(2, 'alternate', 'inconclusive')
+    same = peer['original']['classification']
+    checked = dict(status='confirmed', timely=True, classification=same)
+    for sports in ({}, dict(status='unverified', reason='main_anchor_missing'),
+                   dict(checked, timely=False), dict(checked, classification=dict(same, role='main')),
+                   dict(checked, classification=dict(same, anchor='9.5')), checked):
+        peer['result']['sportsbook'] = sports
+        for order in permutations([main, peer]):
+            assert comparison(order)['winner'] == (1 if sports == checked else None)
+    # Archived policy comparisons used the originally known role.
+    peer['result'].clear()
+    for row in main, peer:
+        del row['original']['markets']
+    assert comparison([peer,main])['winner'] == 1
+
+
 @pytest.mark.parametrize('role,opens',[('main',60),('alternate',30)])
 def test_boundaries(role, opens):
     for seconds in (opens*60+1,opens*60,opens*60-1,301,300,299):

@@ -75,6 +75,33 @@ def _verdict(job, evidence, at, reason):
         return availability_result.unknown('combined_evidence_invalid')
 
 
+def _compact(evidence, terminal):
+    """Keep dispatch and billing facts even when the pricing evidence cannot fit."""
+    # The workers generate IDs and timestamps locally. Each exchange leg
+    # has at most a book and a status/listing request. Drop provider payloads.
+    def fields(row, keys):
+        return {key: row[key] for key in keys if key in row}
+
+    facts = fields(evidence, ('sportsbook_claimed_at', 'stage'))
+    if terminal:
+        facts.update(fields(evidence, ('decision', 'disposition', 'reason', 'timely', 'flags')))
+    else:
+        facts.update(availability_result.unknown('verification_capacity'))
+    clocks = ('persisted_at', 'timely')
+    if 'exchange' in evidence:
+        facts['exchange'] = dict(fields(evidence['exchange'], (*clocks, 'sent_at', 'response_at')),
+                                 disposition='inconclusive', reason='verification_capacity')
+    if 'requests' in evidence:
+        facts['requests'] = [fields(req, ('consumer', 'endpoint', 'receipt_id', 'requested_at',
+                                          'received_at', 'status', 'retry_after', 'sha256'))
+                             for req in evidence['requests']]
+    if 'sportsbook' in evidence:
+        facts['sportsbook'] = dict(fields(evidence['sportsbook'], (*clocks, 'requested_at', 'received_at',
+            'pricing_started_at', 'priced_at', 'request_id', 'receipt_sha256', 'event_id', 'credits',
+            'http_status', 'retry_at')), status='unverified', reason='verification_capacity')
+    return facts
+
+
 def save(db, job, leg, value):
     """Write one independent verdict even when its peer failed or Stop won."""
     from .availability_jobs import allowed
@@ -127,11 +154,15 @@ def save(db, job, leg, value):
             # Leave room for clocks and the decision. An oversized response
             # can never authorize a fill, including after restart.
             if len(encoded(evidence)) > RESULT_LIMIT - 16 * 1024:
-                if terminal:
+                if job['original'].get('markets'):
+                    evidence = _compact(evidence, terminal)
+                elif terminal:
                     return
-                evidence = dict(availability_result.unknown('verification_capacity'),
-                                **{leg: dict(reason='verification_capacity')})
-                disposition = 'inconclusive'
+                else:
+                    evidence = dict(availability_result.unknown('verification_capacity'),
+                                    **{leg: dict(reason='verification_capacity')})
+                if not terminal:
+                    disposition = 'inconclusive'
                 exchange_until = None
         # Sample after pricing, inside the write itself. Keep both leg
         # verdicts but make the stored overall verdict agree with the row.

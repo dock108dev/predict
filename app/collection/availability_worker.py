@@ -74,7 +74,9 @@ def capacity_snapshot(native):
         if venue == 'polymarket_us':
             delay = max(delay, native.pmus.next_book(at) - now, native.pmus.next_start(at) - now,
                         native.last_study_dispatch + PMUS_CHECKPOINT_REQUEST_INTERVAL - now)
-        service = (window or {}).get('study_seconds')
+        # Do not make an obsolete latency estimate a permanent refusal.
+        service = [seconds for end, seconds in (window or {}).get('study_seconds', ())
+                   if now - end < WINDOW.total_seconds()]
         snapshot[venue] = dict(requests=max(0, requests-estimate['ordinary_requests']) if fits else 0,
                                delay=max(0., delay), service=median(service) if service else 0.)
     return snapshot
@@ -240,7 +242,7 @@ class DirectReads:
                         seconds = (native.now() - sent).total_seconds()
                         if seconds > 0:
                             samples = window.setdefault('study_seconds', [])
-                            samples.append(seconds)
+                            samples.append((loop.time(), seconds))
                             del samples[:-16]
 
 
@@ -576,7 +578,7 @@ class AvailabilityWorker:
                             # A continuing burst must not consume every turn
                             # until already verified purchases expire. Alternate
                             # one ready execution with one verification group.
-                            if ((venue == 'polymarket_us' or job['original'].get('markets'))
+                            if ((venue == 'polymarket_us' or job.get('original', {}).get('markets'))
                                     and job.get('paper_policy') in (verified_paper.POLICY, main_first.POLICY)
                                     and (ready := await owned_thread(verified_paper.claim, db, venue))):
                                 await _verify_one(db, self.native, ready)

@@ -21,7 +21,7 @@ SURPLUS_RETRY = 'required-quantity-v2'
 
 
 def retry_key(original, policy=ORIGINAL_RETRY):
-    """Only called for eligible, sized orders. Never edit the captured book."""
+    """Normalize surplus only for provably full orders. Never edit the captured book."""
     row = original['row']
     role = original['classification']
     terms = availability.terms(original)
@@ -36,9 +36,11 @@ def retry_key(original, policy=ORIGINAL_RETRY):
     # Completeness is for the posted ask. Deeper levels beyond the
     # price limit cannot contribute to this order or certify its size.
     lower_bound = depth.get('availability_is_lower_bound')
+    economic_skip = original.get('markets') and depth.get('reason') in (
+        'edge_below_threshold', main_risk.ODDS_REASON)
     if (depth.get('full_size_supported') is not True or type(lower_bound) is not bool
             or (lower_bound and original['book'].get('complete') is not False)
-            or depth.get('price_limit_policy') != 'posted_ask' or depth.get('reason')
+            or depth.get('price_limit_policy') != 'posted_ask' or (depth.get('reason') and not economic_skip)
             or original['book'].get('reason') or terms['quantity'] is None):
         raise ValueError('retry_depth_unverified')
     available = F(terms['quantity'])
@@ -290,7 +292,12 @@ def sample(db, cache, *, connector=None, maintain=None, pool=None):
         key = (run['id'],r['kickoff'],window,r['changed'],r['members'],r['revision'])
         last, sampled = cache.get(game,(None, run['started_at']))
         if window[0] and not window[2]:
-            if last != key or at-sampled >= main_first.COOLDOWN:
+            # Markets-driven checks consume publications directly. Sample
+            # diagnostics at their reporting cadence, rotating one game per turn.
+            if run.get('markets'):
+                if not last or last[:3] != key[:3] or at-sampled >= timedelta(seconds=30):
+                    early.append((sampled,r,key))
+            elif last != key or at-sampled >= main_first.COOLDOWN:
                 due.append((r,key))
         elif not last or last[:3] != key[:3] or at-sampled >= timedelta(minutes=1 if window[2] else 5):
             early.append((sampled,r,key))

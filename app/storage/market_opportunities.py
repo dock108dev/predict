@@ -1,4 +1,5 @@
 """Positive Markets intervals. Delivery, admission and verification have distinct clocks."""
+from collections import defaultdict
 from fractions import Fraction as F
 from uuid import uuid4
 
@@ -7,14 +8,28 @@ from psycopg.types.json import Jsonb
 
 from app.collection.native_trading_identity import expected
 from app.comparison import fee_mode, main_first, main_risk
-from app.comparison.source_clock import exchange_expiry
 from . import availability, main_decisions, main_measurements, main_sampler, native_trading, verified_paper
 from .native_trading_values import dashboard_price, projection
 from .store import hashed, stamp
 
-READY = ('queued', 'comparison_pending', 'provider_budget', 'local_cooldown', 'verification_capacity')
+UNSENT = ('queued', 'comparison_pending')
+READY = (*UNSENT, 'provider_budget', 'local_cooldown', 'verification_capacity')
 CLOSE = """UPDATE public.market_opportunity_revision SET closed_at=%s,close_reason=%s,
     status=CASE WHEN status=ANY(%s) THEN %s ELSE status END """
+
+
+def _alternate(row, ref):
+    # Match native_trading_dashboard._dashboard_offer_scope. Native scope
+    # and the independent book used to rank purchases can differ.
+    if row['line_role'] != 'unknown':
+        return row['line_role'] == 'alternate'
+    pairs = defaultdict(list)
+    for q in ref.get('required_input_prices') or ref['prices']:
+        if q.get('venue') and q.get('alternate') is not None:
+            pairs[q['venue'], q.get('event_id')].append(q)
+    roles = {a['alternate'] for pair in pairs.values() if len(pair) == 2 for a,b in [pair]
+             if a['side'] != b['side'] and a['alternate'] == b['alternate']}
+    return roles == {True}
 
 
 def _signals(run, head, inputs, at, mode, cause):
@@ -41,7 +56,7 @@ def _signals(run, head, inputs, at, mode, cause):
         return None, 'nonpositive'
     bound = run['alternate_odds_limit']
     price = F(row['posted']['native_price_probability'])
-    if (role['role'] == 'alternate' and row['family'] in ('spread', 'total')
+    if (row['family'] in ('spread', 'total') and _alternate(row, ref)
             and not dashboard_price(bound) <= price <= dashboard_price(-bound)):
         return None, 'alternate_outside_scope'
     deadline = min(stamp(row['calculation_until']), start-main_first.CLOSE)
@@ -74,7 +89,7 @@ def _keys(original):
                 book.get('price_bands'), book.get('complete'), original['markets']['ev']]
     terms = availability.terms(original)
     economic = hashed([material, terms])
-    if row['liquidity'].get('qualifies'):
+    if row['liquidity'].get('full_size_supported'):
         retry = main_sampler.retry_key(original, main_sampler.SURPLUS_RETRY)
         retry = hashed([material, retry])
     else:
@@ -90,8 +105,8 @@ def observe(db, run, head, inputs, at, mode, cause, reason=None):
         original, reason = _signals(run, head, inputs, at, mode, cause)
     if not original:
         db.execute(CLOSE + 'WHERE run_id=%s AND offer_id=%s AND closed_at IS NULL',
-                   (at, reason, list(READY), 'superseded', rid, offer))
-        return
+                   (at, reason, list(UNSENT), 'superseded', rid, offer))
+        return reason
     key, economic, retry = _keys(original)
     current_rows = db.execute("""SELECT id,opportunity_id,economic_key,selection_key,offer_id
         FROM public.market_opportunity_revision WHERE run_id=%s AND closed_at IS NULL
@@ -104,7 +119,9 @@ def observe(db, run, head, inputs, at, mode, cause, reason=None):
         if same:
             interval = prior['opportunity_id']
         db.execute(CLOSE + 'WHERE id=%s',
-                   (at, 'revised' if same else 'identity_changed', list(READY), 'superseded', prior['id']))
+                   (at, 'revised' if same else 'identity_changed', list(UNSENT), 'superseded', prior['id']))
+    # Re-entry has a distinct origin. It does not, by itself, authorize
+    # new provider calls on terms that already failed in this game.
     original['economic_key'] = retry
     game = original['row']['canonical_game_id']
     db.execute("""INSERT INTO public.market_opportunity_revision
@@ -128,15 +145,24 @@ def current(db, job, at, *, execution=False):
         return 'revision_pending'
     if fee_mode.read(db)['revision'] != original['fee_mode']['revision']:
         return 'fee_mode_changed'
+    images = [original]
     if execution:
-        # Selection cannot make an expired competing verdict definitive.
-        for peer in db.execute("""SELECT o.result FROM public.availability_observation o
-                JOIN public.availability_observation w ON w.run_id=o.run_id AND w.episode=o.episode
-                WHERE w.id=%s AND o.disposition IN
-                ('confirmed','price_moved','insufficient_depth','edge_below_threshold')""", (job['id'],)):
-            checked = peer['result']['exchange']['book']
-            if at >= exchange_expiry(checked, stamp(checked['valid_until'])):
-                return 'comparison_expired'
+        if at >= stamp(job['result']['decision']['valid_until']):
+            return 'comparison_expired'
+        # Any new or superseded competing main must be resolved before
+        # choosing an alternate. Check every relevant member at save too.
+        for peer in db.execute("""SELECT o.original,o.original#>>'{markets,revision_id}' AS revision,
+                    o.original#>>'{row,id}' AS offer
+                FROM public.availability_observation o JOIN public.availability_observation w
+                  ON w.run_id=o.run_id AND w.episode=o.episode
+                WHERE w.id=%s AND o.id<>w.id""", (job['id'],)):
+            images.append(peer['original'])
+            if market_delivery.pending(db, rid, peer['offer']) or not db.execute("""
+                    SELECT 1 FROM public.market_opportunity_revision WHERE run_id=%s AND id=%s
+                    AND closed_at IS NULL""", (rid,peer['revision'])).fetchone():
+                return 'comparison_changed'
+    if availability.interrupted_images(db, images, at):
+        return 'stream_interrupted'
     return main_sampler.can_execute(db, original, at)
 
 
@@ -161,7 +187,7 @@ def _admit(db, run, game, at, capacity):
     opportunity = hashed(sorted(o['economic_key'] for o in originals))
     for original in originals:
         original['opportunity'] = opportunity
-    return main_decisions.enroll(db, run, game, at, originals, capacity=capacity) or 'comparison_unchanged'
+    return main_decisions.enroll(db, run, game, at, originals, capacity=capacity)
 
 
 def _schedule(db, run, at, capacity):
@@ -172,6 +198,10 @@ def _schedule(db, run, at, capacity):
     if market_delivery.blocked(db, rid):
         db.execute("""UPDATE public.market_opportunity_revision SET status='delivery_gap'
             WHERE run_id=%s AND closed_at IS NULL AND status=ANY(%s)""", (rid,list(READY)))
+        return
+    if not db.execute("""SELECT 1 FROM public.market_opportunity_revision
+            WHERE run_id=%s AND closed_at IS NULL AND status=ANY(%s) LIMIT 1""",
+            (rid, list(READY))).fetchone():
         return
     busy = {r['venue'] for r in db.execute("""SELECT DISTINCT o.venue
         FROM public.availability_observation o LEFT JOIN public.verified_paper_attempt p ON p.observation_id=o.id
@@ -193,19 +223,18 @@ def _schedule(db, run, at, capacity):
     for row in games.fetchall():
         if busy.intersection(row['venues']):
             continue
-        reason = _admit(db,run,row['game'],at,capacity)
-        db.execute("""UPDATE public.market_opportunity_revision SET status=%s
-            WHERE run_id=%s AND game=%s AND closed_at IS NULL AND status=ANY(%s) AND status<>%s""",
-            (reason,rid,row['game'],list(READY),reason))
-        if reason == 'comparison_unchanged' and db.execute("""SELECT 1 FROM public.availability_observation
-                WHERE run_id=%s AND disposition='pending' AND venue=ANY(%s) LIMIT 1""",
-                (rid,row['venues'])).fetchone():
+        reason = _admit(db, run, row['game'], at, capacity)
+        if reason:
+            db.execute("""UPDATE public.market_opportunity_revision SET status=%s
+                WHERE run_id=%s AND game=%s AND closed_at IS NULL AND status=ANY(%s) AND status<>%s""",
+                (reason,rid,row['game'],list(READY),reason))
+        else:
             busy.update(row['venues'])
             if busy.issuperset(availability.VENUES):
                 break
 
 
-def full(db, rid):
+def full(db):
     return (main_measurements._charge(db) > main_measurements.BUDGET - main_measurements.WINDOW_POOL
             or not main_measurements._runway(db, 0, optional=False))
 
@@ -220,7 +249,7 @@ def _turn(db, run, capacity):
         caught_up = market_delivery.drain(db,run,at)
         if run['stopped_at'] and (caught_up or market_delivery.blocked(db, run['id'])):
             db.execute(CLOSE + 'WHERE run_id=%s AND closed_at IS NULL',
-                       (at,'stopped',list(READY),'stopped',run['id']))
+                       (at,'stopped',list(UNSENT),'stopped',run['id']))
         elif caught_up or market_delivery.blocked(db, run['id']):
             _schedule(db, run, db.execute('SELECT clock_timestamp() AS at').fetchone()['at'], capacity)
 

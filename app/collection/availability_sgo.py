@@ -6,6 +6,7 @@ never joins an earlier request, retries, or publishes into ordinary prices.
 import asyncio
 from collections import deque
 from datetime import timedelta
+from math import ceil
 import re
 from uuid import uuid4
 
@@ -19,7 +20,7 @@ from .current_policy import aggregate_provider, aggregate_scope
 from .experiment_acquisition import late_protection_until
 from .market_capacity import weak_turn_available
 from .native_reference_refresh import (
-    DISTANT_EVENT_BATCH, REQUEST_SPACING, NativeReferenceRefresh, working_due_at,
+    DISTANT_EVENT_BATCH, NativeReferenceRefresh, working_due_at,
 )
 from .shutdown import cancel_and_join
 from .sportsgameodds_adapter import matches_single_event
@@ -53,7 +54,8 @@ def _protected(worker):
 def _scheduled_objects(worker, at):
     """Forecast the next operating cycle from the same event clocks as Markets."""
     until = at + timedelta(minutes=15)
-    count = 0
+    count = turns = 0
+    minute = at + timedelta(minutes=1)
     for event in worker.events.values():
         start = stamp(event['starts_at'])
         if start <= at or not worker.event_in_scope(event, at):
@@ -64,9 +66,11 @@ def _scheduled_objects(worker, at):
         due = max(at, working_due_at(last, start))
         while due < min(until, start):
             count += 1
+            turns += int(due < minute)
             due = working_due_at(due, start)
-    # Distant turns can return multiple objects. Reserve those as well.
-    return min(count, DISTANT_EVENT_BATCH * ((until - at) // REQUEST_SPACING))
+    # Conservatively plan one turn per event. Accrued credits can allow
+    # back-to-back turns, even when the normal working pace is slower.
+    return count, turns
 
 
 def _markets_room(worker, at, objects, evidence):
@@ -79,17 +83,20 @@ def _markets_room(worker, at, objects, evidence):
     _, working = daily_shares(plan['daily_allowance'])
     plan.update(working_objects_per_day=working, observed_at=at.isoformat(), discovery_day_exposure=discovery)
     accrued = NativeReferenceRefresh._accrued(plan, at)
-    scheduled = _scheduled_objects(worker, at)
+    scheduled, turns = _scheduled_objects(worker, at)
     walk = worker.metrics.get('ordinary_poll_plan') or {}
     due = worker.metrics.get('next_refresh_at')
     next_walk = walk.get('discovery_walk_objects', 0) if due and stamp(due) <= at + timedelta(minutes=15) else 0
+    if due and stamp(due) <= at + timedelta(minutes=1):
+        turns += ceil(next_walk / worker.page_limit)
     # Protected includes one ordinary page. Do not count that same page twice.
     reserve = objects + max(0, scheduled + next_walk - max(worker.page_limit, DISTANT_EVENT_BATCH))
     if evidence is not None:
         evidence['capacity'] = dict(accrued=accrued, available=plan['available'], scheduled=scheduled,
-                                    discovery=next_walk, reserve=reserve)
+                                    discovery=next_walk, reserve=reserve, scheduled_requests=turns)
     if accrued <= scheduled or plan['available'] <= reserve:
         raise Blocked('sgo_ordinary_headroom')
+    return max(0, turns - 1)
 
 
 def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evidence=None):
@@ -101,10 +108,12 @@ def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evide
     if rate['available'] < 1 + requests:
         raise Blocked('sgo_request_headroom')
     if markets:
-        _markets_room(worker, at, objects, evidence)
+        requests += _markets_room(worker, at, objects, evidence)
+        if rate['available'] < 1 + requests:
+            raise Blocked('sgo_request_headroom')
         if weak_only and not weak_turn_available(rate, requests, at, WINDOW.total_seconds()):
             raise Blocked('sgo_purchase_headroom')
-        return
+        return objects, requests
     cycle = ledger.rolling_objects(window, since=at - timedelta(minutes=15), lane=LANE)
     # An extra turn recovered from contention leaves the last study credit
     # for an ordinary first attempt. Uncertain reservations count as used.
@@ -303,10 +312,14 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
         return (deadline - worker.now()).total_seconds()
 
     async def eligible(_):
+        nonlocal protected
         _check_worker(worker, league, start, deadline, evidence=evidence)
-        _admit(worker, worker.now(), markets=markets, weak_only=weak_only, evidence=evidence,
-               recovered=('initial_reader_gate' in evidence
-                          or 'before_scheduled_turn' in evidence))
+        allowance = _admit(worker, worker.now(), markets=markets, weak_only=weak_only, evidence=evidence,
+                           recovered=('initial_reader_gate' in evidence or 'before_scheduled_turn' in evidence))
+        if allowance:
+            # Apply projected turn demand to stricter provider intervals
+            # when the real reservation is taken after the account read.
+            protected = allowance
         return True
 
     async def authority(check):

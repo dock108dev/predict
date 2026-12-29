@@ -550,7 +550,12 @@ class MarketsDelivery(PregameFixture):
         from app.storage import market_delivery
         from tests.main_first_fixture import publish, now
 
+        from app.research.workspace import SelectionError
+
         with self.connect() as db:
+            with patch.object(market_delivery, 'DELIVERY_LIMIT', 1), self.assertRaises(SelectionError):
+                self._start(db)
+            assert not availability.active_run(db)
             run = self._start(db)
             with patch.object(market_delivery, 'DELIVERY_LIMIT', 1):
                 publish(db, minutes=55, price='.41')
@@ -596,3 +601,102 @@ class MarketsDelivery(PregameFixture):
                 drain_references(db, at=now())
             assert market_delivery.drain(db, run, now())
             assert db.execute("SELECT count(*) n FROM market_opportunity_revision").fetchone()['n'] == 3
+
+    async def test_lost_tail_and_damaged_evidence_fail_closed(self):
+        from app.storage import market_delivery
+        from tests.main_first_fixture import publish, now
+
+        with self.connect() as db:
+            publish(db, alternate=False)
+            run = self._start(db)
+            for fault, reason in [('DELETE FROM market_delivery', 'delivery_missing_predecessor'),
+                                  ("UPDATE market_delivery SET witness='x'::bytea", 'delivery_damaged')]:
+                with db.transaction(force_rollback=True):
+                    db.execute(fault)
+                    assert not market_delivery.drain(db, run, now())
+                    assert db.execute("SELECT reason FROM market_delivery_gap").fetchone()['reason'] == reason
+                    assert not market_delivery.drain(db, run, now())
+                    assert not db.execute("SELECT 1 FROM market_opportunity_revision").fetchone()
+            assert market_delivery.drain(db, run, now())
+
+    async def test_pause_closes_existing_interval_even_without_exchange_updates(self):
+        from app.storage import market_delivery
+        from tests.main_first_fixture import publish, now
+
+        with self.connect() as db:
+            publish(db, alternate=False)
+            run = self._start(db)
+            market_delivery.controls(db, now(), dict(paused_sources=['kalshi'], state='running', global_stopped=False))
+            assert market_delivery.drain(db, run, now())
+            [row] = db.execute("SELECT close_reason FROM market_opportunity_revision").fetchall()
+            assert row['close_reason'] == 'source_paused'
+            assert not market_delivery.pending(db, run['id'])
+
+    async def test_backlogged_publication_keeps_matched_inputs(self):
+        """Single-venue bursts, one authored offer per game. No timing gate."""
+        from math import ceil
+        from app.collection.sportsgameodds_current_rows import current_rows
+        from app.storage import market_delivery
+        from app.storage.current_rows import CurrentRowStore
+        from tests.main_first_fixture import detection, now
+        from tests.test_availability_sportsbook import body
+
+        samples = []
+        with self.connect() as db:
+            base = now()
+            books = []
+            for i in range(27):
+                kickoff = base + timedelta(minutes=20+i)
+                prices = {v: ('-110','-110') for v in ('fanduel', 'draftkings', 'prophetx')}
+                data = json.loads(body(base, kickoff=kickoff, event_id=f'game-{i}', prices=prices))
+                for odd in data['data'][0]['odds'].values():
+                    for book in odd['byBookmaker'].values():
+                        book.update(lastUpdatedAt=base.isoformat(), overUnder='7.5', altLines=[])
+                page = parse_page(json.dumps(data).encode(), base.isoformat())
+                upsert_rows(db, prepare_page(page))
+                CurrentRowStore(db).upsert_records(current_rows(page, page.receipt_sha256)[0], now=base.isoformat())
+                frozen = detection(base)
+                book, record = frozen['book'], frozen['record']
+                event, market = f'KXNBATOTAL-TEST-{i}', f'KXNBATOTAL-TEST-{i}-HOME'
+                record['event'].update(id=event, occurrence_id=event, scheduled_start=kickoff.isoformat())
+                record['quote']['source'].update(native_event_id=event, native_market_id=market)
+                book['contract']['starts_at'] = kickoff.isoformat()
+                books.append(dict(book, _record=record, event_id=event, market_id=market, route=market))
+            for count in (4, 27):
+                comparison = []
+                for enabled in (False, True):
+                    db.execute("TRUNCATE availability_run,native_trading_offer,native_trading_snapshot CASCADE")
+                    run = self._start(db) if enabled else None
+                    times = []
+                    for tick in range(12):
+                        at = base + timedelta(seconds=tick)
+                        batch = [dict(b, sequence=100+tick, source_at=at.isoformat(), received_at=at.isoformat(),
+                                      valid_until=(at+timedelta(seconds=30)).isoformat(),
+                                      levels=[dict(price='.66' if tick % 2 else '.42', quantity='50')],
+                                      receipts=[dict(status=200, received_at=at.isoformat(),
+                                                     date=format_datetime(at, usegmt=True))])
+                                 for b in books[:count]]
+                        started = perf_counter()
+                        for start in range(0, count, 24):
+                            submitted = dict(enumerate(batch[start:start+24]))
+                            result = native_trading.publish(db, submitted, at=at)
+                            assert result['published'] == len(submitted)
+                        times.append((perf_counter()-started)*1000)
+                    comparison.append(db.execute("""SELECT id,snapshot_id FROM native_trading_offer
+                        ORDER BY id""").fetchall())
+                    queued = db.execute("SELECT sum(octet_length(witness)) n FROM market_delivery").fetchone()['n']
+                    began = perf_counter()
+                    if run:
+                        for _ in range(8):
+                            if market_delivery.drain(db, run, at):
+                                break
+                        assert not market_delivery.pending(db, run['id'])
+                        assert not market_delivery.blocked(db, run['id'])
+                        assert db.execute("SELECT count(*) n FROM market_opportunity_revision").fetchone()['n'] == 6*count
+                    samples.append(dict(games=count, active=enabled, queued_bytes=queued or 0, bursts=len(times),
+                                        drain_ms=round((perf_counter()-began)*1000, 2),
+                                        burst_ms=[round(sorted(times)[ceil(p*len(times))-1], 2)
+                                                  for p in (.5, .95, .99)]))
+                assert comparison[0] == comparison[1]
+        if root := os.environ.get('PREDICT_CI_REPORT_ROOT'):
+            (Path(root) / 'markets-delivery.json').write_text(json.dumps(samples, indent=2))

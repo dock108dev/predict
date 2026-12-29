@@ -122,6 +122,27 @@ export function opportunities(data,tools) {
     table(['Measure','Count','Rate'],metricRows),
     note('Coverage counts opportunities with both requests sent. Purchase range requires both sends on a provisionally eligible revision. Conclusiveness uses all two-leg attempts. Execution compares filled and selected opportunities.'),
     note(count(c.revisions)+' revisions · '+count(c.attempts)+' member attempts · '+count(c.groups)+' comparisons · '+count(c.sportsbook_requests)+' sportsbook requests · '+count(c.known_credits)+' known credits · '+count(c.unknown_charges)+' unknown charges')));
+  if (ledger.splits.length) {
+    const split=node('details');
+    split.append(node('summary','Verification by exchange and game'),
+      table(['Exchange or game','Checked / all','Checked / purchase range'],ledger.splits.map(s=>[
+        s.dimension==='game'?s.label:tools.title(s.label),count(s.covered)+' / '+count(s.opportunities),
+        s.purchase_range?count(s.range_covered)+' / '+count(s.purchase_range):'Unavailable'])));
+    content.push(split);
+  }
+  if (c.covered<c.opportunities) content.push(block('Missing one or both requests',
+    table(['Latest reason','Opportunities'],Object.entries(ledger.uncovered_reasons).sort((a,b)=>b[1]-a[1]).map(
+      ([k,n])=>[mainLabel(k,tools.title),count(n)])),
+    note('Expand the opportunity below for each request, its timing and any blocker.')));
+  if (c.filled) {
+    const r=ledger.results;
+    content.push(block('Paper results',
+      note(count(c.settled)+' settled · '+count(c.pending_results)+' pending · '+count(c.unresolved)+' unresolved'),
+      table(['Same wins and losses','Actual','Expected','Difference'],[
+        ['Profit',money(r.pnl_usd),money(r.expected_usd),money(r.difference_usd)],
+        ['ROI',pct(r.actual_roi),pct(r.expected_roi),r.graded?((r.actual_roi-r.expected_roi)*100).toFixed(2)+' pp':'Unavailable']]),
+      note(count(r.graded)+' decisive purchases · '+money(r.staked_usd)+' all-in risk · Pushes and voids excluded.')));
+  }
   if (c.opportunities) content.push(note('Latest outcomes · '+Object.entries(ledger.outcomes).map(([k,n])=>outcomes[k]+' '+count(n)).join(' · ')));
   const bar=node('div',undefined,'workspace-links');
   const target={run,panel:'positive',...ledger.filters,cut:ledger.cut};
@@ -129,6 +150,7 @@ export function opportunities(data,tools) {
   if (ledger.has_next) bar.append(link('Next',url({...target,page:ledger.page+1}),'research-button'));
   bar.append(link('Export full run ZIP',api+'?'+new URLSearchParams({run,snapshot:'1',cut:ledger.cut}),'research-button'));
   content.push(bar);
+  if(c.attempts) content.push(note('Member attempts · '+Object.entries(ledger.attempt_outcomes).map(([k,n])=>outcomes[k]+' '+count(n)).join(' · ')));
   if (!ledger.rows.length) content.push(node('p',gap||ledger.frontier.pending?
     'No positives recorded in this selection. Coverage is incomplete. The total is unknown.':
     'No positive offers recorded in this selection. Complete discovery requires an independent census.'));
