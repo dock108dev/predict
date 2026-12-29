@@ -1393,6 +1393,7 @@ class MarketsStudy(LatestBoardFixture):
                 await expect(
                     page.get_by_text("No positive offers recorded", exact=False)
                 ).to_be_visible()
+                await page.get_by_role("link", name="Checks", exact=True).click()
                 with self.connect() as db:
                     publish(db)
                     market_opportunities.maintain(db)
@@ -1434,7 +1435,7 @@ class MarketsStudy(LatestBoardFixture):
                     market_opportunities.maintain(db)
                     main_grade(db, trade, "loss")
                 assert (await page.request.get(old)).status == 422
-                await page.reload()
+                await page.goto(home + "&panel=positive&run=" + str(trade["run_id"]))
                 await chosen.locator("summary").click()
                 await expect(chosen).to_contain_text("Current result · Loss")
                 corrected = await page.request.get(
@@ -1661,6 +1662,13 @@ class MainFirstStudy(LatestBoardFixture):
                     await page.set_viewport_size(dict(width=width, height=900))
                     await page.goto(home)
                     panel = page.locator(".experiment-analytics")
+                    await expect(panel).to_contain_text(
+                        "1 of 1 decision had both a verified main and alternate"
+                    )
+                    await page.get_by_role(
+                        "link", name="Diagnostics", exact=True
+                    ).click()
+                    await page.get_by_role("link", name="Discovery", exact=True).click()
                     await expect(panel).to_contain_text("4 games observed")
                     await expect(panel).to_contain_text("Rows can overlap")
                     await expect(panel).to_contain_text("Earlier rules")
@@ -1671,6 +1679,10 @@ class MainFirstStudy(LatestBoardFixture):
                     await expect(panel).to_contain_text(
                         "Contenders 2 · Comparison groups 1 · Paper purchases 1"
                     )
+                    await expect(panel).to_contain_text(
+                        "1 of 1 decisions had multiple verified candidates"
+                    )
+                    await page.get_by_role("link", name="Decisions", exact=True).click()
                     await (
                         panel.locator("summary").filter(has_text="Stale").press("Enter")
                     )
@@ -1688,9 +1700,6 @@ class MainFirstStudy(LatestBoardFixture):
                     await expect(
                         stale.locator("table").first.locator("tbody td")
                     ).to_have_text(["1", "1", "0", "0", "0"])
-                    await expect(panel).to_contain_text(
-                        "1 of 1 decisions had multiple verified candidates"
-                    )
                     await (
                         panel.locator("summary").filter(has_text="Thin").press("Enter")
                     )
@@ -1761,9 +1770,7 @@ class MainFirstStudy(LatestBoardFixture):
                     await expect(dialog).not_to_contain_text("$25")
                     await check_layout(page, "main-inspect-" + str(width))
                     await page.keyboard.press("Escape")
-                    await page.get_by_role(
-                        "link", name="Performance", exact=True
-                    ).click()
+                    await page.get_by_role("link", name="Results", exact=True).click()
                     await expect(panel).to_contain_text("Simulated exposure")
                     await check_layout(page, "main-performance-" + str(width))
                 await stop.click()
@@ -1782,9 +1789,11 @@ class MainFirstStudy(LatestBoardFixture):
                         "Grade · " + state.title()
                     )
                     await check_layout(page, "main-settled-" + str(width))
-                    await page.get_by_role("link", name="Game decisions").click()
+                    await page.get_by_role("link", name="Decisions", exact=True).click()
                     async with page.expect_download() as download:
-                        await page.get_by_role("link", name="Export study ZIP").click()
+                        await page.get_by_role(
+                            "link", name="Export full run ZIP"
+                        ).click()
                     path = await (await download.value).path()
                     with ZipFile(path) as archive:
                         context = json.loads(archive.read("context.json"))
@@ -1924,7 +1933,9 @@ class MarketsDiagnostics(LatestBoardFixture):
                         == interval["origin_revision_id"]
                     )
                     assert not interval["range_gap_attempt_id"]
-                await page.get_by_role("link", name="Game decisions").press("Enter")
+                await page.get_by_role("link", name="Decisions", exact=True).press(
+                    "Enter"
+                )
                 game = page.locator(".study-pick")
                 await game.locator(":scope > summary").press("Enter")
                 await expect(game).to_contain_text("No screening totals available")

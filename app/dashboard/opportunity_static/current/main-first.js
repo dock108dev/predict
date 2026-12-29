@@ -246,85 +246,166 @@ function sampleHistory(data,game,{api,when,title}) {
   return body;
 }
 
+function minutesLeft(data,game) {
+  if (!game.kickoff) return null;
+  return (Date.parse(game.kickoff)-Date.parse(data.run.stopped_at||data.as_of))/60000;
+}
+
 function state(data,game,decisions) {
-  const minutes=(Date.parse(game.kickoff)-Date.parse(data.run.stopped_at||data.as_of))/60000;
+  const minutes=minutesLeft(data,game);
   if (decisions.some(d=>d.status==='filled')) return 'Purchased';
   if (data.run.stopped_at) return 'Stopped';
-  if (minutes<=5) return 'Closed';
-  if (decisions[0]&&!decisions[0].comparison) return 'Awaiting decision';
-  if (minutes>60) return 'Observing';
-  return minutes>30?'Mains open':'Both open';
+  if (decisions.some(d=>!d.comparison||['waiting','checking','pending'].includes(d.status))) return 'Awaiting decision';
+  if (minutes==null) return 'Time unavailable';
+  if (minutes<=data.settings.stop_minutes) return 'Closed';
+  if (minutes>data.settings.main_minutes&&!decisions.length) return 'Observing';
+  return minutes>data.settings.alternate_minutes?'Mains open':'Both open';
+}
+
+// The historical peak population also includes comparisons whose optional sample was shed.
+function sampled(game) {
+  return [game.windows,...Object.values(game.source_history||{})].some(w=>w?.main||w?.both);
+}
+
+function preference(decisions) {
+  const complete=decisions.filter(d=>d.comparison);
+  if (!complete.length) return 'No completed comparisons yet.';
+  let mixed=0,preferred=0,filled=0,unknown=0;
+  for (const {comparison:c,contenders,status} of complete) {
+    const verified=c.candidates?.filter(row=>row.reason===null);
+    if (!verified||c.candidates.length!==contenders||
+      c.candidates.some(row=>row.reason===undefined||(!row.reason&&!['main','alternate'].includes(row.role)))) {
+      unknown++;
+      continue;
+    }
+    if (!verified.some(row=>row.role==='main')||!verified.some(row=>row.role==='alternate')) continue;
+    mixed++;
+    if (c.reason==='highest_main_ev'&&verified.some(row=>row.id===c.winner&&row.role==='main')) {
+      preferred++;
+      if (status==='filled') filled++;
+    }
+  }
+  if (unknown===complete.length) return 'Main vs alternate unavailable · Candidate evidence missing.';
+  return (unknown?'At least ':'')+mixed+' of '+complete.length+(complete.length===1?' decision':' decisions')+' had both a verified main and alternate. '+
+    (mixed?preferred+(preferred===1?' main selected · ':' mains selected · ')+filled+' filled.':unknown?'':'Main preference untested.')+
+    (unknown?' Evidence incomplete for '+unknown+'.':'');
+}
+
+function supportingFact(game,decisions,scope,{title},markets) {
+  const d=decisions.find(d=>d.status==='filled')||decisions[0];
+  if (d) {
+    const choice=d.comparison?.candidates?.find(c=>c.id===d.comparison.winner);
+    if (d.status==='filled') return title(d.venue)+' · '+(choice?selection(choice)+' · ':'')+money(d.risk)+' risk';
+    if (!d.comparison) return d.states.stopped?'Stopped before selection':count(d.verified)+' of '+count(d.contenders)+' verified';
+    if (d.comparison.winner) return 'Selected · '+(d.reason?mainLabel(d.reason,title):'Awaiting execution');
+    return mainLabel(d.comparison.reason,title);
+  }
+  if (scope) return scope.range_covered<scope.purchase_range?
+    count(scope.purchase_range-scope.range_covered)+' missing purchase-range checks':count(scope.opportunities)+' positive · No comparison';
+  if (markets) return 'No recorded comparison';
+  if (!sampled(game)) return 'No purchase-window sample';
+  if (game.peak_incomplete||game.max_qualifying==null) return 'No comparison · Sample gaps';
+  return game.max_qualifying?'Qualified in samples · No comparison':'No qualifying sample';
 }
 
 export function gameDecisions(data,tools) {
-  const {block,when,api}=tools;
+  const {when,url}=tools;
   const m=data.measurements;
   const markets=data.settings.version==='markets-1';
   const ledger=data.market_opportunities;
   const scopes=new Map((ledger?.splits||[]).filter(s=>s.dimension==='game').map(s=>[s.key,s]));
   const games=new Map(m.games.map(g=>[g.game,g]));
-  // A blocked positive may have neither a comparison nor an optional sample.
-  for (const [game,s] of scopes) if (!games.has(game)) {
-    games.set(game,{game,name:s.label,kickoff:s.kickoff,samples:0,windows:{}});
-  }
+  for (const [game,s] of scopes) if (!games.has(game)) games.set(game,{game,name:s.label,kickoff:s.kickoff,samples:0,windows:{}});
   const groups=new Map();
-  for (const d of data.paper.decisions) {
+  const all=data.paper.decisions;
+  for (const d of all) {
     if (!groups.has(d.game)) groups.set(d.game,[]);
     groups.get(d.game).push(d);
   }
-  const list=node('div',undefined,'study-picks');
-  for (const game of games.values()) {
-    const scope=scopes.get(game.game);
+  const metrics=node('div',undefined,'run-counts');
+  const inWindow=m.games.filter(sampled).length;
+  metrics.append(markets?metric('Opportunities',ledger?count(ledger.counts.opportunities):'Unavailable'):
+    metric('Sampled / seen',m.observed?count(inWindow)+' / '+count(m.observed):'—'),
+    metric('Contenders',count(all.reduce((n,d)=>n+d.contenders,0))),
+    metric('Comparisons',count(all.length)),metric('Purchased',count(all.filter(d=>d.status==='filled').length)));
+  const finding=node('div',undefined,'run-finding');
+  if (markets&&ledger) {
+    const c=ledger.counts;
+    const gaps=c.purchase_range-c.range_covered;
+    const target={run:data.run.id,panel:'positive',cut:ledger.cut};
+    finding.append(node('strong',c.purchase_range?count(c.range_covered)+' of '+count(c.purchase_range)+' purchase-range opportunities received both checks.':
+      c.opportunities?'No purchase-range opportunities recorded.':'No positive offers recorded.'),
+      link(gaps?'Inspect purchase-range gaps':'Inspect opportunities',url(gaps?{...target,gap:'range'}:target)));
+  } else finding.append(node('strong',markets?'Opportunity coverage unavailable.':preference(all)));
+  const priority=['Awaiting decision','Purchased','Both open','Mains open','Closed','Stopped','Time unavailable','Observing'];
+  const records=Array.from(games.values(),game=>{
     const decisions=groups.get(game.game)||[];
-    const item=node('details',undefined,'study-pick');
-    const summary=node('summary');
-    const heading=node('span',undefined,'study-pick-name');
-    heading.append(node('strong',game.name||game.game),node('small',when(game.kickoff)));
-    if (markets) summary.append(heading,metric('Window',state(data,game,decisions)),
-      metric('Positive',ledger?count(scope?.opportunities||0):'Unavailable'),
-      metric('In range',ledger?count(scope?.purchase_range||0):'Unavailable'),metric('Comparisons',count(decisions.length)));
-    else summary.append(heading,metric('Window',state(data,game,decisions)),metric(game.peak_version?definition(game.peak_version)+' peak':'Peak choices',game.peak_incomplete&&game.max_qualifying>0?'At least '+game.max_qualifying:game.max_qualifying??(game.sampled_purchase===false?'Not sampled':'Unknown')),
-      metric('Comparisons',decisions.length),metric('Sample gaps',game.gaps));
-    item.append(summary);
-    item.ontoggle=()=>{
-      if (item.open&&item.childElementCount===1) item.append(history(data,game,decisions,tools,scope));
-    };
-    list.append(item);
-  }
-  const meta=node('div',undefined,'workspace-links study-group-tools');
-  if (markets) {
-    const decisions=data.paper.decisions;
-    meta.append(node('h3','Independent comparisons'),
-      link('Export study ZIP',api+'?'+new URLSearchParams({run:data.run.id,snapshot:1,...(ledger?{cut:ledger.cut}:{})}),'research-button'));
-    return [meta,note('An expired original quote can trigger fresh checks. Only independent evidence can qualify a paper purchase.'),
-      table(['Comparisons','Contenders','Selected','Purchased'],[[count(decisions.length),
-        count(decisions.reduce((n,d)=>n+d.contenders,0)),count(decisions.filter(d=>d.comparison?.winner).length),
-        count(decisions.filter(d=>d.status==='filled').length)]]),
-      link('View distinct opportunities and request outcomes',tools.url({run:data.run.id,panel:'positive'}),'research-button'),
-      samples(m.games),games.size?list:note('No game records yet. Missing samples cannot establish zero opportunities.')];
-  }
-  meta.append(node('h3',count(m.observed)+' games observed · '+count(m.observed-(m.outside||0))+' sampled in a purchase window'),
-    link('Export study ZIP',api+'?'+new URLSearchParams({run:data.run.id,snapshot:1}),'research-button'));
+    const scope=scopes.get(game.game);
+    const outcome=state(data,game,decisions);
+    return {game,decisions,scope,outcome};
+  }).sort((a,b)=>priority.indexOf(a.outcome)-priority.indexOf(b.outcome)||
+    (a.outcome==='Purchased'?Date.parse(b.decisions[0].finished_at)-Date.parse(a.decisions[0].finished_at):
+      Date.parse(a.game.kickoff)-Date.parse(b.game.kickoff)));
+  if (!records.length) return [finding,note('No games sampled yet. Missing coverage cannot establish zero opportunities.')];
+  const observing=records.filter(r=>r.outcome==='Observing');
+  const toolbar=node('div',undefined,'game-tools');
+  const current=records.length-observing.length;
+  const options=[['attention','In focus · '+current+' of '+records.length],['all','All games · '+records.length],
+    ...priority.map(value=>[value,value+' · '+records.filter(r=>r.outcome===value).length]).filter(([,name])=>!name.endsWith('· 0'))];
+  const filter=tools.choose('Show games',options,current?'attention':'Observing');
+  toolbar.append(node('h3','Games'),filter.select);
+  if (!markets) metrics.firstChild.title='Games sampled in purchase windows / observed games';
+  const list=node('div',undefined,'study-picks game-list');
+  const draw=()=>{
+    const key=filter.select.value;
+    const header=node('div',undefined,'game-head');
+    for (const label of ['Game & start','Outcome','Evidence']) header.append(node('span',label));
+    list.replaceChildren(header);
+    for (const {game,decisions,scope,outcome} of records) {
+      if (key==='attention'?outcome==='Observing':key!=='all'&&key!==outcome) continue;
+      const item=node('details',undefined,'study-pick');
+      item.dataset.game=game.game;
+      const summary=node('summary');
+      const heading=node('span',undefined,'study-pick-name');
+      heading.append(node('strong',game.name||game.game),node('small',when(game.kickoff)));
+      const fact=outcome==='Observing'?'Mains open '+when(new Date(Date.parse(game.kickoff)-data.settings.main_minutes*60000)):
+        supportingFact(game,decisions,scope,tools,markets);
+      summary.append(heading,node('strong',outcome),node('span',fact,'game-fact'));
+      item.append(summary);
+      item.ontoggle=()=>{
+        if (item.open&&item.childElementCount===1) item.append(history(data,game,decisions,tools,scope));
+      };
+      list.append(item);
+    }
+    if (observing.length&&key==='attention') {
+      const more=node('button','Browse observing games · '+observing.length);
+      more.onclick=()=>{filter.select.value='Observing';draw();filter.select.focus();};
+      list.append(more);
+    }
+  };
+  filter.select.onchange=draw;
+  draw();
+  return [metrics,finding,toolbar,list,note('Full run · '+when(data.as_of)+(markets?'':' · Sampled counts games with a reading in a purchase window.'))];
+}
+
+export function samplingReport(data,{block,when}) {
+  const m=data.measurements, markets=data.settings.version==='markets-1';
   const attempts=data.paper.decisions.filter(d=>d.comparison);
   const comparisons=attempts.filter(d=>d.verified>1);
-  const mixed=comparisons.filter(d=>new Set(d.comparison.candidates?.filter(c=>!c.reason).map(c=>c.role)).size>1);
-  const preference=mixed.filter(d=>d.comparison.reason==='highest_main_ev'&&d.comparison.winner);
-  const preferredFills=preference.filter(d=>d.status==='filled');
   const populations=Object.entries(m.by_version);
-  return [meta,note('Full run at the latest read · ZIP includes unfiltered CSV and report JSON together. Filters and row cutoffs apply to the ledger only.'),
-    screening(m.games,data.paper.decisions),
-    block('Simultaneous qualifying offers',
-      table(['Definition','Sampled','None observed','One','Multiple','Unknown','Positive with gaps','Positive without comparison'],
-        populations.map(([version,r])=>[definition(version),r.sampled,r.zero,r.one,r.multiple,r.unknown,r.incomplete_positive,count(r.without_comparison)])),
-      note('Peak per game before independent checks. '+count(m.outside||0)+' games had no purchase-window sample and are excluded. '+
-        'Unknown means incomplete evidence without an observed qualifier. Positive peaks with gaps are lower bounds. '+
-        (populations.length>1?'Each game counts once per definition. Rows can overlap. ':'')+
-        (m.by_version.legacy?'Earlier rules may include ineligible lines. ':'')+
-        (m.by_version['comparison-only']?'Comparison-only groups lack a matching sampled interval. ':'')+
-        'Actual missed fills are unknown.'),
-      note(!attempts.length?'No completed comparisons yet.':comparisons.length+' of '+attempts.length+' decisions had multiple verified candidates. '+mixed.length+' included both a main and an alternate. '+
-        preference.length+' selected a main over a verified alternate and '+preferredFills.length+' filled. Selection and missing coverage limit comparisons.')),
-    ...(m.games.length?[list]:[node('p','No games sampled yet. Missing coverage cannot establish zero opportunities.')])];
+  const parts=[note('Full run · '+when(data.as_of)+' · '+count(m.observed)+' games observed · '+count(m.games.filter(sampled).length)+' sampled in a purchase window.'),
+    note('Original readings can repeat. An expired sample does not establish a failed check or a missed purchase. Discovery completeness requires an independent census.'),
+    screening(m.games,data.paper.decisions,{samplesOnly:markets})];
+  if (markets) return parts;
+  parts.push(block('Simultaneous qualifying offers',
+    table(['Definition','Sampled','None observed','One','Multiple','Unknown','Positive with gaps','Positive without comparison'],
+      populations.map(([version,r])=>[definition(version),r.sampled,r.zero,r.one,r.multiple,r.unknown,r.incomplete_positive,count(r.without_comparison)])),
+    note('Peak per game before independent checks. Unknown means incomplete evidence without an observed qualifier. Positive peaks with gaps are lower bounds. '+
+      (populations.length>1?'Each game counts once per definition. Rows can overlap. ':'')+
+      (m.by_version.legacy?'Earlier rules may include ineligible lines. ':'')+
+      (m.by_version['comparison-only']?'Comparison-only groups lack a matching sampled interval. ':'')),
+    note(!attempts.length?'No completed comparisons yet.':comparisons.length+' of '+attempts.length+' decisions had multiple verified candidates. '+preference(attempts))));
+  return parts;
 }
 
 export function riskReport(data,{block,when,title}) {

@@ -44,7 +44,7 @@ function filters(ledger,run,choose,navigate) {
   form.append(label,exchange.label,result.label,coverage.label,apply);
   form.onsubmit=event=>{
     event.preventDefault();
-    const target={view:'availability',run,panel:'positive'};
+    const target={view:'availability',run,panel:'positive',cut:ledger.cut};
     if (ledger.filters.game) target.game=ledger.filters.game;
     if (search.value.trim()) target.search=search.value.trim();
     if (exchange.select.value) target.venue=exchange.select.value;
@@ -175,7 +175,7 @@ export function opportunities(data,tools) {
   const target={run,panel:'positive',...ledger.filters,cut:ledger.cut};
   if (ledger.page>1) bar.append(link('Previous',url({...target,page:ledger.page-1}),'research-button'));
   if (ledger.has_next) bar.append(link('Next',url({...target,page:ledger.page+1}),'research-button'));
-  bar.append(link('Export full run ZIP',api+'?'+new URLSearchParams({run,snapshot:'1',cut:ledger.cut}),'research-button'));
+
   content.push(bar);
   if (c.attempts) content.push(block('Verification and execution',
     table(['Member outcome','Attempts'],Object.entries(ledger.attempt_outcomes).map(([k,n])=>[outcomes[k],count(n)])),

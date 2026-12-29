@@ -3,7 +3,8 @@ import {fairOdds,number,readable,selection,venue} from './workspace-format.js';
 
 import {paperBreakdowns,paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
 
-import {comparison,gameDecisions,mainPolicy,mainRules,riskReport} from './main-first.js';
+import {timezone} from './desk-preferences.js';
+import {comparison,gameDecisions,samplingReport,mainPolicy,mainRules,riskReport} from './main-first.js';
 import {marketRules,opportunities} from './market-opportunities.js';
 import {watchPaper} from './paper-live.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
@@ -72,17 +73,24 @@ const exchangeAsk=value=>number(value)==null?missing:units(number(value)*100)+'�
 const latency=value=>value==null?missing:units(value)+' ms';
 const rate=(confirmed,total)=>total?pct(confirmed/total):'No observations';
 const verdict=value=>value==null?'Unknown':value?'Yes':'No';
-const clock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',year:'numeric',
+const clock=new Intl.DateTimeFormat('en-US',{timeZone:timezone(),month:'short',day:'numeric',year:'numeric',
   hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 const when=value=>value?clock.format(new Date(value)):missing;
 const url=params=>'/experiments?'+new URLSearchParams({view:'availability',...params});
 const tabs=[['results','Results'],['observations','Observations'],['breakdowns','Breakdowns'],['coverage','Coverage'],['rules','Rules']];
 const paperTabs=[['active','Active trades'],['settled','Settled trades'],['performance','Performance'],
   ['observations','Opportunities'],['results','Diagnostics'],['rules','Rules']];
-const mainTabs=[['decisions','Game decisions'],...paperTabs];
-const marketTabs=[['positive','Opportunities'],['decisions','Game decisions'],
-  ...paperTabs.map(([key,label])=>[key,key==='observations'?'Check history':label])];
-const sectionsFor=data=>data.settings.version==='markets-1'?marketTabs:data.measurements?mainTabs:data.paper?paperTabs:tabs;
+const workspaceTabs=markets=>[['decisions','Decisions'],[markets?'positive':'observations','Checks'],
+  ['active','Trades'],['performance','Results'],['results','Diagnostics']];
+const sectionsFor=data=>data.measurements?workspaceTabs(data.settings.version==='markets-1'):data.paper?paperTabs:tabs;
+const localSections=data=>{
+  const {active,settled}=data.paper.portfolio;
+  return [
+    data.settings.version==='markets-1'?[['positive','Opportunities'],['observations','Check history']]:[],
+    [['active','Active · '+count(active.count)],['settled','Settled · '+count(settled.count)]],
+    [['sampling','Discovery'],...diagnostics],
+  ];
+};
 const diagnostics=[['results','Execution'],['breakdowns','Breakdowns'],['coverage','Coverage']];
 const conditions={price_available:'Same price or better',sufficient_depth:'Enough for $25 net',edge_survives:'EV ≥3% after fees',timely:'Result saved within 5 seconds'};
 const timingNames={receipt_age_ms:'Exchange receipt age at detection',evaluation_ms:'Game evaluation',
@@ -141,7 +149,11 @@ function controls(data,navigate,setStatus,beforeCommand) {
   const state=active?'Running':run?'Stopped':'Off';
   const period=run ? ' · Started '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):'') : ' · Fresh quotes only';
   heading.append(node('strong',state+(data.settings.version==='markets-1'?' · Markets':data.measurements?' · Main-first':data.paper?' · $25 net win':'')));
-  if (data.runs.length<2 || run?.stopped_at) heading.append(node('span',period,'experiment-note'));
+  if (data.measurements) {
+    heading.append(node('span',(run.id===data.current?.id?' · Run ':' · Historical ')+run.id.slice(0,8),'run-id'),
+      node('small',period.slice(3),'experiment-note'));
+    header.classList.add('paper-controls');
+  } else if (data.runs.length<2 || run?.stopped_at) heading.append(node('span',period,'experiment-note'));
   if (!data.paper) heading.append(node('small','Read '+when(data.as_of),'study-read'));
   const bar=node('div',undefined,'workspace-links');
   if (run?.id===data.current?.id) {
@@ -180,6 +192,22 @@ function controls(data,navigate,setStatus,beforeCommand) {
     navigate({view:'availability',...Object.fromEntries(params)});
   });
   bar.append(refresh);
+  if (data.measurements) {
+    const stop=bar.querySelector('.study-stop');
+    if (stop) {
+      stop.setAttribute('aria-label',stop.textContent);
+      stop.textContent='Stop';
+    }
+    const rules=link('Rules',url({run:run.id,panel:'rules'}),'research-button');
+    const cut=data.market_opportunities?.cut;
+    bar.append(rules);
+    if (!data.cut_changed) {
+      const zip=link('Full ZIP',api+'?'+new URLSearchParams({run:run.id,snapshot:1,...(cut?{cut}:{})}),'research-button');
+      zip.setAttribute('aria-label','Export full run ZIP');
+      zip.title=cut?'Unfiltered run at this snapshot':'Unfiltered run at download time';
+      bar.append(zip);
+    }
+  }
   header.append(heading,bar);
   if (data.runs.length>1) {
     const selector=choose('Study run',data.runs.map(r=>[r.id,(r.settings.version==='markets-1'?'Markets · ':r.settings.paper_policy===mainPolicy?'Main-first · ':r.settings.paper_policy?'Paper · $25 · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
@@ -551,7 +579,7 @@ function filters(data,params,navigate) {
   return form;
 }
 
-const shortClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',
+const shortClock=new Intl.DateTimeFormat('en-US',{timeZone:timezone(),month:'short',day:'numeric',
   hour:'numeric',minute:'2-digit',second:'2-digit'});
 const moment=value=>shortClock.format(new Date(value));
 const quantity=(n,single,plural=single+'s')=>count(n)+' '+(n===1?single:plural);
@@ -647,7 +675,7 @@ function historyPanel(group,pinned,navigationSignal) {
   };
   const button=action('Show older observations',()=>load(1));
   more.append(status,button);
-  panel.append(node('p','Newest first · Original EV → rechecked EV · Eastern time','experiment-note'),eventsList,more);
+  panel.append(node('p','Newest first · Original EV → rechecked EV · '+timezone(),'experiment-note'),eventsList,more);
   load(1);
   return panel;
 }
@@ -695,7 +723,7 @@ function observations(data,params,navigate,signal) {
   if (!data.selection_groups.length) return [...children,node('p','No selections on this page. Reset filters to see the full run.')];
   const list=node('div',undefined,'study-picks');
   list.append(...data.selection_groups.map(group=>selectionRow(group,pinned,signal)));
-  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once · Eastern time'+(data.measurements?' · One purchase per game':data.paper?' · First attempt per exchange for fills':data.rules.exchange_only?' · Earlier checks used stored odds':''),'experiment-note'),
+  children.push(node('p',count(data.confirmed_selections)+' confirmed at least once · '+timezone()+(data.measurements?' · One purchase per game':data.paper?' · First attempt per exchange for fills':data.rules.exchange_only?' · Earlier checks used stored odds':''),'experiment-note'),
     list,
     node('p','CSV · All matches through #'+data.through+'. Pending outcomes can change before export.','experiment-note'));
   return children;
@@ -722,7 +750,8 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   // Rendering and live refresh must agree when a saved link names an unknown panel.
   const sections=sectionsFor(data);
   const diagnostic=data.paper&&diagnostics.some(([key])=>key===requested);
-  const panel=diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
+  const local=data.measurements&&(requested==='rules'||localSections(data).some(items=>items.some(([key])=>key===requested)));
+  const panel=local||diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
   const passive=new AbortController();
   let chart;
   navigationSignal.addEventListener('abort',()=>chart?.abort(),{once:true});
@@ -747,18 +776,30 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
   if (!data.paper) delete params.through;
   const sections=sectionsFor(data);
   const diagnostic=data.paper&&diagnostics.some(([key])=>key===active);
+  const sub=data.measurements?localSections(data).find(group=>group.some(([key])=>active===key)):null;
+  const selected=diagnostic||active==='sampling'?'results':sub?.[0][0]||active;
   const nav=node('nav',undefined,'experiment-nav');
   nav.setAttribute('aria-label',data.paper?'Paper portfolio':'Availability study');
   for (const [key,label] of sections) {
     const target=key==='decisions'||key==='positive'||active==='positive'?{run:data.run.id,panel:key}:{...params,panel:key};
     if (sort&&['active','settled'].includes(key)) target.sort=sort;
     const tab=link(label,url(target));
-    if (key===(diagnostic?'results':active)) tab.setAttribute('aria-current','page');
+    if (key===selected) tab.setAttribute('aria-current','page');
     nav.append(tab);
   }
   const body=node('div',undefined,'experiment-content experiment-analytics');
-  if (data.verifier_overdue||data.gaps.some(g=>!g.ended_at)||(data.run?.pressure&&!data.run.stopped_at)) {
-    body.append(link(data.verifier_overdue?'Verifier overdue · view coverage':'Coverage interrupted · view gaps',
+  const warnings=[];
+  if (data.verifier_overdue) warnings.push('Verifier overdue');
+  if (data.gaps.some(g=>!g.ended_at)||(data.run?.pressure&&!data.run.stopped_at)||data.market_opportunities?.frontier.gap)
+    warnings.push('Coverage interrupted');
+  if (data.measurements&&!data.run.stopped_at) {
+    for (const [key,value] of Object.entries(data.health)) {
+      if (['paused','held','blocked','stopped','interrupted'].includes(value)) warnings.push((laneNames[key]||title(key))+' '+value);
+    }
+    if (data.market_opportunities?.frontier.pending) warnings.push('Markets updates pending');
+  }
+  if (warnings.length) {
+    body.append(link(warnings.join(' · ')+' · view coverage',
       url({...params,panel:'coverage'}),'study-warning'));
   }
   if (pinned) body.append(node('p','Showing observations through #'+pinned+'. Refresh for the latest quotes.'));
@@ -772,10 +813,13 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     body.append(subset);
   }
   if (!data.paper&&active==='results') body.append(headline(data));
-  if (diagnostic) {
+  if (data.measurements&&active!=='decisions') {
+    body.append(node('small','Read '+when(data.as_of)+(active==='positive'?' · Snapshot '+(data.market_opportunities?.cut?.slice(0,8)||missing):''),'experiment-note'));
+  }
+  if (diagnostic||sub) {
     const links=node('nav',undefined,'workspace-sections');
-    links.setAttribute('aria-label','Diagnostics');
-    for (const [key,label] of diagnostics) {
+    links.setAttribute('aria-label',selected==='results'?'Diagnostics':selected==='active'?'Trades':'Checks');
+    for (const [key,label] of sub||diagnostics) {
       const tab=link(label,url({...params,panel:key}));
       if (key===active) tab.setAttribute('aria-current','page');
       links.append(tab);
@@ -784,8 +828,9 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     if (active==='results') body.append(paperHeadline(data.paper,quantity,pinned,!!data.measurements));
   }
   switch (active) {
+    case 'sampling': body.append(...samplingReport(data,{block,when})); break;
     case 'positive': body.append(...opportunities(data,{api,url,block,when,title,choose,measures,navigate,terms})); break;
-    case 'decisions': body.append(...gameDecisions(data,{api,url,block,when,title})); break;
+    case 'decisions': body.append(...gameDecisions(data,{api,url,block,when,title,choose})); break;
     case 'active':
     case 'settled':
       body.append(...tradeList(data,active,params,sort,{api,url,navigate,inspect,choose,when,title}));
@@ -806,11 +851,13 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
   pane.append(controls(data,navigate,setStatus,beforeCommand));
   if (data.paper) {
     pane.classList.add('paper-portfolio');
+    if (data.measurements) pane.classList.add('decision-run');
     if (pinned||['active','settled','performance'].includes(active)) pane.dataset.paperRestore='';
     const note=node('p','Paper simulation · No real orders · Read ','experiment-note');
     const read=node('span',when(data.as_of));
     read.dataset.paperRead='';
     note.append(read);
+    if (data.measurements) note.append(data.market_opportunities?' · Full ZIP uses this run snapshot, ignoring filters.':' · Full ZIP includes all records at download time.');
     pane.append(layout,note);
   } else {
     pane.append(layout,node('p','Pregame · −500 to +500 posted · Kalshi and Polymarket US vs SportsGameOdds','experiment-note'));
