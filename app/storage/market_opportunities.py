@@ -13,7 +13,8 @@ from .native_trading_values import dashboard_price, projection
 from .store import hashed, stamp
 
 UNSENT = ('queued', 'comparison_pending')
-READY = (*UNSENT, 'provider_budget', 'local_cooldown', 'verification_capacity')
+READY = (*UNSENT, 'provider_budget', 'provider_budget_unavailable', 'local_cooldown',
+         'verification_capacity', 'ordinary_collection_due')
 CLOSE = """UPDATE public.market_opportunity_revision SET closed_at=%s,close_reason=%s,
     status=CASE WHEN status=ANY(%s) THEN %s ELSE status END """
 

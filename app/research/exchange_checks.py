@@ -127,7 +127,15 @@ def project(row, prefix, reason, attempts, budget, cooldown):
         else row.get("exchange_timely") is False
         or row.get("reason") in ("dispatch_late", "exchange_late")
     )
-    row[prefix + "_cause"] = _cause(reason, requests) or ("deadline" if expired else None)
+    cause = _cause(reason, requests)
+    # Markets keeps the independent response intact even when its book
+    # expires during combined pricing or the final SQL write.
+    if (not cause and prefix == "verification" and row.get("market_revision_id")
+            and row.get("reason") == "stale" and row.get("disposition") == "inconclusive"
+            and row.get("exchange_disposition") in ("confirmed", "price_moved", "insufficient_depth")
+            and row.get("sportsbook_status") == "confirmed"):
+        cause = "stale"
+    row[prefix + "_cause"] = cause or ("deadline" if expired else None)
     row.update({prefix + "_budget_" + k: (budget or {}).get(k) for k in BUDGET})
     origin = "execution_cooldown_" if prefix == "execution" else "cooldown_"
     row.update({origin + k: (cooldown or {}).get(k) for k in COOLDOWN})
@@ -150,6 +158,8 @@ class Traffic:
             cause = row.get(phase + "_cause")
             if cause:
                 stats[cause] += 1
+                if cause in ("stale", "deadline"):
+                    stats[phase + "_" + cause] += 1
             if cause not in ("http_429", "cooldown"):
                 continue
             affected = True

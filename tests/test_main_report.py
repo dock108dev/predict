@@ -233,6 +233,31 @@ def test_all_positive_coverage_includes_blocked_and_requires_both_sends_on_the_s
     )
     assert result["attempt_outcomes"] == {"inconclusive": 1, "blocked": 1}
 
+    assert result["range_uncovered_reasons"] == {"sgo_ordinary_busy": 1}
+    # A later weak revision must neither displace nor explain the earlier gap.
+    rows.append(revision(22, opportunity_id="1", status="stopped"))
+    filtered = report.summarize(rows, attempts, [], filters={"gap": "range", "venue": "kalshi"})
+    item, = filtered["rows"]
+    assert item["outcome"] == "stopped" and item["range_gap_missing"] == "sportsbook"
+    assert item["range_gap_revision_id"] == item["range_gap_attempt_id"] == "21"
+    assert all(s["range_uncovered_reasons"] == {"sgo_ordinary_busy": 1} for s in filtered["splits"])
+    for state in ("pending", "stopped", "interrupted", "inconclusive"):
+        partial = check("21", id="other", exchange_sent_at=None, sent_at=None, exchange_reason=None,
+                        sportsbook_reason="confirmed", disposition=state, reason=None)
+        report_row = report.summarize(rows, [*attempts, partial], [])
+        assert report_row["counts"]["range_covered"] == 0
+        assert report_row["range_uncovered_reasons"] == {state if state!="inconclusive" else "unknown": 1}
+        assert report_row["rows"][0]["range_gap_missing"] == "exchange"
+    for state in ("queued", "superseded", "stopped", "verification_capacity"):
+        changes = rows+[revision(23, opportunity_id="1", status=state, purchase_range=True)]
+        gap = report.summarize(changes, attempts, [])
+        assert gap["range_uncovered_reasons"] == {state: 1}
+        assert gap["rows"][0]["range_gap_attempt_id"] is None
+    late = check("21", id="late", disposition="late", reason="sportsbook_late")
+    recovered = report.summarize(rows, [*attempts, late], [])
+    assert recovered["range_uncovered_reasons"] == {}
+    assert recovered["counts"]["range_covered"] == 1 and recovered["counts"]["conclusive"] == 0
+
     checks = [
         check("1", disposition="edge_below_threshold"),
         check("2", disposition="insufficient_depth"),
@@ -342,3 +367,35 @@ def test_census_ends_interval_on_selection_change_or_current_alias_withdrawal():
     expected = census(tape)
     assert len(expected) == 4
     assert all(key == item[0] for key, item in expected.items())
+
+
+@pytest.mark.parametrize("disposition", ["confirmed", "price_moved", "insufficient_depth", "edge_below_threshold"])
+def test_markets_require_outbound_proof_even_for_economic_rejections(monkeypatch, disposition):
+    from app.storage import availability_checks as checks
+
+    job = dict(original=dict(markets={"revision_id": 1}), committed_at=NOW)
+    received = NOW + timedelta(seconds=1)
+    exchange = dict(sent_at=received, response_at=received)
+    sportsbook = dict(requested_at=received, received_at=received)
+    monkeypatch.setattr(checks.availability_sportsbook, "combine", lambda *a, **kw: dict(disposition=disposition))
+    for sent, requested, expected in [(received, received, disposition), (None, received, "inconclusive"),
+                                      (received, None, "inconclusive"), (NOW, received, "inconclusive")]:
+        evidence = dict(exchange=dict(exchange, sent_at=sent), sportsbook=dict(sportsbook, requested_at=requested))
+        result = checks._verdict(job, evidence, received, None)
+        assert result["disposition"] == expected
+
+
+def test_export_gap_must_point_to_the_last_strong_revision_and_actual_attempt():
+    from scripts.reconcile_market_opportunities import check_range_gaps
+
+    manifest = dict(range_uncovered_reasons={"provider_budget": 1})
+    changes = [dict(id=str(i), opportunity_id="a", purchase_range=str(i == 2)) for i in (1, 2, 3)]
+    checks = [dict(id=str(i), opportunity_id="a", market_revision_id=str(i),
+                   exchange_sent_at="sent", sportsbook_requested_at="" if i == 2 else "sent") for i in (1, 2, 3)]
+    interval = dict(opportunity_id="a", range_gap_reason="provider_budget", range_gap_revision_id="2",
+                    range_gap_attempt_id="2", range_gap_missing="sportsbook")
+    check_range_gaps(manifest, [interval], changes, checks)
+    for mismatch in (dict(range_gap_revision_id="3"), dict(range_gap_attempt_id="1"),
+                     dict(range_gap_missing="both"), dict(range_gap_reason="stopped")):
+        with pytest.raises(ValueError, match="purchase-range gap"):
+            check_range_gaps(manifest, [dict(interval, **mismatch)], changes, checks)

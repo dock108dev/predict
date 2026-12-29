@@ -1301,11 +1301,16 @@ class DashboardInspectorBooks(PregameFixture):
                 await expect(
                     dialog.locator("#dashboard-odds-comparison")
                 ).to_contain_text("2.00x (+100)", timeout=7500)
-                await expect(result).to_contain_text("$100.00", timeout=7500)
+                # The requested budget remains in the details while the
+                # separate sizing preview is still unavailable.
+                await expect(
+                    result.locator(".dashboard-amount-result-status")
+                ).to_contain_text("$100.00 of $100.00 modeled", timeout=7500)
                 await expect(budget).to_have_value("100")
                 assert any(
                     packet["result"].get("preview_offer", {}).get("revision")
                     == repaired["revision"]
+                    and packet["result"]["liquidity"]["intended_stake_usd"] == "100"
                     for packet in previews
                 )
 

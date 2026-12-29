@@ -10,13 +10,14 @@ from . import verified_grades
 from .workspace import SelectionError
 
 CONCLUSIVE = {"confirmed", "price_moved", "insufficient_depth", "edge_below_threshold"}
-ATTEMPT_COLUMNS = ("market_revision_id", "opportunity_id", "markets_ev", "purchase_range")
+ATTEMPT_COLUMNS = ("market_revision_id", "opportunity_id", "markets_ev", "purchase_range", "execution_reason")
 REVISION_COLUMNS = ("id", "run_id", "opportunity_id", "game", "offer_id", "selection_key", "cause",
                     "observed_at", "purchase_range", "status", "closed_at", "close_reason", "original")
 INTERVAL_COLUMNS = ("run_id", "opportunity_id", "game", "offer_id", "selection_key", "origin_revision_id",
                     "latest_revision_id", "observed_at", "venue", "outcome", "reason", "name", "family",
                     "side", "line", "revision_count", "attempt_count", "purchase_range", "verified",
-                    "covered", "range_covered", "qualified", "selected", "filled")
+                    "covered", "range_covered", "qualified", "selected", "filled",
+                    "range_gap_revision_id", "range_gap_attempt_id", "range_gap_reason", "range_gap_missing")
 GRADE_COLUMNS = ("id", "observation_id", "recorded_at", "grade")
 
 
@@ -24,7 +25,7 @@ def revisions(db, run_id, *, full=False):
     # The export carries the original witnesses. Do not deserialize full L2 books
     # or duplicate their bytes in the ordinary report.
     columns = """original#>>'{row,game}' AS name, original#>>'{row,venue}' AS venue,
-        original#>>'{row,selection_label}' AS selection_label,
+        original#>>'{row,selection_label}' AS selection_label, original#>>'{row,kickoff}' AS kickoff,
         original#>>'{row,family}' AS family, original#>>'{row,line}' AS line,
         original#>>'{row,side}' AS side"""
     with db.cursor(name="markets_revisions") as cursor:
@@ -106,8 +107,14 @@ def attempt(row):
         outcome = "execution_pending" if paper in ("checking", "waiting") else "execution_failed"
     reason = row["paper_reason"] if selected else row["reason"] or disposition
     if outcome == "blocked":
-        reason = ((row["exchange_reason"] if not sent else None)
-                  or (row["sportsbook_reason"] if not row["sportsbook_requested_at"] else None) or reason)
+        # A sent leg's result cannot explain a missing peer. Preserve an
+        # explicit interruption or deadline, otherwise leave the cause unknown.
+        reason = ((row.get("exchange_reason") if not sent else None)
+                  or (row.get("sportsbook_reason") if not row["sportsbook_requested_at"] else None))
+        if not reason and disposition in ("interrupted", "late"):
+            reason = row.get("reason") or disposition
+        if not reason or reason in CONCLUSIVE:
+            reason = "unknown"
     return dict(row, outcome=outcome, explanation=reason, both=both, selected=selected,
                 conclusive=conclusive, qualified=conclusive and disposition == "confirmed")
 
@@ -129,6 +136,27 @@ def _outcome(last, attempts):
     if status in ("superseded", "stopped", "already_filled", "purchase_closed"):
         return status, last["close_reason"] or status
     return "blocked", status
+
+
+def _range_gap(interval, changes):
+    """Explain the last in-range revision once, even after a weaker update."""
+    revision = member = reason = missing = None
+    if interval["purchase_range"] and not interval["range_covered"]:
+        revision = next(c for c in reversed(changes) if c["purchase_range"])
+        if revision["attempts"]:
+            member = revision["attempts"][-1]
+            exchange = member.get("exchange_sent_at") or member.get("sent_at")
+            sports = member.get("sportsbook_requested_at")
+            missing = "sportsbook" if exchange else "exchange" if sports else "both"
+            reason = member["explanation"] if member["outcome"] == "blocked" else member["outcome"]
+        else:
+            reason = revision["status"] or "unknown"
+            if reason == "checking":
+                reason = "missing_verification_attempt"
+            missing = "both"
+    interval.update(range_gap_revision_id=revision["id"] if revision else None,
+                    range_gap_attempt_id=member["id"] if member else None,
+                    range_gap_reason=reason, range_gap_missing=missing)
 
 
 def _ratio(n, d):
@@ -173,7 +201,7 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
         outcome, reason = _outcome(last, checks)
         interval = {k: first[k] for k in ("run_id", "opportunity_id", "game", "offer_id", "selection_key",
                     "observed_at", "venue", "name", "family", "side", "line", "selection_label")}
-        interval.update(origin_revision_id=first["id"], latest_revision_id=last["id"],
+        interval.update(kickoff=first.get("kickoff"), origin_revision_id=first["id"], latest_revision_id=last["id"],
                         outcome=outcome, reason=reason, revision_count=len(changes), attempt_count=len(checks),
                         purchase_range=any(c["purchase_range"] for c in changes),
                         covered=any(m["both"] for m in checks),
@@ -182,6 +210,11 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
                         verified=any(m["conclusive"] for m in checks),
                         qualified=any(m["qualified"] for m in checks), selected=any(m["selected"] for m in checks),
                         filled=outcome == "filled", skipped=any(m["outcome"] == "economic_skip" for m in checks))
+        _range_gap(interval, changes)
+        if filters.get("gap") and not interval["range_gap_reason"]:
+            continue
+        if filters.get("game") and filters["game"] != interval["game"]:
+            continue
         if filters.get("venue") and filters["venue"] != interval["venue"]:
             continue
         if filters.get("outcome") and filters["outcome"] != outcome:
@@ -229,9 +262,11 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
         grouped = {}
         for item in summaries:
             key = item[field]
-            group = grouped.setdefault(key, dict(dimension=field, key=key,
+            group = grouped.setdefault(key, dict(dimension=field, key=key, kickoff=item["kickoff"] if field=="game" else None,
                 label=item["name"] if field=="game" else key, opportunities=0, covered=0,
-                purchase_range=0, range_covered=0))
+                purchase_range=0, range_covered=0, range_uncovered_reasons=Counter()))
+            if reason := item["range_gap_reason"]:
+                group["range_uncovered_reasons"][reason] += 1
             group["opportunities"] += 1
             for measure in ("covered", "purchase_range", "range_covered"):
                 group[measure] += item[measure]
@@ -245,6 +280,7 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
             if m["episode"] in groups:
                 decisions[m["episode"]] = groups[m["episode"]]
     return dict(counts=counts, outcomes=outcomes, metrics=metrics, rows=rows, decisions=decisions, results=totals, splits=splits,
+                range_uncovered_reasons=Counter(s["range_gap_reason"] for s in summaries if s["range_gap_reason"]),
                 uncovered_reasons=Counter(s["reason"] for s in summaries if not s["covered"]),
                 attempt_outcomes=Counter(m["outcome"] for m in checked), page=page,
                 has_next=start+size < len(summaries), filters=filters)
@@ -321,6 +357,7 @@ def archive_tables(archive, db, report, csv_value):
                     run_id=run["id"], settings=run["settings"], scope="full_run", filters={},
                     time_zone="America/New_York", frontier=ledger["frontier"], gaps=report["gaps"],
                     file_counts=file_counts, metrics=ledger["metrics"],
+                    range_uncovered_reasons=ledger["range_uncovered_reasons"],
                     definitions=dict(intervals="One row per observed positive opportunity",
                                      revisions="Every material positive Markets revision",
                                      opportunities="One row per admitted comparison member",

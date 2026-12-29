@@ -38,6 +38,47 @@ one request. A late response counts as sent and cannot earn a timely
 verdict. Empty denominators are unavailable. Discovery needs independent
 evidence and remains unavailable in the ordinary report.
 
+## Trace a missed purchase
+
+1. Open **Game decisions** for the run and expand the game. The counts
+   describe frozen comparisons, contenders, selections and purchases. Use
+   **Inspect opportunities and both requests** for that exact game, including
+   positives that never reached a comparison.
+2. In **Opportunities**, compare both coverage ratios. Select **Inspect
+   purchase-range gaps** to see every uncovered interval in the current
+   selection. Each contributes one reason from its last in-range revision
+   and, if admitted, the last attempt on that revision. A later weak price
+   can change the latest outcome. It cannot explain an earlier gap. A
+   pending check can still finish. A stopped or superseded record describes
+   how work ended and may leave the original wait unexplained.
+3. Expand the interval. Compare the exchange and SportsGameOdds send
+   clocks on the same check. A claim alone supplies neither. Missing clocks
+   mean no recorded dispatch. Unknown causes stay unknown. A refusal,
+   missing exact pair or expired book cannot establish negative economics.
+   A timely, usable pair and book can still fail on price, depth, odds or EV.
+4. In **Diagnostics**, read exchange failures separately for verification
+   and execution. The exchange response may have passed before the book
+   expired at the combined decision. The timeline keeps both findings.
+   Selection still needs a separate execution book. Check its request
+   and the final paper reason even when no execution was sent.
+
+**Collection diagnostics** in Game decisions counts optional readings. One
+line can appear in many samples. Missing samples leave conditions unknown.
+A quote aged 31 seconds can give two stale readings and one positive
+interval with a successful independent check and purchase. The original
+quote can establish discovery while its other inputs remain eligible.
+It cannot authorize execution. Historical Main-first runs use their own
+sampled qualification rules, including original exchange freshness.
+
+The full ZIP ignores display filters and fixes one report cutoff. Filter
+`intervals.csv` on `range_gap_reason` and follow `range_gap_revision_id`
+to `revisions.csv` and `range_gap_attempt_id` to `opportunities.csv`.
+`range_gap_missing` identifies which send clocks are absent on that attempt.
+Compare `exchange_reason`, `sportsbook_reason`, the combined `reason`,
+`execution_reason` and `paper_reason` with the request evidence.
+The manifest gives full-run reason totals. Earlier ZIPs can lack these
+additional fields. Refresh after a changed cutoff before downloading again.
+
 ## Reconcile a controlled replay
 
 Use [the independent reader](../scripts/reconcile_market_opportunities.py)

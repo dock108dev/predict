@@ -374,6 +374,8 @@ def _records(db, run_id, through, *, export=False, paper=False):
             exchange_checks.project(record, "verification", reason, record.pop("attempts"),
                                     record.pop("budget_stop"), record.pop("cooldown"))
             execution = record.pop("execution_reason")
+            if record.get("market_revision_id"):
+                record["execution_reason"] = execution
             exchange_checks.project(record, "execution", execution, record.pop("execution_attempts"),
                                     record.pop("execution_budget"), record.pop("execution_cooldown"))
             yield record

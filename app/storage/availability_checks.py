@@ -64,15 +64,36 @@ def claim_event(db, *, extend=None):
     return rows
 
 
+def leg_clocks(exchange, sportsbook, trigger, saved):
+    """Require actual outbound clocks and responses inside this comparison."""
+    try:
+        return (trigger < stamp(sportsbook['requested_at']) <= stamp(sportsbook['received_at']) <= saved
+                and trigger < stamp(exchange['sent_at']) <= stamp(exchange['response_at']) <= saved)
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return False
+
+
 def _verdict(job, evidence, at, reason):
     exchange, sportsbook = evidence['exchange'], evidence['sportsbook']
     if reason:
         return availability_result.unknown(reason)
     try:
-        return availability_sportsbook.combine(
+        verdict = availability_sportsbook.combine(
             job['original'], exchange, sportsbook, trigger_at=job['committed_at'], at=at)
+        if job['original'].get('markets') and verdict['disposition'] in (
+                'confirmed', 'price_moved', 'insufficient_depth', 'edge_below_threshold'):
+            # Apply the same dispatch proof to economic rejections as to
+            # winners. An unproven rejection could eliminate a competitor.
+            if not leg_clocks(exchange, sportsbook, job['committed_at'], at):
+                return availability_result.unknown('combined_evidence_invalid')
+        return verdict
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
         return availability_result.unknown('combined_evidence_invalid')
+
+
+def compact_requests(requests):
+    keys = ('consumer', 'endpoint', 'receipt_id', 'requested_at', 'received_at', 'status', 'retry_after', 'sha256')
+    return [{key: req[key] for key in keys if key in req} for req in requests]
 
 
 def _compact(evidence, terminal):
@@ -92,9 +113,7 @@ def _compact(evidence, terminal):
         facts['exchange'] = dict(fields(evidence['exchange'], (*clocks, 'sent_at', 'response_at')),
                                  disposition='inconclusive', reason='verification_capacity')
     if 'requests' in evidence:
-        facts['requests'] = [fields(req, ('consumer', 'endpoint', 'receipt_id', 'requested_at',
-                                          'received_at', 'status', 'retry_after', 'sha256'))
-                             for req in evidence['requests']]
+        facts['requests'] = compact_requests(evidence['requests'])
     if 'sportsbook' in evidence:
         facts['sportsbook'] = dict(fields(evidence['sportsbook'], (*clocks, 'requested_at', 'received_at',
             'pricing_started_at', 'priced_at', 'request_id', 'receipt_sha256', 'event_id', 'credits',
