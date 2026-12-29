@@ -126,8 +126,7 @@ def allowed(db, job, *, saving=False):
     if job['original'].get('paper_policy') == main_first.POLICY:
         if job['original'].get('markets'):
             from .market_opportunities import current
-            if reason := current(db, job, at, execution=True):
-                return reason
+            return current(db, job, at, execution=True, mode=mode)
         from .main_sampler import can_execute
         return can_execute(db, job['original'], at)
     return None

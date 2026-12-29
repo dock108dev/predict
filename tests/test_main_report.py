@@ -251,7 +251,7 @@ def test_all_positive_coverage_includes_blocked_and_requires_both_sends_on_the_s
 
 def test_independent_census_distinguishes_twenty_origins_from_one_actionable_check():
     import json
-    from scripts.reconcile_market_opportunities import census, reconcile
+    from scripts.reconcile_market_opportunities import by_game_venue, census, reconcile
 
     tape, intervals, revisions = [], [], []
     for i in range(20):
@@ -273,6 +273,72 @@ def test_independent_census_distinguishes_twenty_origins_from_one_actionable_che
     assert result['metrics']['discovery_completeness'] == dict(numerator=20, denominator=20)
     assert result['metrics']['purchase_range_verification_coverage'] == dict(numerator=1, denominator=20)
     assert reconcile(expected, intervals[:-1], revisions[:-1], attempts)['missing'] == [('19', 'opening')]
+    missing, = by_game_venue([dict(tape[-2], game='g', venue='kalshi')],
+                             census(tape[-3:]), [], [], [])
+    assert missing['game'] == 'g' and missing['venue'] == 'kalshi'
+    assert missing['metrics']['discovery_completeness'] == dict(numerator=0, denominator=1)
+    assert missing['metrics']['purchase_range_verification_coverage'] == dict(numerator=0, denominator=0)
+    filled = dict(attempts[0], main_decision=json.dumps(dict(winner='0')), paper_status='filled',
+                  canonical_game_id='g', disposition='confirmed')
+    for invalid in ([dict(filled, exchange_sent_at='', sent_at='')], [dict(filled, disposition='inconclusive')],
+                    [filled, dict(filled, id='2')]):
+        with pytest.raises(ValueError, match='unsupported or duplicate fill'):
+            reconcile(expected, intervals, revisions, invalid)
     assert reconcile(census(tape[:-3]), intervals, revisions, attempts)['unsupported'] == [('19', 'opening')]
     with pytest.raises(ValueError, match='duplicate'):
         reconcile(expected, intervals, revisions + revisions[:1], attempts)
+
+
+def test_census_tracks_alias_replacement_and_native_id_remapping():
+    from scripts.reconcile_market_opportunities import by_game_venue, census, reconcile
+
+    first = dict(offer_id='old', game='g', venue='kalshi', selection_key='home',
+                 cause='open', eligible=True, terms='48', expected_profit='2',
+                 debit='48', purchase_range=True)
+    alias = dict(first, offer_id='new', cause='replace')
+    remapped = dict(alias, game='corrected', cause='remap')
+    tape = [first, alias, dict(offer_id='old', eligible=False),
+            dict(alias, cause='renew'), remapped]
+    expected = census(tape)
+    assert {key: item[0] for key, item in expected.items()} == {
+        ('old', 'open'): ('old', 'open'),
+        ('new', 'replace'): ('old', 'open'),
+        ('new', 'remap'): ('new', 'remap'),
+    }
+    intervals = [
+        dict(opportunity_id='a', game='g', venue='kalshi', offer_id='old',
+             origin_revision_id='1', latest_revision_id='2', revision_count=2),
+        dict(opportunity_id='b', game='corrected', venue='kalshi', offer_id='new',
+             origin_revision_id='3', latest_revision_id='3', revision_count=1),
+    ]
+    revisions = [
+        dict(id=str(i), opportunity_id=oid, game=e['game'], offer_id=e['offer_id'],
+             cause=e['cause'], status='queued', purchase_range='True',
+             original=json.dumps(dict(markets=dict(ev='1/24', purchase_range=True, cause=e['cause']))))
+        for i, (oid, e) in enumerate([('a', first), ('a', alias), ('b', remapped)], 1)
+    ]
+    attempts = [dict(id='1', opportunity_id='a', market_revision_id='2', offer_id='new',
+                     canonical_game_id='g', venue='kalshi', markets_ev='1/24',
+                     exchange_sent_at='sent', sportsbook_requested_at='sent',
+                     disposition='inconclusive', main_decision='', paper_status='abstained')]
+    result = reconcile(expected, intervals, revisions, attempts)
+    assert not result['missing'] and not result['unsupported']
+    assert result['metrics']['discovery_completeness'] == dict(numerator=2, denominator=2)
+    groups = by_game_venue(tape, expected, intervals, revisions, attempts)
+    assert {g['game']: g['metrics']['verification_coverage'] for g in groups} == {
+        'g': dict(numerator=1, denominator=1), 'corrected': dict(numerator=0, denominator=1),
+    }
+
+
+def test_census_ends_interval_on_selection_change_or_current_alias_withdrawal():
+    from scripts.reconcile_market_opportunities import census
+
+    first = dict(offer_id='a', selection_key='home', cause='open', eligible=True,
+                 terms='48', expected_profit='2', debit='48', purchase_range=True)
+    changed = dict(first, selection_key='away', cause='change')
+    returned = dict(first, offer_id='b', cause='return')
+    tape = [first, changed, returned, dict(offer_id='b', eligible=False),
+            dict(returned, cause='reopen')]
+    expected = census(tape)
+    assert len(expected) == 4
+    assert all(key == item[0] for key, item in expected.items())

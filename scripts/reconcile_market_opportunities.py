@@ -20,19 +20,30 @@ def census(transitions):
     even when a later positive has the same terms as a prior entry.
     """
     active = {}
+    selection_of = {}
     expected = {}
     for event in transitions:
         offer = event['offer_id']
+        bound = selection_of.get(offer)
         if not event['eligible'] or F(event['expected_profit']) <= 0:
-            active.pop(offer, None)
+            if bound is not None:
+                del active[bound], selection_of[offer]
             continue
+        # Keep the native ID in the revision witness. Replacing it retires
+        # the old ID, so a later withdrawal of that alias has no effect.
+        selection = (event.get('game'), event.get('venue'), event.get('selection_key', offer))
+        if bound is not None and bound != selection:
+            del active[bound]
         key = (offer, event['cause'])
-        origin, prior = active.get(offer, (key, None))
-        if event['terms'] == prior:
+        prior_offer, origin, prior = active.get(selection, (None, key, None))
+        if prior_offer == offer and event['terms'] == prior:
             continue
         if key in expected or not event['terms'] or F(event['debit']) <= 0:
             raise ValueError('invalid independent revision')
-        active[offer] = origin, event['terms']
+        if prior_offer is not None:
+            del selection_of[prior_offer]
+        active[selection] = offer, origin, event['terms']
+        selection_of[offer] = selection
         expected[key] = origin, F(event['expected_profit']) / F(event['debit']), event['purchase_range']
     return expected
 
@@ -73,7 +84,8 @@ def reconcile(expected, intervals, revisions, attempts):
                 or attempt['id'] in checked or F(attempt['markets_ev']) != seen[key][1]):
             raise ValueError('invalid attempt origin')
         checked.add(attempt['id'])
-        if (attempt['exchange_sent_at'] or attempt['sent_at']) and attempt['sportsbook_requested_at']:
+        dispatched = (attempt['exchange_sent_at'] or attempt['sent_at']) and attempt['sportsbook_requested_at']
+        if dispatched:
             both += 1
             covered.add(oid)
             if seen[key][2]:
@@ -83,7 +95,8 @@ def reconcile(expected, intervals, revisions, attempts):
         if decision.get('winner') == key[0]:
             selected.add(attempt['id'])
         if attempt['paper_status'] == 'filled':
-            if attempt['id'] not in selected or attempt['canonical_game_id'] in filled:
+            if (not dispatched or attempt['disposition'] != 'confirmed' or attempt['id'] not in selected
+                    or attempt['canonical_game_id'] in filled or expected.get(key) != seen[key]):
                 raise ValueError('unsupported or duplicate fill')
             filled.add(attempt['canonical_game_id'])
     matches = {key for key in expected if seen.get(key) == expected[key]}
@@ -94,6 +107,46 @@ def reconcile(expected, intervals, revisions, attempts):
                      purchase_range_verification_coverage=_ratio(len(actionable), len(qualifying)),
                      verification_conclusiveness=_ratio(decisive, both),
                      execution_success=_ratio(len(filled), len(selected))))
+
+
+def by_game_venue(transitions, expected, intervals, revisions, attempts):
+    """Retain even a whole missing game when the source supplies its scope."""
+    scopes, observed = {}, {}
+    offers = defaultdict(set)
+    groups = defaultdict(lambda: dict(expected={}, intervals=[], revisions=[], attempts=[]))
+    for item in intervals:
+        scope = item['game'], item['venue']
+        scopes[item['opportunity_id']] = scope
+        groups[scope]['intervals'].append(item)
+    for row in revisions:
+        # Replacement IDs can share an interval. A subsequent remap can
+        # also bind the same native ID to a new game in a new interval.
+        scope = scopes[row['opportunity_id']]
+        if row['game'] != scope[0]:
+            raise ValueError('revision game mismatch')
+        observed[row['offer_id'], row['cause']] = scope
+        offers[row['offer_id']].add(scope)
+        groups[scope]['revisions'].append(row)
+    for row in attempts:
+        scope = scopes[row['opportunity_id']]
+        if (row['canonical_game_id'], row['venue']) != scope:
+            raise ValueError('attempt scope mismatch')
+        groups[scope]['attempts'].append(row)
+    for event in transitions:
+        key = event['offer_id'], event.get('cause')
+        if key not in expected:
+            continue
+        scope = observed.get(key)
+        if 'game' in event or 'venue' in event:
+            supplied = event['game'], event['venue']
+            if scope and supplied != scope:
+                raise ValueError('source scope mismatch')
+            scope = supplied
+        elif not scope and len(offers[key[0]]) == 1:
+            scope, = offers[key[0]]
+        groups[scope or ('', '')]['expected'][key] = expected[key]
+    return [dict(game=game or None, venue=venue or None, **reconcile(**group))
+            for (game, venue), group in sorted(groups.items())]
 
 
 def evaluate(snapshot, source):
@@ -114,8 +167,11 @@ def evaluate(snapshot, source):
 
         previous = csv.field_size_limit(4 * 1024 * 1024)
         try:
-            result = reconcile(census(source['transitions']), rows('intervals.csv'),
-                               rows('revisions.csv'), rows('opportunities.csv'))
+            inputs = (census(source['transitions']), rows('intervals.csv'),
+                      rows('revisions.csv'), rows('opportunities.csv'))
+            # Whole-run checks catch duplicate fills spanning different venues.
+            result = reconcile(*inputs)
+            result['by_game_venue'] = by_game_venue(source['transitions'], *inputs)
         finally:
             csv.field_size_limit(previous)
     for name, metric in result['metrics'].items():

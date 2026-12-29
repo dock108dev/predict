@@ -111,6 +111,34 @@ class MainContention(LatestBoardFixture):
                 db.execute("""INSERT INTO verified_paper_attempt(observation_id,run_id,pick,main_game)
                     SELECT id,run_id,'other',%s FROM availability_observation WHERE venue='kalshi'""",(self.game,))
 
+    async def test_market_admission_shares_one_schedule_and_execution_rechecks_peer_timer(self):
+        from app.comparison import fee_mode
+        from app.storage import market_opportunities
+
+        with self.connect() as db:
+            handler = add_poly(db, self.kickoff)
+            availability.control(db, 'stop', self.run)
+            availability.control(db, 'start_markets', self.run)
+            with patch.object(native_trading, 'anchors', wraps=native_trading.anchors) as schedules:
+                market_opportunities.maintain(db)
+                assert count(db) == 2
+                assert schedules.call_count == 1
+            async with transport(handler) as native:
+                await sports(db, native)
+                for venue in (K, P):
+                    await worker.verify(db, native, jobs.claim(db, venue))
+            winner = paper.claim(db, P)
+            assert winner
+            with patch.object(native_trading, 'anchors', wraps=native_trading.anchors) as schedules, \
+                    patch.object(fee_mode, 'read', wraps=fee_mode.read) as fees:
+                assert paper.allowed(db, winner) is None
+                assert schedules.call_count == fees.call_count == 1
+            # A newly due boundary on just the losing venue invalidates the
+            # frozen comparison even while the selected offer stays open.
+            db.execute("UPDATE market_delivery_timer SET due_at=clock_timestamp() WHERE venue=%s", (K,))
+            with db.transaction():
+                assert paper.allowed(db, winner, saving=True) == 'comparison_changed'
+
     async def test_incomplete_main_blocks_any_response_order(self):
         with self.connect() as db:
             handler = add_poly(db,self.kickoff)

@@ -5,6 +5,7 @@ changes take the shared publication fence exclusively. Thus sequence numbers
 provide a merge order only for the rows visible to one repeatable read. They
 are never used as a high-water mark. Each lane has its own predecessor chain.
 """
+from collections import defaultdict
 from hashlib import sha256
 import json
 import zlib
@@ -16,7 +17,7 @@ from app.collection.odds_http import BudgetStop
 from app.comparison import fee_mode, main_first
 from app.comparison.pregame_reference import target
 from . import availability, native_trading as trading
-from .store import encoded, stamp
+from .store import stamp
 
 BATCH = 24
 TURN = 8
@@ -31,10 +32,18 @@ class DeliveryFault(Exception):
     pass
 
 
-def _pack(value):
-    data = zlib.compress(encoded(value), level=1)
+def _compress(value):
+    # The checksum covers the actual bytes. Sorting every nested dictionary
+    # is only needed for a semantic key, never for this opaque transport.
+    body = json.dumps(value, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+    data = zlib.compress(body.encode(), level=1)
     if len(data) > PACKET_LIMIT:
         raise DeliveryFault('delivery_record_capacity')
+    return data
+
+
+def _pack(value):
+    data = _compress(value)
     return data, sha256(data).digest()
 
 
@@ -49,7 +58,6 @@ def _capacity(db, size):
         +pg_total_relation_size('public.market_delivery_timer') AS n""").fetchone()['n']
     if used + size + PACKET_LIMIT > DELIVERY_LIMIT:
         raise DeliveryFault('delivery_capacity')
-    storage.require_sql_runway(db, size + 32 * storage.MIB)
 
 
 def _append(db, run_id, at, source, lane, members, references, mode):
@@ -57,18 +65,23 @@ def _append(db, run_id, at, source, lane, members, references, mode):
     # inputs once, even if all 24 members depend on them. Copy only the
     # decision inputs. Board rotation is independent of consumer progress.
     offers = [h['view']['id'] for h in members] if members else ['*']
-    data, digest = _pack(dict(heads=members, references=references, mode=mode))
+    data = storage.prepare_sql_append(db, lambda: _compress(
+        dict(heads=members, references=references, mode=mode)), reserve=32 * storage.MIB)
     _capacity(db, len(data))
-    row = db.execute("""INSERT INTO public.market_delivery
-        (run_id,lane,predecessor,accepted_at,source,offers,witness,digest)
-        SELECT run_id,lane,position,%s,%s,%s,%s,%s FROM public.market_delivery_cursor
-        WHERE run_id=%s AND lane=%s AND endpoint='published' RETURNING id""",
-        (at, source, offers, data, digest, run_id, lane)).fetchone()
+    # Chain the insert to the cursor move in one statement. No notification
+    # can escape a rollback, including a missing cursor or a failed write.
+    row = db.execute("""WITH appended AS (
+            INSERT INTO public.market_delivery
+                (run_id,lane,predecessor,accepted_at,source,offers,witness,digest)
+            SELECT run_id,lane,position,%s,%s,%s,%s,%s FROM public.market_delivery_cursor
+            WHERE run_id=%s AND lane=%s AND endpoint='published'
+            RETURNING id,run_id,lane
+        ) UPDATE public.market_delivery_cursor AS c SET position=a.id
+        FROM appended a WHERE c.run_id=a.run_id AND c.lane=a.lane AND c.endpoint='published'
+        RETURNING pg_notify('predict_availability','markets')""",
+        (at, source, offers, data, sha256(data).digest(), run_id, lane)).fetchone()
     if not row:
         raise DeliveryFault('delivery_cursor_missing')
-    db.execute("""UPDATE public.market_delivery_cursor SET position=%s
-        WHERE run_id=%s AND lane=%s AND endpoint='published'""", (row['id'], run_id, lane))
-    db.execute("SELECT pg_notify('predict_availability','markets')")
 
 
 def _gap(db, run_id, at, reason):
@@ -159,9 +172,11 @@ def _matching_rows(rows, heads):
 
 def _batch(db, run_id, at, heads, rows, mode, source, lane):
     _reasons(db, heads, at)
-    refs = {}
-    for event in {h['game_link'].get('sgo_event_id') for h in heads} - {None}:
-        refs[event] = _matching_rows(rows[event], heads)
+    by_event = defaultdict(list)
+    for head in heads:
+        if event := head['game_link'].get('sgo_event_id'):
+            by_event[event].append(head)
+    refs = {event: _matching_rows(rows[event], group) for event, group in by_event.items()}
     _append(db, run_id, at, source, lane, heads, refs, mode)
 
 
@@ -170,8 +185,8 @@ def exchange(db, run, at, payloads, cache, mode, lane):
         return
     heads = []
     for p in payloads:
-        view = {k: v for k, v in p['row'].items()
-                if k not in ('other_quotes', 'liquidity', 'display', 'calculation')}
+        # Revaluation reconstructs the rest from the raw evidence.
+        view = {k: p['row'][k] for k in ('id', 'revision', 'kickoff')}
         heads.append(dict(view=view, active=p['book'].get('reason') not in trading.WITHDRAWALS,
                           book=p['book'], record=p['record'], game_link=p['game_link']))
     rows = {event: values[1] for (event, _), values in cache.items() if event}
@@ -189,8 +204,8 @@ def _snapshot(db, run_id, at, source, events):
     cache, identities = {}, {}
     with db.cursor(name='market_delivery_seed') as cursor:
         cursor.execute(f"""SELECT o.book,o.record,o.active,o.game_link,
-            (s.payload->'row') - ARRAY['other_quotes','liquidity','display','calculation'] AS view
-            FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
+            jsonb_build_object('id',o.id,'revision',o.snapshot_id,'kickoff',o.record#>>'{{event,scheduled_start}}') AS view
+            FROM public.native_trading_offer o
             WHERE o.venue=ANY(%s) AND o.starts_at>%s {event_clause}
             ORDER BY o.canonical_game_id,o.id""", args)
         while heads := cursor.fetchmany(BATCH):
@@ -237,10 +252,12 @@ def frontier(db, run_id):
 
 def pending(db, run_id, offer_id=None):
     if offer_id:
-        return bool(db.execute("""SELECT 1 FROM public.market_delivery WHERE run_id=%s AND (%s=ANY(offers) OR lane='authority')
+        offers = [offer_id] if isinstance(offer_id, str) else offer_id
+        return bool(db.execute("""SELECT 1 FROM public.market_delivery
+            WHERE run_id=%s AND (offers && %s::text[] OR lane='authority')
             UNION ALL SELECT 1 FROM public.market_delivery_timer
-            WHERE run_id=%s AND offer_id=%s AND due_at<=clock_timestamp() LIMIT 1""",
-            (run_id, offer_id, run_id, offer_id)).fetchone())
+            WHERE run_id=%s AND offer_id=ANY(%s) AND due_at<=clock_timestamp() LIMIT 1""",
+            (run_id, offers, run_id, offers)).fetchone())
     return bool(db.execute("""SELECT 1 FROM public.market_delivery WHERE run_id=%s
         UNION ALL SELECT 1 FROM public.market_delivery_timer t JOIN public.availability_run r ON r.id=t.run_id
         WHERE run_id=%s AND (due_at<=clock_timestamp() OR r.stopped_at IS NOT NULL) LIMIT 1""",
@@ -414,10 +431,11 @@ def _read(db, run, at):
 
 
 def _check_budget(db):
-    from .market_opportunities import full
+    from .market_opportunities import decision_space_full
 
     _capacity(db, 0)
-    if full(db):
+    storage.require_sql_runway(db, 32 * storage.MIB)
+    if decision_space_full(db):
         raise DeliveryFault('decision_capacity')
 
 

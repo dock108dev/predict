@@ -45,7 +45,12 @@ with a full, caught-up ZIP and the input fixture for its run and cutoff.
 Keep the expected values separate from the consumer and export. The reader
 uses exact fractions, groups renewals, compares origins and revisions both
 ways, checks attempt links and compares the four downstream ratios with
-the manifest. A matching percentage alone does not establish parity.
+the manifest. The output reports all five ratios overall and for each game
+and venue in `by_game_venue`. Add `game` (canonical ID) and `venue` to
+the input transitions to attribute even a completely missing offer. Without
+those fields a missing offer with no ledger entry appears in the unknown
+group. A supplied scope must agree with the ledger. A matching percentage
+alone does not establish parity.
 Use the weekly reader separately for financial decisions and grading.
 
 ```sh
@@ -55,10 +60,15 @@ Use the weekly reader separately for financial decisions and grading.
 The JSON contains the run ID and cut from the manifest and an ordered
 array of independently labeled input transitions. Bind each authored
 transition to the accepted packet and member ordinal before consumption.
-Supply a stable economic offer identity, a material terms key, independent
-expected profit and debit in the same units, and the independently established
-purchase screen. Use an ineligible transition for a withdrawal. For a
-replacement alias, normalize to a common offer before comparing a fixture.
+Supply the actual `offer_id` at each transition, a material terms key,
+independent expected profit and debit in the same units, and the independently
+established purchase screen. If a selection changes native IDs, supply the
+same independent `selection_key` on every positive transition for that
+selection. The replacement records a revision even at unchanged terms.
+Without `selection_key` the reader uses `offer_id`. Supply `game` and
+`venue` consistently when used. Changing either or the selection on the
+same offer ends its previous interval. Mark a withdrawal ineligible using
+its actual offer ID. Withdrawing a retired alias leaves its replacement open.
 The example represents a fair 50-cent binary contract at 48 cents with
 zero fees. The reader relies on the scope and completeness of this external
 fixture. It cannot recover unseen production history from the ZIP.
@@ -68,7 +78,7 @@ fixture. It cannot recover unseen production history from the ZIP.
   "run_id": "fixture-run",
   "cut": "fixture-cut",
   "transitions": [
-    {"offer_id":"offer-a","cause":"start:1:0","eligible":true,
+    {"offer_id":"offer-a","game":"game-a","venue":"kalshi","cause":"start:1:0","eligible":true,
      "terms":"price48-size50","expected_profit":"2","debit":"48",
      "purchase_range":true}
   ]
@@ -94,11 +104,14 @@ scheduling tradeoff and the assumptions behind each simulation. See also
    runway and source health before a separately authorized start. Compare
    publication tails, oldest pending input, ordinary starts and purchase-range
    coverage per venue and game against the same ordinary-only workload.
+   Keep the policy stopped until the owner accepts the measured residual
+   publication delay and records a decision on [#215](https://github.com/dock108dev/predict/issues/215).
    A simulation cannot guarantee enough headroom for a particular slate.
 3. The delivery consumer uses one predecessor chain per venue, shared
    source updates and authority changes. It commits progress with the
    revisions it creates. The check clock starts in the group's deferred
-   commit phase. Both independent checks must finish within five seconds.
+   commit phase. Target both outbound starts within one second. Both
+   independent checks must finish within five seconds.
    Only the selected winner may obtain a separate execution book. Its own
    five seconds start at the saved verdict, subject to earlier exclusive
    expiries. One fill per run and game remains the constraint.

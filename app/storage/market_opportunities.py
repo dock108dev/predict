@@ -130,7 +130,7 @@ def observe(db, run, head, inputs, at, mode, cause, reason=None):
         (rid,interval,game,offer,key,cause,at,economic,original['markets']['purchase_range'],Jsonb(original)))
 
 
-def current(db, job, at, *, execution=False):
+def current(db, job, at, *, execution=False, mode=None):
     """Fence a stale claim against closing, remapping and pending invalidations."""
     from . import market_delivery
 
@@ -143,35 +143,37 @@ def current(db, job, at, *, execution=False):
         return 'revision_superseded'
     if market_delivery.pending(db, rid, original['row']['id']):
         return 'revision_pending'
-    if fee_mode.read(db)['revision'] != original['fee_mode']['revision']:
+    if mode is None:
+        mode = fee_mode.read(db)
+    if mode['revision'] != original['fee_mode']['revision']:
         return 'fee_mode_changed'
     images = [original]
     if execution:
         if at >= stamp(job['result']['decision']['valid_until']):
             return 'comparison_expired'
-        # Any new or superseded competing main must be resolved before
-        # choosing an alternate. Check every relevant member at save too.
-        for peer in db.execute("""SELECT o.original,o.original#>>'{markets,revision_id}' AS revision,
-                    o.original#>>'{row,id}' AS offer
+        # Keep checks for every frozen peer, including role changes, without
+        # a separate delivery scan and open-revision lookup for each member.
+        peers = db.execute("""SELECT o.original,m.id AS open_revision
                 FROM public.availability_observation o JOIN public.availability_observation w
                   ON w.run_id=o.run_id AND w.episode=o.episode
-                WHERE w.id=%s AND o.id<>w.id""", (job['id'],)):
-            images.append(peer['original'])
-            if market_delivery.pending(db, rid, peer['offer']) or not db.execute("""
-                    SELECT 1 FROM public.market_opportunity_revision WHERE run_id=%s AND id=%s
-                    AND closed_at IS NULL""", (rid,peer['revision'])).fetchone():
-                return 'comparison_changed'
+                LEFT JOIN public.market_opportunity_revision m ON m.run_id=o.run_id
+                  AND m.id=(o.original#>>'{markets,revision_id}')::bigint AND m.closed_at IS NULL
+                WHERE w.id=%s AND o.id<>w.id""", (job['id'],)).fetchall()
+        if any(peer['open_revision'] is None for peer in peers):
+            return 'comparison_changed'
+        if peers and market_delivery.pending(db, rid, [p['original']['row']['id'] for p in peers]):
+            return 'comparison_changed'
+        images.extend(p['original'] for p in peers)
     if availability.interrupted_images(db, images, at):
         return 'stream_interrupted'
     return main_sampler.can_execute(db, original, at)
 
 
-def _admit(db, run, game, at, capacity):
+def _admit(db, run, game, at, capacity, controls, anchors):
     rows = db.execute("""SELECT id,original,status,purchase_range FROM public.market_opportunity_revision
         WHERE run_id=%s AND game=%s AND closed_at IS NULL
         ORDER BY purchase_range DESC,id""", (run['id'],game)).fetchall()
     originals = []
-    controls = availability.health(db, at)
     for row in rows:
         original = row['original']
         original['markets']['revision_id'] = row['id']
@@ -179,7 +181,7 @@ def _admit(db, run, game, at, capacity):
         if at >= stamp(original['row']['calculation_until']):
             return 'purchase_closed'
         reason = availability.unavailable(original, at, controls, check_strategy=False)
-        if reason or (reason := main_sampler.can_execute(db, original, at)):
+        if reason or (reason := main_sampler.can_execute(db, original, at, anchors=anchors)):
             return reason
         originals.append(original)
     if availability.interrupted_images(db, originals, at):
@@ -220,10 +222,16 @@ def _schedule(db, run, at, capacity):
         WHERE run_id=%s AND closed_at IS NULL GROUP BY m.game,last_turn
         HAVING bool_or(status=ANY(%s))
         ORDER BY bool_or(purchase_range) DESC,last_turn NULLS FIRST,min(m.id)""", (rid,rid,list(READY)))
+    # One repeatable-read admission cut and one clock. Dispatch and save
+    # each read their own live controls and occurrence evidence.
+    controls = anchors = None
     for row in games.fetchall():
         if busy.intersection(row['venues']):
             continue
-        reason = _admit(db, run, row['game'], at, capacity)
+        if controls is None:
+            controls = availability.health(db, at)
+            anchors = native_trading.anchors(db, at)
+        reason = _admit(db, run, row['game'], at, capacity, controls, anchors)
         if reason:
             db.execute("""UPDATE public.market_opportunity_revision SET status=%s
                 WHERE run_id=%s AND game=%s AND closed_at IS NULL AND status=ANY(%s) AND status<>%s""",
@@ -234,9 +242,9 @@ def _schedule(db, run, at, capacity):
                 break
 
 
-def full(db):
-    return (main_measurements._charge(db) > main_measurements.BUDGET - main_measurements.WINDOW_POOL
-            or not main_measurements._runway(db, 0, optional=False))
+def decision_space_full(db):
+    # Delivery already checks the same shared SQL and disk runway.
+    return main_measurements._charge(db) + main_measurements.WINDOW_POOL > main_measurements.BUDGET
 
 
 def _turn(db, run, capacity):

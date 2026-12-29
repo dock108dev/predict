@@ -18,7 +18,7 @@ from app.storage.availability import WINDOW
 from app.storage.main_measurements import ATTEMPT_LIMIT
 from scripts.replay_kalshi_hour import simulate
 
-GAMES = (1, 4, 10, 20, 30, 50)
+GAMES = (1, 4, 10, 20, 27, 30, 50)
 POLICIES = ('fixed', 'uncapped', 'adaptive')
 WAVES = ((0, .5), (12, 1), (24, 1.5), (36, 2), (48, 6))
 START = datetime(2026, 12, 22, 18, tzinfo=timezone.utc)

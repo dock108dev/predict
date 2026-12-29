@@ -53,6 +53,70 @@ class MarketOpportunities(LatestBoardFixture):
             assert not audit['missing'] and not audit['unsupported']
             assert all(m == dict(numerator=1, denominator=1) for m in audit['metrics'].values())
 
+    async def test_earlier_full_view_packet_and_compact_packet_recover_together(self):
+        from hashlib import sha256
+        import zlib
+        from app.storage import market_delivery
+        from app.storage.store import encoded
+
+        with self.connect() as db:
+            publish(db, alternate=False)
+            rid = availability.control(db, 'start_markets', None)['run_id']
+            packet, = db.execute('SELECT * FROM market_delivery').fetchall()
+            witness = market_delivery._unpack(packet)
+            head, = witness['heads']
+            row = db.execute('''SELECT payload->'row' AS original FROM native_trading_snapshot
+                              WHERE id=%s''', (head['view']['revision'],)).fetchone()['original']
+            assert head['view'] == {k: row[k] for k in ('id', 'revision', 'kickoff')}
+            head['view'] = {k: v for k, v in row.items()
+                            if k not in ('other_quotes', 'liquidity', 'display', 'calculation')}
+            previous = zlib.compress(encoded(witness), level=1)
+            db.execute('UPDATE market_delivery SET witness=%s,digest=%s WHERE id=%s',
+                       (previous, sha256(previous).digest(), packet['id']))
+            market_delivery.controls(db, now(), dict(paused_sources=['kalshi'], state='running',
+                                                     global_stopped=False))
+        with self.connect() as db:
+            market_opportunities.maintain(db)
+            assert not market_delivery.pending(db, rid) and not market_delivery.blocked(db, rid)
+            revision, = db.execute('SELECT original,close_reason FROM market_opportunity_revision').fetchall()
+            assert revision['original']['row']['revision'] == row['revision']
+            assert revision['close_reason'] == 'source_paused'
+
+    async def test_capture_checks_current_sql_and_disk_without_losing_board_or_prior_packet(self):
+        from unittest.mock import patch
+        from email.utils import format_datetime
+        from app.collection import current_storage_policy as storage
+        from app.collection.odds_http import BudgetStop
+        from app.storage import market_delivery, native_trading
+
+        def disk_guard(path, append_bytes=0):
+            if append_bytes > 3 * 32 * storage.MIB:
+                raise BudgetStop('current_observation_disk_free_floor')
+
+        with self.connect() as db:
+            publish(db, alternate=False)
+            rid = availability.control(db, 'start_markets', None)['run_id']
+            prior = db.execute('SELECT * FROM market_delivery').fetchall()
+            assert len(prior) == 1
+            head = db.execute('SELECT book,record,snapshot_id FROM native_trading_offer').fetchone()
+            for guard, reason in [(patch.object(storage, 'SQL_BYTE_CAP', 1), 'delivery_ValueError'),
+                                  (patch.object(storage, 'require_disk_space', disk_guard), 'delivery_BudgetStop'),
+                                  (patch.object(market_delivery, 'PACKET_LIMIT', 1), 'delivery_record_capacity')]:
+                with db.transaction(force_rollback=True), guard:
+                    at = now()
+                    changed = dict(head['book'], _record=head['record'], sequence=100,
+                                   received_at=at.isoformat(), source_at=at.isoformat(),
+                                   levels=[dict(price='.42', quantity='50')],
+                                   receipts=[dict(status=200, received_at=at.isoformat(),
+                                                  date=format_datetime(at, usegmt=True))])
+                    assert native_trading.publish(db, {0: changed}, at=at)['published'] == 1
+                    updated = db.execute('SELECT snapshot_id FROM native_trading_offer').fetchone()
+                    assert updated['snapshot_id'] != head['snapshot_id']
+                    assert db.execute('SELECT * FROM market_delivery').fetchall() == prior
+                    assert db.execute('SELECT reason FROM market_delivery_gap WHERE run_id=%s',
+                                      (rid,)).fetchone()['reason'] == reason
+                    assert not availability_jobs.claim(db, 'kalshi')
+
     async def test_known_zero_and_negative_have_no_experiment_records(self):
         with self.connect() as db:
             publish(db, price='.50', alternate=False)
@@ -197,3 +261,6 @@ class MarketOpportunities(LatestBoardFixture):
             audit = evaluate(BytesIO(snapshot), dict(run_id=run, cut=report['cut'], transitions=expected))
             assert not audit['missing'] and not audit['unsupported']
             assert audit['metrics']['discovery_completeness'] == dict(numerator=20, denominator=20)
+            group, = audit['by_game_venue']
+            assert group['game'] and group['venue'] == 'kalshi'
+            assert group['metrics'] == audit['metrics']

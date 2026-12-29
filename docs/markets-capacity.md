@@ -95,6 +95,7 @@ Conclusiveness counts timely complete checks over checks with both sends.
 | 4 | 4 / 4 / 4 | 0 / 4 / 4 | 20 of 20 | 1 s |
 | 10 | 8 / 10 / 10 | 0 / 9 / 10 | 47 of 47 | 3.8 s |
 | 20 | 8 / 20 / 19 | 0 / 0 / 8 | 49 of 49 | 8.8 s |
+| 27 | 8 / 27 / 25 | 0 / 0 / 6 | 46 of 49 | 11.8 s |
 | 30 | 8 / 30 / 26 | 0 / 0 / 6 | 46 of 49 | 11.8 s |
 | 50 | 8 / 49 / 37 | 0 / 0 / 6 | 47 of 49 | 11.8 s |
 
@@ -120,6 +121,7 @@ finishes with 0.367 s between the last ordinary start and hour end.
 | 4 | 248 | 0 | 99 |
 | 10 | 729 | 0 | 98 |
 | 20 | 889 | 0 | 92 |
+| 27 | 889 | 0 | 92 |
 | 30 | 889 | 0 | 92 |
 | 50 | 889 | 0 | 92 |
 

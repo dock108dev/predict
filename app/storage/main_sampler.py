@@ -67,7 +67,7 @@ def current_game(db, original, at, anchors=None):
         for k in ('canonical_game_id','sgo_event_id','native_start','sgo_start','roles'))
 
 
-def can_execute(db, original, at):
+def can_execute(db, original, at, *, anchors=None):
     """An independent book must also still refer to the same pregame occurrence."""
     row = original['row']
     head = db.execute("""SELECT record,game_link,active,book->>'reason' reason
@@ -77,7 +77,7 @@ def can_execute(db, original, at):
     if (not head or not head['active'] or head['reason'] or head['record'] != original['record']
             or any(head['game_link'].get(k) != old.get(k) for k in
                    ('status','sgo_event_id','sgo_start','roles','native_start'))
-            or not current_game(db, original, at)):
+            or not current_game(db, original, at, anchors)):
         return 'occurrence_changed'
     return main_first.window(min(stamp(old['sgo_start']), stamp(old['native_start']))-at, row['line_role'])
 

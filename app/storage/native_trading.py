@@ -548,7 +548,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         from .availability import active_run
         markets = None
         if any(b.get('venue') in EXCHANGE_LOCKS for b in observations.values()):
-            markets = active_run(db)
+            markets = run if exchange is not None else active_run(db)
             if markets and not markets.get('markets'):
                 markets = None
         if markets:
