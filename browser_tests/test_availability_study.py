@@ -1393,6 +1393,7 @@ class MarketsStudy(LatestBoardFixture):
                 await expect(
                     page.get_by_text("No positive offers recorded", exact=False)
                 ).to_be_visible()
+                await page.get_by_role("link", name="Checks", exact=True).click()
                 with self.connect() as db:
                     publish(db)
                     market_opportunities.maintain(db)
@@ -1407,6 +1408,8 @@ class MarketsStudy(LatestBoardFixture):
                     assert trade
                     main_grade(db, trade, "win")
                 await page.reload()
+                await expect(page.get_by_text("Results changed")).to_be_visible()
+                await page.get_by_role("link", name="Refresh opportunities").click()
                 rows = page.locator(".market-interval")
                 await expect(rows).to_have_count(2)
                 await expect(
@@ -1434,9 +1437,18 @@ class MarketsStudy(LatestBoardFixture):
                     market_opportunities.maintain(db)
                     main_grade(db, trade, "loss")
                 assert (await page.request.get(old)).status == 422
-                await page.reload()
+                await page.goto(home + "&panel=positive&run=" + str(trade["run_id"]))
                 await chosen.locator("summary").click()
                 await expect(chosen).to_contain_text("Current result · Loss")
+                await chosen.get_by_role("button", name="Inspect #").click()
+                versions = (
+                    page.get_by_role("dialog")
+                    .get_by_role("table")
+                    .filter(has_text="Version")
+                )
+                await expect(versions).to_contain_text("Win")
+                await expect(versions).to_contain_text("Loss")
+                await page.keyboard.press("Escape")
                 corrected = await page.request.get(
                     await export.evaluate("(link) => link.href")
                 )
@@ -1460,6 +1472,131 @@ class MarketsStudy(LatestBoardFixture):
                         evaluate(members, context)
                 assert not errors
             await browser.close()
+
+
+async def exercise_decision_populations(page, home):
+    """Controlled report replay. A high sample peak and two mains cannot prove a mixed choice."""
+    from copy import deepcopy
+    from urllib.parse import urljoin
+
+    path = "**/api/research/workspace/availability?*"
+    report = await (
+        await page.request.get(urljoin(home, "/api/research/workspace/availability"))
+    ).json()
+    measurements = report["measurements"]
+    template = next(g for g in measurements["games"] if g.get("cohorts"))
+    first = report["paper"]["decisions"][0]
+    games = []
+    choices = []
+    for i in range(61):
+        game = deepcopy(template)
+        game.update(
+            game=str(i),
+            name=f"Long Beach State at Southern California {i}",
+            source_history={},
+        )
+        if i >= 7:
+            game.update(
+                kickoff=(
+                    datetime.fromisoformat(report["as_of"]) + timedelta(hours=2)
+                ).isoformat(),
+                windows={},
+                peaks={},
+                sampled_purchase=False,
+            )
+        games.append(game)
+    for i in range(8):
+        choice = deepcopy(first)
+        choice.update(game=str(i % 7), episode=str(uuid4()))
+        if i:
+            choice["comparison"]["candidates"] = choice["comparison"]["candidates"][:1]
+            choice.update(contenders=1, verified=1)
+        else:
+            choice["comparison"]["candidates"][1].update(
+                role="main", venue="polymarket_us"
+            )
+        if i >= 3:
+            choice.update(status="unfilled", reason="insufficient_depth")
+        choices.append(choice)
+    report["paper"]["decisions"] = choices
+    measurements.update(games=games, observed=61)
+    for i, game in enumerate(games[:7]):
+        sample = game["windows"]["both"]["screening"]
+        sample.update(
+            seen=24757 if not i else 1,
+            stale=3788 if not i else 0,
+            evaluated=20969 if not i else 1,
+            skipped=20853 if not i else 1,
+            qualified=116 if not i else 0,
+            rejected=0,
+            reference=0,
+        )
+
+    async def show(panel="decisions"):
+        await page.route(path, lambda route: route.fulfill(json=report), times=1)
+        await page.goto(home + "&panel=" + panel)
+        await expect(page.locator(".decision-run")).to_be_visible()
+
+    await show()
+    await expect(page.locator(".run-counts strong")).to_have_text(
+        ["7 / 61", "9", "8", "3"]
+    )
+    await expect(page.locator(".run-finding")).to_contain_text("0 of 8 decisions")
+    await expect(page.locator(".game-list > details")).to_have_count(7)
+    await expect(
+        page.get_by_role("button", name="Browse observing games · 54")
+    ).to_be_visible()
+    for theme in ("light", "dark"):
+        await page.evaluate(
+            "theme=>document.documentElement.dataset.theme=theme", theme
+        )
+        for width in (320, 390, 540, 768, 853, 959, 960, 1024, 1280):
+            await page.set_viewport_size(dict(width=width, height=844))
+            await expect(page.locator(".game-list summary").first).to_be_in_viewport()
+            await check_layout(page, f"decisions-{theme}-{width}")
+    report["health"].update(
+        kalshi_rest="stalled",
+        sportsgameodds="retrying",
+        polymarket_us_rest="unavailable",
+        polymarket_us_stream="failed",
+    )
+    report["verifier_overdue"] = True
+    await show()
+    warning = page.get_by_role("link", name="view coverage")
+    for problem in (
+        "Verifier overdue",
+        "Kalshi books stalled",
+        "SportsGameOdds retrying",
+        "Polymarket US books unavailable",
+        "Polymarket US stream failed",
+    ):
+        await expect(warning).to_contain_text(problem)
+    await expect(
+        page.get_by_role("button", name="Stop paper experiment")
+    ).to_be_enabled()
+    await show("sampling")
+    await expect(page.locator(".study-history tbody").first.locator("td")).to_have_text(
+        ["24,763", "3,788", "20,975", "20,859", "116"]
+    )
+    choices[0]["comparison"]["candidates"][1]["role"] = "alternate"
+    choices[0]["status"] = "unfilled"
+    await show()
+    await expect(page.locator(".run-finding")).to_contain_text(
+        "1 main selected · 0 filled"
+    )
+    choices[0]["comparison"].pop("candidates")
+    await show()
+    await expect(page.locator(".run-finding")).to_contain_text(
+        "Evidence incomplete for 1"
+    )
+    report["paper"]["decisions"] = []
+    measurements.update(games=games[7:], observed=54)
+    await show()
+    await expect(page.get_by_label("Show games")).to_have_value("Observing")
+    await expect(page.locator(".game-list summary").first).to_contain_text("Mains open")
+    await expect(page.locator(".run-finding")).to_contain_text(
+        "No completed comparisons"
+    )
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
@@ -1657,10 +1794,18 @@ class MainFirstStudy(LatestBoardFixture):
                                 ]
                             ),
                         )
+                await exercise_decision_populations(page, home)
                 for width in (390, 1280):
                     await page.set_viewport_size(dict(width=width, height=900))
                     await page.goto(home)
                     panel = page.locator(".experiment-analytics")
+                    await expect(panel).to_contain_text(
+                        "1 of 1 decision had both a verified main and alternate"
+                    )
+                    await page.get_by_role(
+                        "link", name="Diagnostics", exact=True
+                    ).click()
+                    await page.get_by_role("link", name="Discovery", exact=True).click()
                     await expect(panel).to_contain_text("4 games observed")
                     await expect(panel).to_contain_text("Rows can overlap")
                     await expect(panel).to_contain_text("Earlier rules")
@@ -1671,6 +1816,10 @@ class MainFirstStudy(LatestBoardFixture):
                     await expect(panel).to_contain_text(
                         "Contenders 2 · Comparison groups 1 · Paper purchases 1"
                     )
+                    await expect(panel).to_contain_text(
+                        "1 of 1 decision had multiple verified candidates"
+                    )
+                    await page.get_by_role("link", name="Decisions", exact=True).click()
                     await (
                         panel.locator("summary").filter(has_text="Stale").press("Enter")
                     )
@@ -1688,9 +1837,6 @@ class MainFirstStudy(LatestBoardFixture):
                     await expect(
                         stale.locator("table").first.locator("tbody td")
                     ).to_have_text(["1", "1", "0", "0", "0"])
-                    await expect(panel).to_contain_text(
-                        "1 of 1 decisions had multiple verified candidates"
-                    )
                     await (
                         panel.locator("summary").filter(has_text="Thin").press("Enter")
                     )
@@ -1723,6 +1869,7 @@ class MainFirstStudy(LatestBoardFixture):
                             [reason, "1", "2" if reason == "EV below 3%" else "1"]
                         )
                     await expect(thin).not_to_contain_text("Rejected")
+                    await thin.get_by_text("Sample history and exclusions").click()
                     await thin.get_by_role("button", name="Show sampled lines").click()
                     await expect(
                         thin.locator("td[data-label='Last state'] strong")
@@ -1747,13 +1894,26 @@ class MainFirstStudy(LatestBoardFixture):
                     await expect(panel).to_contain_text("Grade pending")
                     await expect(panel).to_contain_text("Awaiting kickoff")
                     await expect(panel).to_contain_text("Fair odds at entry")
+                    await (
+                        panel.locator("[data-game]")
+                        .filter(has_text="Purchased on")
+                        .get_by_text("Sample history and exclusions")
+                        .click()
+                    )
                     await panel.get_by_role(
                         "button", name="Show sampled lines"
                     ).first.click()
                     await expect(panel).to_contain_text("Omitted line samples")
                     await expect(panel).to_contain_text("Before matching")
                     await check_layout(page, "main-decisions-" + str(width))
-                    await panel.get_by_role("link", name="Open trade").click()
+                    await expect(
+                        panel.locator(".game-trail .check-legs")
+                    ).to_have_count(2)
+                    await expect(
+                        panel.locator(".game-trail .check-legs").first
+                    ).to_contain_text("SportsGameOdds")
+                    jump = panel.get_by_role("link", name="Open trade")
+                    await jump.press("Enter")
                     await page.locator(".portfolio-trade > summary").press("Enter")
                     await page.get_by_role("button", name="Inspect evidence").click()
                     await expect(dialog).to_contain_text("Frozen evidence")
@@ -1761,12 +1921,26 @@ class MainFirstStudy(LatestBoardFixture):
                     await expect(dialog).not_to_contain_text("$25")
                     await check_layout(page, "main-inspect-" + str(width))
                     await page.keyboard.press("Escape")
-                    await page.get_by_role(
-                        "link", name="Performance", exact=True
-                    ).click()
+                    await page.go_back()
+                    await expect(jump).to_be_focused()
+                    await expect(jump).to_be_in_viewport()
+                    await page.get_by_role("link", name="Results", exact=True).click()
                     await expect(panel).to_contain_text("Simulated exposure")
                     await check_layout(page, "main-performance-" + str(width))
+
+                async def lose_stop_reply(route):
+                    await route.fetch()
+                    await route.abort()
+
+                await page.route(
+                    "**/api/research/workspace/availability", lose_stop_reply, times=1
+                )
                 await stop.click()
+                await expect(page.locator("#experiments-status")).to_contain_text(
+                    "Could not confirm"
+                )
+                await expect(stop).to_be_disabled()
+                await page.get_by_role("button", name="Refresh", exact=True).click()
                 await expect(stop).to_have_count(0)
                 for state in ("win", "loss"):
                     width = 390 if state == "loss" else 1280
@@ -1782,9 +1956,32 @@ class MainFirstStudy(LatestBoardFixture):
                         "Grade · " + state.title()
                     )
                     await check_layout(page, "main-settled-" + str(width))
-                    await page.get_by_role("link", name="Game decisions").click()
+                    await page.get_by_role("link", name="Results", exact=True).click()
+                    for key in ("venue", "league", "family", "ev_band", "lead"):
+                        await page.get_by_label("Breakdown", exact=True).select_option(
+                            key
+                        )
+                        await expect(
+                            page.locator(".result-breakdown table tbody tr")
+                        ).to_have_count(1)
+                    await page.locator(".result-breakdown a").press("Enter")
+                    await expect(page.locator(".portfolio-trade")).to_have_count(1)
+                    await expect(page.locator(".portfolio-trade")).to_contain_text(
+                        state.title()
+                    )
+                    await page.get_by_role("link", name="Decisions", exact=True).click()
+                    export = page.get_by_role("link", name="Export full run ZIP")
+                    await page.route(
+                        "**/availability?*snapshot=1*",
+                        lambda route: route.abort(),
+                        times=1,
+                    )
+                    await export.click()
+                    await expect(page.locator("#experiments-status")).to_contain_text(
+                        "Full ZIP unavailable"
+                    )
                     async with page.expect_download() as download:
-                        await page.get_by_role("link", name="Export study ZIP").click()
+                        await export.click()
                     path = await (await download.value).path()
                     with ZipFile(path) as archive:
                         context = json.loads(archive.read("context.json"))
@@ -1841,6 +2038,119 @@ class MainFirstStudy(LatestBoardFixture):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class MarketsDiagnostics(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+
+    async def test_verified_then_depth_lost_at_execution(self):
+        import httpx
+        from app.collection import availability_worker
+        from app.storage import availability, market_opportunities, verified_paper
+        from tests.main_first_fixture import publish, response, transport, verify
+
+        def thin(request):
+            result = response(request)
+            if request.url.path.endswith("/orderbooks"):
+                payload = result.json()
+                payload["orderbooks"][0]["orderbook_fp"]["no_dollars"][0][1] = "1.00"
+                return httpx.Response(200, json=payload, headers=result.headers)
+            return result
+
+        with self.connect() as db:
+            publish(db, alternate=False)
+            availability.control(db, "start_markets", None)
+            market_opportunities.maintain(db)
+            async with transport(response) as native:
+                await verify(db, native)
+            job = verified_paper.claim(db, "kalshi")
+            assert job
+            async with transport(thin) as native:
+                await availability_worker._verify_one(db, native, job)
+            row = db.execute(
+                "SELECT status,reason FROM verified_paper_attempt"
+            ).fetchone()
+            assert row == dict(status="unfilled", reason="insufficient_depth")
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as pw,
+        ):
+            browser = await pw.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            page = await browser.new_page(viewport=dict(width=390, height=844))
+            page.set_default_timeout(7000)
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+                commands = []
+                page.on(
+                    "request",
+                    lambda req: (
+                        commands.append(req.url) if req.method == "POST" else None
+                    ),
+                )
+                await page.goto(str(server.make_url("/experiments")))
+                game = page.locator(".game-list > details > summary")
+                await expect(page.locator(".run-finding")).to_contain_text(
+                    "0 of 1 decision had both"
+                )
+                await expect(game).to_contain_text(
+                    "Execution failed · Insufficient depth"
+                )
+                await game.press("Enter")
+                trail = page.locator(".game-trail")
+                await expect(trail).to_contain_text(
+                    "Execution · Unfilled · Insufficient depth"
+                )
+                await expect(trail.locator(".check-legs section")).to_have_count(2)
+                for leg in await trail.locator(".check-legs section").all():
+                    await expect(leg).to_contain_text("Sent")
+                    await expect(leg).to_contain_text("Reply")
+                await expect(trail).to_contain_text("Combined · Confirmed")
+                await trail.get_by_role("button", name="Inspect #").click()
+                await expect(page.get_by_role("dialog")).to_contain_text(
+                    "Frozen evidence"
+                )
+                await page.keyboard.press("Escape")
+                await check_layout(page, "failed-execution-390")
+                await page.get_by_role("link", name="Checks", exact=True).click()
+                await expect(page.locator(".market-interval")).to_contain_text(
+                    "Execution failed"
+                )
+                await page.get_by_role("button", name="Refresh", exact=True).click()
+                await expect(page.locator(".market-interval")).to_have_count(1)
+                await page.locator(".market-interval summary").first.click()
+                await page.get_by_role("link", name="Open game timeline").click()
+                await expect(game).to_be_focused()
+                await expect(trail).to_contain_text("Execution · Unfilled")
+                await page.goto(
+                    str(
+                        server.make_url(
+                            "/experiments?view=availability&panel=positive&outcome=filled"
+                        )
+                    )
+                )
+                await expect(page.get_by_label("Latest outcome")).to_have_value(
+                    "filled"
+                )
+                await expect(page.locator(".market-interval")).to_have_count(0)
+                assert not commands
+            await browser.close()
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class MarketsCoverage(LatestBoardFixture):
     async def asyncSetUp(self):
         with self.connect() as db:
             database_roles.enable(db)
@@ -1924,12 +2234,14 @@ class MarketsDiagnostics(LatestBoardFixture):
                         == interval["origin_revision_id"]
                     )
                     assert not interval["range_gap_attempt_id"]
-                await page.get_by_role("link", name="Game decisions").press("Enter")
+                await page.get_by_role("link", name="Decisions", exact=True).press(
+                    "Enter"
+                )
                 game = page.locator(".study-pick")
                 await game.locator(":scope > summary").press("Enter")
                 await expect(game).to_contain_text("No screening totals available")
                 await expect(game).to_contain_text(
-                    "0 of 1 opportunities received both requests"
+                    "0 of 1 opportunity received both requests"
                 )
                 with self.connect() as db:
                     market_opportunities.maintain(db)
@@ -1950,7 +2262,7 @@ class MarketsDiagnostics(LatestBoardFixture):
                 await game.locator(":scope > summary").press("Enter")
                 await expect(game).to_contain_text("Purchased on Kalshi")
                 await expect(game).to_contain_text(
-                    "1 of 1 opportunities received both requests"
+                    "1 of 1 opportunity received both requests"
                 )
                 await expect(
                     page.get_by_text("No observed qualifier", exact=False)

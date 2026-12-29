@@ -40,11 +40,11 @@ evidence and remains unavailable in the ordinary report.
 
 ## Trace a missed purchase
 
-1. Open **Game decisions** for the run and expand the game. The counts
+1. Open **Decisions** for the run and expand the game. The counts
    describe frozen comparisons, contenders, selections and purchases. Use
    **Inspect opportunities and both requests** for that exact game, including
    positives that never reached a comparison.
-2. In **Opportunities**, compare both coverage ratios. Select **Inspect
+2. In **Checks → Opportunities**, compare both coverage ratios. Select **Inspect
    purchase-range gaps** to see every uncovered interval in the current
    selection. Each contributes one reason from its last in-range revision
    and, if admitted, the last attempt on that revision. A later weak price
@@ -62,7 +62,7 @@ evidence and remains unavailable in the ordinary report.
    Selection still needs a separate execution book. Check its request
    and the final paper reason even when no execution was sent.
 
-**Collection diagnostics** in Game decisions counts optional readings. One
+**Diagnostics → Discovery** counts optional readings. One
 line can appear in many samples. Missing samples leave conditions unknown.
 A quote aged 31 seconds can give two stale readings and one positive
 interval with a successful independent check and purchase. The original

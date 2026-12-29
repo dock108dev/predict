@@ -396,6 +396,12 @@ def _selection_text(row):
 
 
 def _matches(row, filters):
+    if filters.get("cohort") and (
+        row.get("paper_status") != "filled"
+        or row.get("grade_state") not in verified_portfolio.DECISIVE
+        or verified_portfolio.cohort(row, filters["cohort"]) != filters["band"]
+    ):
+        return False
     if filters.get("portfolio") and verified_portfolio.section(row) != filters["portfolio"]:
         return False
     for field in ("venue", "disposition", "verification", "paper_status", "paper_outcome"):
@@ -948,6 +954,13 @@ def detail(db, observation_id):
         raise UnknownSelection("This observation is unavailable.")
     if paper := row["paper"]:
         paper["previous_final"] = verified_report.previous_final(db, row["original"], paper.get("grade"))
+        if paper.get("status") == "filled":
+            row["grade_history"] = db.execute(
+                """SELECT id::text, recorded_at, grade FROM public.market_grade_history
+                   WHERE observation_id=%s ORDER BY id""", (observation_id,)
+            ).fetchall()
+            for version in row["grade_history"]:
+                version["recorded_at"] = version["recorded_at"].isoformat()
     for key in CLOCKS:
         if row[key]:
             row[key] = row[key].isoformat()

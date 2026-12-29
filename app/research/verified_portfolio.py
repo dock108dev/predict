@@ -1,6 +1,7 @@
 """Read-only paper purchases and returns on the same decisive fills."""
 
 from collections import Counter, defaultdict
+from datetime import timedelta
 from fractions import Fraction as F
 
 from app.comparison import main_risk, net_win
@@ -10,6 +11,49 @@ from app.storage.store import stamp
 SORTS = ("newest", "kickoff", "ev", "stake")
 DECISIVE = ("win", "loss")
 SETTLED = (*DECISIVE, "push", "void")
+
+
+DIMENSIONS = ("venue", "league", "family", "ev_band", "lead")
+
+
+def timing(row):
+    if not row.get("kickoff") or not row.get("paper_finished_at"):
+        return "Unknown"
+    start = stamp(row["kickoff"])
+    if row.get("sportsbook_start"):
+        start = min(start, stamp(row["sportsbook_start"]))
+    lead = start - stamp(row["paper_finished_at"])
+    if not timedelta(minutes=5) < lead <= timedelta(minutes=60):
+        return "Outside window"
+    return (
+        "5–15 min"
+        if lead <= timedelta(minutes=15)
+        else ("15–30 min" if lead <= timedelta(minutes=30) else "30–60 min")
+    )
+
+
+def entry_ev_band(ev):
+    if ev is None:
+        return "Unknown"
+    return ("<3%", "3–<5%", "5–<10%", "10%+")[
+        sum(F(ev) * 100 >= edge for edge in (3, 5, 10))
+    ]
+
+
+def cohort(row, key):
+    """Classify a decisive fill using exact terms before display rounding."""
+    if key == "ev_band":
+        return entry_ev_band(row.get("execution_modeled_net_ev"))
+    if key == "lead":
+        if row.get("execution_version") == main_risk.VERSION:
+            return timing(row)
+        if not row.get("kickoff") or not row.get("paper_finished_at"):
+            return "Unknown"
+        lead = stamp(row["kickoff"]) - stamp(row["paper_finished_at"])
+        return ("<1h", "1–<6h", "6–<24h", "24h+")[
+            sum(lead >= timedelta(hours=h) for h in (1, 6, 24))
+        ]
+    return row.get(key) or "unknown"
 
 
 def section(row):
@@ -191,7 +235,7 @@ def _page(rows, start, size, sort):
 def summarize(fills, *, start, size, sort):
     """Sort and page purchases independently of the observation history."""
     active, settled, graded = [], [], []
-    dimensions = {key: defaultdict(list) for key in ("venue", "league", "family")}
+    dimensions = {key: defaultdict(list) for key in DIMENSIONS}
     for row in fills:
         if section(row) == "active":
             active.append(row)
@@ -200,7 +244,7 @@ def summarize(fills, *, start, size, sort):
         if row["grade_state"] in DECISIVE:
             graded.append(row)
             for key, groups in dimensions.items():
-                groups[row[key] or "unknown"].append(row)
+                groups[cohort(row, key)].append(row)
     breakdowns = {
         key: {name: _performance(group) for name, group in groups.items()}
         for key, groups in dimensions.items()

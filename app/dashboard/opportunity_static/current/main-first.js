@@ -16,6 +16,7 @@ export const mainRules=[
 ];
 
 const note=text=>node('p',text,'experiment-note');
+const quantity=(n,label)=>count(n)+' '+label+(n===1?'':'s');
 const odds=value=>fairOdds(value)??'Unavailable';
 const point=value=>number(value)==null?'Unavailable':String(number(value));
 const definition=key=>({'eligible-roles-v2':'Eligible lines v2',legacy:'Earlier rules','comparison-only':'Comparison only'})[key]||key;
@@ -57,14 +58,14 @@ export function comparison(decision,{title,when},delays={}) {
     body.append(note('Unchanged from prior failures, skipped · #'+decision.unchanged_failures.join(', #')));
   }
   if (!decision.candidates) return body;
-  body.append(note(count(decision.candidates.length)+' contenders · '+
-    count(decision.candidates.filter(c=>!c.reason).length)+' verified'));
+  body.append(note(quantity(decision.candidates.length,'contender')+' · '+
+    count(decision.candidates.filter(c=>c.reason===null).length)+' verified'));
   for (const c of decision.candidates) {
     const selected=c.id===decision.winner;
     const role=title(c.role)+(c.anchor==null||c.role==='main'?'':' · Main '+point(c.anchor)+' · Distance '+point(c.distance));
     const item=node('div',undefined,'main-contender');
     const reason=c.reason==='sportsbook_late'?delays[c.observation_id]||c.reason:c.reason;
-    const outcome=selected?'Selected':reason?mainLabel(reason,title):
+    const outcome=selected?'Selected':reason===undefined?'Verdict unavailable':reason?mainLabel(reason,title):
       c.role==='alternate'&&decision.reason==='highest_main_ev'?'Verified · Main takes priority':'Verified';
     item.append(stack('#'+c.observation_id+' · '+title(c.venue)+' · '+title(c.family)+' · '+selection(c),
       role+' · '+outcome),metric('After fees',c.effective_odds??'Unavailable'),metric('Fair',odds(c.probability)),
@@ -143,28 +144,148 @@ function samples(games) {
   return panel;
 }
 
-function history(data,game,decisions,tools,scope) {
-  const {url,when,title}=tools;
-  const body=node('div',undefined,'study-history');
-  const time=mins=>when(new Date(Date.parse(game.kickoff)-mins*60000));
-  body.append(note('Main opens '+time(60)+' · Alternates '+time(30)+' · Purchases close '+time(5)));
+// Send, receipt and final verdict have separate clocks. Never substitute a claim.
+export function verification(row,{title,when,inspect}) {
+  const panel=node('div',undefined,'leg-evidence');
+  const legs=node('div',undefined,'check-legs');
+  const leg=(label,sent,reply,status,reason,timely)=>{
+    const cell=node('section');
+    cell.append(node('strong',label),node('span',mainLabel(reason||status,title)+(timely===false?' · Late':'')),
+      node('small',sent?'Sent '+when(sent):'No dispatch recorded'),
+      node('small',reply?'Reply '+when(reply):'No reply recorded'));
+    legs.append(cell);
+    return cell;
+  };
+  leg(title(row.venue),row.exchange_sent_at||row.sent_at,row.exchange_response_at,
+    row.exchange_disposition,row.exchange_reason,row.exchange_timely);
+  const sports=leg('SportsGameOdds',row.sportsbook_requested_at,row.sportsbook_received_at,
+    row.sportsbook_status,row.sportsbook_delay||row.sportsbook_reason,row.sportsbook_timely);
+  if (row.sportsbook_request_id) sports.append(node('small','Request '+row.sportsbook_request_id+' · '+
+    quantity(row.sportsbook_credits,'credit')+' · Count shared IDs once'));
+  panel.append(legs,node('strong','Combined · '+mainLabel(row.reason||row.disposition,title)+' · '+when(row.persisted_at)));
+  if (row.verification_cause==='stale') panel.append(note(row.exchange_reason==='stale'?
+    'Independent exchange evidence was stale at verification.':
+    'Exchange evidence expired by the combined verdict. The original response is shown above.'));
+  if (inspect) {
+    const button=node('button','Inspect #'+row.id);
+    button.onclick=()=>inspect(button,row);
+    panel.append(button);
+  }
+  return panel;
+}
+
+async function gameEvidence(data,game,decisions,scope,{api,signal}) {
+  const run=data.run.id;
+  const read=params=>readJSON(api+'?'+new URLSearchParams({run,...params}),
+    {signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+  const rows=[],revisions=[];
+  if (scope) {
+    const {cut}=data.market_opportunities;
+    let intervals=data.market_opportunities.rows.filter(item=>item.game===game.game);
+    if (intervals.length!==scope.opportunities) {
+      const result=await read({opportunities:1,game:game.game,cut});
+      if (result.cut_changed||result.market_opportunities?.cut!==cut) throw Error('changed');
+      intervals=result.market_opportunities.rows;
+    }
+    for (const item of intervals) {
+      for (const revision of item.revisions) {
+        revisions.push({item,revision});
+        rows.push(...revision.attempts);
+      }
+    }
+    return {rows,revisions,partial:intervals.length<scope.opportunities};
+  }
+  // Reuse the current page when possible. Each frozen Main-first episode has
+  // at most 16 members, so a single ledger page suffices for a missing group.
   for (const d of decisions) {
-    const bar=node('div',undefined,'workspace-links');
-    if (d.comparison) body.append(comparison(d.comparison,tools,d.sportsbook_delays));
-    else body.append(node('strong',d.states.stopped?'Stopped before selection':'Decision unavailable'),
-      note(when(d.cutoff)+' · '+count(d.contenders)+' contenders · '+count(d.verified)+' verified'));
+    const members=report=>report.rows.filter(r=>r.episode===d.episode&&r.canonical_game_id===game.game);
+    let group=members(data);
+    if (group.length!==d.contenders) {
+      const result=await read({search:d.episode,through:data.through});
+      const latest=result.paper.decisions.find(item=>item.episode===d.episode);
+      if (JSON.stringify(latest)!==JSON.stringify(d)) throw Error('changed');
+      group=members(result);
+    }
+    rows.push(...group);
+  }
+  return {rows,revisions,partial:rows.length!==decisions.reduce((n,d)=>n+d.contenders,0)};
+}
+
+function trail(data,game,decisions,scope,tools) {
+  const {when,title,url}=tools;
+  const list=node('ol',undefined,'game-trail');
+  const events=[];
+  const add=(at,label,...content)=>{
+    const event=node('li');
+    event.append(node('small',when(at)),node('strong',label),...content);
+    events.push({at:at?Date.parse(at):Infinity,event});
+  };
+  const render=()=>{
+    events.sort((a,b)=>a.at-b.at);
+    list.replaceChildren(...events.map(e=>e.event));
+  };
+  if (game.samples) add(game.first_at,'First retained observation',note(quantity(game.samples,'sample')+' · Last '+when(game.last_at)));
+  for (const d of decisions) {
+    const group=link('Inspect contenders',url({run:data.run.id,panel:'observations',search:d.episode,through:data.through}),'research-button');
+    add(d.cutoff,quantity(d.contenders,'contender')+' entered comparison',group);
+    if (!d.comparison) add(null,d.states.stopped?'Stopped before selection':'Decision unavailable');
     if (d.status==='filled') {
       const settled=['win','loss','push','void'].includes(d.grade);
-      body.append(node('strong','Purchased on '+title(d.venue)+' · '+d.effective_odds+' after fees · '+
-        money(d.risk)+' risk · '+money(d.expected)+' expected · '+(d.grade==='pending'?'Grade pending':title(d.grade))),note(when(d.finished_at)),
+      add(d.finished_at,'Purchased on '+title(d.venue)+' · '+(d.effective_odds??'Unavailable')+' after fees',
+        note(money(d.risk)+' risk · '+money(d.expected)+' expected · '+(d.grade==='pending'?'Grade pending':title(d.grade))),
+        link('Open trade #'+d.id,url({run:data.run.id,panel:settled?'settled':'active',search:d.episode,through:data.through}),'research-button'),
         closingDetail(data.closing?.trades[d.id]));
-      bar.append(link('Open trade #'+d.id,url({run:data.run.id,panel:settled?'settled':'active',search:d.episode}),'research-button'));
-    } else if (d.status) body.append(node('strong',title(d.status)+' · '+mainLabel(d.reason,title)));
-    bar.append(link('Inspect contenders',url({run:data.run.id,panel:'observations',search:d.episode}),'research-button'));
-    body.append(bar);
+    } else if (d.status&&d.comparison?.winner) add(d.finished_at,'Execution · '+title(d.status)+' · '+mainLabel(d.reason,title));
   }
-  if (data.settings.version==='markets-1') {
-    if (scope) body.append(note(count(scope.covered)+' of '+count(scope.opportunities)+' opportunities received both requests. '+
+  if (!decisions.length) add(null,'No comparison recorded',note(supportingFact(game,decisions,scope,tools,data.settings.version==='markets-1')));
+  render();
+  const load=async()=>{
+    const status=node('li','Reading recorded checks…');
+    list.append(status);
+    try {
+      const {rows,revisions,partial}=await gameEvidence(data,game,decisions,scope,tools);
+      for (const {item,revision:r} of revisions) {
+        const target={run:data.run.id,panel:'positive',search:item.opportunity_id,cut:data.market_opportunities.cut};
+        add(r.observed_at,title(item.venue)+' · '+selection(item)+' · '+pct(r.markets.ev)+' Markets EV',
+          link('Revision #'+r.id,url(target)),note((r.purchase_range?'In purchase range':'Outside purchase range')+
+            (r.attempts.length?'':' · No check recorded · '+mainLabel(r.status,title))));
+      }
+      for (const row of rows) {
+        add(row.detected_at,'Check #'+row.id+' · '+title(row.venue)+' · '+selection(row),verification(row,tools));
+        if (row.main_decision) {
+          // A cutoff describes the inputs, not when the choice was made.
+          add(row.main_decision.cutoff,'Comparison cutoff',
+            comparison(row.main_decision,tools,{[row.id]:row.sportsbook_delay}));
+          if (row.main_decision.winner) add(row.execution_requested_at,'Execution book · '+title(row.venue),
+            note((row.execution_requested_at?'Reply '+when(row.execution_received_at):'No dispatch recorded')+
+              ' · '+title(row.execution_reason||row.execution_cause||row.paper_reason||row.paper_status)));
+        }
+        for (const {id,grade,recorded_at} of row.grades||[])
+          add(recorded_at,'Recorded grade #'+id+' · '+title(grade.state),note(money(grade.pnl_usd)));
+        if (row.grade_state&&row.grade_state!=='pending') add(row.grade_observed_at,'Current result · '+title(row.grade_state),
+          note('Realized '+money(row.grade_pnl_usd)+(row.grades?.length?'':' · Earlier grade versions unavailable here. Inspect the trade for prior score evidence.')));
+      }
+      if (partial) add(null,'Partial history · Open Checks for the remaining records.');
+      render();
+    } catch (error) {
+      const retry=node('button','Retry checks');
+      retry.onclick=()=>{status.remove();void load();};
+      status.replaceChildren(note(error.message==='changed'?'Evidence changed. Refresh the run.':'Could not load the remaining checks.'),retry);
+    }
+  };
+  if (decisions.length||scope) void load();
+  return list;
+}
+
+function history(data,game,decisions,tools,scope) {
+  const {url,when}=tools;
+  const body=node('div',undefined,'study-history');
+  const time=mins=>game.kickoff?when(new Date(Date.parse(game.kickoff)-mins*60000)):'Unavailable';
+  const settings=data.settings;
+  body.append(note('Main opens '+time(settings.main_minutes)+' · Alternates '+time(settings.alternate_minutes)+' · Purchases close '+time(settings.stop_minutes)),
+    trail(data,game,decisions,scope,tools));
+  if (settings.version==='markets-1') {
+    if (scope) body.append(note(count(scope.covered)+' of '+count(scope.opportunities)+(scope.opportunities===1?' opportunity':' opportunities')+' received both requests. '+
       count(scope.range_covered)+' of '+count(scope.purchase_range)+' received both in purchase range.'),
       link('Inspect opportunities and both requests',url({run:data.run.id,panel:'positive',game:game.game,cut:data.market_opportunities.cut}),'research-button'));
     const panel=samples([game]);
@@ -172,7 +293,9 @@ function history(data,game,decisions,tools,scope) {
     if (game.samples) panel.append(sampleHistory(data,game,tools));
     return body;
   }
-  body.append(screening([game],decisions),sampleHistory(data,game,tools));
+  const panel=node('details');
+  panel.append(node('summary','Sample history and exclusions'),screening([game],decisions),sampleHistory(data,game,tools));
+  body.append(panel);
   return body;
 }
 
@@ -246,96 +369,183 @@ function sampleHistory(data,game,{api,when,title}) {
   return body;
 }
 
+function minutesLeft(data,game) {
+  if (!game.kickoff) return null;
+  return (Date.parse(game.kickoff)-Date.parse(data.run.stopped_at||data.as_of))/60000;
+}
+
 function state(data,game,decisions) {
-  const minutes=(Date.parse(game.kickoff)-Date.parse(data.run.stopped_at||data.as_of))/60000;
+  const minutes=minutesLeft(data,game);
   if (decisions.some(d=>d.status==='filled')) return 'Purchased';
   if (data.run.stopped_at) return 'Stopped';
-  if (minutes<=5) return 'Closed';
-  if (decisions[0]&&!decisions[0].comparison) return 'Awaiting decision';
-  if (minutes>60) return 'Observing';
-  return minutes>30?'Mains open':'Both open';
+  if (decisions.some(d=>!d.comparison||['waiting','checking','pending'].includes(d.status))) return 'Awaiting decision';
+  if (minutes==null) return 'Time unavailable';
+  if (minutes<=data.settings.stop_minutes) return 'Closed';
+  if (minutes>data.settings.main_minutes&&!decisions.length) return 'Observing';
+  return minutes>data.settings.alternate_minutes?'Mains open':'Both windows open';
+}
+
+// The historical peak population also includes comparisons whose optional sample was shed.
+function sampled(game) {
+  return [game.windows,...Object.values(game.source_history||{})].some(w=>w?.main||w?.both);
+}
+
+function preference(decisions) {
+  const complete=decisions.filter(d=>d.comparison);
+  if (!complete.length) return 'No completed comparisons yet.';
+  let mixed=0,preferred=0,filled=0,unknown=0;
+  for (const {comparison:c,contenders,status} of complete) {
+    const verified=c.candidates?.filter(row=>row.reason===null);
+    if (!verified||c.candidates.length!==contenders||
+      c.candidates.some(row=>row.reason===undefined||(!row.reason&&!['main','alternate'].includes(row.role)))) {
+      unknown++;
+      continue;
+    }
+    if (!verified.some(row=>row.role==='main')||!verified.some(row=>row.role==='alternate')) continue;
+    mixed++;
+    if (c.reason==='highest_main_ev'&&verified.some(row=>row.id===c.winner&&row.role==='main')) {
+      preferred++;
+      if (status==='filled') filled++;
+    }
+  }
+  if (unknown===complete.length) return 'Main vs alternate unavailable · Candidate evidence missing.';
+  return (unknown?'At least ':'')+mixed+' of '+complete.length+(complete.length===1?' decision':' decisions')+' had both a verified main and alternate. '+
+    (mixed?preferred+(preferred===1?' main selected · ':' mains selected · ')+filled+' filled.':unknown?'':'Main preference untested.')+
+    (unknown?' Evidence incomplete for '+unknown+'.':'');
+}
+
+function supportingFact(game,decisions,scope,{title},markets) {
+  const d=decisions.find(d=>d.status==='filled')||decisions[0];
+  if (d) {
+    const choice=d.comparison?.candidates?.find(c=>c.id===d.comparison.winner);
+    if (d.status==='filled') return title(d.venue)+' · '+(choice?selection(choice)+' · ':'')+money(d.risk)+' risk';
+    if (!d.comparison) return d.states.stopped?'Stopped before selection':count(d.verified)+' of '+count(d.contenders)+' verified';
+    if (d.comparison.winner) {
+      if (d.status==='unfilled') return 'Execution failed · '+mainLabel(d.reason,title);
+      return 'Selected · '+(d.reason?mainLabel(d.reason,title):'Awaiting execution');
+    }
+    return mainLabel(d.comparison.reason,title);
+  }
+  if (scope) return scope.range_covered<scope.purchase_range?
+    count(scope.purchase_range-scope.range_covered)+' missing purchase-range checks':count(scope.opportunities)+' positive · No comparison';
+  if (markets) return 'No recorded comparison';
+  if (!sampled(game)) return 'No purchase-window sample';
+  if (game.peak_incomplete||game.max_qualifying==null) return 'No comparison · Sample gaps';
+  return game.max_qualifying?'Qualified in samples · No comparison':'No qualifying sample';
 }
 
 export function gameDecisions(data,tools) {
-  const {block,when,api}=tools;
+  const {when,url}=tools;
   const m=data.measurements;
   const markets=data.settings.version==='markets-1';
   const ledger=data.market_opportunities;
   const scopes=new Map((ledger?.splits||[]).filter(s=>s.dimension==='game').map(s=>[s.key,s]));
   const games=new Map(m.games.map(g=>[g.game,g]));
-  // A blocked positive may have neither a comparison nor an optional sample.
-  for (const [game,s] of scopes) if (!games.has(game)) {
-    games.set(game,{game,name:s.label,kickoff:s.kickoff,samples:0,windows:{}});
-  }
+  for (const [game,s] of scopes) if (!games.has(game)) games.set(game,{game,name:s.label,kickoff:s.kickoff,samples:0,windows:{}});
   const groups=new Map();
-  for (const d of data.paper.decisions) {
+  const all=data.paper.decisions;
+  for (const d of all) {
     if (!groups.has(d.game)) groups.set(d.game,[]);
     groups.get(d.game).push(d);
   }
-  const list=node('div',undefined,'study-picks');
-  for (const game of games.values()) {
-    const scope=scopes.get(game.game);
+  const metrics=node('div',undefined,'run-counts');
+  const inWindow=m.games.filter(sampled).length;
+  metrics.append(markets?metric('Opportunities',ledger?count(ledger.counts.opportunities):'Unavailable'):
+    metric('In window / seen',m.observed?count(inWindow)+' / '+count(m.observed):'—'),
+    metric('Contenders',count(all.reduce((n,d)=>n+d.contenders,0))),
+    metric('Comparisons',count(all.length)),metric('Purchased',count(all.filter(d=>d.status==='filled').length)));
+  const finding=node('div',undefined,'run-finding');
+  if (markets&&ledger) {
+    const c=ledger.counts;
+    const gaps=c.purchase_range-c.range_covered;
+    const target={run:data.run.id,panel:'positive',cut:ledger.cut};
+    finding.append(node('strong',c.purchase_range?'Exchange and SportsGameOdds requests sent for '+count(c.range_covered)+' of '+count(c.purchase_range)+' in range.':
+      c.opportunities?'No purchase-range opportunities recorded.':'No positive offers recorded.'),
+      link(gaps?'Inspect purchase-range gaps':'Inspect opportunities',url(gaps?{...target,gap:'range'}:target)));
+    if (all.length) finding.append(node('div',preference(all)));
+  } else finding.append(node('strong',markets?'Opportunity coverage unavailable.':preference(all)));
+  const priority=['Awaiting decision','Purchased','Both windows open','Mains open','Closed','Stopped','Time unavailable','Observing'];
+  const records=Array.from(games.values(),game=>{
     const decisions=groups.get(game.game)||[];
-    const item=node('details',undefined,'study-pick');
-    const summary=node('summary');
-    const heading=node('span',undefined,'study-pick-name');
-    heading.append(node('strong',game.name||game.game),node('small',when(game.kickoff)));
-    if (markets) summary.append(heading,metric('Window',state(data,game,decisions)),
-      metric('Positive',ledger?count(scope?.opportunities||0):'Unavailable'),
-      metric('In range',ledger?count(scope?.purchase_range||0):'Unavailable'),metric('Comparisons',count(decisions.length)));
-    else summary.append(heading,metric('Window',state(data,game,decisions)),metric(game.peak_version?definition(game.peak_version)+' peak':'Peak choices',game.peak_incomplete&&game.max_qualifying>0?'At least '+game.max_qualifying:game.max_qualifying??(game.sampled_purchase===false?'Not sampled':'Unknown')),
-      metric('Comparisons',decisions.length),metric('Sample gaps',game.gaps));
-    item.append(summary);
-    item.ontoggle=()=>{
-      if (item.open&&item.childElementCount===1) item.append(history(data,game,decisions,tools,scope));
-    };
-    list.append(item);
-  }
-  const meta=node('div',undefined,'workspace-links study-group-tools');
-  if (markets) {
-    const decisions=data.paper.decisions;
-    meta.append(node('h3','Independent comparisons'),
-      link('Export study ZIP',api+'?'+new URLSearchParams({run:data.run.id,snapshot:1,...(ledger?{cut:ledger.cut}:{})}),'research-button'));
-    return [meta,note('An expired original quote can trigger fresh checks. Only independent evidence can qualify a paper purchase.'),
-      table(['Comparisons','Contenders','Selected','Purchased'],[[count(decisions.length),
-        count(decisions.reduce((n,d)=>n+d.contenders,0)),count(decisions.filter(d=>d.comparison?.winner).length),
-        count(decisions.filter(d=>d.status==='filled').length)]]),
-      link('View distinct opportunities and request outcomes',tools.url({run:data.run.id,panel:'positive'}),'research-button'),
-      samples(m.games),games.size?list:note('No game records yet. Missing samples cannot establish zero opportunities.')];
-  }
-  meta.append(node('h3',count(m.observed)+' games observed · '+count(m.observed-(m.outside||0))+' sampled in a purchase window'),
-    link('Export study ZIP',api+'?'+new URLSearchParams({run:data.run.id,snapshot:1}),'research-button'));
+    const scope=scopes.get(game.game);
+    const outcome=state(data,game,decisions);
+    return {game,decisions,scope,outcome};
+  }).sort((a,b)=>priority.indexOf(a.outcome)-priority.indexOf(b.outcome)||
+    (a.outcome==='Purchased'?Date.parse(b.decisions[0].finished_at)-Date.parse(a.decisions[0].finished_at):
+      Date.parse(a.game.kickoff)-Date.parse(b.game.kickoff)));
+  if (!records.length) return [finding,note('No games sampled yet. Missing coverage cannot establish zero opportunities.')];
+  const observing=records.filter(r=>r.outcome==='Observing');
+  const toolbar=node('div',undefined,'game-tools');
+  const current=records.length-observing.length;
+  const options=[['attention','In focus · '+current+' of '+records.length],['all','All games · '+records.length],
+    ...priority.map(value=>[value,value+' · '+records.filter(r=>r.outcome===value).length]).filter(([,name])=>!name.endsWith('· 0'))];
+  const filter=tools.choose('Show games',options,current?'attention':'Observing');
+  toolbar.append(node('h3','Games'),filter.select);
+  if (!markets) metrics.firstChild.title='Games sampled in purchase windows / observed games';
+  const list=node('div',undefined,'study-picks game-list');
+  const draw=()=>{
+    const key=filter.select.value;
+    const header=node('div',undefined,'game-head');
+    for (const label of ['Game & start','Game status','Evidence']) header.append(node('span',label));
+    list.replaceChildren(header);
+    for (const {game,decisions,scope,outcome} of records) {
+      if (key==='attention'?outcome==='Observing':key!=='all'&&key!==outcome) continue;
+      const item=node('details',undefined,'study-pick');
+      item.dataset.game=game.game;
+      const summary=node('summary');
+      const heading=node('span',undefined,'study-pick-name');
+      heading.append(node('strong',game.name||game.game),node('small',when(game.kickoff)));
+      const fact=outcome==='Observing'?'Mains open '+when(new Date(Date.parse(game.kickoff)-data.settings.main_minutes*60000)):
+        supportingFact(game,decisions,scope,tools,markets);
+      summary.append(heading,node('strong',outcome),node('span',fact,'game-fact'));
+      item.append(summary);
+      item.ontoggle=()=>{
+        if (item.open&&item.childElementCount===1) item.append(history(data,game,decisions,tools,scope));
+      };
+      list.append(item);
+    }
+    if (observing.length&&key==='attention') {
+      const more=node('button','Browse observing games · '+observing.length);
+      more.onclick=()=>{filter.select.value='Observing';draw();filter.select.focus();};
+      list.append(more);
+    }
+  };
+  filter.select.onchange=draw;
+  draw();
+  return [metrics,finding,toolbar,list,note('Full run · '+when(data.as_of)+(markets?'':' · In window counts games sampled during a purchase window.'))];
+}
+
+export function samplingReport(data,{block,when}) {
+  const m=data.measurements, markets=data.settings.version==='markets-1';
   const attempts=data.paper.decisions.filter(d=>d.comparison);
   const comparisons=attempts.filter(d=>d.verified>1);
-  const mixed=comparisons.filter(d=>new Set(d.comparison.candidates?.filter(c=>!c.reason).map(c=>c.role)).size>1);
-  const preference=mixed.filter(d=>d.comparison.reason==='highest_main_ev'&&d.comparison.winner);
-  const preferredFills=preference.filter(d=>d.status==='filled');
   const populations=Object.entries(m.by_version);
-  return [meta,note('Full run at the latest read · ZIP includes unfiltered CSV and report JSON together. Filters and row cutoffs apply to the ledger only.'),
-    screening(m.games,data.paper.decisions),
-    block('Simultaneous qualifying offers',
-      table(['Definition','Sampled','None observed','One','Multiple','Unknown','Positive with gaps','Positive without comparison'],
-        populations.map(([version,r])=>[definition(version),r.sampled,r.zero,r.one,r.multiple,r.unknown,r.incomplete_positive,count(r.without_comparison)])),
-      note('Peak per game before independent checks. '+count(m.outside||0)+' games had no purchase-window sample and are excluded. '+
-        'Unknown means incomplete evidence without an observed qualifier. Positive peaks with gaps are lower bounds. '+
-        (populations.length>1?'Each game counts once per definition. Rows can overlap. ':'')+
-        (m.by_version.legacy?'Earlier rules may include ineligible lines. ':'')+
-        (m.by_version['comparison-only']?'Comparison-only groups lack a matching sampled interval. ':'')+
-        'Actual missed fills are unknown.'),
-      note(!attempts.length?'No completed comparisons yet.':comparisons.length+' of '+attempts.length+' decisions had multiple verified candidates. '+mixed.length+' included both a main and an alternate. '+
-        preference.length+' selected a main over a verified alternate and '+preferredFills.length+' filled. Selection and missing coverage limit comparisons.')),
-    ...(m.games.length?[list]:[node('p','No games sampled yet. Missing coverage cannot establish zero opportunities.')])];
+  const parts=[note('Full run · '+when(data.as_of)+' · '+count(m.observed)+' games observed · '+count(m.games.filter(sampled).length)+' sampled in a purchase window.'),
+    note('Original readings can repeat. An expired sample does not establish a failed check or a missed purchase. Discovery completeness requires an independent census.'),
+    screening(m.games,data.paper.decisions,{samplesOnly:markets})];
+  if (markets) return parts;
+  parts.push(block('Simultaneous qualifying offers',
+    table(['Definition','Sampled','None observed','One','Multiple','Unknown','Positive with gaps','Positive without comparison'],
+      populations.map(([version,r])=>[definition(version),r.sampled,r.zero,r.one,r.multiple,r.unknown,r.incomplete_positive,count(r.without_comparison)])),
+    note('Peak per game before independent checks. Unknown means incomplete evidence without an observed qualifier. Positive peaks with gaps are lower bounds. '+
+      (populations.length>1?'Each game counts once per definition. Rows can overlap. ':'')+
+      (m.by_version.legacy?'Earlier rules may include ineligible lines. ':'')+
+      (m.by_version['comparison-only']?'Comparison-only groups lack a matching sampled interval. ':'')),
+    note(!attempts.length?'No completed comparisons yet.':comparisons.length+' of '+quantity(attempts.length,'decision')+' had multiple verified candidates. '+preference(attempts))));
+  return parts;
 }
 
 export function riskReport(data,{block,when,title}) {
   const {active_usd,peak_usd,peak_at}=data.exposure;
   const groups={role:'Selected line',timing:'Time left at purchase',odds:'After-fee odds',venue:'Exchange',day:'Fill day · ET'};
-  return [block('Simulated exposure',node('strong',money(active_usd)+' open · '+money(peak_usd)+' peak'),
-    note((peak_at?'Peak '+when(peak_at)+'. ':'')+'Risk runs from purchase until the latest retained grade time. Corrections can revise this reconstruction. Pending and unresolved trades remain open.'),
-    note('Only matching wins and losses contribute to stake, actual and expected profit. Selected trades cannot establish profitability or the superiority of mains.')),
+  const details=node('details');
+  details.append(node('summary','All purchases by role, time, odds, venue and day'),
+    note('Fills include open purchases. Only matching wins and losses contribute to the comparison.'),
     ...Object.entries(groups).flatMap(([key,label])=>{
       const rows=Object.entries(data.purchase_groups[key]).map(([name,s])=>[
         ['venue','role'].includes(key)?title(name):name,s.fills,s.compared,money(s.stake),money(s.expected),money(s.actual)]);
       return rows.length?[table([label,'Fills','Compared','Stake','Expected','Actual'],rows)]:[];
-    })];
+    }));
+  return [block('Simulated exposure',node('strong',money(active_usd)+' open · '+money(peak_usd)+' peak'),
+    note((peak_at?'Peak '+when(peak_at)+'. ':'')+'Risk runs from purchase until the latest retained grade time. Corrections can revise this reconstruction. Pending and unresolved trades remain open.'),details)];
 }

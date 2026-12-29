@@ -116,7 +116,7 @@ def mount(app):
             if 'cut' in query and query['cut'] != value.get('market_opportunities',{}).get('cut'):
                 value['cut_changed'] = True
             return _response(value)
-        filters = {key:query[key] for key in ('venue','disposition','verification','search','paper_status','paper_outcome','sort','portfolio') if key in query}
+        filters = {key:query[key] for key in ('venue','disposition','verification','search','paper_status','paper_outcome','sort','portfolio','cohort','band') if key in query}
         page = query.get('page','1')
         through = query.get('through')
         history = query.get('history')
@@ -125,6 +125,9 @@ def mount(app):
                                             or not query.get('run') or not through)
                 or query.get('venue') not in (None,*availability.VENUES)
                 or query.get('disposition') not in (None,*availability_report.DISPOSITIONS)
+                or ('cohort' in query) != ('band' in query)
+                or query.get('cohort') not in (None,*verified_portfolio.DIMENSIONS)
+                or not 0 < len(query.get('band','*')) <= 200
                 or query.get('sort') not in (None,*verified_portfolio.SORTS)
                 or 'portfolio' in query and ('export' not in query or query['portfolio'] not in ('active','settled'))
                 or query.get('paper_outcome') not in (None,*paper_diagnostics.OUTCOMES)
@@ -157,6 +160,16 @@ def mount(app):
             return _response(await work(paper_campaigns.create_live, body, read_only=False))
         return _response(await work(paper_campaigns.discovery))
 
+    def ledger(db, identity, *, landing, **options):
+        value = paper_ledger.read_paper_trades(db, identity, **options)
+        if landing and value.get("campaign"):
+            latest = db.execute(
+                "SELECT settings->>'paper_policy' AS policy FROM public.availability_run ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
+            if latest and latest["policy"] == availability_report.MAIN_POLICY:
+                value["decision_run"] = True
+        return value
+
     async def paper_trades(request):
         query = request.query
         page = query.get('page', '1')
@@ -168,7 +181,7 @@ def mount(app):
                 or any(len(query[key]) > 200 for key in filter_fields & set(query))):
             raise PublicRequestError('Choose valid paper trade filters.')
         identity = _identity(query['campaign']) if 'campaign' in query else None
-        value = await work(paper_ledger.read_paper_trades, identity, page=int(page), timeout=5,
+        value = await work(ledger, identity, landing=not query, page=int(page), timeout=5,
                            filters={key: query[key].strip() for key in filter_fields & set(query)},
                            oldest=query.get('sort') == 'oldest')
         filename = f'predict-paper-trades-page-{page}.json' if query.get('export') == '1' else None

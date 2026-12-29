@@ -1,5 +1,6 @@
 // All amounts, rankings and comparable populations come from the same frozen report.
 import {count,link,node,pct,stack,table,money} from './workspace-ui.js';
+import {timezone} from './desk-preferences.js';
 import {fairOdds,number,readable,selection,venue} from './workspace-format.js';
 import {closingDetail,closingLabel,closingReport} from './sportsbook-close.js';
 import {comparison as decisionComparison} from './main-first.js';
@@ -12,7 +13,7 @@ const rate=value=>positive(value)+pct(value);
 const odds=value=>fairOdds(value)??missing;
 const contracts=value=>number(value)?.toLocaleString('en-US',{maximumFractionDigits:6})??missing;
 const note=text=>node('p',text,'experiment-note');
-const date=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const date=new Intl.DateTimeFormat('en-US',{timeZone:timezone(),month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const at=value=>value?date.format(new Date(value)):missing;
 const pick=row=>selection(row).replace(' -',' −');
 const status=row=>({pending:'Pending',unresolved:'Unresolved',win:'Win',loss:'Loss',push:'Push',void:'Void'})[row.grade_state]||'Unresolved';
@@ -132,7 +133,7 @@ function toolsBar(data,scope,panel,sort,{url,api,choose,navigate,title}) {
     navigate(next);
   };
   filters.append(node('summary','Filter & sort'),form);
-  bar.append(filters,node('small','American odds · After-fee EV · Eastern time'));
+  bar.append(filters,node('small','American odds · After-fee EV · '+timezone()));
   const page=data.page;
   const pinned={...target,through:data.through};
   if (page>1) bar.append(link('Previous',url({...pinned,page:page-1})));
@@ -168,7 +169,7 @@ export function tradeList(data,panel,scope,sort,tools) {
   if (list.missing_terms) head.append(node('p',count(list.missing_terms)+' with missing execution evidence.','study-warning'));
   const rows=node('div',undefined,settled?'portfolio-rows settled':'portfolio-rows');
   if (!list.rows.length) {
-    const empty=list.count?'No trades on this page.':settled?'No settled trades yet.':
+    const empty=list.count?'No trades on this page.':scope.search||scope.venue||scope.cohort?'No matching trades.':settled?'No settled trades yet.':
       data.paper.run_filled?'No active trades.':'No simulated purchases yet.';
     rows.append(node('h3',empty));
   } else {
@@ -179,10 +180,10 @@ export function tradeList(data,panel,scope,sort,tools) {
   return parts;
 }
 
-function comparison(name,groups,title) {
+function comparison(name,groups,title,href) {
   const segment=node('section',undefined,'experiment-section');
   const rows=Object.entries(groups).map(([label,g])=>[
-    title(label),count(g.count),count(g.games),money(g.staked_usd),profit(g.expected_usd),
+    href?link(title(label),href(label)):title(label),count(g.count),count(g.games),money(g.staked_usd),profit(g.expected_usd),
     profit(g.pnl_usd),profit(g.difference_usd),rate(g.expected_roi),rate(g.actual_roi),
   ]);
   segment.setAttribute('aria-label',name);
@@ -190,7 +191,8 @@ function comparison(name,groups,title) {
   return segment;
 }
 
-export function performanceReport(portfolio,signal,title,closing) {
+export function performanceReport(data,signal,{url,title,choose},scope) {
+  const portfolio=data.paper.portfolio, closing=data.closing;
   const {performance:p,active,settled}=portfolio;
   const head=node('div');
   const benchmark=closing?[closingReport(closing)]:[];
@@ -199,15 +201,31 @@ export function performanceReport(portfolio,signal,title,closing) {
   head.append(figures([['Graded stake',money(p.staked_usd)],['Expected profit',profit(p.expected_usd)],
     ['Actual profit',profit(p.pnl_usd)],['Difference',profit(p.difference_usd)],['Win rate',pct(p.win_rate)]]),
     note(count(p.games)+(p.games===1?' game':' games')+(p.max_per_game>1?' · Peak of '+count(p.max_per_game)+' trades in one game · Shared risk within games':'')),
-    node('p',rate(p.expected_roi)+' expected return · '+rate(p.actual_roi)+' actual return'),
-    note('Wins and losses only · Stake includes fees · Difference = actual − expected'));
+    node('p',rate(p.actual_roi)+' actual return · '+rate(p.expected_roi)+' expected return'));
   const chart=performanceFigure({trade:p.series.map((item,i)=>({at:item.paper_finished_at,trades:i+1,
     actual_pnl_usd:item.pnl_usd,expected_pnl_usd:item.expected_usd}))});
   signal.addEventListener('abort',chart.close,{once:true});
   const values=node('details',undefined,'portfolio-values');
   values.append(node('summary','Cumulative values'),table(['Trade in fill order','Selection','Expected','Actual'],
-    p.series.map((item,i)=>[stack((i+1)+' · #'+item.id,at(item.paper_finished_at)+' ET'),
+    p.series.map((item,i)=>[stack((i+1)+' · #'+item.id,at(item.paper_finished_at)+' '+timezone()),
       stack(pick(item),item.game+' · '+title(item.venue)),profit(item.expected_usd),profit(item.pnl_usd)])));
-  return [head,chart.figure,values,...benchmark,...[['venue','Exchange'],['league','League'],['family','Market']].map(
-    ([key,label])=>comparison(label,p.breakdowns[key],title))];
+  const options=[['venue','Exchange'],['league','League'],['family','Market'],['ev_band','Entry EV'],['lead','Time to start']]
+    .filter(([key])=>p.breakdowns[key]);
+  const group=choose('Breakdown',options,'venue');
+  const breakdown=node('div',undefined,'result-breakdown');
+  const render=()=>{
+    const key=group.select.value;
+    const label=group.select.selectedOptions[0].textContent;
+    const href=band=>url({...scope,through:data.through,panel:'settled',cohort:key,band});
+    breakdown.replaceChildren(comparison(label,p.breakdowns[key],title,scope.cohort&&scope.cohort!==key?null:href));
+  };
+  group.select.onchange=render;
+  render();
+  const methods=node('details');
+  methods.append(node('summary','How results are compared'),
+    note('Only matching wins and losses count. Both returns divide profit by the same all-in stake, including fees. Difference = actual − expected. Expected profit uses the verified probability and frozen execution cashflows. A small sample cannot establish profitability.'),
+    note('Entry EV uses the exact execution ratio before rounding. Each band includes its lower bound.'),note(data.measurements?
+      'Minutes from fill to the earlier recorded start. Each band includes its upper bound only. Missing times are unknown.':
+      'Hours from fill to scheduled start. Each band includes its lower bound.'));
+  return [head,chart.figure,values,group.label,breakdown,methods,...benchmark];
 }
