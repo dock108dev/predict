@@ -68,7 +68,15 @@ def _charge(db):
         AS dedicated FROM public.main_paper_budget""").fetchone()
     # Reused pages must not make retained rows free. Conversely a pinned
     # snapshot can delay page reuse, so charge larger physical growth too.
-    return (growth['dedicated'] + max(growth['shared'], int(usage['retained']))
+    # Count TOAST and indexes. Transient input delivery has its own bounded
+    # allocation, so an old queue cannot silently consume the decision pool.
+    history = db.execute("""SELECT pg_total_relation_size('public.market_opportunity_revision')
+        + pg_total_relation_size('public.market_grade_history')
+        + pg_total_relation_size('public.market_delivery_cursor')
+        + pg_total_relation_size('public.market_delivery_gap')
+        + pg_total_relation_size('public.market_delivery')
+        + pg_total_relation_size('public.market_delivery_timer') AS bytes""").fetchone()['bytes']
+    return (history + growth['dedicated'] + max(growth['shared'], int(usage['retained']))
             + usage['closes'] * 3 * CLOSE_LIMIT + usage['checks'] * 3 * RESULT_LIMIT + usage['executions'] * 2 * EXECUTION_LIMIT)
 
 
@@ -85,7 +93,8 @@ def _runway(db, size, *, optional):
 
 def reserve(db, run, game, originals):
     """Must share the transaction that inserts every member, or none."""
-    if not originals or len(originals) > CONTENDER_LIMIT:
+    markets = bool(run.get('markets'))
+    if not originals or (not markets and len(originals) > CONTENDER_LIMIT):
         return 'comparison_capacity'
     sizes = [len(encoded(item)) for item in originals]
     if max(sizes) > ORIGINAL_LIMIT:
@@ -96,15 +105,15 @@ def reserve(db, run, game, originals):
     # Serialize across games even on repeatable-read snapshots. A stale
     # concurrent admission loses to a serialization failure before enrolling.
     db.execute('SELECT generation FROM public.main_paper_budget WHERE singleton FOR UPDATE')
-    if db.execute('''SELECT 1 FROM public.main_paper_game
+    if not markets and db.execute('''SELECT 1 FROM public.main_paper_game
             WHERE run_id=%s AND game=%s AND attempts>=%s''', (run['id'],game,ATTEMPT_LIMIT)).fetchone():
         return 'attempt_capacity'
     if _charge(db) + needed > BUDGET - WINDOW_POOL:
         return 'decision_capacity'
     db.execute('UPDATE public.main_paper_budget SET generation=generation+1 WHERE singleton')
-    saved = db.execute("""INSERT INTO public.main_paper_game AS g(run_id,game,attempts)
-        VALUES (%s,%s,1) ON CONFLICT(run_id,game) DO UPDATE SET attempts=g.attempts+1
-        WHERE g.attempts<%s""", (run['id'], game, ATTEMPT_LIMIT))
+    saved = db.execute("""INSERT INTO public.main_paper_game AS g(run_id,game,attempts,market_driven)
+        VALUES (%s,%s,1,%s) ON CONFLICT(run_id,game) DO UPDATE SET attempts=g.attempts+1
+        WHERE g.market_driven OR g.attempts<%s""", (run['id'], game, markets, ATTEMPT_LIMIT))
     return None if saved.rowcount else 'attempt_capacity'
 
 

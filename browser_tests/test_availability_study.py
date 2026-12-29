@@ -1343,6 +1343,126 @@ def main_grade(db, trade, state):
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
+class MarketsStudy(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+
+    async def test_markets_review_to_corrected_export(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from app.storage import market_opportunities, verified_paper
+        from app.collection import availability_worker
+        from tests.main_first_fixture import publish, transport, response, verify
+        from scripts.weekly_paper import evaluate
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        errors = []
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as pw,
+        ):
+            browser = await pw.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            page = await browser.new_page(viewport=dict(width=360, height=844))
+            page.set_default_timeout(7500)
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            home = str(server.make_url("/experiments?view=availability"))
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+                await page.goto(home)
+                await page.get_by_role(
+                    "button", name="Review Markets experiment"
+                ).press("Enter")
+                dialog = page.get_by_role("dialog")
+                await expect(dialog).to_contain_text("tiny positives")
+                await dialog.get_by_role(
+                    "button", name="Start Markets experiment"
+                ).click()
+                await expect(
+                    page.get_by_text("No positive offers recorded", exact=False)
+                ).to_be_visible()
+                with self.connect() as db:
+                    publish(db)
+                    market_opportunities.maintain(db)
+                    async with transport(response) as native:
+                        await verify(db, native)
+                        job = verified_paper.claim(db, "kalshi")
+                        assert job
+                        await availability_worker._verify_one(db, native, job)
+                    trade = db.execute(
+                        "SELECT * FROM verified_paper_attempt WHERE status='filled'"
+                    ).fetchone()
+                    assert trade
+                    main_grade(db, trade, "win")
+                await page.reload()
+                rows = page.locator(".market-interval")
+                await expect(rows).to_have_count(2)
+                await expect(
+                    page.get_by_text("Purchase-range verification coverage")
+                ).to_be_visible()
+                chosen = rows.filter(has_text="Filled")
+                await chosen.locator("summary").press("Enter")
+                await expect(chosen).to_contain_text("Current result · Win")
+                for width in (360, 540, 768, 960, 1440):
+                    await page.set_viewport_size(dict(width=width, height=844))
+                    await check_layout(page, "markets-" + str(width))
+                await page.get_by_label("Latest outcome").select_option("unselected")
+                await page.get_by_role("button", name="Apply", exact=True).click()
+                await expect(rows).to_have_count(1)
+                await expect(rows).to_contain_text("Qualified but unselected")
+                export = page.get_by_role("link", name="Export full run ZIP")
+                old = await export.evaluate("(link) => link.href")
+                original = await page.request.get(old)
+                assert original.ok, await original.text()
+                await page.get_by_role("button", name="Stop paper experiment").click()
+                await expect(
+                    page.get_by_role("button", name="Review Markets experiment")
+                ).to_be_visible()
+                with self.connect() as db:
+                    market_opportunities.maintain(db)
+                    main_grade(db, trade, "loss")
+                assert (await page.request.get(old)).status == 422
+                await page.reload()
+                await chosen.locator("summary").click()
+                await expect(chosen).to_contain_text("Current result · Loss")
+                corrected = await page.request.get(
+                    await export.evaluate("(link) => link.href")
+                )
+                assert corrected.ok
+                for result, grade, n in ((original, "win", 1), (corrected, "loss", 2)):
+                    with ZipFile(BytesIO(await result.body())) as archive:
+                        manifest = json.loads(archive.read("manifest.json"))
+                        assert manifest["file_counts"]["intervals.csv"] == 2
+                        assert manifest["file_counts"]["grades.csv"] == n
+                        context = json.loads(archive.read("context.json"))
+                        members = list(
+                            csv.DictReader(
+                                StringIO(archive.read("opportunities.csv").decode())
+                            )
+                        )
+                        assert [
+                            m["grade_state"]
+                            for m in members
+                            if m["paper_status"] == "filled"
+                        ] == [grade]
+                        evaluate(members, context)
+                assert not errors
+            await browser.close()
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
 class MainFirstStudy(LatestBoardFixture):
     async def asyncSetUp(self):
         with self.connect() as db:

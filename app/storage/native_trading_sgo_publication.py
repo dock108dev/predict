@@ -77,6 +77,11 @@ def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, 
         count(DISTINCT event_id) AS queued FROM scope JOIN queued USING(event_id)""",
         (Jsonb(scope), hashed([receipt_sha256, stamp(received_at).isoformat(), receipt_id]),
          stamp(received_at), receipt_sha256, receipt_id)).fetchone()
+    if result['queued']:
+        # This transaction still owns all the exact input revisions. Do not
+        # wait for the deferred display queue, which can lose a generation.
+        from .market_delivery import revalue
+        revalue(db, at or received_at, 'sportsbook', targets)
     if result['affected']:
         from .availability import capture_references, guarded_capture
 

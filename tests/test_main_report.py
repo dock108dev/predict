@@ -116,3 +116,229 @@ def test_weekly_rejects_mutated_losing_candidate(field, wrong):
     first.update(main_decision=json.dumps(decision))
     with pytest.raises(ValueError, match="inconsistent main-first"):
         _decision(first, [first, second])
+
+
+def test_weekly_market_comparison_requires_role_proof_at_selection():
+    from scripts.weekly_paper import _decision
+    from tests.test_main_risk import contender
+
+    main, a = contender(1, "main", ".52")
+    alternate, b = contender(2, "alternate", ".5325")
+    alternate.update(disposition="inconclusive", sportsbook_status="confirmed", sportsbook_timely="True")
+    b.update(reason="timeout")
+    choice = dict(winner=a["id"], candidates=[a, b], cutoff=main["detected_at"], reason="highest_main_ev")
+    main.update(main_decision=json.dumps(choice))
+    assert _decision(main, [main, alternate]) == choice  # Legacy role was frozen at detection.
+    with pytest.raises(ValueError, match="decision"):
+        _decision(main, [main, alternate], markets=True)
+    b.update(alternate_confirmed=True)
+    main.update(main_decision=json.dumps(choice))
+    assert _decision(main, [main, alternate], markets=True) == choice
+    with pytest.raises(ValueError, match="decision"):
+        _decision(main, [main, dict(alternate, sportsbook_timely="False")], markets=True)
+    # A receipt attached after the decision cannot resolve a missing role retrospectively.
+    b.update(alternate_confirmed=False)
+    choice.update(reason="comparison_incomplete", winner=None)
+    main.update(main_decision=json.dumps(choice), paper_status="abstained")
+    assert _decision(main, [main, alternate], markets=True) == choice
+
+
+def test_weekly_market_expiry_requires_abstention_and_elapsed_deadline():
+    from scripts.weekly_paper import _decision
+    from tests.test_main_risk import contender
+
+    main, candidate = contender(1, "main", ".52")
+    choice = dict(winner=None, candidates=[candidate], cutoff=main["detected_at"],
+                  reason="comparison_expired", valid_until=NOW.isoformat())
+    main.update(main_decision=json.dumps(choice), paper_status="abstained",
+                paper_finished_at=NOW.isoformat(), paper_reason="comparison_expired")
+    assert _decision(main, [main], markets=True) == choice
+    with pytest.raises(ValueError, match="decision"):
+        _decision(main, [main])
+    for bad in (dict(main, paper_status="filled"),
+                dict(main, paper_finished_at=(NOW - timedelta(microseconds=1)).isoformat())):
+        with pytest.raises(ValueError, match="expiry"):
+            _decision(bad, [bad], markets=True)
+
+
+def test_all_positive_coverage_includes_blocked_and_requires_both_sends_on_the_stronger_revision():
+    from app.research import market_opportunities as report
+
+    def revision(i, **overrides):
+        value = dict(
+            id=str(i),
+            opportunity_id=str(i),
+            run_id="run",
+            game="game",
+            name="Home at Away",
+            offer_id=str(i),
+            selection_key=str(i),
+            observed_at=NOW.isoformat(),
+            close_reason=None,
+            venue="kalshi",
+            family="total",
+            side="under",
+            line=str(i),
+            selection_label="Under",
+            status="verification_capacity",
+            purchase_range=False,
+        )
+        return dict(value, **overrides)
+
+    def check(revision, **overrides):
+        row = dict(
+            id=revision,
+            market_revision_id=revision,
+            exchange_sent_at=NOW.isoformat(),
+            sportsbook_requested_at=NOW.isoformat(),
+            disposition="inconclusive",
+            sportsbook_credits=1,
+            sportsbook_request_id="shared",
+            episode="group",
+            reason="timeout",
+            main_decision=None,
+            paper_status="contender",
+        )
+        return report.attempt(dict(row, **overrides))
+
+    # The only two-leg check was on revision 1. The subsequent stronger
+    # revision didn't get past the sportsbook guard. No attempt or receipt
+    # on either revision can cover the other.
+    rows = [revision(i) for i in range(1, 21)]
+    rows.append(revision(21, opportunity_id="1", offer_id="1", purchase_range=True))
+    attempts = [
+        check("1"),
+        check(
+            "21",
+            sportsbook_requested_at=None,
+            sportsbook_request_id=None,
+            sportsbook_reason="sgo_ordinary_busy",
+        ),
+    ]
+    result = report.summarize(rows, attempts, [])
+    assert result["counts"]["revisions"] == 21
+    assert result["metrics"] == {
+        "discovery_completeness": dict(numerator=None, denominator=None),
+        "verification_coverage": dict(numerator=1, denominator=20),
+        "purchase_range_verification_coverage": dict(numerator=0, denominator=1),
+        "verification_conclusiveness": dict(numerator=0, denominator=1),
+        "execution_success": dict(numerator=0, denominator=0),
+    }
+    assert result["rows"][0]["reason"] == "sgo_ordinary_busy"
+    assert result["counts"]["blocked"] == 20
+    assert result["uncovered_reasons"] == {"verification_capacity": 19}
+    assert {s["dimension"] for s in result["splits"]} == {"game", "venue"}
+    assert all(
+        s["purchase_range"] == 1 and s["range_covered"] == 0 for s in result["splits"]
+    )
+    assert result["attempt_outcomes"] == {"inconclusive": 1, "blocked": 1}
+
+    checks = [
+        check("1", disposition="edge_below_threshold"),
+        check("2", disposition="insufficient_depth"),
+    ]
+    result = report.summarize(
+        [revision(1), revision(2, venue="polymarket_us")], checks, []
+    )
+    assert result["counts"]["verified"] == result["counts"]["skipped"] == 2
+    assert (
+        result["counts"]["known_credits"]
+        == result["counts"]["sportsbook_requests"]
+        == 1
+    )
+    assert result["counts"]["groups"] == 1
+
+
+def test_independent_census_distinguishes_twenty_origins_from_one_actionable_check():
+    import json
+    from scripts.reconcile_market_opportunities import by_game_venue, census, reconcile
+
+    tape, intervals, revisions = [], [], []
+    for i in range(20):
+        key = str(i)
+        # A synthetic fair 50-cent contract with a 48-cent debit.
+        event = dict(offer_id=key, cause='opening', eligible=True, terms='48', expected_profit='2',
+                     debit='48', purchase_range=True)
+        tape.extend([dict(event, cause='zero', expected_profit='0'), event, dict(event, cause='renew')])
+        intervals.append(dict(opportunity_id=key, origin_revision_id=key, latest_revision_id=key, revision_count=1))
+        proof = dict(ev='1/24', purchase_range=True, cause='opening')
+        revisions.append(dict(id=key, offer_id=key, opportunity_id=key, cause='opening', status='queued',
+                              purchase_range='True', original=json.dumps(dict(markets=proof))))
+    attempts = [dict(id='1', offer_id='0', opportunity_id='0', market_revision_id='0', markets_ev='1/24',
+                     exchange_sent_at='sent', sportsbook_requested_at='sent', disposition='inconclusive',
+                     main_decision='', paper_status='abstained')]
+    expected = census(tape)
+    result = reconcile(expected, intervals, revisions, attempts)
+    assert not result['missing'] and not result['unsupported']
+    assert result['metrics']['discovery_completeness'] == dict(numerator=20, denominator=20)
+    assert result['metrics']['purchase_range_verification_coverage'] == dict(numerator=1, denominator=20)
+    assert reconcile(expected, intervals[:-1], revisions[:-1], attempts)['missing'] == [('19', 'opening')]
+    missing, = by_game_venue([dict(tape[-2], game='g', venue='kalshi')],
+                             census(tape[-3:]), [], [], [])
+    assert missing['game'] == 'g' and missing['venue'] == 'kalshi'
+    assert missing['metrics']['discovery_completeness'] == dict(numerator=0, denominator=1)
+    assert missing['metrics']['purchase_range_verification_coverage'] == dict(numerator=0, denominator=0)
+    filled = dict(attempts[0], main_decision=json.dumps(dict(winner='0')), paper_status='filled',
+                  canonical_game_id='g', disposition='confirmed')
+    for invalid in ([dict(filled, exchange_sent_at='', sent_at='')], [dict(filled, disposition='inconclusive')],
+                    [filled, dict(filled, id='2')]):
+        with pytest.raises(ValueError, match='unsupported or duplicate fill'):
+            reconcile(expected, intervals, revisions, invalid)
+    assert reconcile(census(tape[:-3]), intervals, revisions, attempts)['unsupported'] == [('19', 'opening')]
+    with pytest.raises(ValueError, match='duplicate'):
+        reconcile(expected, intervals, revisions + revisions[:1], attempts)
+
+
+def test_census_tracks_alias_replacement_and_native_id_remapping():
+    from scripts.reconcile_market_opportunities import by_game_venue, census, reconcile
+
+    first = dict(offer_id='old', game='g', venue='kalshi', selection_key='home',
+                 cause='open', eligible=True, terms='48', expected_profit='2',
+                 debit='48', purchase_range=True)
+    alias = dict(first, offer_id='new', cause='replace')
+    remapped = dict(alias, game='corrected', cause='remap')
+    tape = [first, alias, dict(offer_id='old', eligible=False),
+            dict(alias, cause='renew'), remapped]
+    expected = census(tape)
+    assert {key: item[0] for key, item in expected.items()} == {
+        ('old', 'open'): ('old', 'open'),
+        ('new', 'replace'): ('old', 'open'),
+        ('new', 'remap'): ('new', 'remap'),
+    }
+    intervals = [
+        dict(opportunity_id='a', game='g', venue='kalshi', offer_id='old',
+             origin_revision_id='1', latest_revision_id='2', revision_count=2),
+        dict(opportunity_id='b', game='corrected', venue='kalshi', offer_id='new',
+             origin_revision_id='3', latest_revision_id='3', revision_count=1),
+    ]
+    revisions = [
+        dict(id=str(i), opportunity_id=oid, game=e['game'], offer_id=e['offer_id'],
+             cause=e['cause'], status='queued', purchase_range='True',
+             original=json.dumps(dict(markets=dict(ev='1/24', purchase_range=True, cause=e['cause']))))
+        for i, (oid, e) in enumerate([('a', first), ('a', alias), ('b', remapped)], 1)
+    ]
+    attempts = [dict(id='1', opportunity_id='a', market_revision_id='2', offer_id='new',
+                     canonical_game_id='g', venue='kalshi', markets_ev='1/24',
+                     exchange_sent_at='sent', sportsbook_requested_at='sent',
+                     disposition='inconclusive', main_decision='', paper_status='abstained')]
+    result = reconcile(expected, intervals, revisions, attempts)
+    assert not result['missing'] and not result['unsupported']
+    assert result['metrics']['discovery_completeness'] == dict(numerator=2, denominator=2)
+    groups = by_game_venue(tape, expected, intervals, revisions, attempts)
+    assert {g['game']: g['metrics']['verification_coverage'] for g in groups} == {
+        'g': dict(numerator=1, denominator=1), 'corrected': dict(numerator=0, denominator=1),
+    }
+
+
+def test_census_ends_interval_on_selection_change_or_current_alias_withdrawal():
+    from scripts.reconcile_market_opportunities import census
+
+    first = dict(offer_id='a', selection_key='home', cause='open', eligible=True,
+                 terms='48', expected_profit='2', debit='48', purchase_range=True)
+    changed = dict(first, selection_key='away', cause='change')
+    returned = dict(first, offer_id='b', cause='return')
+    tape = [first, changed, returned, dict(offer_id='b', eligible=False),
+            dict(returned, cause='reopen')]
+    expected = census(tape)
+    assert len(expected) == 4
+    assert all(key == item[0] for key, item in expected.items())

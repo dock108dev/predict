@@ -42,9 +42,11 @@ def set_enabled(db, enabled):
         raise ValueError('fee_mode_enabled_must_be_boolean')
     from app.collection.current_policy import SPORTS
     from app.storage.current_rows import LOCK
+    from app.storage import market_delivery, native_trading
     from app.storage.sportsgameodds_reference import notify_dashboard_reference_change
 
     with db.transaction():
+        db.execute('SELECT pg_advisory_xact_lock(%s)', (native_trading.PUBLICATION_LOCK,))
         db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
         row = db.execute('SELECT state FROM public.public_fee_schedule WHERE venue=%s FOR UPDATE', (KEY,)).fetchone()
         previous = read(db)
@@ -70,6 +72,7 @@ def set_enabled(db, enabled):
                 SET revision=revision+1,committed_at=clock_timestamp() WHERE singleton''').format(sql.Identifier(schema)))
         updated = state(enabled, generation)
         notify_dashboard_reference_change(db, SPORTS, updated['revision'])
+        market_delivery.revalue(db, db.execute("SELECT clock_timestamp() at").fetchone()['at'], 'fee')
         return dict(updated, queued_events=len(queued))
 
 

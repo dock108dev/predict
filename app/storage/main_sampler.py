@@ -21,7 +21,7 @@ SURPLUS_RETRY = 'required-quantity-v2'
 
 
 def retry_key(original, policy=ORIGINAL_RETRY):
-    """Only called for eligible, sized orders. Never edit the captured book."""
+    """Normalize surplus only for provably full orders. Never edit the captured book."""
     row = original['row']
     role = original['classification']
     terms = availability.terms(original)
@@ -36,9 +36,11 @@ def retry_key(original, policy=ORIGINAL_RETRY):
     # Completeness is for the posted ask. Deeper levels beyond the
     # price limit cannot contribute to this order or certify its size.
     lower_bound = depth.get('availability_is_lower_bound')
+    economic_skip = original.get('markets') and depth.get('reason') in (
+        'edge_below_threshold', main_risk.ODDS_REASON)
     if (depth.get('full_size_supported') is not True or type(lower_bound) is not bool
             or (lower_bound and original['book'].get('complete') is not False)
-            or depth.get('price_limit_policy') != 'posted_ask' or depth.get('reason')
+            or depth.get('price_limit_policy') != 'posted_ask' or (depth.get('reason') and not economic_skip)
             or original['book'].get('reason') or terms['quantity'] is None):
         raise ValueError('retry_depth_unverified')
     available = F(terms['quantity'])
@@ -65,7 +67,7 @@ def current_game(db, original, at, anchors=None):
         for k in ('canonical_game_id','sgo_event_id','native_start','sgo_start','roles'))
 
 
-def can_execute(db, original, at):
+def can_execute(db, original, at, *, anchors=None):
     """An independent book must also still refer to the same pregame occurrence."""
     row = original['row']
     head = db.execute("""SELECT record,game_link,active,book->>'reason' reason
@@ -75,7 +77,7 @@ def can_execute(db, original, at):
     if (not head or not head['active'] or head['reason'] or head['record'] != original['record']
             or any(head['game_link'].get(k) != old.get(k) for k in
                    ('status','sgo_event_id','sgo_start','roles','native_start'))
-            or not current_game(db, original, at)):
+            or not current_game(db, original, at, anchors)):
         return 'occurrence_changed'
     return main_first.window(min(stamp(old['sgo_start']), stamp(old['native_start']))-at, row['line_role'])
 
@@ -119,8 +121,24 @@ def price(head, inputs, at, mode, controls, unavailable=None):
     sample['fresh'] = True
     depth = main_risk.evaluate(book, at=at, expected=expected(record), probability=ref['probability'],
                                fees_enabled=mode['enabled'])
-    ev = depth['modeled_net_ev']
     deadline = min(price_until, until, start, stamp(evidence['current_until']))
+    original = candidate(head, role, ref, mode, depth, at, deadline)
+    row = original['row']
+    ev = depth['modeled_net_ev']
+    reason = availability.unavailable(original, at, controls)
+    sample.update(ev=ev, covered=reason in (None, 'insufficient_displayed_size', 'effective_odds_out_of_range',
+                  'edge_below_threshold', 'confirmed_empty'), reason=reason or main_first.window(start-at,role['role']))
+    if sample['reason']:
+        return sample, None
+    row['calculation_until'] = min(deadline,start-main_first.CLOSE).isoformat()
+    return sample, original
+
+
+def candidate(head, role, ref, mode, depth, at, deadline):
+    """Freeze strategy terms alongside unmodified Markets evidence."""
+    saved = head['view']
+    book, record, game = head['book'], head['record'], head['game_link']
+    ev = depth['modeled_net_ev']
     row = {key:saved[key] for key in ('id','venue','game','league','family','period','side','line','kickoff',
            'selection_label','bet_id','native_source','canonical_game_id','revision','posted','times')}
     row.update(line_role=role['role'], liquidity=depth, calculation_until=deadline.isoformat(),
@@ -131,13 +149,7 @@ def price(head, inputs, at, mode, controls, unavailable=None):
     original = dict(row=row, book=book, record=record, game_link=game, reference=ref, fee_mode=mode,
                     paper_policy=main_first.POLICY, classification=role, verification='combined',
                     cutoff=at.isoformat(), version=main_risk.VERSION)
-    reason = availability.unavailable(original, at, controls)
-    sample.update(ev=ev, covered=reason in (None, 'insufficient_displayed_size', 'effective_odds_out_of_range',
-                  'edge_below_threshold', 'confirmed_empty'), reason=reason or main_first.window(start-at,role['role']))
-    if sample['reason']:
-        return sample, None
-    row['calculation_until'] = min(deadline,start-main_first.CLOSE).isoformat()
-    return sample, original
+    return original
 
 
 def price_game(db, game, at):
@@ -189,7 +201,7 @@ def _read(db, run, game, kickoff, at, writes):
     if not admission:
         return
     refusal = None
-    if originals:
+    if originals and not run.get('markets'):
         # Only economic changes (including a newly open member), never an
         # updated receipt id or clock, can start another comparison.
         for o in originals:
@@ -280,7 +292,12 @@ def sample(db, cache, *, connector=None, maintain=None, pool=None):
         key = (run['id'],r['kickoff'],window,r['changed'],r['members'],r['revision'])
         last, sampled = cache.get(game,(None, run['started_at']))
         if window[0] and not window[2]:
-            if last != key or at-sampled >= main_first.COOLDOWN:
+            # Markets-driven checks consume publications directly. Sample
+            # diagnostics at their reporting cadence, rotating one game per turn.
+            if run.get('markets'):
+                if not last or last[:3] != key[:3] or at-sampled >= timedelta(seconds=30):
+                    early.append((sampled,r,key))
+            elif last != key or at-sampled >= main_first.COOLDOWN:
                 due.append((r,key))
         elif not last or last[:3] != key[:3] or at-sampled >= timedelta(minutes=1 if window[2] else 5):
             early.append((sampled,r,key))

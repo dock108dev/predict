@@ -20,7 +20,7 @@ def claim(db, venue):
             FROM public.availability_observation o
             JOIN public.availability_run r ON r.id=o.run_id
             WHERE o.venue=%s AND o.disposition='pending' AND r.stopped_at IS NULL
-            ORDER BY o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+            ORDER BY coalesce(o.original#>>'{markets,purchase_range}','false') DESC,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
         ) UPDATE public.availability_observation o SET disposition='checking',
             claimed_at=clock_timestamp() FROM next WHERE o.id=next.id RETURNING o.*,next.paper_policy""", (venue,)).fetchone()
 
@@ -32,7 +32,7 @@ def _claim_listing_peer(db, job):
             SELECT o.id FROM public.availability_observation o
             JOIN public.availability_run r ON r.id=o.run_id
             WHERE o.run_id=%s AND o.venue=%s AND o.disposition='pending'
-              AND r.stopped_at IS NULL ORDER BY o.id LIMIT 1
+              AND r.stopped_at IS NULL ORDER BY coalesce(o.original#>>'{markets,purchase_range}','false') DESC,o.id LIMIT 1
         ), peer AS (
             SELECT o.id FROM public.availability_observation o JOIN head h ON h.id=o.id
             JOIN public.availability_observation a ON a.id=%s AND a.run_id=o.run_id
@@ -90,6 +90,10 @@ def allowed(db, job, *, dispatch=False, sportsbook=False):
     if (job['venue'] in paused or 'sportsgameodds' in paused
             or pauses.get(job['venue'], job['detected_at']) > job['detected_at']):
         return 'source_paused'
+    if job.get('original', {}).get('markets'):
+        from .market_opportunities import current
+        if reason := current(db, job, at):
+            return reason
     if not fee_mode.read(db)['enabled']:
         return 'fees_disabled'
     if (sportsbook or not checks.combined(job)) and ledger.rejected(sgo, job.get('original') or {}):

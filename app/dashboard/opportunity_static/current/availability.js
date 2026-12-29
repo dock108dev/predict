@@ -4,6 +4,7 @@ import {fairOdds,number,readable,selection,venue} from './workspace-format.js';
 import {paperBreakdowns,paperFacts,paperHeadline,paperLabel,paperResults,paperRules,reviewPaper} from './verified-paper.js';
 
 import {comparison,gameDecisions,mainPolicy,mainRules,riskReport} from './main-first.js';
+import {marketRules,opportunities} from './market-opportunities.js';
 import {watchPaper} from './paper-live.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
@@ -26,6 +27,11 @@ const labels={contender:'Comparison candidate',main_first:'Main-first comparison
   sportsbook_saved_late:'Sportsbook reply on time, result saved late',
   sgo_verification_cycle_budget:'Verification credit limit for 15 minutes reached',
   sgo_verification_daily_budget:'Daily verification credit limit reached',
+  ordinary_collection_due:'A scheduled Markets update took priority',
+  sgo_ordinary_headroom:'Sportsbook capacity reserved for ordinary collection',
+  sgo_purchase_headroom:'Sportsbook capacity reserved for purchase-range checks',
+  verification_capacity:'Too little verification capacity for the full comparison',
+  delivery_gap:'A Markets update is missing',deadline_expired:'Verification deadline passed',
   sgo_request_headroom:'Request capacity reserved for collection',sgo_ordinary_busy:'Regular collection in progress',
   sgo_request_in_flight:'Another sportsbook request in progress',sgo_checkpoint_due:'Scheduled check takes priority',
   sgo_event_missing:'Event missing from response',sgo_event_mismatch:'Sportsbook event mismatch',
@@ -71,7 +77,9 @@ const tabs=[['results','Results'],['observations','Observations'],['breakdowns',
 const paperTabs=[['active','Active trades'],['settled','Settled trades'],['performance','Performance'],
   ['observations','Opportunities'],['results','Diagnostics'],['rules','Rules']];
 const mainTabs=[['decisions','Game decisions'],...paperTabs];
-const sectionsFor=data=>data.measurements?mainTabs:data.paper?paperTabs:tabs;
+const marketTabs=[['positive','Opportunities'],['decisions','Game decisions'],
+  ...paperTabs.map(([key,label])=>[key,key==='observations'?'Check history':label])];
+const sectionsFor=data=>data.settings.version==='markets-1'?marketTabs:data.measurements?mainTabs:data.paper?paperTabs:tabs;
 const diagnostics=[['results','Execution'],['breakdowns','Breakdowns'],['coverage','Coverage']];
 const conditions={price_available:'Same price or better',sufficient_depth:'Enough for $25 net',edge_survives:'EV ≥3% after fees',timely:'Result saved within 5 seconds'};
 const timingNames={receipt_age_ms:'Exchange receipt age at detection',evaluation_ms:'Game evaluation',
@@ -129,7 +137,7 @@ function controls(data,navigate,setStatus,beforeCommand) {
   const run=data.run, active=run&&!run.stopped_at;
   const state=active?'Running':run?'Stopped':'Off';
   const period=run ? ' · Started '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):'') : ' · Fresh quotes only';
-  heading.append(node('strong',state+(data.measurements?' · Main-first':data.paper?' · $25 net win':'')));
+  heading.append(node('strong',state+(data.settings.version==='markets-1'?' · Markets':data.measurements?' · Main-first':data.paper?' · $25 net win':'')));
   if (data.runs.length<2 || run?.stopped_at) heading.append(node('span',period,'experiment-note'));
   if (!data.paper) heading.append(node('small','Read '+when(data.as_of),'study-read'));
   const bar=node('div',undefined,'workspace-links');
@@ -154,7 +162,8 @@ function controls(data,navigate,setStatus,beforeCommand) {
     if (active) {
       bar.append(action(data.paper?'Stop paper experiment':'Stop study',()=>change('stop'),'study-stop'));
       if (!data.measurements) bar.append(action('Review main-first',()=>reviewPaper(null,mainRules)));
-    } else bar.append(action('Review main-first',()=>reviewPaper(()=>change('start_main'),mainRules),'control-primary'),
+    } else bar.append(action('Review Markets experiment',()=>reviewPaper(()=>change('start_markets'),marketRules,'Markets'),'control-primary'),
+      action('Review main-first',()=>reviewPaper(()=>change('start_main'),mainRules)),
       action('Review paper trading · $25 net win',()=>reviewPaper(()=>change('start_paper'))),
       action('Start study',()=>change('start')));
   } else {
@@ -164,12 +173,13 @@ function controls(data,navigate,setStatus,beforeCommand) {
     const params=new URLSearchParams(location.search);
     params.delete('through');
     params.delete('page');
+    params.delete('cut');
     navigate({view:'availability',...Object.fromEntries(params)});
   });
   bar.append(refresh);
   header.append(heading,bar);
   if (data.runs.length>1) {
-    const selector=choose('Study run',data.runs.map(r=>[r.id,(r.settings.paper_policy===mainPolicy?'Main-first · ':r.settings.paper_policy?'Paper · $25 · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
+    const selector=choose('Study run',data.runs.map(r=>[r.id,(r.settings.version==='markets-1'?'Markets · ':r.settings.paper_policy===mainPolicy?'Main-first · ':r.settings.paper_policy?'Paper · $25 · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
     selector.select.onchange=()=>navigate({view:'availability',run:selector.select.value});
     header.append(selector.label);
   }
@@ -289,6 +299,8 @@ function breakdowns(data) {
 }
 
 function rules(settings) {
+  if (settings.version==='markets-1') return [block('Markets paper trading',
+    ...marketRules.map(text=>node('p',text)),details('Saved settings',settings))];
   if (settings.paper_policy===mainPolicy) return [block('Main-first paper trading',
     ...mainRules.map(text=>node('p',text)),details('Saved settings',settings))];
   const paper=settings.paper_policy?[block('Verified paper trading',...paperRules.map(text=>node('p',text)))]:[];
@@ -689,10 +701,13 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   for (const key of ['run','venue','search','disposition','verification','paper_status','paper_outcome','page','through']) {
     if (query.get(key)) params[key]=query.get(key);
   }
-  if (!['observations','active','settled'].includes(requested)) delete params.page;
+  if (!['positive','observations','active','settled'].includes(requested)) delete params.page;
   const sort=['newest','ev','stake','kickoff'].includes(query.get('sort'))?query.get('sort'):null;
   const request=new URLSearchParams(params);
-  if (sort) request.set('sort',sort);
+  if (requested==='positive'&&params.run) {
+    request.set('opportunities','1');
+    for(const key of ['outcome','cut']) if(query.get(key)) request.set(key,query.get(key));
+  } else if (sort) request.set('sort',sort);
   const data=await readJSON(api+'?'+request,{signal});
   if (signal.aborted) return;
   setStatus();
@@ -713,7 +728,7 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
     return pane;
   };
   const pane=paint(data);
-  heading.textContent=data.measurements?'Main-first paper trading':data.paper?'Verified paper trading':'Availability · 3% net EV';
+  heading.textContent=data.settings.version==='markets-1'?'Markets paper trading':data.measurements?'Main-first paper trading':data.paper?'Verified paper trading':'Availability · 3% net EV';
   root.replaceChildren(pane);
   if (data.paper&&!params.through&&['active','settled','performance'].includes(panel)) {
     request.set('run',data.run.id);
@@ -729,7 +744,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
   const nav=node('nav',undefined,'experiment-nav');
   nav.setAttribute('aria-label',data.paper?'Paper portfolio':'Availability study');
   for (const [key,label] of sections) {
-    const target=key==='decisions'?{run:data.run.id,panel:key}:{...params,panel:key};
+    const target=key==='decisions'||key==='positive'||active==='positive'?{run:data.run.id,panel:key}:{...params,panel:key};
     if (sort&&['active','settled'].includes(key)) target.sort=sort;
     const tab=link(label,url(target));
     if (key===(diagnostic?'results':active)) tab.setAttribute('aria-current','page');
@@ -741,7 +756,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
       url({...params,panel:'coverage'}),'study-warning'));
   }
   if (pinned) body.append(node('p','Showing observations through #'+pinned+'. Refresh for the latest quotes.'));
-  if (data.run&&(params.search||params.venue||params.disposition||params.verification||params.paper_status||params.paper_outcome)) {
+  if (active!=='positive'&&data.run&&(params.search||params.venue||params.disposition||params.verification||params.paper_status||params.paper_outcome)) {
     const subset=node('p',data.paper?'Filtered results · '+quantity(data.selected,'observation')+' · '+
       quantity(data.paper.results.overall.attempts,data.measurements?'decision':'first attempt')+' · '+quantity(data.paper.results.overall.filled,'simulated fill')+'. ':
       'Filtered results · '+data.selected_confirmed+' confirmed / '+data.selected+' matching observations · '+
@@ -763,6 +778,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     if (active==='results') body.append(paperHeadline(data.paper,quantity,pinned,!!data.measurements));
   }
   switch (active) {
+    case 'positive': body.append(...opportunities(data,{api,url,block,when,title,choose,measures,navigate,terms})); break;
     case 'decisions': body.append(...gameDecisions(data,{api,url,block,when,title})); break;
     case 'active':
     case 'settled':

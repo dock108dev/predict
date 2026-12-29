@@ -11,17 +11,17 @@ export const paperRules=[first,after,limits,credits,
   'Partial and repeat quotes stay in Opportunities without new verification requests. A missing attempt record indicates an evidence gap.',
   'A simulated fill uses visible depth and modeled fees. Execution, queue position and settlement payouts are not guaranteed. Results use matching recorded outcomes.'];
 
-export function reviewPaper(start,policy) {
+export function reviewPaper(start,policy,name='main-first') {
   const dialog=node('dialog',undefined,'study-detail');
   dialog.setAttribute('aria-labelledby','paper-start-title');
   const header=node('header',undefined,'experiment-header');
-  const heading=node('h2',policy?(start?'Start main-first paper trading?':'Main-first paper trading'):'Start verified paper trading?');
+  const heading=node('h2',policy?(start?'Start '+name+' paper trading?':'Main-first paper trading'):'Start verified paper trading?');
   heading.id='paper-start-title';
   header.append(heading);
   const buttons=node('div',undefined,'workspace-links');
   const cancel=node('button',start?'Cancel':'Close');
   cancel.onclick=()=>dialog.close();
-  const submit=node('button',policy?'Start main-first experiment':'Start paper experiment','control-primary');
+  const submit=node('button',policy?'Start '+name+' experiment':'Start paper experiment','control-primary');
   submit.onclick=()=>{
     submit.disabled=true;
     dialog.close();

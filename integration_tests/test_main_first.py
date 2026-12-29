@@ -408,3 +408,35 @@ class MainFirst(LatestBoardFixture):
             assert row["fresh"] == row["assessable"] == 2
             assert not db.execute("SELECT 1 FROM availability_observation").fetchone()
             assert not db.execute("SELECT 1 FROM main_paper_window").fetchone()
+
+    async def test_markets_below_threshold_and_unsent_revisions_in_zip(self):
+        import json
+        from zipfile import ZipFile
+        from app.storage import market_opportunities
+        from tests.main_first_fixture import publish
+
+        with self.connect() as db:
+            availability.control(db, "stop", self.run)
+            # One positive main at .49 and fair .50, already present on Start.
+            # Thin provisional sizing cannot exclude it from discovery.
+            publish(db, price=".49", qty="3", alternate=False)
+            run = availability.control(db, "start_markets", self.run)["run_id"]
+            market_opportunities.maintain(db)
+            with db.transaction():
+                report = availability_report.read(db, run_id=run)
+                ledger = report["market_opportunities"]
+                self.assertEqual(ledger["counts"]["opportunities"], 1)
+                self.assertEqual(ledger["counts"]["purchase_range"], 0)
+                self.assertEqual(ledger["metrics"]["verification_coverage"],
+                                 dict(numerator=0, denominator=1))
+                data = availability_report.snapshot(db, run, cut=ledger["cut"])
+            with ZipFile(io.BytesIO(data)) as archive:
+                first, = csv.DictReader(io.StringIO(archive.read("intervals.csv").decode()))
+                revision, = csv.DictReader(io.StringIO(archive.read("revisions.csv").decode()))
+                self.assertEqual(first["origin_revision_id"], revision["id"])
+                self.assertEqual(first["opportunity_id"], revision["opportunity_id"])
+                members = list(csv.DictReader(io.StringIO(archive.read("opportunities.csv").decode())))
+                self.assertEqual(len(members), 1)
+                self.assertEqual(members[0]["market_revision_id"], revision["id"])
+                self.assertEqual(members[0]["opportunity_id"], revision["opportunity_id"])
+                weekly_paper.evaluate(members, json.loads(archive.read("context.json")))

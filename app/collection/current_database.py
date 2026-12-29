@@ -653,6 +653,9 @@ class DatabaseIngressSink:
                 sql_started = phase('sql_transaction_open')
                 sql_committed_at = sql_committed = audit_state = None
                 with db.transaction():
+                    if row['type'] == 'sgo_status':
+                        from app.storage.native_trading import PUBLICATION_LOCK
+                        db.execute('SELECT pg_advisory_xact_lock(%s)', (PUBLICATION_LOCK,))
                     if sgo_links is not None:
                         # Small indexed admission reads cost less than starting
                         # parallel workers on the shared collection host.
@@ -787,6 +790,9 @@ class DatabaseIngressSink:
                         dashboard_changes = [item for item, _facts in quote_changes]
                         dashboard_changes.extend(event_changes)
                         dashboard_changes.extend(dashboard_lines(db, replacement_ids))
+                    if row['type'] == 'sgo_status' and status_changed:
+                        from app.storage.market_delivery import revalue
+                        revalue(db, utc(), 'source')
                     phase('native_depth')
                     if row['type'] in ('prediction_book','prediction_books'):rows.replace_native_books([o['book'] for o in observations])
                     if row['type']=='coverage_inventory':

@@ -100,6 +100,16 @@ def allowed(db, job, *, saving=False):
         return 'stopped'
     if state['pressure']:
         return 'storage_pressure'
+    if saving and job['original'].get('markets'):
+        from app.collection.runtime_status import AUTHORITY_LOCK
+        from .native_trading import PUBLICATION_LOCK
+        # Never wait behind a publisher or a control change. Acquire these
+        # only after the potentially blocking run/attempt locks above.
+        if not db.execute("SELECT pg_try_advisory_xact_lock(%s) ok", (PUBLICATION_LOCK,)).fetchone()['ok']:
+            return 'publication_busy'
+        if not db.execute("SELECT pg_try_advisory_xact_lock_shared(%s) ok", (AUTHORITY_LOCK,)).fetchone()['ok']:
+            return 'authority_busy'
+        state['at'] = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
     at = state['at']
     if at >= job['deadline'] or at >= job['committed_at'] + ledger.WINDOW:
         return 'execution_expired'
@@ -114,6 +124,9 @@ def allowed(db, job, *, saving=False):
     if not mode['enabled'] or mode['revision'] != job['original']['fee_mode']['revision']:
         return 'fee_mode_changed'
     if job['original'].get('paper_policy') == main_first.POLICY:
+        if job['original'].get('markets'):
+            from .market_opportunities import current
+            return current(db, job, at, execution=True, mode=mode)
         from .main_sampler import can_execute
         return can_execute(db, job['original'], at)
     return None
@@ -129,7 +142,7 @@ def decision_book(job):
     trigger, saved = job['observed_at'], job['committed_at']
     if (original.get('verification') != 'combined' or not result.get('timely')
             or result['disposition'] != 'confirmed' or not trigger < saved <= trigger + WINDOW
-            or original['row']['liquidity']['size_status'] != 'full_size'):
+            or (not original.get('markets') and original['row']['liquidity']['size_status'] != 'full_size')):
         return None
     exchange, sports = result['exchange'], result['sportsbook']
     if (exchange['disposition'] != 'confirmed' or sports['status'] != 'confirmed'
@@ -170,6 +183,8 @@ def finish(db, job, result, requests):
                 (evidence, job['id'], job['claimed_at']))
             return
         cutoff = min(job['deadline'], job['committed_at'] + WINDOW, stamp(job['original']['row']['kickoff']))
+        if job['original'].get('markets'):
+            cutoff = min(cutoff, stamp(job['result']['decision']['valid_until']))
         status, reason = 'abstained', blocked or result['reason']
         if not blocked and result['disposition'] == 'confirmed':
             book = result['book']

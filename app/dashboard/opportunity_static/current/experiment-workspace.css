@@ -539,3 +539,24 @@ dialog.study-detail {
   .main-contender > div:first-child { grid-column:1/-1; }
   .main-contender .study-metric { grid-column:auto; text-align:start; }
 }
+
+.market-interval { border-top:1px solid var(--line); font-variant-numeric:tabular-nums; }
+.market-interval > summary {
+  cursor:pointer;
+  min-height:44px;
+  padding:12px 4px;
+  display:grid;
+  gap:8px 12px;
+  align-items:center;
+  grid-template-columns:minmax(0,2fr) 1fr 1fr minmax(0,1.5fr);
+}
+.market-interval small { display:block; color:var(--muted); }
+.market-interval > summary :first-child strong::before { content:'▸ '; color:var(--p-accent); }
+.market-interval[open] > summary :first-child strong::before { content:'▾ '; }
+.market-interval summary:focus-visible { outline:2px solid var(--p-accent); }
+.market-interval :is(summary,pre) { overflow-wrap:anywhere; }
+.market-interval pre { white-space:pre-wrap; }
+@media (max-width:768px) {
+  .market-interval > summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .market-interval > summary > :last-child { grid-column:2; grid-row:1; }
+}

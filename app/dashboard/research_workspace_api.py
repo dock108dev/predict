@@ -84,7 +84,7 @@ def mount(app):
         if request.method == 'POST':
             body = await read_json(request)
             if (query or not isinstance(body, dict) or set(body) != {'action','expected_run'}
-                    or body['action'] not in ('start','stop','start_paper','start_main')):
+                    or body['action'] not in ('start','stop','start_paper','start_main','start_markets')):
                 raise PublicRequestError('Choose Start or Stop for this study.')
             return _response(await work(availability.control, body['action'], study_run(body['expected_run']),
                                         read_only=False, lane=study_controls))
@@ -95,11 +95,26 @@ def mount(app):
             value = await work(availability_report.measured_game, study_run(query['run']), game, lane=study_reads)
             return _response(value)
         if 'snapshot' in query:
-            if len(query) != 2 or query['snapshot'] != '1' or not query.get('run'):
+            if (len(query) != 2 + ('cut' in query) or query['snapshot'] != '1' or not query.get('run')
+                    or ('cut' in query and not workspace.HASH.fullmatch(query['cut']))):
                 raise PublicRequestError('Choose a complete study to export.')
-            result = await work(availability_report.snapshot, study_run(query['run']), lane=study_reads)
+            result = await work(availability_report.snapshot, study_run(query['run']), cut=query.get('cut'), lane=study_reads)
             return web.Response(body=result, content_type='application/zip', headers={**HEADERS,
                 'Content-Disposition':'attachment; filename="predict-paper.zip"'})
+        if 'opportunities' in query:
+            if (set(query) - {'run','opportunities','venue','search','outcome','page','cut'}
+                    or query['opportunities'] != '1' or not query.get('run')
+                    or query.get('venue') not in (None, *availability.VENUES)
+                    or len(query.get('search','')) > 200 or len(query.get('outcome','')) > 60
+                    or not re.fullmatch(r'[1-9][0-9]{0,8}', query.get('page','1'))
+                    or ('cut' in query and not workspace.HASH.fullmatch(query['cut']))):
+                raise PublicRequestError('Choose valid opportunity filters.')
+            value = await work(availability_report.read, run_id=study_run(query['run']),
+                page=int(query.get('page','1')), lane=study_reads,
+                opportunity_filters={key:query[key] for key in ('venue','search','outcome') if key in query})
+            if 'cut' in query and query['cut'] != value.get('market_opportunities',{}).get('cut'):
+                value['cut_changed'] = True
+            return _response(value)
         filters = {key:query[key] for key in ('venue','disposition','verification','search','paper_status','paper_outcome','sort','portfolio') if key in query}
         page = query.get('page','1')
         through = query.get('through')

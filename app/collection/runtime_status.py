@@ -451,6 +451,8 @@ class RuntimeState:
             (value['runtime_id'], os.getpid(), self.started_at, now, value['state'], Jsonb(value['config']),
              Jsonb(value['states']), value['dispatch'], Jsonb(status), value['fingerprint'],
              Jsonb(value['paused_sources']), value['global_stopped'], interruption, now, now))
+        from app.storage.market_delivery import controls
+        controls(db, now, value)
         from app.storage import odds_archive
         if odds_archive.enabled():
             with odds_archive.capture(db) as archive:

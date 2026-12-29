@@ -113,12 +113,16 @@ def board_sql_usage(db):
     return _validate_usage(db.execute(f'SELECT {_BOARD_SIZE} n', (list(BOARD_TABLES),)).fetchone()['n'])
 
 
-def sql_usage(db):
-    """Physical bytes charged to collection and retained evidence outside the board pool."""
-    return _validate_usage(db.execute(
+def _read_usage(db):
+    return db.execute(
         f'SELECT greatest(0,pg_database_size(current_database()) - {_BOARD_SIZE}) n',
         (list(BOARD_TABLES),),
-    ).fetchone()['n'])
+    )
+
+
+def sql_usage(db):
+    """Physical bytes charged to collection and retained evidence outside the board pool."""
+    return _validate_usage(_read_usage(db).fetchone()['n'])
 
 
 def sql_runway_bytes(size):
@@ -127,9 +131,26 @@ def sql_runway_bytes(size):
 
 def require_sql_runway(db, size):
     """Check physical growth, including indexes and transient allocation."""
+    _require_space(sql_usage(db), size)
+
+
+def prepare_sql_append(db, encode, *, reserve):
+    """Overlap a fresh physical measurement with CPU-only payload encoding.
+
+    No writes or other SQL may intervene. Measure the actual encoded bytes
+    and check both limits before returning anything to the writer.
+    """
+    with db.pipeline():
+        usage = _read_usage(db)
+        payload = encode()
+    _require_space(_validate_usage(usage.fetchone()['n']), len(payload) + reserve)
+    return payload
+
+
+def _require_space(used, size):
     from app.storage.store import ROOT
 
-    if sql_usage(db) + sql_runway_bytes(size) > SQL_BYTE_CAP:
+    if used + sql_runway_bytes(size) > SQL_BYTE_CAP:
         raise ValueError("research_sql_runway")
     require_disk_space(ROOT / ".local/postgres", append_bytes=size * 3)
 

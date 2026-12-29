@@ -701,7 +701,7 @@ def apply_event_lifecycle(db, frames, references, records, *, dashboard_changes=
     return changed, admitted
 
 
-def _dashboard_scope(strikes, novig_outcomes):
+def _dashboard_scope(strikes, novig_outcomes, include_mains=False):
     """Narrow the presence join. Pairing, direction and eligibility stay with the valuation owner."""
     # A Novig outcome link can disagree with its reported market or line.
     # Keep those witnesses for the identity-conflict audit. SGO encodes lines
@@ -716,6 +716,9 @@ def _dashboard_scope(strikes, novig_outcomes):
         clauses = ["""(q.bookmaker_id='novig'
             AND left(q.facts#>>'{bookmaker_market_link,path}',96)=ANY(%s::text[]))"""]
         params = [[f'/events/{oid}/sportsgameodds' for oid in novig_outcomes]]
+    if include_mains:
+        # An alternate depends on a unique main anchor at another strike.
+        clauses.append("q.facts->'alternate'='false'::jsonb")
     for family, lines in strikes.items():
         if family == 'moneyline':
             clauses.append("left(q.facts->>'market',32)='moneyline'")
@@ -730,7 +733,7 @@ def _dashboard_scope(strikes, novig_outcomes):
 
 
 def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=None, dashboard=False,
-               strikes=None, novig_outcomes=None):
+               strikes=None, novig_outcomes=None, include_mains=False):
     """Read one bounded event within the caller's coherent snapshot transaction."""
     if not isinstance(event_id, str) or not event_id or len(event_id) > 256:
         raise ValueError('sgo event identity')
@@ -750,7 +753,7 @@ def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=No
             SELECT 1 FROM public.sgo_line_presence p WHERE p.quote_id=q.id AND p.superseded_at IS NOT NULL
         ) AND event_id=%s"""
         if strikes:
-            scope, values = _dashboard_scope(strikes, novig_outcomes)
+            scope, values = _dashboard_scope(strikes, novig_outcomes, include_mains)
             source_filter += scope
             params += values
     else:

@@ -122,7 +122,7 @@ def _replay_choice(candidates):
     return winner, "nearest_then_even"
 
 
-def _decision(attempt, cohort):
+def _decision(attempt, cohort, *, markets=False):
     """Match the frozen comparison to the actual CSV verification receipts."""
     decision = json.loads(attempt["main_decision"])
     if decision["reason"] == "decision_capacity" and attempt["paper_status"] == "abstained":
@@ -154,13 +154,30 @@ def _decision(attempt, cohort):
                 or c.get("effective_odds") != american_price(
                     F(row["checked_modeled_stake_usd"]) / F(row["checked_modeled_native_quantity"]))):
             raise ValueError("inconsistent main-first verification")
+    def known_alternate(row):
+        member = saved[row["id"]]
+        if member["role"] != "alternate":
+            return False
+        # A later receipt may appear after interruption. Require both the
+        # frozen role proof and a timely sportsbook check on this member.
+        return not markets or (member.get("alternate_confirmed") is True
+                               and row.get("sportsbook_status") == "confirmed"
+                               and row.get("sportsbook_timely") == "True")
+
     winner, reason = _replay_choice(candidates)
     if any(
         row["disposition"] not in ("confirmed", "price_moved", "insufficient_depth", "edge_below_threshold")
-        and not (winner and winner["role"] == "main" and saved[row["id"]]["role"] == "alternate")
+        and not (winner and winner["role"] == "main" and known_alternate(row))
         for row in cohort
     ):
         winner, reason = None, "comparison_incomplete"
+    if markets and winner and decision["reason"] == "comparison_expired":
+        if (str(winner["observation_id"]) != attempt["id"] or attempt["paper_status"] != "abstained"
+                or attempt.get("paper_reason") != "comparison_expired"
+                or not attempt.get("paper_finished_at") or not decision.get("valid_until")
+                or stamp(attempt["paper_finished_at"]) < stamp(decision["valid_until"])):
+            raise ValueError("inconsistent main-first comparison expiry")
+        winner, reason = None, "comparison_expired"
     if decision["reason"] != reason:
         raise ValueError("inconsistent main-first decision")
     if decision["winner"] is not None:
@@ -172,7 +189,18 @@ def _decision(attempt, cohort):
     return decision
 
 
-def main_coverage(rows):
+def _market_origin(row):
+    # The positive Markets test and provisional $10 purchase test have
+    # different sizes. Only verification and execution need qualified terms.
+    try:
+        return bool(row["opportunity_id"] and int(row["market_revision_id"]) > 0
+                    and F(row["markets_ev"]) > 0
+                    and row["purchase_range"] == str(_priced(row, "original_")))
+    except (KeyError, TypeError, ArithmeticError, ValueError):
+        return False
+
+
+def main_coverage(rows, *, markets=False):
     """One comparison per episode, at most one purchase per game across retries."""
     groups = group(rows, "episode")
     counts = Counter({"Decision cohorts": len(groups), "Contenders": len(rows)})
@@ -180,7 +208,8 @@ def main_coverage(rows):
     for episode, cohort in groups.items():
         game = cohort[0]["canonical_game_id"]
         if (not game or episode == "unknown"
-                or any(r["canonical_game_id"] != game or not _priced(r, "original_") for r in cohort)):
+                or any(r["canonical_game_id"] != game or not (
+                    _market_origin(r) if markets else _priced(r, "original_")) for r in cohort)):
             raise ValueError("invalid main-first cohort")
         picked = [r for r in cohort if r["paper_pick"]]
         if len(picked) > 1 or any(r["paper_status"] == "filled" and not r["paper_pick"] for r in cohort):
@@ -191,7 +220,7 @@ def main_coverage(rows):
         row = picked[0]
         if row["paper_pick"] != hashed([game, episode]):
             raise ValueError("invalid main-first attempt identity")
-        decision = _decision(row, cohort)
+        decision = _decision(row, cohort, markets=markets)
         decisions.append(dict(decision, game=row.get("game"), game_id=game, status=row["paper_status"], outcome=row.get("paper_reason")))
         if row["paper_status"] == "filled":
             if (game in filled or not _priced(row, "execution_")
@@ -424,7 +453,13 @@ def evaluate(rows, meta, prior=None):
     start, end = validate(rows, meta)
     policy = meta["run"]["settings"]["paper_policy"]
     if policy == main_first.POLICY:
-        counts, attempts, decisions = main_coverage(rows)
+        markets = meta["run"]["settings"].get("version") == "markets-1"
+        counts, attempts, decisions = main_coverage(rows, markets=markets)
+        if markets:
+            ledger = meta["market_opportunities"]
+            if ledger["counts"]["attempts"] != len(rows) or ledger["counts"]["groups"] != counts["Decision cohorts"]:
+                raise ValueError("inconsistent Markets membership")
+            counts["Positive opportunities"] = ledger["counts"]["opportunities"]
         saved = (meta.get("paper") or {}).get("decisions")
         if saved is not None:
             csv_decisions = {r["episode"]: json.loads(r["main_decision"]) for r in attempts}
