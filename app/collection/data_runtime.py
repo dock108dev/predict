@@ -701,6 +701,9 @@ async def run(config_path=None, shutdown_deadline=None):
         loop.add_signal_handler(name, stop)
     await runtime.start()
     try:
+        if os.environ.get('PREDICT_COLLECTOR_SUPERVISED') == '1':
+            from .release_drain import supervise
+            runtime.supervised['release-drain'] = asyncio.create_task(supervise(runtime))
         from .public_fee_refresh import run as refresh_public_fees
         for name, start in (('public-fee-schedule', refresh_public_fees), ('paper-results', supervise_paper_results),
                             ('paper-audit', observe_paper)):

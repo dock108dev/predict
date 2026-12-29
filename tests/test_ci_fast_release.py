@@ -172,6 +172,13 @@ STAGING = "Staging evaluation in progress. Main handoff refused."
             "collection_continuity",
             "Collection continuity unavailable",
         ),
+        (
+            1,
+            "Collector lacks drain support. Install the first capable image in a one-time maintenance window.\n"
+            "Collection continuity unavailable. No services changed. Keep the running owner and review the handoff or maintenance plan.",
+            "collection_continuity",
+            "one-time permit",
+        ),
         (255, PENDING, None, "Handoff uncertain"),
         (1, PENDING + "\nconnection lost", None, "Handoff uncertain"),
         (1, UNVERIFIED + "\n" + PENDING, None, "Handoff uncertain"),
@@ -198,6 +205,7 @@ STAGING = "Staging evaluation in progress. Main handoff refused."
         "staging-after-receipt",
         "staging-wrong-exit",
         "continuity",
+        "legacy-collector",
         "disconnect",
         "trailing",
         "conflict",
@@ -1129,6 +1137,7 @@ def test_only_sanitized_verified_receipt_and_warnings_leave_runner(
             # collector replacement before the terminal release receipt.
             log.write_text(
                 "PREDICT_DATABASE_VERIFIED postgres:16 sha256:abc\n"
+                "PREDICT_COLLECTOR_DRAIN_STARTED\n"
                 "PREDICT_COLLECTOR_MAINTENANCE_STARTED\n" + installed
             )
             with log.open("a") as stream:
@@ -1184,6 +1193,8 @@ def test_only_sanitized_verified_receipt_and_warnings_leave_runner(
             "other",
         ]
         assert "offsite_queue" in summary.read_text()
+        assert receipt["collector_drained_restart"]
+        assert "Collector drained and restarted" in summary.read_text()
     elif outcome == "staging":
         assert receipt["status"] == "FAIL" and "receipt" not in receipt
         assert receipt["reason"] == receipt["refusal"] == "staging_active"

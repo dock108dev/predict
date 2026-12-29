@@ -120,6 +120,9 @@ def enroll(db, run, game, at: datetime, originals, *, capacity=None):
 
     if not originals:
         return
+    from app.collection.release_drain import admitting
+    if not admitting(db):
+        return 'release_drain'
     previous = db.execute("""SELECT o.id,o.episode,o.original->>'economic_key' economic_key,
             o.disposition,o.result#>>'{decision,winner}' AS winner,p.status,p.finished_at
         FROM public.availability_observation o

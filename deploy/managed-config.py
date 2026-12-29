@@ -21,7 +21,8 @@ FILES = ("compose.yml", "predict.Caddyfile", "release.sh", "managed-config.py", 
 HOST_ROOT = Path("/srv/predict")
 OLD_HANDLER = "1f72059a6c406f52b7550df4817ad208969d9a76795cb8c48a3fae0e2275b6e5"
 PRE_CONTINUITY_HANDLER = "831885b6e7481a3965c11dd8db3c3e48bc270bc8b5d4d25d2af0a5ea164df232"
-DATABASE_HANDLER = "215637b7c02bbf0c0bfe7943395f06148e1144ea63687187fe857c4338336deb"
+DATABASE_HANDLER = "76ef65fe379c16cce0c1aba5f2ab11710fd3f403bef870cf09d1020289666657"
+PRE_DRAIN_HANDLER = "215637b7c02bbf0c0bfe7943395f06148e1144ea63687187fe857c4338336deb"
 DATABASE_CHANGE = (
     "postgres:16-bookworm@sha256:a49f7438ba03589f9b1ca062f2da82e899b48ea1dc50d2449fa09a70be83ebca",
     "postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa",
@@ -369,7 +370,8 @@ def main():
     action, *args = sys.argv[1:]
     if action == "validate-compose":
         candidate, previous, root, *options = args
-        if options not in ([], ["--database-transition"], ["--database-transition", "--continuity"]):
+        if options not in ([], ["--database-transition"], ["--database-transition", "--continuity"],
+                           ["--database-transition", "--collector-drain"]):
             raise ValueError("Unexpected database transition options")
         config = json.loads(Path(candidate).read_text())
         installed = json.loads(Path(previous).read_text())
@@ -384,6 +386,9 @@ def main():
                 raise
             install_database_guard(root, error.images, config["services"], request)
             raise SystemExit(1)  # The old process cannot drive this transition.
+        if options == ["--database-transition", "--continuity"]:
+            install_database_guard(root, images, config["services"], request, prior=PRE_DRAIN_HANDLER)
+            raise SystemExit(1)
         if options == ["--database-transition"]:
             # The previous handler redirects stdout to its private pin file.
             # Only its verified guard receipt on stderr can authorize a retry.
@@ -396,6 +401,15 @@ def main():
         print(*images, "web" if config == installed else "shared")
     elif action in ("check-collector-window", "consume-collector-window"):
         collector_window(action, *args)
+    elif action == "verify-drain":
+        owner_proxy_probe()
+        ledger = Path("state/predict-odds/sportsgameodds-ledger.sqlite3")
+        with closing(sqlite3.connect(ledger.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            if db.execute("""SELECT 1 FROM sgo_object_reservation
+                    WHERE status IS NULL OR status NOT IN ('resolved','interrupted')
+                    UNION ALL SELECT 1 FROM sgo_working_publication LIMIT 1""").fetchone():
+                raise ValueError("Unsettled provider work blocks automatic replacement")
     elif action == "database-profile":
         print(database_profile(json.loads(Path(args[0]).read_text()), args[1]))
     elif action == "stage-caddy":

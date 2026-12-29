@@ -198,6 +198,10 @@ def capture(db, run, payloads, at, *, recovering=False):
     """Called before commit, while the existing publication fence orders writers."""
     if not run or not payloads or run.get('paper_policy') == main_first.POLICY:
         return
+    from app.collection.release_drain import admitting
+    if not admitting(db):
+        gap(db, run, 'all', 'capture_release_drain')
+        return
     at = stamp(at)
     from app.collection.current_storage_policy import require_sql_runway
     from app.collection.odds_http import BudgetStop

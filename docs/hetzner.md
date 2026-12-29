@@ -274,8 +274,8 @@ restore the verified incumbent under the block. If the final guard write
 or receipt fails, inspect the services, job log, `promoted.json`, installed
 manifests and handler hash before retrying. Never remove the block by hand.
 Check retained study history, pauses, new publications and the signed-in
-Dashboard after handoff. Future collector changes still require the usual
-one-time replacement permit.
+Dashboard after handoff. An incumbent without drain support needs the
+[one-time replacement permit](#collector-image-maintenance).
 
 ## Releases
 
@@ -316,7 +316,9 @@ handoff does not establish installation.
 Normal releases use the fast image-manifest protocol. They check for pending
 migrations before rollout and again after database verification. A late
 change also blocks automatic migration. With collection enabled, an ordinary
-release refuses any change requiring replacement of the running collector.
+release may briefly interrupt collection for a [drained collector image
+update](#automatic-collector-image-updates). Other disruptive changes still
+require maintenance.
 Do not use the maintenance switch to bypass a continuity refusal. Maintenance
 can stop acquisition and requires an authorized disruptive window.
 
@@ -386,11 +388,12 @@ published revisions. A growing cumulative skip counter warrants investigation.
 
 The installed forced command drives the release before the incoming web
 image can replace it. Check for `RELEASE_PROTOCOL_VERSION=2`,
-`DATABASE_TRANSITION_VERSION=1` and `COLLECTION_CONTINUITY_VERSION=1`.
+`DATABASE_TRANSITION_VERSION=1`, `COLLECTION_CONTINUITY_VERSION=1` and
+`COLLECTOR_DRAIN_VERSION=1`.
 Compare the installed script hash with the checked revision.
 
 During a normal authorized handoff, the checked runner can upgrade the
-known pre-continuity v2 handler. The earlier pre-database handler supports
+known pre-drain and pre-continuity v2 handlers. The earlier pre-database handler supports
 this upgrade only with the recorded PostgreSQL 16 image pair.
 The optional `predict-guard-v1` request identifies the revision, checked
 handler checksum and three role digests. The staged validator checks the
@@ -482,20 +485,49 @@ references. A release preserves a running service's image when its build inputs
 match. Dashboard assets and dedicated web entry points roll only web. If a
 Compose change affects only the expanded web definition, the host verifies
 PostgreSQL with `--no-recreate` and keeps the collector out of both rollout
-and rollback. An ordinary release with collection enabled checks the same single
-running container, image ID and start time before and after rollout.
+and rollback. When reusing an enabled collector, the release checks
+the same single running container, image ID and start time before and after rollout.
 
-Changing collector inputs, shared Compose settings, archive or role
-configuration, or the database pin can require quiescing writers. An ordinary
-release with collection enabled refuses those changes before service
-replacement. The existing collector revokes dispatch on shutdown and a
-successor needs new source evidence. There is no qualified live transfer
-for those changes. Preserve current images and verify source timestamps,
-Stop, pauses and paper activity before deciding on maintenance.
+### Automatic collector image updates
+
+After the first drain-capable collector is installed, a checked fast release
+can replace the collector for an image change with the same schema, database,
+Compose, Caddy site, release handler and archive and database role settings.
+The current owner must be healthy and dispatching. Stop, pending commands,
+active execution, unknown ownership or an existing maintenance decision
+prevent automatic replacement. An invalid permit always blocks the release.
+
+1. Keep collection running while updating web and archive. Recheck main,
+   the incumbent, configuration and health. At `PREDICT_COLLECTOR_DRAIN_STARTED`
+   the host starts timing the interruption. The incumbent fences new paper
+   admissions, waits for earlier transactions, checks and decisions, and
+   takes the shared paid-request lock after in-flight work finishes. The
+   drain budget is 30 seconds. A private 60-second lease expires if the
+   runner disappears. No durable Stop, pause, experiment or hold is cleared.
+2. Recheck main, owner and controls, commands, execution, proxy and the
+   provider ledger. Unsettled reservations and staged publications block
+   shutdown. Cancel a refused drain and roll back affected web/archive images.
+3. At `PREDICT_COLLECTOR_MAINTENANCE_STARTED` signal the exact container,
+   allow 120 seconds for shutdown and require exit 0, stopped status and
+   zero owners. Start the replacement with the Compose 180-second health
+   timeout. Allow another 60 seconds for a new runtime, a single lock owner,
+   retained config and pauses, dispatch, heartbeat and drain support.
+   If a Dashboard feed was receiving in the preceding minute, require a
+   fresh Dashboard receipt after startup. Verify individual venues and
+   sportsbook eligibility separately. Quiet periods can pass without a receipt.
+4. A failed shutdown or startup triggers recovery to the previous images.
+   Drain a running candidate before rolling it back. If its identity, drain
+   or recovery cannot be verified, inspect the host before intervening.
+   Only the final deployment receipt confirms success. The measured interval
+   in `last-release.log` covers drain through owner verification. Check actual
+   source clocks for the full coverage gap, including after rollback.
 
 ### Collector image maintenance
 
-A changed collector image needs separate owner authorization for downtime.
+**First rollout from a collector without drain support.** Prepare the permit
+below before the first handoff. The automatic guard upgrade installs only the
+host script. A legacy collector cannot fence new work, so an unpermitted
+first handoff refuses before service rollout. No hotfix commit is needed.
 Use the checked main release with the same schema, database, role settings,
 archive settings, Compose and Caddy site. The installed handler must match
 the candidate after the guard handshake. A root operator can authorize one
