@@ -264,3 +264,232 @@ class MarketOpportunities(LatestBoardFixture):
             group, = audit['by_game_venue']
             assert group['game'] and group['venue'] == 'kalshi'
             assert group['metrics'] == audit['metrics']
+
+    async def test_improvement_waits_for_ordinary_then_checks_once(self):
+        import asyncio
+        from dataclasses import replace
+        from email.utils import format_datetime
+        from unittest.mock import patch
+        import httpx
+        from app.collection.current_policy import DEFAULT
+        from app.research import availability_report
+        from app.storage import native_trading
+        from app.storage.store import stamp
+        from tests.main_first_fixture import fresh
+
+        calls = []
+        def route(request):
+            if request.url.host == 'example.invalid':
+                calls.append('ordinary')
+                return httpx.Response(200, json={})
+            calls.append('study')
+            reply = response(request)
+            if len(calls) == 1:
+                data = reply.json()
+                data['orderbooks'][0]['orderbook_fp']['no_dollars'][0][0] = '0.5100'
+                return httpx.Response(200, json=data, headers=reply.headers)
+            return reply
+
+        async def reference(*args, **kwargs):
+            proof, page = await fresh(*args, **kwargs)
+            return dict(proof, request_id=page.request_started_at), replace(page, attempt_id=page.request_started_at)
+
+        with self.connect() as db:
+            publish(db, price='.49', alternate=False)
+            self.start(db)
+            head = db.execute('SELECT book,record FROM native_trading_offer').fetchone()
+
+            def change(seq):
+                at = now()
+                book = dict(head['book'], _record=head['record'], sequence=seq, received_at=at.isoformat(),
+                            source_at=at.isoformat(), levels=[dict(price='.48', quantity='50')],
+                            receipts=[dict(status=200, received_at=at.isoformat(), date=format_datetime(at,usegmt=True))])
+                assert native_trading.publish(db, {0:book}, at=at)['published'] == 1
+                return at
+
+            def ledger():
+                with db.transaction():
+                    return availability_report.read(db, run_id=self.run)['market_opportunities']
+
+            async def service():
+                from app.storage import availability_checks
+                group = availability_checks.claim_event(db)
+                if group:
+                    with patch.object(availability_worker.availability_sgo, 'fetch', reference):
+                        await availability_worker.verify_event(db, native, object(), group)
+                    await availability_worker.verify(db, native, availability_jobs.claim(db, 'kalshi'))
+
+            async def exercise():
+                await service()
+                assert ledger()['counts']['skipped'] == 1
+                at = change(200)
+                published = now()
+                market_opportunities.maintain(db, {'kalshi': {'service': 3}})
+                blocked = ledger()
+                # A real ordinary request queues behind occupied transport slots.
+                gate = native.semaphores['kalshi']
+                for _ in range(native.concurrency):
+                    await gate.acquire()
+                deadline = now()+timedelta(seconds=6)
+                probe = asyncio.create_task(native._read('kalshi','https://example.invalid/orderbooks',deadline))
+                try:
+                    await asyncio.sleep(0)
+                    assert native.attempts
+                    market_opportunities.maintain(db, availability_worker.capacity_snapshot(native))
+                    await service()
+                    queued = ledger()
+                finally:
+                    for _ in range(native.concurrency):
+                        gate.release()
+                    _, evidence, reason = await probe
+                    assert not reason and stamp(evidence['received_at']) < deadline
+                market_opportunities.maintain(db, availability_worker.capacity_snapshot(native))
+                await service()
+                job = verified_paper.claim(db,'kalshi')
+                if job:
+                    await availability_worker._verify_one(db, native, job)
+                checked = ledger()
+                change(201)
+                market_opportunities.maintain(db, availability_worker.capacity_snapshot(native))
+                result = ledger()
+                last = checked['rows'][0]['revisions'][-1]['attempts'][-1]
+                print('improvement', checked['metrics'], calls, queued['rows'][0]['reason'],
+                      'ordinary margin', (deadline-stamp(evidence['received_at'])).total_seconds(),
+                      'publication', (published-at).total_seconds(),
+                      'wait', (stamp(last['committed_at'])-published).total_seconds(),
+                      {k:last[k] for k in ('committed_at','exchange_sent_at','sportsbook_requested_at',
+                       'exchange_response_at','sportsbook_received_at','persisted_at','paper_finished_at')})
+                assert queued['counts']['attempts'] == 1
+                assert blocked['range_uncovered_reasons'] == {'verification_capacity': 1}
+                assert queued['range_uncovered_reasons'] == {'ordinary_collection_due': 1}
+                assert result['range_uncovered_reasons'] == {}
+                assert result['counts']['range_covered'] == result['counts']['filled'] == 1
+                assert result['counts']['attempts'] == result['counts']['revisions'] == 2
+                assert result['counts']['sportsbook_requests'] == 2
+                assert calls == ['study']*2 + ['ordinary'] + ['study']*4
+
+            async with transport(route) as native:
+                await native.dashboard_call(exercise(), DEFAULT)
+
+    async def test_expiry_and_exact_pair_failures_survive_reporting_and_export(self):
+        import csv
+        from dataclasses import replace
+        from io import BytesIO, StringIO
+        from unittest.mock import patch
+        from zipfile import ZipFile
+        from app.research import availability_report
+        from app.storage import availability_checks as checks
+        from integration_tests.test_main_contention import K, P, add_poly
+        from tests.main_first_fixture import fresh
+
+        with self.connect() as db:
+            kickoff = publish(db, alternate=False, at=now()-timedelta(seconds=31), expire=30)
+            handler = add_poly(db, kickoff, age=31)
+            prior = None
+            for fault, venue in [('receipt', K), ('save', P), ('pair', K), ('execution', P), ('capacity', P), ('fresh', P)]:
+                with self.subTest(fault=fault, venue=venue):
+                    run = availability.control(db,'start_markets',prior)['run_id']
+                    market_opportunities.maintain(db)
+                    executing = False
+
+                    def route(request):
+                        reply = handler(request)
+                        if (request.url.host=='external-api.kalshi.com') == (venue==K) and (
+                                fault=='receipt' or executing):
+                            reply.headers['Age'] = '31'
+                        return reply
+
+                    async def reference(*args, **kwargs):
+                        proof, page = await fresh(*args, **kwargs)
+                        if fault == 'pair':
+                            page = replace(page, quotes=tuple(q for q in page.quotes if q['side']!='under'))
+                        return proof, page
+
+                    verdict = checks._verdict
+                    def expire(job, evidence, at, reason):
+                        result = verdict(job,evidence,at,reason)
+                        if fault=='save' and job['venue']==venue:
+                            assert result['disposition']=='confirmed'
+                            evidence['exchange']['book']['terms_valid_until'] = now().isoformat()
+                        return result
+
+                    async with transport(route) as native:
+                        with patch.object(availability_worker.availability_sgo,'fetch',reference), patch.object(
+                                checks,'_verdict',expire):
+                            await availability_worker.verify_event(db,native,object(),checks.claim_event(db))
+                            for source in (K,P):
+                                await availability_worker.verify(db,native,availability_jobs.claim(db,source))
+                        if fault in ('execution', 'capacity', 'fresh'):
+                            # The higher EV PMUS offer wins when both checks pass.
+                            job = verified_paper.claim(db,P)
+                            assert job
+                            executing = fault=='execution'
+                            finish = verified_paper.finish
+                            def persist(conn, claim, result, requests):
+                                if fault=='capacity':
+                                    assert result['disposition']=='confirmed'
+                                    result['payload'] = 'x' * 65536
+                                finish(conn, claim, result, requests)
+                            with patch.object(verified_paper, 'finish', persist):
+                                await availability_worker._verify_one(db,native,job)
+                    with db.transaction():
+                        report = availability_report.read(db,run_id=run)
+                        ledger = report['market_opportunities']
+                        snapshot = availability_report.snapshot(db,run,cut=ledger['cut'])
+                    stats = report['exchange_traffic'][venue]
+                    with ZipFile(BytesIO(snapshot)) as archive:
+                        rows = list(csv.DictReader(StringIO(archive.read('opportunities.csv').decode())))
+                    row, = [r for r in rows if r['venue']==venue]
+                    assert ledger['counts']['both']==2 and ledger['counts']['sportsbook_requests']==1
+                    assert row['sportsbook_requested_at'] and row['exchange_sent_at']
+                    if fault=='fresh':
+                        assert row['paper_status']=='filled' and not stats['stale']
+                    elif fault=='pair':
+                        assert all(r['sportsbook_reason']=='reference_exact_pair_unavailable' for r in rows)
+                        assert stats['stale']==0
+                    elif fault=='capacity':
+                        assert row['execution_reason']=='execution_capacity' and row['execution_requested_at']
+                        assert row['paper_status']=='abstained'
+                    elif fault=='execution':
+                        assert row['execution_reason']==row['execution_cause']=='stale'
+                        assert row['execution_requested_at'] and row['paper_status']=='abstained'
+                        assert stats['stale']==stats['execution_stale']==1 and not stats['verification_stale']
+                    else:
+                        assert row['reason']==row['verification_cause']=='stale'
+                        assert row['exchange_reason']==('confirmed' if fault=='save' else 'stale')
+                        assert row['disposition']=='inconclusive'
+                        assert stats['stale']==stats['verification_stale']==1 and not stats['execution_stale']
+                    assert ledger['counts']['selected']==int(fault in ('execution','capacity','fresh'))
+                    assert ledger['counts']['filled']==int(fault=='fresh')
+                    assert not any(verified_paper.claim(db,v) for v in (K,P))
+                    availability.control(db,'stop',run)
+                    prior=run
+
+    async def test_busy_venue_defers_whole_game_without_blocking_another(self):
+        from app.storage import native_trading
+        from integration_tests.test_market_publication_load import references, slate
+        from integration_tests.test_main_contention import K, P, add_poly
+        from email.utils import format_datetime
+
+        with self.connect() as db:
+            kickoff = publish(db, alternate=False)
+            add_poly(db, kickoff)
+            games = {'game-1': kickoff+timedelta(minutes=3)}
+            references(db,games,changed=False)
+            _, other = slate(db, {'game':kickoff, **games})[-1]
+            assert other['venue']==P
+            at = now()
+            other.update(sequence=201, source_at=at.isoformat(), received_at=at.isoformat(),
+                         receipts=[dict(status=200, received_at=at.isoformat(),date=format_datetime(at,usegmt=True))])
+            assert native_trading.publish(db, {0:other}, at=at)['published']==1
+            run = availability.control(db, 'start_markets', None)['run_id']
+            market_opportunities.maintain(db, {K:dict(blocked='ordinary_collection_due')})
+            rows = db.execute("""SELECT original#>>'{game_link,sgo_event_id}' event,status
+                                 FROM market_opportunity_revision ORDER BY status""").fetchall()
+            assert rows == [dict(event='game-1',status='checking')] + [
+                dict(event='game',status='ordinary_collection_due')]*2
+            assert not availability_jobs.claim(db,K)
+            assert availability_jobs.claim(db,P)['original']['game_link']['sgo_event_id']=='game-1'
+            availability.control(db,'stop',run)
+            market_opportunities.maintain(db)
+            assert not availability_jobs.claim(db,K)

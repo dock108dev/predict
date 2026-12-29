@@ -20,10 +20,10 @@ from tests.test_availability_poly import level, sample
 K, P = 'kalshi', 'polymarket_us'
 
 
-def add_poly(db, kickoff, price='0.4400', sequence=123):
+def add_poly(db, kickoff, price='0.4400', sequence=123, *, age=0):
     """Another venue, same canonical basketball total. Retain the public book and listing separately."""
     initial, book, event = sample(family='total')
-    at = now()
+    at = now()-timedelta(seconds=age)
     market = event['markets'][0]
     initial['contract']['starts_at'] = event['startTime'] = market['gameStartTime'] = kickoff.isoformat()
     initial['contract']['signed_line'] = market['line'] = '7.5'
@@ -38,7 +38,7 @@ def add_poly(db, kickoff, price='0.4400', sequence=123):
                    received_at=at.isoformat(),source_at=at.isoformat(),
                    valid_until=(at+timedelta(seconds=30)).isoformat(),
                    receipts=[dict(status=200,received_at=at.isoformat(),date=format_datetime(at,usegmt=True))])
-    assert native_trading.publish(db, {'pm':initial}, at=at)['published'] == 1
+    assert native_trading.publish(db, {'pm':initial}, at=now() if age else at)['published'] == 1
     book.update(offers=[level(price,'50.00')],bids=[level('0.4000','50.00')])
 
     def handler(request):

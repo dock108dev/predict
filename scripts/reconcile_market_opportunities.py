@@ -4,7 +4,7 @@ Run with python -m scripts.reconcile_market_opportunities SNAPSHOT.zip INPUTS.js
 See docs/markets-experiment.md. This reader deliberately imports no app modules.
 """
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 from fractions import Fraction as F
 from io import TextIOWrapper
@@ -149,6 +149,40 @@ def by_game_venue(transitions, expected, intervals, revisions, attempts):
             for (game, venue), group in sorted(groups.items())]
 
 
+def check_range_gaps(manifest, intervals, revisions, attempts):
+    """Independently check the gap population and links on newer ZIPs."""
+    if 'range_uncovered_reasons' not in manifest:
+        return
+    last = {r['opportunity_id']: r for r in revisions if r['purchase_range']=='True'}
+    eligible = {r['id'] for r in revisions if r['purchase_range']=='True'}
+    latest, paired = {}, set()
+    for row in attempts:
+        rid = row['market_revision_id']
+        if rid not in eligible:
+            continue
+        if (row['exchange_sent_at'] or row['sent_at']) and row['sportsbook_requested_at']:
+            paired.add(row['opportunity_id'])
+        if rid not in latest or int(row['id']) > int(latest[rid]['id']):
+            latest[rid] = row
+    reasons = Counter()
+    for interval in intervals:
+        oid = interval['opportunity_id']
+        revision = last.get(oid) if oid not in paired else None
+        rid = revision['id'] if revision else ''
+        check = latest.get(rid, {})
+        exchange = check.get('exchange_sent_at') or check.get('sent_at')
+        sports = check.get('sportsbook_requested_at')
+        missing = ('sportsbook' if exchange else 'exchange' if sports else 'both') if rid else ''
+        reason = interval['range_gap_reason']
+        if (interval['range_gap_revision_id'] != rid or interval['range_gap_attempt_id'] != check.get('id', '')
+                or interval['range_gap_missing'] != missing or bool(reason) != bool(rid)):
+            raise ValueError('purchase-range gap evidence mismatch')
+        if reason:
+            reasons[reason] += 1
+    if dict(reasons) != manifest['range_uncovered_reasons']:
+        raise ValueError('purchase-range gap summary mismatch')
+
+
 def evaluate(snapshot, source):
     with ZipFile(snapshot) as archive:
         manifest = json.loads(archive.read('manifest.json'))
@@ -171,6 +205,7 @@ def evaluate(snapshot, source):
                       rows('revisions.csv'), rows('opportunities.csv'))
             # Whole-run checks catch duplicate fills spanning different venues.
             result = reconcile(*inputs)
+            check_range_gaps(manifest, *inputs[1:])
             result['by_game_venue'] = by_game_venue(source['transitions'], *inputs)
         finally:
             csv.field_size_limit(previous)

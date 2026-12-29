@@ -55,11 +55,17 @@ def _ordinary_reserve(window, budget, slots, now, limit, *, evidence=None, prote
     return budget_fits(window, budget, limit, now, requests=requests, size=size, evidence=evidence)
 
 
+def _ordinary_waiting(native, venue):
+    return any(item['venue'] == venue and 'requested_at' not in item
+               and not task.done() and not task.cancelling()
+               for task, item in native.attempts.items())
+
+
 def capacity_snapshot(native):
     """Copy reader state on the owning loop. SQL may refuse but cannot spend it."""
     budget = getattr(native, 'ordinary_budget', None)
     if not budget:
-        return None
+        return {venue: dict(blocked='provider_budget_unavailable') for venue in VENUES}
     now, at = asyncio.get_running_loop().time(), native.now()
     snapshot = {}
     for venue in VENUES:
@@ -71,6 +77,14 @@ def capacity_snapshot(native):
                                  protect_listing=True, markets=True, evidence=estimate)
         requests = budget['request_limit'] - (window or {}).get('requests', 0)
         delay = (native.blocked_until.get(venue, at) - at).total_seconds()
+        # A refusal after enrollment consumes this economic comparison.
+        # Leave it queued instead when dispatch is already known to yield.
+        blocked = None
+        if _ordinary_waiting(native, venue) or native.semaphores[venue].locked():
+            blocked = 'ordinary_collection_due'
+        elif delay > 0 and (venue != 'polymarket_us' or not native.pmus.cooldown
+                           or delay + PMUS_CHECKPOINT_REQUEST_INTERVAL > WINDOW.total_seconds() / 2):
+            blocked = 'local_cooldown'
         if venue == 'polymarket_us':
             delay = max(delay, native.pmus.next_book(at) - now, native.pmus.next_start(at) - now,
                         native.last_study_dispatch + PMUS_CHECKPOINT_REQUEST_INTERVAL - now)
@@ -78,7 +92,7 @@ def capacity_snapshot(native):
         service = [seconds for end, seconds in (window or {}).get('study_seconds', ())
                    if now - end < WINDOW.total_seconds()]
         snapshot[venue] = dict(requests=max(0, requests-estimate['ordinary_requests']) if fits else 0,
-                               delay=max(0., delay), service=median(service) if service else 0.)
+                               blocked=blocked, delay=max(0., delay), service=median(service) if service else 0.)
     return snapshot
 
 
@@ -95,13 +109,6 @@ class DirectReads:
         self.forecast = {}
         self.markets = bool(job.get('original', {}).get('markets'))
         self.consumer = 'paper_execution' if job.get('paper_execution') else 'availability'
-
-    def _ordinary_waiting(self):
-        return self.markets and any(
-            item['venue'] == self.job['venue'] and 'requested_at' not in item
-            and not task.done() and not task.cancelling()
-            for task, item in self.native.attempts.items()
-        )
 
     async def _allowed(self):
         if self.job.get('paper_execution'):
@@ -138,7 +145,7 @@ class DirectReads:
                     native.pmus.counts['availability_pause_waits'] += 1
                     await asyncio.sleep(delay)
         loop = asyncio.get_running_loop()
-        if self._ordinary_waiting():
+        if self.markets and _ordinary_waiting(native, venue):
             raise Refused('ordinary_collection_due')
         waiter = ReadWaiter(asyncio.current_task(), until, False, False, budget)
         async with native._slot(venue, [waiter], endpoint=self.stage,
@@ -171,7 +178,7 @@ class DirectReads:
                     raise Refused('execution_pre_decision')
                 if sent >= until:
                     raise Refused('cutoff_passed')
-                if self._ordinary_waiting():
+                if self.markets and _ordinary_waiting(native, venue):
                     raise Refused('ordinary_collection_due')
                 usage = budget['usage'].get(venue)
                 if not _ordinary_reserve(usage, budget, native.concurrency, loop.time(), limit,

@@ -30,6 +30,9 @@ const labels={contender:'Comparison candidate',main_first:'Main-first comparison
   ordinary_collection_due:'A scheduled Markets update took priority',
   sgo_ordinary_headroom:'Sportsbook capacity reserved for ordinary collection',
   sgo_purchase_headroom:'Sportsbook capacity reserved for purchase-range checks',
+  missing_verification_attempt:'Check record missing',unknown:'Reason unknown',queued:'Awaiting admission',
+  comparison_expired:'Comparison evidence expired',execution_expired:'Execution window or proof expired',
+  reference_exact_pair_unavailable:'Exact sportsbook pair unavailable',
   verification_capacity:'Too little verification capacity for the full comparison',
   delivery_gap:'A Markets update is missing',deadline_expired:'Verification deadline passed',
   sgo_request_headroom:'Request capacity reserved for collection',sgo_ordinary_busy:'Regular collection in progress',
@@ -242,7 +245,10 @@ function results(data,scope) {
     const metrics=[['observations','Observations'],['first',data.measurements?'Decision records':'First full-size picks'],['unique_429','Distinct direct refusals (HTTP 429)'],
       ['http_429','Checks refused directly'],['cooldown','Checks blocked by a pause'],['unknown_origin','Pauses with unknown origin'],
       ['unknown_rate_limit','Rate limit with unknown cause'],['affected_first',data.measurements?'Decision records refused or paused':'First picks refused or paused'],
-      ['local_budget','Local budget stops'],['capacity','No scheduling capacity'],['deadline','Deadline passed'],['stale','Stale data'],
+      ['local_budget','Local budget stops'],['capacity','No scheduling capacity'],...(data.settings.version==='markets-1'?
+        [['verification_deadline','Verification deadline passed'],['verification_stale','Stale exchange evidence at verification'],
+         ['execution_deadline','Execution deadline passed'],['execution_stale','Stale execution book']]:
+        [['deadline','Deadline passed'],['stale','Stale data']]),
       ['timeout','Request timed out'],['transport_error','Connection failed'],['exchange_unavailable','Exchange unavailable'],
       ['response_capacity','Response too large']];
     sections.push(block('Exchange requests',grid(['Selected observations',...traffic.map(([source])=>title(source))],
@@ -706,7 +712,7 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   const request=new URLSearchParams(params);
   if (requested==='positive'&&params.run) {
     request.set('opportunities','1');
-    for(const key of ['outcome','cut']) if(query.get(key)) request.set(key,query.get(key));
+    for(const key of ['outcome','cut','gap','game']) if(query.get(key)) request.set(key,query.get(key));
   } else if (sort) request.set('sort',sort);
   const data=await readJSON(api+'?'+request,{signal});
   if (signal.aborted) return;

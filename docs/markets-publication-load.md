@@ -22,6 +22,13 @@ PREDICT_MARKETS_MIXED=1 PYTEST_ADDOPTS=-s .venv/bin/python scripts/ci/postgres.p
   --tests integration_tests/test_market_publication_load.py --report-dir "$(mktemp -d)"
 ```
 
+For the two- and thirty-game comparison, set `PREDICT_MARKETS_MIXED=focused`
+in the same command. The output includes observation-to-commit wait,
+each dispatch and response relative to admission, elapsed time from the
+last response to the persisted verdict, and verdict-to-execution completion.
+The last response interval includes validation and pricing. These spans
+overlap with the enclosing verdict time.
+
 The [fixture](../integration_tests/test_market_publication_load.py) normally
 runs one two-game pair. The extended run passed in 130.36 s. It visits
 increasing slate sizes with ordinary publication first, then decreasing

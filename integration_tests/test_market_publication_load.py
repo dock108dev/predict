@@ -166,11 +166,20 @@ def audit(db, run, books, causes):
         counts[f'{game}/{venue}'] = [list(r.values()) for r in result['metrics'].values()]
     assert len(attempts) == 2 and sum(a['paper_status']=='filled' for a in attempts) == 1
     clocks = {}
+    observed = {r['id']:stamp(r['observed_at']) for r in revisions}
     for a in attempts:
         def lag(key):
             return round(1000*(stamp(a[key])-stamp(a['committed_at'])).total_seconds(), 2)
-        clocks[a['venue']] = dict(both_ms=max(lag('exchange_sent_at'), lag('sportsbook_requested_at')),
-                                  verdict_ms=lag('persisted_at'))
+        wait = stamp(a['committed_at'])-observed[a['market_revision_id']]
+        clocks[a['venue']] = dict(wait_ms=round(1000*wait.total_seconds(), 2),
+                                  both_ms=max(lag('exchange_sent_at'), lag('sportsbook_requested_at')),
+                                  exchange_ms=lag('exchange_sent_at'), sports_ms=lag('sportsbook_requested_at'),
+                                  exchange_response_ms=lag('exchange_response_at'),
+                                  sports_response_ms=lag('sportsbook_received_at'),
+                                  save_ms=round(lag('persisted_at')-max(lag('exchange_response_at'),
+                                                                         lag('sportsbook_received_at')), 2),
+                                  verdict_ms=lag('persisted_at'),
+                                  execution_ms=lag('paper_finished_at')-lag('persisted_at') if a['paper_status']=='filled' else None)
     overall = reconcile(complete, intervals, revisions, attempts)
     assert not overall['missing'] and not overall['unsupported']
     totals = overall['metrics']
@@ -323,7 +332,7 @@ class MarketPublicationLoad(LatestBoardFixture):
         return result
 
     async def test_recover_with_competing_ordinary_reads_and_one_comparison(self):
-        sizes = [1,4,10,20,27,30,50] if os.getenv('PREDICT_MARKETS_MIXED')=='1' else [2]
+        sizes = {'1': [1,4,10,20,27,30,50], 'focused': [2,30]}.get(os.getenv('PREDICT_MARKETS_MIXED'), [2])
         for reverse in range(2 if len(sizes)>1 else 1):
             for count in reversed(sizes) if reverse else sizes:
                 arms = {}

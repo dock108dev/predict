@@ -102,8 +102,9 @@ def mount(app):
             return web.Response(body=result, content_type='application/zip', headers={**HEADERS,
                 'Content-Disposition':'attachment; filename="predict-paper.zip"'})
         if 'opportunities' in query:
-            if (set(query) - {'run','opportunities','venue','search','outcome','page','cut'}
-                    or query['opportunities'] != '1' or not query.get('run')
+            if (set(query) - {'run','opportunities','venue','search','outcome','page','cut','gap','game'}
+                    or query['opportunities'] != '1' or query.get('gap') not in (None, 'range') or not query.get('run')
+                    or not 0 < len(query.get('game','*')) <= 512
                     or query.get('venue') not in (None, *availability.VENUES)
                     or len(query.get('search','')) > 200 or len(query.get('outcome','')) > 60
                     or not re.fullmatch(r'[1-9][0-9]{0,8}', query.get('page','1'))
@@ -111,7 +112,7 @@ def mount(app):
                 raise PublicRequestError('Choose valid opportunity filters.')
             value = await work(availability_report.read, run_id=study_run(query['run']),
                 page=int(query.get('page','1')), lane=study_reads,
-                opportunity_filters={key:query[key] for key in ('venue','search','outcome') if key in query})
+                opportunity_filters={key:query[key] for key in ('venue','search','outcome','gap','game') if key in query})
             if 'cut' in query and query['cut'] != value.get('market_opportunities',{}).get('cut'):
                 value['cut_changed'] = True
             return _response(value)

@@ -135,7 +135,7 @@ def allowed(db, job, *, saving=False):
 def decision_book(job):
     """Only the independently saved combined decision may authorize the read."""
     from .availability import WINDOW
-    from .store import stamp
+    from .availability_checks import leg_clocks
 
     result = job['result']
     original = job['original']
@@ -148,8 +148,7 @@ def decision_book(job):
     if (exchange['disposition'] != 'confirmed' or sports['status'] != 'confirmed'
             or not exchange['timely'] or not sports['timely']
             or not result['reference'] or sports['reference'] != result['reference']
-            or not trigger < stamp(sports['requested_at']) <= stamp(sports['received_at']) <= saved
-            or not trigger < stamp(exchange['sent_at']) <= stamp(exchange['response_at']) <= saved):
+            or not leg_clocks(exchange, sports, trigger, saved)):
         return None
     if original.get('paper_policy') == main_first.POLICY:
         if (result.get('decision', {}).get('winner') != original['row']['id']
@@ -170,7 +169,10 @@ def finish(db, job, result, requests):
         if main:
             from .main_measurements import EXECUTION_LIMIT
             if len(encoded(dict(result, requests=requests))) > EXECUTION_LIMIT:
-                result, requests = dict(disposition='inconclusive',reason='execution_capacity'), []
+                from .availability_checks import compact_requests
+
+                result = dict(disposition='inconclusive',reason='execution_capacity')
+                requests = compact_requests(requests) if job['original'].get('markets') else []
             if not blocked and result['disposition'] == 'confirmed' and (
                     not main_risk.valid_terms(result['liquidity'])
                     or result['reference'] != job['result']['reference'] or not decision_book(job)):

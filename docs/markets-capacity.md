@@ -25,6 +25,16 @@ median of up to sixteen successful HTTP response times from the last
 verification window. Without observations it checks the physical minimum.
 A stale estimate cannot authorize a request.
 
+A comparison can consume its only attempt on unchanged terms even when
+one reader never sends. The admission snapshot now defers the whole game
+if a required exchange already has queued ordinary work, no transport slot,
+no budget information or a cooldown that the reader cannot wait out.
+The next maintenance turn rechecks the current revision and capacity.
+A deferral reserves nothing and starts no five-second clock. Another game
+using only a free venue can proceed. The estimate can age while SQL runs,
+so a new arrival can still prevent a send. A sustained queue can outlast
+the offer. Previously attempted terms retain the existing retry rules.
+
 At dispatch, queued Markets work takes priority over either experiment
 reader. Waiting for study pacing or checking controls leaves the transport
 permits and Polymarket US start lock free. Each study book must leave room

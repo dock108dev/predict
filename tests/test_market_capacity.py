@@ -134,6 +134,7 @@ def test_ordinary_reads_have_priority_and_controls_run_without_owning_turn(venue
         handler = AsyncMock(return_value=httpx.Response(200, json={}))
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         async with NativeExperimentDepth(client=client, now=lambda: AT) as native:
+            assert worker.capacity_snapshot(native)[venue]['blocked'] == 'provider_budget_unavailable'
             native.ordinary_budget = dict(**BUDGET, usage={})
             job = dict(venue=venue, original=dict(markets=dict(purchase_range=True)),
                        deadline=AT+timedelta(seconds=5), committed_at=AT)
@@ -141,10 +142,18 @@ def test_ordinary_reads_have_priority_and_controls_run_without_owning_turn(venue
             url = 'https://example.invalid/orderbook'
             task = asyncio.current_task()
             native.attempts[task] = dict(venue=venue)
+            snapshot = worker.capacity_snapshot(native)
+            assert snapshot[venue]['blocked'] == 'ordinary_collection_due'
+            assert group_blocker([dict(book=dict(venue='kalshi'))], 5, snapshot) == (
+                'ordinary_collection_due' if venue == 'kalshi' else None)
             with pytest.raises(worker.Refused, match='ordinary_collection_due'):
                 await reader.get(url)
             native.attempts.pop(task)
             handler.assert_not_awaited()
+            native.blocked_until[venue] = AT + timedelta(seconds=1)
+            assert worker.capacity_snapshot(native)[venue]['blocked'] == 'local_cooldown'
+            native.blocked_until.clear()
+            assert worker.capacity_snapshot(native)[venue]['blocked'] is None
 
             async def allowed():
                 assert not native.pmus.start.locked()

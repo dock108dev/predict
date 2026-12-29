@@ -31,6 +31,8 @@ def group_blocker(originals, seconds, capacity=None):
         starts['polymarket_us'] += books + max((books + 1) // 2, max(slugs.values()))
     for venue, count in starts.items():
         forecast = (capacity or {}).get(venue, {})
+        if forecast.get('blocked'):
+            return forecast['blocked']
         if forecast.get('requests', count) < count:
             return 'provider_budget'
         delay = forecast.get('delay', 0)

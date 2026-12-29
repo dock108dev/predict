@@ -1837,3 +1837,144 @@ class MainFirstStudy(LatestBoardFixture):
                     assert '<th scope="row">legacy</th><td>1</td>' in weekly
                 assert not errors, errors
             await browser.close()
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class MarketsDiagnostics(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+
+    async def test_expired_readings_and_purchase_range_gap_to_fill(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from app.collection import availability_worker
+        from app.storage import (
+            availability,
+            main_sampler,
+            market_opportunities,
+            verified_paper,
+        )
+        from tests.main_first_fixture import now, publish, response, transport, verify
+
+        with self.connect() as db:
+            kickoff = publish(
+                db, alternate=False, at=now() - timedelta(seconds=31), expire=30
+            )
+            run = availability.control(db, "start_markets", None)["run_id"]
+            market_opportunities.maintain(db, {"kalshi": {"service": 3}})
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as pw,
+        ):
+            browser = await pw.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            page = await browser.new_page(viewport=dict(width=360, height=844))
+            page.set_default_timeout(7500)
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+                home = str(server.make_url("/experiments?view=availability"))
+                api = "/api/research/workspace/availability"
+                value = await page.request.get(str(server.make_url(api)))
+                assert value.ok, await value.text()
+                report = await value.json()
+                assert report["market_opportunities"]["range_uncovered_reasons"] == {
+                    "verification_capacity": 1
+                }, report["market_opportunities"]["outcomes"]
+                await page.goto(home)
+                await page.get_by_role(
+                    "link", name="Inspect purchase-range gaps"
+                ).press("Enter")
+                await expect(page.get_by_label("Request coverage")).to_have_value(
+                    "range"
+                )
+                row = page.locator(".market-interval")
+                await row.locator("summary").press("Enter")
+                await expect(row).to_contain_text("Too little verification capacity")
+                await expect(row).to_contain_text(
+                    "No dispatch recorded for exchange and sportsbook"
+                )
+                link = page.get_by_role("link", name="Export full run ZIP")
+                snapshot = await page.request.get(
+                    await link.evaluate("(link) => link.href")
+                )
+                assert snapshot.ok
+                with ZipFile(BytesIO(await snapshot.body())) as archive:
+                    manifest = json.loads(archive.read("manifest.json"))
+                    assert manifest["range_uncovered_reasons"] == {
+                        "verification_capacity": 1
+                    }
+                    (interval,) = csv.DictReader(
+                        StringIO(archive.read("intervals.csv").decode())
+                    )
+                    assert (
+                        interval["range_gap_revision_id"]
+                        == interval["origin_revision_id"]
+                    )
+                    assert not interval["range_gap_attempt_id"]
+                await page.get_by_role("link", name="Game decisions").press("Enter")
+                game = page.locator(".study-pick")
+                await game.locator(":scope > summary").press("Enter")
+                await expect(game).to_contain_text("No screening totals available")
+                await expect(game).to_contain_text(
+                    "0 of 1 opportunities received both requests"
+                )
+                with self.connect() as db:
+                    market_opportunities.maintain(db)
+                    async with transport(response) as native:
+                        await verify(db, native)
+                        job = verified_paper.claim(db, "kalshi")
+                        assert job
+                        await availability_worker._verify_one(db, native, job)
+                    active = availability.active_run(db)
+                    key = job["original"]["row"]["canonical_game_id"]
+                    at = now()
+                    for elapsed in (0, 31):
+                        main_sampler.sample_game(
+                            db, active, key, kickoff, at=at + timedelta(seconds=elapsed)
+                        )
+                await page.reload()
+                await expect(game).to_have_count(1)
+                await game.locator(":scope > summary").press("Enter")
+                await expect(game).to_contain_text("Purchased on Kalshi")
+                await expect(game).to_contain_text(
+                    "1 of 1 opportunities received both requests"
+                )
+                await expect(
+                    page.get_by_text("No observed qualifier", exact=False)
+                ).to_have_count(0)
+                stale = game.get_by_text("2 had expired exchange books", exact=False)
+                await expect(stale).to_be_hidden()
+                await (
+                    game.locator("summary")
+                    .filter(has_text="Collection diagnostics")
+                    .press("Enter")
+                )
+                await expect(stale).to_be_visible()
+                await expect(game).to_contain_text(
+                    "Repeated readings can describe the same offer"
+                )
+                for width in (360, 540, 768, 960, 1440):
+                    await page.set_viewport_size(dict(width=width, height=844))
+                    await check_layout(page, "market-samples-" + str(width))
+                await game.get_by_role(
+                    "link", name="Inspect opportunities and both requests"
+                ).press("Enter")
+                await expect(row).to_have_count(1)
+                await row.locator("summary").press("Enter")
+                await expect(row).to_contain_text("1 verification attempt")
+                await expect(row).to_contain_text("Execution · Simulated fill")
+                await expect(row).to_contain_text("SportsGameOdds")
+            await browser.close()
