@@ -118,7 +118,7 @@ export function watchPaper({root,initial,endpoint,signal,paint,setStatus,when}) 
       if (!sameReport(data, shown)) {
         restoreReadingPosition(root, paint(data));
       } else {
-        root.querySelector('[data-paper-read]').textContent = when(data.as_of);
+        for (const time of root.querySelectorAll('[data-paper-read]')) time.textContent = when(data.as_of);
       }
       shown = data;
       setStatus();

@@ -63,6 +63,8 @@ const labels={contender:'Comparison candidate',main_first:'Main-first comparison
   market_terms_changed:'Market terms changed',dispatch_late:'Dispatch too late',owner_stop:'Owner stopped the study',
   initial:'First qualifying quote',price:'New ask',quantity:'Size changed',probability:'Fair value changed',
   economics:'Economics changed',kalshi:'Kalshi',polymarket_us:'Polymarket US',sportsgameodds:'SportsGameOdds',all:'All sources'};
+// Current quote-lane states are independent of the selected run's verifier.
+const interruptions=new Set(['paused','held','blocked','stopped','interrupted','stalled','failed','retrying','unavailable']);
 const laneNames={kalshi_rest:'Kalshi books',polymarket_us_rest:'Polymarket US books',
   polymarket_us_stream:'Polymarket US stream',sportsgameodds:'SportsGameOdds'};
 const title=value=>labels[value]||readable(value).replace(/^sgo /,'SportsGameOdds ').replace(/^./,letter=>letter.toUpperCase());
@@ -832,19 +834,31 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   }
   if (!['positive','observations','active','settled'].includes(requested)) delete params.page;
   const sort=['newest','ev','stake','kickoff'].includes(query.get('sort'))?query.get('sort'):null;
-  if (requested==='positive'&&params.run) {
+  if (requested==='positive') {
     for (const key of Object.keys(params)) if (!['run','search','venue','page'].includes(key)) delete params[key];
   }
   const request=new URLSearchParams(params);
-  if (requested==='positive'&&params.run) {
+  const opportunityKeys=['outcome','cut','gap','game'];
+  const selectIntervals=run=>{
+    request.set('run',run);
     request.set('opportunities','1');
-    for(const key of ['outcome','cut','gap','game']) if(query.get(key)) request.set(key,query.get(key));
+    for (const key of opportunityKeys) if (query.get(key)) request.set(key,query.get(key));
+  };
+  if (requested==='positive') {
+    if (params.run) selectIntervals(params.run);
   } else if (sort) request.set('sort',sort);
   let data=await readJSON(api+'?'+request,{signal});
   if (signal.aborted) return;
   if (params.run&&params.run!==data.run?.id) throw Error('The selected study changed.');
-  if (data.measurements&&(requested==='sampling'||!['observations','active','settled','performance','coverage','results','breakdowns','rules','positive'].includes(requested))&&
-    Object.keys(params).some(key=>key!=='run')) {
+  const sections=sectionsFor(data);
+  const diagnostic=data.paper&&diagnostics.some(([key])=>key===requested);
+  const local=data.measurements&&(requested==='rules'||localSections(data).some(items=>items.some(([key])=>key===requested)));
+  const panel=local||diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
+  if (panel==='positive'&&!params.run&&(Object.keys(params).length||opportunityKeys.some(key=>query.has(key)))) {
+    // Resolve unqualified bookmarks once, then bind interval filters to that run.
+    selectIntervals(data.run.id);
+    data=await readJSON(api+'?'+request,{signal});
+  } else if (['decisions','sampling'].includes(panel)&&Object.keys(params).some(key=>key!=='run')) {
     // Windows are whole-run aggregates. Never mix them with a truncated comparison.
     data=await readJSON(api+'?'+new URLSearchParams({run:data.run.id}),{signal});
     for (const key of Object.keys(params)) delete params[key];
@@ -859,11 +873,6 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
     history.replaceState(history.state,'',target);
   }
   delete params.page;
-  // Rendering and live refresh must agree when a saved link names an unknown panel.
-  const sections=sectionsFor(data);
-  const diagnostic=data.paper&&diagnostics.some(([key])=>key===requested);
-  const local=data.measurements&&(requested==='rules'||localSections(data).some(items=>items.some(([key])=>key===requested)));
-  const panel=local||diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
   const passive=new AbortController();
   let chart;
   navigationSignal.addEventListener('abort',()=>chart?.abort(),{once:true});
@@ -914,7 +923,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     warnings.push('Coverage interrupted');
   if (data.measurements&&!data.run.stopped_at) {
     for (const [key,value] of Object.entries(data.health)) {
-      if (['paused','held','blocked','stopped','interrupted'].includes(value)) warnings.push((laneNames[key]||title(key))+' '+value);
+      if (interruptions.has(value)) warnings.push((laneNames[key]||title(key))+' '+value);
     }
     if (data.market_opportunities?.frontier.pending) warnings.push('Markets updates pending');
   }
@@ -935,7 +944,12 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
   }
   if (!data.paper&&active==='results') body.append(headline(data));
   if (data.measurements&&active!=='decisions') {
-    body.append(node('small','Read '+when(data.as_of)+(active==='positive'?' · Snapshot '+(data.market_opportunities?.cut?.slice(0,8)||missing):''),'experiment-note'));
+    const stamp=node('small','Read ','experiment-note');
+    const time=node('span',when(data.as_of));
+    time.dataset.paperRead='';
+    stamp.append(time);
+    if (active==='positive') stamp.append(' · Snapshot '+(data.market_opportunities?.cut?.slice(0,8)||missing));
+    body.append(stamp);
   }
   if (diagnostic||sub) {
     const links=node('nav',undefined,'workspace-sections');

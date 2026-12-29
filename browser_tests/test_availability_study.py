@@ -1554,6 +1554,26 @@ async def exercise_decision_populations(page, home):
             await page.set_viewport_size(dict(width=width, height=844))
             await expect(page.locator(".game-list summary").first).to_be_in_viewport()
             await check_layout(page, f"decisions-{theme}-{width}")
+    report["health"].update(
+        kalshi_rest="stalled",
+        sportsgameodds="retrying",
+        polymarket_us_rest="unavailable",
+        polymarket_us_stream="failed",
+    )
+    report["verifier_overdue"] = True
+    await show()
+    warning = page.get_by_role("link", name="view coverage")
+    for problem in (
+        "Verifier overdue",
+        "Kalshi books stalled",
+        "SportsGameOdds retrying",
+        "Polymarket US books unavailable",
+        "Polymarket US stream failed",
+    ):
+        await expect(warning).to_contain_text(problem)
+    await expect(
+        page.get_by_role("button", name="Stop paper experiment")
+    ).to_be_enabled()
     await show("sampling")
     await expect(page.locator(".study-history tbody").first.locator("td")).to_have_text(
         ["24,763", "3,788", "20,975", "20,859", "116"]
@@ -2114,6 +2134,17 @@ class MarketsDiagnostics(LatestBoardFixture):
                 await page.get_by_role("link", name="Open game timeline").click()
                 await expect(game).to_be_focused()
                 await expect(trail).to_contain_text("Execution · Unfilled")
+                await page.goto(
+                    str(
+                        server.make_url(
+                            "/experiments?view=availability&panel=positive&outcome=filled"
+                        )
+                    )
+                )
+                await expect(page.get_by_label("Latest outcome")).to_have_value(
+                    "filled"
+                )
+                await expect(page.locator(".market-interval")).to_have_count(0)
                 assert not commands
             await browser.close()
 
