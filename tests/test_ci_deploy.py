@@ -1208,7 +1208,9 @@ def test_checked_v2_upgrade_installs_only_the_guard_and_stops(release_host, faul
         # Portable old invocation. The legacy handler did not capture stdout.
         predecessor = (
             RELEASE.read_text()
-            .replace(' --database-transition --collector-drain > "$staging/db-images"', "")
+            .replace(
+                ' --database-transition --collector-drain > "$staging/db-images"', ""
+            )
             .encode()
         )
     old.write_bytes(predecessor)
@@ -1279,12 +1281,16 @@ def test_checked_v2_upgrade_installs_only_the_guard_and_stops(release_host, faul
 
 
 @pytest.mark.parametrize("predecessor", ["PRE_CONTINUITY_HANDLER", "PRE_DRAIN_HANDLER"])
-def test_installed_handler_upgrades_guard_then_refuses_active_replacement(release_host, predecessor):
+def test_installed_handler_upgrades_guard_then_refuses_active_replacement(
+    release_host, predecessor
+):
     previous, candidate, installed, image_env, run = release_host
     root = installed.parent
     old = root / "release.sh"
     guard = run_path(str(ROOT / "deploy/managed-config.py"))
-    if source := os.environ.get("PREDICT_" + predecessor.replace("_HANDLER", "_RELEASE")):
+    if source := os.environ.get(
+        "PREDICT_" + predecessor.replace("_HANDLER", "_RELEASE")
+    ):
         old.write_bytes(Path(source).read_bytes())
         assert sha256(old.read_bytes()).hexdigest() == guard[predecessor]
     else:
@@ -1575,17 +1581,36 @@ def test_managed_owner_proxy_requires_permissioned_host_paths(tmp_path, monkeypa
         nodes[path] = (mode, uid, gid)
 
 
-@pytest.mark.parametrize("fault", [
-    "", "no-owner", "drain", "confirm", "paper", "held", "overrun", "publication",
-    "main", "controls", "killed", "startup", "wrong-image", "late-health",
-])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "no-owner",
+        "drain",
+        "confirm",
+        "paper",
+        "held",
+        "overrun",
+        "publication",
+        "main",
+        "controls",
+        "killed",
+        "startup",
+        "wrong-image",
+        "late-health",
+    ],
+)
 def test_automatic_drained_replacement(release_host, fault):
     previous, candidate, installed, image_env, run = release_host
     root = installed.parent
-    permit = collector_permit(installed, fault if fault in ("held", "overrun") else "resolved")
+    permit = collector_permit(
+        installed, fault if fault in ("held", "overrun") else "resolved"
+    )
     permit.unlink()
     (root / "capable").touch()
-    db = sqlite3.connect(root / "state/predict-odds/sportsgameodds-ledger.sqlite3", isolation_level=None)
+    db = sqlite3.connect(
+        root / "state/predict-odds/sportsgameodds-ledger.sqlite3", isolation_level=None
+    )
     try:
         db.execute("CREATE TABLE sgo_working_publication(id int)")
         if fault == "publication":
@@ -1593,13 +1618,17 @@ def test_automatic_drained_replacement(release_host, fault):
     finally:
         db.close()
     result, commands = run(
-        changed=set(ROLES), fast=True, database_fault=fault,
+        changed=set(ROLES),
+        fast=True,
+        database_fault=fault,
         tip_sequence=[SHA, SHA, SHA, "b" * 40 if fault == "main" else SHA],
     )
     assert (result.returncode == 0) == (not fault), result.stderr
     assert installed.read_text() == image_env(previous if fault else candidate)
     assert ("PREDICT_RELEASE_DEPLOYED" in result.stderr) == (not fault)
-    stop = [i for i, c in enumerate(commands) if c == "stop --timeout 120 fixture-collector"]
+    stop = [
+        i for i, c in enumerate(commands) if c == "stop --timeout 120 fixture-collector"
+    ]
     if fault == "no-owner":
         assert not any(" up " in c for c in commands)
     if fault in ("", "controls", "killed", "startup", "wrong-image", "late-health"):
@@ -1609,9 +1638,11 @@ def test_automatic_drained_replacement(release_host, fault):
             assert "Restored the previous images" not in result.stderr
             return
         if fault == "late-health":
-            assert any("release_drain confirm " in c for c in commands[stop[0]:stop[1]])
-        assert any(" up " in c and c.endswith(" archive") for c in commands[:stop[0]])
-        assert any("release_drain confirm " in c for c in commands[:stop[0]])
+            assert any(
+                "release_drain confirm " in c for c in commands[stop[0] : stop[1]]
+            )
+        assert any(" up " in c and c.endswith(" archive") for c in commands[: stop[0]])
+        assert any("release_drain confirm " in c for c in commands[: stop[0]])
         assert "Verified new collector owner" in result.stderr
         if fault:
             assert "Restored the previous images" in result.stderr
