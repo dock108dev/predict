@@ -571,6 +571,10 @@ class DailyCoverageJobs:
         at = self.now()
         approved, reason = await owned_thread(self.authority_loader, at)
         key = await owned_thread(self.cbbd_credential)
+        # Finish an owned tick, but do not admit another during handoff.
+        from .release_drain import request
+        if os.environ.get('PREDICT_COLLECTOR_SUPERVISED') == '1' and request().endswith(' paid'):
+            return
         if approved and self.stopped():
             reason = 'collection_stopped_or_paused'
         self.idle.clear()

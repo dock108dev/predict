@@ -370,6 +370,17 @@ flock() {
 docker() {
     printf '%s\n' "$*" >> invocations
     case "$1 $2" in
+        'exec fixture-collector')
+            [[ -f capable ]] || return 1
+            case "$6" in
+                probe) echo predict-drain-v1 ;;
+                drain|confirm) [[ $database_fault != "$6" ]] || return 1; echo ready ;;
+                cancel) ;;
+                *) return 1 ;;
+            esac ;;
+        'stop --timeout')
+            if [[ -f replaced ]]; then touch reverse; fi
+            touch stopped ;;
         'image inspect')
             if [[ $4 == '{{.Id}}' && $5 == ghcr.io/* ]]; then
                 if [[ $5 == *'eeeeeeee' && $database_fault == wrong-image ]]; then db_id 43; else db_id 42; fi
@@ -385,6 +396,10 @@ docker() {
         'cp '*) cp "bundle/${2##*/}" "$3" ;;
         'rm managed-fixture') ;;
         'inspect --format')
+            if [[ $3 == *'{{.State.ExitCode}}'* ]]; then
+                if [[ $database_fault == killed ]]; then echo 'exited 137'; else echo 'exited 0'; fi
+                return
+            fi
             if [[ $3 == *'{{.State.StartedAt}}'* ]]; then
                 stamp=first
                 if [[ $database_fault == restart && -f checked ]]; then stamp=second; fi
@@ -394,6 +409,10 @@ docker() {
             fi
             if [[ $3 == '{{.Image}}' ]]; then
                 if [[ $database_fault == drift ]]; then db_id 3; else cat running-db; fi
+                return
+            fi
+            if [[ $database_fault == late-health && $4 == fixture-collector && -f replaced && ! -f restored ]]; then
+                echo 'running unhealthy'
                 return
             fi
             if [[ $4 == "fixture-$unhealthy_reused" ]]; then echo 'running unhealthy'; else echo 'running healthy'; fi ;;
@@ -410,11 +429,24 @@ docker() {
                     if [[ $compose_path == *'.release.'* ]]; then cat candidate-compose.json; else cat previous-compose.json; fi ;;
                 ps)
                     if [[ $* == *'--status running'* ]]; then
+                        if [[ ${*: -1} == collector && -f replaced && $database_fault == startup ]]; then return 0; fi
                         [[ ${*: -1} != collector || -f collection-enabled || $database_fault == unmarked ]] || return 0
                         [[ ${*: -1} != archive || -f archive.env ]] || return 0
                     fi
                     echo "fixture-${*: -1}" ;;
                 exec)
+                    if [[ $* == *'WITH authority AS'* ]]; then
+                        phase=running
+                        generation=1
+                        if [[ -f stopped ]]; then phase=stopped; fi
+                        if [[ -f replaced ]]; then phase=running; generation=2; fi
+                        if [[ -f reverse ]]; then phase=stopped; fi
+                        if [[ -f restored ]]; then phase=running; generation=3; fi
+                        if [[ $database_fault == controls && -f stopped && ! -f replaced ]]; then return 0; fi
+                        [[ $database_fault != no-owner ]] || return 0
+                        printf '%036d|%064d|%s|t\n' "$generation" 4 "$phase"
+                        return
+                    fi
                     if [[ $* == *'public.verified_paper_attempt'* ]]; then
                         if [[ $database_fault == paper ]]; then echo f; else echo t; fi
                         return
@@ -445,6 +477,10 @@ docker() {
                     fi
                     ;;
                 up)
+                    if [[ -f stopped && " $* " == *' collector '* ]]; then
+                        touch replaced
+                        if [[ $PREDICT_COLLECTOR_IMAGE == *'bbbbbbbb' ]]; then touch restored; fi
+                    fi
                     printf 'active %s %s %s\n' "$PREDICT_WEB_IMAGE" "$PREDICT_COLLECTOR_IMAGE" "$PREDICT_ARCHIVE_IMAGE" >> invocations
                     if [[ ${*: -1} == db ]]; then
                         if [[ $compose_path == *'.release.'* ]] && grep -q 'postgres:16-bookworm@sha256:22222222' candidate-compose.json; then
@@ -1172,7 +1208,7 @@ def test_checked_v2_upgrade_installs_only_the_guard_and_stops(release_host, faul
         # Portable old invocation. The legacy handler did not capture stdout.
         predecessor = (
             RELEASE.read_text()
-            .replace(' --database-transition --continuity > "$staging/db-images"', "")
+            .replace(' --database-transition --collector-drain > "$staging/db-images"', "")
             .encode()
         )
     old.write_bytes(predecessor)
@@ -1242,20 +1278,22 @@ def test_checked_v2_upgrade_installs_only_the_guard_and_stops(release_host, faul
     assert any(" pg_dump " in c for c in commands)
 
 
-def test_installed_handler_upgrades_guard_then_refuses_active_replacement(release_host):
+@pytest.mark.parametrize("predecessor", ["PRE_CONTINUITY_HANDLER", "PRE_DRAIN_HANDLER"])
+def test_installed_handler_upgrades_guard_then_refuses_active_replacement(release_host, predecessor):
     previous, candidate, installed, image_env, run = release_host
     root = installed.parent
     old = root / "release.sh"
     guard = run_path(str(ROOT / "deploy/managed-config.py"))
-    if source := os.environ.get("PREDICT_PRE_CONTINUITY_RELEASE"):
+    if source := os.environ.get("PREDICT_" + predecessor.replace("_HANDLER", "_RELEASE")):
         old.write_bytes(Path(source).read_bytes())
-        assert sha256(old.read_bytes()).hexdigest() == guard["PRE_CONTINUITY_HANDLER"]
+        assert sha256(old.read_bytes()).hexdigest() == guard[predecessor]
     else:
-        old.write_text(RELEASE.read_text().replace(" --continuity", ""))
+        option = " --continuity" if predecessor == "PRE_DRAIN_HANDLER" else ""
+        old.write_text(RELEASE.read_text().replace(" --collector-drain", option))
     managed = root / "bundle/managed-config.py"
     managed.write_text(
         managed.read_text()
-        .replace(guard["PRE_CONTINUITY_HANDLER"], sha256(old.read_bytes()).hexdigest())
+        .replace(guard[predecessor], sha256(old.read_bytes()).hexdigest())
         .replace('HOST_ROOT = Path("/srv/predict")', "HOST_ROOT = Path.cwd()")
         .replace("info.st_uid != 0", "info.st_uid != os.getuid()")
     )
@@ -1294,7 +1332,7 @@ def test_database_pin_requires_updated_host_handler_before_service_changes(
         old.write_bytes(Path(previous_handler).read_bytes())
     else:
         old.write_text(
-            RELEASE.read_text().replace(" --database-transition --continuity", "")
+            RELEASE.read_text().replace(" --database-transition --collector-drain", "")
         )
     result, commands = run(changed={"web"}, database_change=True, release_script=old)
     assert result.returncode != 0
@@ -1535,3 +1573,54 @@ def test_managed_owner_proxy_requires_permissioned_host_paths(tmp_path, monkeypa
         with pytest.raises(ValueError, match="permissioned owner proxy"):
             validate(tmp_path)
         nodes[path] = (mode, uid, gid)
+
+
+@pytest.mark.parametrize("fault", [
+    "", "no-owner", "drain", "confirm", "paper", "held", "overrun", "publication",
+    "main", "controls", "killed", "startup", "wrong-image", "late-health",
+])
+def test_automatic_drained_replacement(release_host, fault):
+    previous, candidate, installed, image_env, run = release_host
+    root = installed.parent
+    permit = collector_permit(installed, fault if fault in ("held", "overrun") else "resolved")
+    permit.unlink()
+    (root / "capable").touch()
+    db = sqlite3.connect(root / "state/predict-odds/sportsgameodds-ledger.sqlite3", isolation_level=None)
+    try:
+        db.execute("CREATE TABLE sgo_working_publication(id int)")
+        if fault == "publication":
+            db.execute("INSERT INTO sgo_working_publication VALUES (1)")
+    finally:
+        db.close()
+    result, commands = run(
+        changed=set(ROLES), fast=True, database_fault=fault,
+        tip_sequence=[SHA, SHA, SHA, "b" * 40 if fault == "main" else SHA],
+    )
+    assert (result.returncode == 0) == (not fault), result.stderr
+    assert installed.read_text() == image_env(previous if fault else candidate)
+    assert ("PREDICT_RELEASE_DEPLOYED" in result.stderr) == (not fault)
+    stop = [i for i, c in enumerate(commands) if c == "stop --timeout 120 fixture-collector"]
+    if fault == "no-owner":
+        assert not any(" up " in c for c in commands)
+    if fault in ("", "controls", "killed", "startup", "wrong-image", "late-health"):
+        assert len(stop) == (2 if fault == "late-health" else 1), result.stderr
+        if fault == "wrong-image":
+            assert "Inspect the affected services" in result.stderr
+            assert "Restored the previous images" not in result.stderr
+            return
+        if fault == "late-health":
+            assert any("release_drain confirm " in c for c in commands[stop[0]:stop[1]])
+        assert any(" up " in c and c.endswith(" archive") for c in commands[:stop[0]])
+        assert any("release_drain confirm " in c for c in commands[:stop[0]])
+        assert "Verified new collector owner" in result.stderr
+        if fault:
+            assert "Restored the previous images" in result.stderr
+    else:
+        assert not stop
+        assert not any(" up " in c and " collector" in c for c in commands)
+        if fault != "no-owner":
+            assert "Restored the previous images" in result.stderr
+            assert "Verified new collector owner" not in result.stderr
+        if fault not in ("no-owner", "drain"):
+            assert any("release_drain cancel" in c for c in commands)
+    assert not permit.exists()

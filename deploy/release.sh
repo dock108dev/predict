@@ -7,6 +7,7 @@ roles=(web collector archive)
 RELEASE_PROTOCOL_VERSION=2
 DATABASE_TRANSITION_VERSION=1
 COLLECTION_CONTINUITY_VERSION=1
+COLLECTOR_DRAIN_VERSION=1
 keys=(PREDICT_WEB_IMAGE PREDICT_COLLECTOR_IMAGE PREDICT_ARCHIVE_IMAGE)
 digest_pattern='^ghcr\.io/dock108dev/predict@sha256:[a-f0-9]{64}$'
 inputs_pattern='^[a-f0-9]{64}$'
@@ -34,7 +35,7 @@ prepare_managed() {
     compose config --format json > "$staging/previous-compose.json" || return 1
     compose_file="$staging/compose.yml" compose config --format json > "$staging/candidate-compose.json" || return 1
     python3 -I "$staging/managed-config.py" validate-compose "$staging/candidate-compose.json" \
-        "$staging/previous-compose.json" "$release_root" --database-transition --continuity > "$staging/db-images" || return 1
+        "$staging/previous-compose.json" "$release_root" --database-transition --collector-drain > "$staging/db-images" || return 1
     read -r previous_db candidate_db compose_scope < "$staging/db-images" || return 1
     [[ -n $previous_db && -n $candidate_db && ( $compose_scope == web || $compose_scope == shared ) ]] || return 1
     python3 -I "$staging/managed-config.py" stage-caddy "$CADDY_DIRECTORY/Caddyfile" \
@@ -260,6 +261,111 @@ AND NOT EXISTS (SELECT FROM public.data_runtime_command WHERE state='pending');
     [[ $idle == t ]]
 }
 
+# Read authority from PostgreSQL independently of Docker health. A stopped
+# owner is only clean after both its terminal write and lock release.
+collector_state() {
+    local state
+    state=$(compose exec -T db psql -qXAt -v ON_ERROR_STOP=1 -h /run/predict-postgres -p 55432 -U prediction_arb -d prediction_arb -c "
+SET statement_timeout='3s';
+WITH authority AS (
+    SELECT count(*) AS owners FROM pg_locks WHERE locktype='advisory' AND granted
+    AND classid=0 AND objid=120013 AND objsubid=1
+    AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+)
+SELECT runtime_id, encode(sha256(convert_to(jsonb_build_array(global_stopped,paused_sources,config)::text,'UTF8')),'hex'),
+    CASE WHEN owners=0 AND state='stopped' AND NOT dispatch THEN 'stopped'
+         WHEN owners=1 AND state='running' AND dispatch
+              AND heartbeat_at BETWEEN clock_timestamp()-interval '8 seconds' AND clock_timestamp()
+              AND heartbeat_at > started_at + interval '1 second' THEN 'running' END,
+    EXISTS (SELECT FROM jsonb_array_elements(status#>'{worker_health,feeds}') feed
+        WHERE feed->>'owner'='dashboard_collector' AND feed->>'state'='receiving'
+        AND (feed->>'last_accepted_at')::timestamptz BETWEEN
+            greatest(started_at,clock_timestamp()-interval '60 seconds') AND clock_timestamp())
+FROM public.data_runtime, authority WHERE singleton AND NOT global_stopped
+AND NOT EXISTS (SELECT FROM public.data_runtime_command WHERE state='pending')
+AND NOT EXISTS (SELECT FROM public.execution_configuration WHERE state <> 'disarmed')
+AND NOT EXISTS (SELECT FROM public.execution_order_intent WHERE state IN ('queued','open','partially_filled','needs_reconciliation'));
+") || return 1
+    [[ $state =~ ^[a-f0-9-]{36}\|[a-f0-9]{64}\|(running|stopped)\|[tf]$ ]] || return 1
+    printf '%s\n' "$state"
+}
+
+drain_command() {
+    docker exec "${incumbent%% *}" python -m app.collection.release_drain "$@"
+}
+
+collector_authorized() {
+    if [[ -e collector-replacement.once || -L collector-replacement.once ]]; then
+        python3 -I "$staging/managed-config.py" check-collector-window "$candidate_sha" "$incumbent"
+        return
+    fi
+    cmp -s "$staging/compose.yml" compose.yml &&
+        cmp -s "$staging/predict.Caddyfile" "$CADDY_DIRECTORY/predict.Caddyfile" &&
+        cmp -s "$staging/release.sh" release.sh || return 1
+    local protocol snapshot phase
+    protocol=$(drain_command probe) && [[ $protocol == predict-drain-v1 ]] || {
+        echo 'Collector lacks drain support. Install the first capable image in a one-time maintenance window.' >&2
+        return 1
+    }
+    snapshot=$(collector_state) || return 1
+    IFS='|' read -r runtime controls phase receiving <<< "$snapshot"
+    [[ $phase == running ]] || return 1
+    automatic=1
+}
+
+prepare_collector_stop() {
+    if (( ! automatic )); then
+        collector_idle &&
+            python3 -I "$staging/managed-config.py" consume-collector-window "$candidate_sha" "$incumbent"
+        return
+    fi
+    local result snapshot image=${previous[1]}
+    if [[ $1 == rollback ]]; then image=${images[1]}; fi
+    if [[ $1 == rollout ]]; then
+        gap_start=$SECONDS
+        echo 'PREDICT_COLLECTOR_DRAIN_STARTED'
+    fi
+    result=$(drain_command drain "$runtime") && [[ $result == ready ]] || return 1
+    if ! python3 -I "$staging/managed-config.py" verify-drain ||
+        { [[ $1 == rollout ]] && { ! require_current_main || ! verify_health collector; }; } ||
+        [[ ! -f collection-enabled || -e collector-replacement.once || -L collector-replacement.once ]] ||
+        [[ $(collector_identity "$image") != "$incumbent" ]] || ! collector_idle ||
+        ! snapshot=$(collector_state) || [[ $snapshot != "$runtime|$controls|running|"* ]] ||
+        ! result=$(drain_command confirm "$runtime") || [[ $result != ready ]]; then
+        drain_command cancel || echo 'Collector admission lease will expire automatically.' >&2
+        return 1
+    fi
+}
+
+stop_drained_collector() {
+    local id=${incumbent%% *} snapshot
+    docker stop --timeout 120 "$id" >/dev/null &&
+        [[ $(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id") == 'exited 0' ]] &&
+        snapshot=$(collector_state) && [[ $snapshot == "$runtime|$controls|stopped|"* ]] &&
+        collector_idle && python3 -I "$staging/managed-config.py" verify-drain
+}
+
+verify_replacement() {
+    local image=$1 deadline=$((SECONDS + 60)) snapshot next protocol
+    while (( SECONDS < deadline )); do
+        if snapshot=$(collector_state); then
+            next=${snapshot%%|*}
+            if [[ $next != "$runtime" && $snapshot == "$next|$controls|running|"* &&
+                    ( $receiving == f || $snapshot == *'|t' ) ]]; then
+                local identity
+                identity=$(collector_identity "$image") && verify_health collector || return 1
+                protocol=$(docker exec "${identity%% *}" python -m app.collection.release_drain probe) &&
+                    [[ $protocol == predict-drain-v1 ]] || return 1
+                echo "Verified new collector owner and retained controls after $((SECONDS - gap_start)) seconds."
+                return 0
+            fi
+        fi
+        sleep 2
+    done
+    echo 'Collector recovery could not be verified.' >&2
+    return 1
+}
+
 needs_rollout() {
     local index=$1
     if (( host_changed || (index == 0 && web_changed) || pending > 0 || (roles_changed || (index != 0 && archive_changed)) )) \
@@ -273,12 +379,30 @@ needs_rollout() {
 
 rollback() (
     [[ -n ${previous[0]} ]] || return 1
+    local candidate=${images[1]} running snapshot
     images=("${previous[@]}")
     compose_file="$release_root/compose.yml"
     local previous_pending
     previous_pending=$(migration_count) || return 1
     [[ $previous_pending == 0 ]] || return 1
-    compose up -d --no-deps --wait --wait-timeout 180 "$@"
+    # A candidate can begin taking work before its health check fails.
+    # Never let Compose tear down a running replacement without a new drain.
+    if (( automatic && candidate_started )); then
+        running=$(compose ps --status running --quiet collector) || return 1
+        if [[ -n $running ]]; then
+            incumbent=$(collector_identity "$candidate") || return 1
+            snapshot=$(collector_state) || return 1
+            [[ $snapshot == *"|$controls|running|"* ]] || return 1
+            runtime=${snapshot%%|*}
+            images[1]=$candidate
+            prepare_collector_stop rollback && stop_drained_collector || return 1
+            images[1]=${previous[1]}
+        fi
+    fi
+    compose up -d --no-deps --wait --wait-timeout 180 "$@" || return 1
+    if (( automatic && stop_attempted )); then
+        verify_replacement "${previous[1]}" || return 1
+    fi
 )
 
 # Databases are replaced only within the pinned major and on the same
@@ -346,6 +470,7 @@ release() {
     local archive_settings archive_changed=0 archive_rollout=0 unhealthy_service='unknown' fast_release=0
     local split_roles=0 profile roles_settings roles_changed=0 replace_collector=0
     local previous_db candidate_db db_changed=0 db_attempted=0 prior_cluster='' role running
+    local automatic=0 stop_attempted=0 candidate_started=0 runtime='' controls='' receiving='' gap_start=-1
     local prior_roles=()
     local services=() previous=('' '' '') images=() inputs=('' '' '') db_flags=(--wait)
     local health_services=(db web)
@@ -446,13 +571,13 @@ release() {
     if (( freshness == 2 )); then return 0; fi
     (( freshness == 0 )) || return 1
     if (( fast_release )) && [[ -f collection-enabled ]]; then
-        # Only the operator can authorize a single image replacement. Never
-        # stretch that decision to a database, configuration or role change.
+        # Only a digest change is eligible. An existing operator decision
+        # always takes precedence, even if stale or malformed.
         if [[ -z ${previous[0]} ]] || (( db_changed )) || needs_rollout 1; then
-            if [[ -z ${previous[1]} || ${previous[1]} == "${images[1]}" || ! -f collector-replacement.once ]] ||
+            if [[ -z ${previous[1]} || ${previous[1]} == "${images[1]}" ]] ||
                 (( db_changed || host_changed || roles_changed || archive_changed )) ||
                 ! incumbent=$(collector_identity) || ! verify_health collector ||
-                ! python3 -I "$staging/managed-config.py" check-collector-window "$candidate_sha" "$incumbent"; then
+                ! collector_authorized; then
                 echo 'Collection continuity unavailable. No services changed. Keep the running owner and review the handoff or maintenance plan.' >&2
                 return 1
             fi
@@ -571,21 +696,28 @@ release() {
             ! cmp -s "$staging/release.sh" release.sh ||
             ! verify_health "${health_services[@]}" || ! require_current_main ||
             [[ ! -f collection-enabled || $(collector_identity) != "$incumbent" ]] ||
-            ! collector_idle ||
-            ! python3 -I "$staging/managed-config.py" consume-collector-window "$candidate_sha" "$incumbent"; then
+            ! prepare_collector_stop rollout; then
             (( archive_rollout == 0 )) || services+=(archive)
             failed_release 'Collector maintenance preconditions changed.' "${services[@]-}"
             return 1
         fi
         echo 'PREDICT_COLLECTOR_MAINTENANCE_STARTED'
-        incumbent=''
         services+=(collector)
-        if ! compose up -d --no-deps --wait --wait-timeout 180 collector ||
-            ! collector_identity "${images[1]}" >/dev/null; then
+        stop_attempted=1
+        if (( automatic )) && ! stop_drained_collector; then
             (( archive_rollout == 0 )) || services+=(archive)
-            failed_release 'Replacement collector failed its health check.' "${services[@]}"
+            failed_release 'Collector shutdown failed.' "${services[@]}"
             return 1
         fi
+        candidate_started=1
+        if ! compose up -d --no-deps --wait --wait-timeout 180 collector ||
+            ! collector_identity "${images[1]}" >/dev/null ||
+            { (( automatic )) && ! verify_replacement "${images[1]}"; }; then
+            (( archive_rollout == 0 )) || services+=(archive)
+            failed_release 'Collector recovery failed.' "${services[@]}"
+            return 1
+        fi
+        incumbent=''
     fi
     unset registry_token
     if [[ -n $incumbent ]] && [[ $(collector_identity) != "$incumbent" ]]; then

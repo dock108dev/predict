@@ -188,6 +188,9 @@ class Release:
                     for line in lines[:-1]
                 )
             ):
+                if (FAST_REFUSALS[lines[-1]] == "collection_continuity" and
+                        "Collector lacks drain support. Install the first capable image in a one-time maintenance window." in lines):
+                    self.result["collector_drain_unavailable"] = True
                 self.result.update(
                     refusal=FAST_REFUSALS[lines[-1]],
                     handoff_uncertain=False,
@@ -735,6 +738,8 @@ class Release:
             MAINTENANCE_WARNINGS.get(line, "other")
             for line in log if line.startswith("Maintenance warning:")
         }
+        if "PREDICT_COLLECTOR_DRAIN_STARTED" in log and "PREDICT_COLLECTOR_MAINTENANCE_STARTED" in log:
+            self.result["collector_drained_restart"] = True
         self.result.update(
             status="PASS", deployed=True, receipt=installed,
             handoff_uncertain=False, maintenance_warnings=sorted(warnings),
@@ -777,12 +782,18 @@ class Release:
                     summary.write("Maintenance required. The host refused deployment before rollout because migrations are pending. Obtain separate approval for guarded backup and migration.\n\n")
                 elif self.result.get("refusal") == "schema_unverified":
                     summary.write("Schema unverified. The host refused deployment before rollout. Check database access and migration checksums before deciding whether maintenance is needed.\n\n")
+                elif self.result.get("collector_drain_unavailable"):
+                    summary.write("Collector drain unavailable. Confirm the running version. For a legacy collector, "
+                                  "use the one-time permit in docs/hetzner.md under Collector image maintenance "
+                                  "before repeating the checked release.\n\n")
                 elif self.result.get("refusal") == "collection_continuity":
                     summary.write("Collection continuity unavailable. The host refused deployment before rollout. Reconcile collector identity, configuration and ownership.\n\n")
                 elif self.result["status"] == "SKIPPED":
                     summary.write("Superseded. Follow the newest main run.\n\n")
                 elif self.result["deployed"]:
                     summary.write("Installed. Verify service health and source progress.\n\n")
+                    if self.result.get("collector_drained_restart"):
+                        summary.write("Collector drained and restarted. Check source clocks for the coverage gap.\n\n")
                     for warning in self.result["maintenance_warnings"]:
                         summary.write(f"**Maintenance warning** `{warning}`. Check the protected host log.\n\n")
                 elif self.result.get("failed_stage") in ("checks", "proxy"):

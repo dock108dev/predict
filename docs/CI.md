@@ -161,7 +161,7 @@ publication. A manual Full run alone cannot supply release proof.
 | Maintenance required | Schedule the [guarded maintenance procedure](hetzner.md#releases) with backup and migration. Never rerun ordinary deployment to force a schema change. |
 | Schema unverified | Check database access and the installed ledger against the migration checksums. A failed read cannot establish a pending migration. |
 | Staging owns the host | The staging guard refused main before rollout (`staging_active`). Reconcile the active study and follow the [guarded return to main](hetzner.md#returning-from-checked-staging-to-main) in an approved window. Retrying CI cannot transfer ownership. |
-| Collection continuity unavailable | Leave the collector running. Check applied Compose, role settings and the collector digest. Hold releases requiring replacement until a safe transfer is proven or a disruptive window is explicitly authorized. |
+| Collection continuity unavailable | Leave the collector running. Check applied Compose, role settings and the collector digest. Check for a legacy collector needing the [one-time permit](hetzner.md#collector-image-maintenance), pending controls or active execution. |
 | Installed | Read back the exact digests, migration checksums, worker heartbeat and source progress. A passing workflow alone cannot establish installation. |
 | Handoff uncertain | Reconcile the host marker, rollback logs and running digests before any retry. |
 
@@ -173,8 +173,11 @@ Only the exact deployment receipt confirms installation.
 Do not cancel an active handoff. A push arriving after the last locked
 freshness check can require a second installation. With collection enabled,
 the [host guard](hetzner.md#bootstrap-the-v2-release-guard) keeps the
-existing collector through ordinary releases. A collector image change
-requires a [separate maintenance decision](hetzner.md#collector-image-maintenance). Verify continuing source progress
+existing collector for unchanged inputs. Eligible collector image updates
+use a [bounded drain and restart](hetzner.md#automatic-collector-image-updates).
+The first installation on a legacy collector requires a
+[one-time maintenance window](hetzner.md#collector-image-maintenance).
+Verify continuing source progress
 and fresh eligible comparisons separately. A stable container ID and start
 time alone cannot establish uninterrupted coverage.
 

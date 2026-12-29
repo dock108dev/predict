@@ -1205,3 +1205,40 @@ assert PRESSURE_BYTES == (2 * GIB) * 3 // 5
 assert not needs_storage_interval({'state': 'busy'}, sql_bytes=2 * GIB)
 assert needs_storage_interval({'state': 'busy'}, sql_bytes=SQL_BYTE_CAP - 128 * MIB)
 '''], env=dict(os.environ, PREDICT_DATABASE_CAP_GIB='4'), check=True)
+
+
+class DeploymentDrain(unittest.IsolatedAsyncioTestCase):
+    async def test_abandoned_drain_expires_without_a_control_or_new_paid_work(self):
+        from app.collection import release_drain as drain
+
+        worker = SimpleNamespace(request_lock=asyncio.Lock())
+        daily = SimpleNamespace(idle=asyncio.Event())
+        service = SimpleNamespace(workers={'sportsgameodds': worker}, runtime_id='first')
+        runtime = SimpleNamespace(service=service, stopping=asyncio.Event(), daily_coverage=daily)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(drain, 'REQUEST', Path(directory)/'request'), \
+                patch.object(drain, 'READY', Path(directory)/'ready'), \
+                patch.object(drain, 'time', SimpleNamespace(monotonic=Mock(return_value=10))):
+            drain.publish('70 test paid')
+            task = asyncio.create_task(drain.supervise(runtime))
+            try:
+                await asyncio.sleep(0)
+                assert worker.request_lock.locked()
+                assert not drain.READY.exists()
+                daily.idle.set()
+                async with asyncio.timeout(2):
+                    while not drain.READY.exists():
+                        await asyncio.sleep(.02)
+                drain.main('confirm', 'first')
+                drain.time.monotonic.return_value = 65
+                with self.assertRaises(SystemExit):
+                    drain.main('confirm', 'first')
+                drain.time.monotonic.return_value = 71
+                async with asyncio.timeout(2):
+                    while worker.request_lock.locked():
+                        await asyncio.sleep(.02)
+                assert not drain.request()
+                assert not drain.READY.exists()
+            finally:
+                runtime.stopping.set()
+                await task
