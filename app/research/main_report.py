@@ -1,28 +1,13 @@
 """Read-only main-first exposure and grouping over frozen purchases."""
 
 from collections import defaultdict
-from datetime import timedelta
 from fractions import Fraction as F
 from zoneinfo import ZoneInfo
 
 from app.storage.store import stamp
-from .verified_portfolio import SETTLED, DECISIVE
+from .verified_portfolio import SETTLED, DECISIVE, timing
 
 ZONE = ZoneInfo("America/New_York")
-
-
-def timing(row):
-    start = stamp(row["kickoff"])
-    if row.get("sportsbook_start"):
-        start = min(start, stamp(row["sportsbook_start"]))
-    lead = start - stamp(row["paper_finished_at"])
-    if not timedelta(minutes=5) < lead <= timedelta(minutes=60):
-        return "Outside window"
-    return (
-        "5–15 min"
-        if lead <= timedelta(minutes=15)
-        else ("15–30 min" if lead <= timedelta(minutes=30) else "30–60 min")
-    )
 
 
 def price_band(row):

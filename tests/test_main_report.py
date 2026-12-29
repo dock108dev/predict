@@ -399,3 +399,20 @@ def test_export_gap_must_point_to_the_last_strong_revision_and_actual_attempt():
                      dict(range_gap_missing="both"), dict(range_gap_reason="stopped")):
         with pytest.raises(ValueError, match="purchase-range gap"):
             check_range_gaps(manifest, [dict(interval, **mismatch)], changes, checks)
+
+
+@pytest.mark.parametrize(
+    "minutes,group",
+    [
+        (5, "Outside window"),
+        (6, "5–15 min"),
+        (15, "5–15 min"),
+        (16, "15–30 min"),
+        (30, "15–30 min"),
+        (31, "30–60 min"),
+        (60, "30–60 min"),
+        (61, "Outside window"),
+    ],
+)
+def test_main_fill_time_boundary(minutes, group):
+    assert main_report.timing(fill(45 - minutes)) == group

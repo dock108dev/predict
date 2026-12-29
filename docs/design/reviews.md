@@ -99,3 +99,39 @@ The final rendering verified that Results and Analysis reflow within 320px at bo
 | Total | 89/100 | Exceeds the owner’s 85/100 bar, with every category above 70%. |
 
 No critical or high design finding remains open on the executed journeys. The independent score applies to the reviewed interface and recorded replay. It does not substitute for populated game and comparison validation, live provider state, hosted operational controls or owner acceptance.
+
+## Experiments decision review
+
+These Chromium captures use the same disposable SQL report on the previous
+assets (8064e199) and the integrated workspace. The collection indicator is
+unavailable in this replay. Positions are the top of the first game in CSS
+pixels from the top of the page at default text size.
+
+| Viewport and theme | Before | After |
+| --- | --- | --- |
+| 390 × 844 light | [1,616 px](experiments/before-390.png) | [534 px](experiments/after-390.png) |
+| 768 × 1024 dark | [983 px](experiments/before-768.png) | [441 px](experiments/after-768.png) |
+| 1280 × 900 light | [802 px](experiments/before-1280.png) | [406 px](experiments/after-1280.png) |
+
+An independent Codex reviewer used two local report replays without a
+walkthrough. The [Main-first purchase](experiments/purchase-390.png) matched
+the saved comparison. Two candidates passed. The 7.5 main at 4.17% won over
+the 8.5 alternate at 11.23% under main priority. Six other games still had
+open windows and 54 were observing. For the [Markets attempt](experiments/execution-390.png)
+both sources confirmed one contender. The fresh execution book had
+insufficient depth. The reviewer correctly identified zero fills and no
+competing alternate. The labels now distinguish windows, independent sources
+and mixed comparisons on the first screen.
+
+The separate controlled report in `exercise_decision_populations` exercises
+the historical example with 61 games, seven sampled in windows, nine
+contenders, eight groups, three purchases and zero mixed decisions.
+It tests the summary independently of the SQL report above.
+
+At 200% text, Decisions at 320 px and Results at 960 px overflowed. Letting
+the content column shrink and containing wide tables fixed both cases.
+The repeat sweep covered both themes, the 959/960 rail transition, landscape
+and ten views. Keyboard checks exercised game expansion, trade inspection,
+dialog dismissal and Back. These are local desktop Chromium observations.
+Physical Safari, installed behavior, live operation and owner acceptance
+remain unverified.

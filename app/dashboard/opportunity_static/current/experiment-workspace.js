@@ -483,6 +483,7 @@ function showConfiguration(content,campaign) {
 
 function navigate(params) {
   history.pushState(null,'',url(params));
+  if (params.view==='availability') window.scrollTo({top:0,behavior:'instant'});
   void render();
 }
 
@@ -498,9 +499,14 @@ async function researchView(view, query, version, navigationSignal) {
   }
   const id = query.get('campaign');
   const params = new URLSearchParams(id ? {campaign:id} : {});
-  const {campaign, campaigns, novig_week_archived} = await readJSON(endpoint+'/paper-trades?'+params,{signal});
+  const {campaign, campaigns, novig_week_archived, decision_run} = await readJSON(endpoint+'/paper-trades?'+params,{signal});
   if (version !== requestVersion) return;
   weekLink.hidden=!!novig_week_archived;
+  if (decision_run&&!query.size) {
+    create.hidden=true;
+    weekLink.hidden=true;
+    return showStudy();
+  }
   if (!campaign) {
     if (view==='results' && !id) {
       create.hidden=!!novig_week_archived;

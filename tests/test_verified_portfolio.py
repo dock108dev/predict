@@ -386,3 +386,47 @@ def test_verification_cohorts_require_saved_evidence_and_use_terminal_result():
     assert (t["economic_rejection"], t["incomplete_verification"]) == (1, 3)
     assert d["failures"]["exchange"]["price_moved"] == 1
     assert d["failures"]["exchange"]["price_moved_late"] == 1
+
+
+def test_entry_bands_use_exact_execution_terms_and_the_same_decisive_trades():
+    from app.research import verified_portfolio as projected
+
+    assert [
+        projected.entry_ev_band(value)
+        for value in ("2995/100000", "3/100", ".05", ".10", None)
+    ] == ["<3%", "3–<5%", "5–<10%", "10%+", "Unknown"]
+    rows = [purchase(3)]
+    for i, expected in enumerate((".45", ".50"), 1):
+        row = purchase(i, state="loss")
+        row.update(
+            canonical_game_id=str(i),
+            execution_modeled_stake_usd="10",
+            execution_modeled_expected_profit_usd=expected,
+            execution_modeled_net_ev=str(F(expected) / 10),
+            grade_staked_usd="10",
+            grade_expected_usd=expected,
+            grade_pnl_usd="-10",
+            kickoff=None,
+        )
+        projected.project(row)
+        rows.append(row)
+    perf = portfolio(rows)["performance"]
+    assert perf["count"] == perf["games"] == 2
+    assert F(perf["staked_usd"]) == 20
+    assert F(perf["expected_usd"]) == F("0.95")
+    assert F(perf["pnl_usd"]) == -20
+    assert F(perf["difference_usd"]) == F("-20.95")
+    assert perf["series"][-1]["pnl_usd"] == perf["pnl_usd"]
+    assert list(perf["breakdowns"]["lead"]) == ["Unknown"]
+    for key, groups in perf["breakdowns"].items():
+        assert sum(g["count"] for g in groups.values()) == 2
+        for band, group in groups.items():
+            filters = dict(cohort=key, band=band)
+            ledger = portfolio(rows, filters=filters)
+            assert ledger["performance"]["pnl_usd"] == group["pnl_usd"]
+            assert ledger["settled"]["count"] == group["count"]
+            assert not ledger["active"]["count"]
+            with TextIOWrapper(report._export(rows, filters, paper=True)) as src:
+                assert {r["id"] for r in csv.DictReader(src)} == {
+                    r["id"] for r in ledger["settled"]["rows"]
+                }

@@ -161,6 +161,60 @@ A confirmation measures what the exchange displayed. There was no trade.
 
 ## Experiments
 
+For a Main-first or Markets run, start with **Decisions**. Confirm the policy,
+run ID, start time and state. A running experiment may have an overdue
+verifier. Check the warning and **Diagnostics → Coverage** before interpreting
+a quiet period. **Stop** applies to the current run. After an uncertain
+response, use **Refresh** to read back the state before acting again.
+**Study run** opens earlier runs under their saved rules. **Current study**
+returns to the latest run. Review the rules before starting a new run, which
+can consume credits. Navigation and inspection spend no sportsbook credits.
+
+| Destination | What to inspect | Saved `panel` values |
+| --- | --- | --- |
+| Decisions | Expand a game for the timeline. Use Show games for observing games. | `decisions` or omit the panel |
+| Checks | In Markets open each positive interval, then its revisions. Check history also includes contenders. | `positive` for Markets, `observations` for both |
+| Trades | Search and sort purchases, then inspect entry terms, matching close and grade. | `active`, `settled` |
+| Results | Compare graded outcomes, expand Cumulative values or follow a breakdown group. | `performance` |
+| Diagnostics | Inspect execution, discovery, timing and missing evidence. | `results`, `sampling`, `coverage`, `breakdowns` |
+
+Use `/experiments?view=availability&run=RUN_ID&panel=rules` for the selected
+policy. Substitute the saved panel values above for other views. Use Back to
+return to the originating record. **Refresh** drops pagination and the old
+cutoff. `through` bounds observation IDs while grades can change. Markets
+`cut` binds the opportunity list and its grades. Refresh a changed snapshot
+before exporting. **Full ZIP** always includes the entire run at the stated
+snapshot or download time. The CSV follows its list filters.
+See [weekly evaluation](weekly-paper.md) for file joins and coverage rates.
+
+### Reading the report
+
+Use the run settings and read time in `context.json` when checking a ZIP.
+Decisions and Discovery describe the whole run. List filters scope Checks,
+Trades and the corresponding Results. Keep these units separate.
+
+| Display | Report evidence and interpretation |
+| --- | --- |
+| In window / seen | Count each matched game in `measurements.games` once if `windows` or its source history includes main or both. Divide by `measurements.observed`. Comparison-only history supplies no window sample. |
+| Discovery | Window `screening` counts readings. A line may repeat. Expired original books, missing pairs and other gaps leave eligibility unknown. A positive peak with gaps is a lower bound. Versions in `by_version` can overlap. |
+| Markets opportunities | `market_opportunities.counts` counts positive intervals separately from revisions and attempts. Original $25 net, provisional $10 all-in risk, independent checks and execution use their own evidence. Earlier policies have no interval census. |
+| Contenders and comparisons | Sum `paper.decisions[].contenders` across distinct episodes. Each episode counts once, even if pending. For the preference finding use completed comparisons only. Require verified main and alternate candidates in that same comparison. Missing roles or verdicts leave the finding incomplete. |
+| Selection and purchase | A winner is a selection. Count only `status=filled` as purchased. Compare recorded exchange and sportsbook sends and replies on one attempt, then the combined verdict and separate execution book. A missing send or stale sample cannot establish an execution failure. |
+| Results | `paper.portfolio.performance` compares actual and expected profit on the same wins and losses, using their all-in stake for both returns. Difference is actual less expected. Pushes, voids, pending and unresolved grades remain separate. Exposure includes open positions. Closing EV uses its own eligible matches. |
+
+Entry EV bands use exact execution EV before display rounding, split at
+3%, 5% and 10% with each threshold included in the higher band. For both
+$10 policies, time from fill to the earlier recorded kickoff or sportsbook
+start uses (5, 15], (15, 30] and (30, 60] minutes. Other values fall outside
+the window. Earlier $25 runs use scheduled start and hour thresholds 1, 6
+and 24 inclusive in the higher band. Missing inputs remain unknown.
+An empty denominator has no rate. An absent independent census leaves
+discovery completeness unavailable.
+
+### Earlier campaigns
+
+Use **Earlier campaigns** or `/experiments?view=results` for T−10 history.
+
 **Results** compares actual and expected paper performance. **Switch experiment**
 changes campaigns when more than one is available. **Ledger**
 shows recorded tickets, their entry odds and stakes, and results as grades

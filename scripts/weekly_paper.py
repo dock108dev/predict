@@ -283,9 +283,7 @@ def decorate(row):
     if row.get("execution_version") == main_risk.VERSION:
         row["price_band"] = main_report.price_band(row)
         row["lead"] = main_report.timing(row)
-    row["ev_band"] = band(
-        row["ev"] * 100, [3, 5, 10], ["<3%", "3–<5%", "5–<10%", "10%+"]
-    )
+    row["ev_band"] = portfolio.entry_ev_band(row["ev"])
     left = int(row["probability"] * 10) * 10
     row["calibration"] = f"{left}–<{left + 10}%"
     if row["grade_state"] in portfolio.DECISIVE:

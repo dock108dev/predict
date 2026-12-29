@@ -1,6 +1,7 @@
 # Weekly verified-paper evaluation
 
-Use **Experiments → Performance** for a live comparison. The weekly report
+Use **Experiments → Results** for Main-first and Markets. Earlier verified
+paper runs call this **Performance**. The weekly report
 adds operating days, related positions, coverage, forecast errors and changes
 since the prior export. The command only reads local files. It makes no
 requests, schedules no work and has no database or trading connection.
@@ -13,7 +14,7 @@ Start. Starting a new run can consume sportsbook credits. It never places
 a real order. Stop ends new purchases. Scores and corrections can still
 change the results of earlier fills.
 
-In **Opportunities**, choose a game, exchange or latest outcome and use
+In **Checks → Opportunities**, choose a game, exchange or latest outcome and use
 **Apply**. Expand a row for each revision, its source clocks, the original
 Markets valuation, the independent checks, comparison and grade history.
 Markets uses a $25 net-profit target and exact after-fee EV above zero.
@@ -29,7 +30,7 @@ interval. Repeated confirmations do not create additional opportunities.
 | Verification coverage | Distinct opportunities with both independent requests sent on the same attempt, divided by recorded opportunities. |
 | Purchase-range verification coverage | Distinct opportunities checked on a provisionally eligible revision, divided by opportunities ever in purchase range. |
 | Verification conclusiveness | Member attempts with both sends and a definitive result, divided by all member attempts with both sends. A confirmed economic rejection is conclusive. |
-| Execution success | Distinct opportunities filled, divided by distinct opportunities selected for execution. |
+| Execution success | Filled attempts divided by selected attempts. Repeated selections can belong to one interval. |
 
 For example, 1/20 means one opportunity had both requests sent. Inspect
 the remaining histories for missing sends and actual blockers. A +1%
@@ -39,13 +40,13 @@ sportsbook request can cover two members for a single charge. A missing
 denominator shows Unavailable. An empty list during a gap cannot establish
 a measured zero. Use **Diagnostics → Coverage** for health and timing.
 Milestones can overlap. Latest outcomes partition the displayed population.
-Performance compares wins and losses only, using the same all-in risk for
+Results compares wins and losses only, using the same all-in risk for
 both rates. Pushes and voids are settled separately. An unresolved grade
 or pending correction stays outside the comparison.
 
 ### Save a Markets snapshot
 
-**Export full run ZIP** includes the entire run, even from a filtered list.
+**Full ZIP** includes the entire run, even from a filtered list.
 If the ledger or a grade changes between reads, refresh before continuing.
 Keep each downloaded ZIP in a separate private folder. Prior snapshots
 preserve the results that were visible at their cutoff.
