@@ -487,6 +487,8 @@ def test_only_trusted_main_jobs_publish_and_public_artifacts_keep_counts_only():
         .split("\n  refresh:", 1)
     )
     assert "      - deploy/fast-release.py" in preview
+    assert "      - deploy/alpine/**" in preview
+    assert "--network=none --target base" in preview
     assert "pull_request_target" not in preview
     assert "security-events" not in preview and "--publish" not in preview
     assert (

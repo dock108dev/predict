@@ -1,5 +1,9 @@
 name: Locked Alpine packages
 description: Preserve the signed AMD64 packages across Alpine index rotations.
+inputs:
+  defer:
+    description: Let the release runner fetch only when a build is required
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -8,5 +12,6 @@ runs:
         path: deploy/alpine/packages
         key: alpine-amd64-${{ hashFiles('deploy/alpine/SHA256SUMS') }}
     - name: Verify locked packages or fetch exact files on a cold runner
+      if: inputs.defer != 'true'
       shell: bash
       run: sh deploy/alpine/packages.sh

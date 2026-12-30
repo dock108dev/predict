@@ -4,7 +4,7 @@ WORKDIR /predict
 # The writable bind is ephemeral. Neither APK archives nor the lock are
 # copied into the runtime. apk verifies the signatures with networking off.
 RUN --mount=type=bind,source=deploy/alpine,target=/alpine,rw \
-    INSTALL_APKS=1 sh /alpine/packages.sh \
+    sh /alpine/packages.sh --install \
     && rm -rf /usr/local/lib/python3.14/ensurepip /usr/local/lib/python3.14/site-packages/pip \
         /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
         /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14

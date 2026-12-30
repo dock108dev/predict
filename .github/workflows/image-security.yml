@@ -39,6 +39,8 @@ jobs:
       - name: Build candidate images without publishing
         run: |
           set -euo pipefail
+          # A restored lock must install even after the upstream index rotates.
+          docker build --platform linux/amd64 --network=none --target base .
           python3 deploy/image-inputs.py > "$RUNNER_TEMP/inputs"
           while read -r role inputs; do
             docker build --platform linux/amd64 --target "$role" \

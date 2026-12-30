@@ -520,13 +520,39 @@ A clear result requires usable inventory and agreement with the exported config,
 platform and applicable role labels. The scanner also compares the Debian, Alpine and
 application inventories with isolated read-only queries against the same images.
 
-The two Python stages inherit one pinned base. Refresh its signed package
-revisions together with the digest when needed. If Alpine retires an exact
-revision, a fresh build fails until the lock is refreshed. Retain the previous
-published images for rollback. Compare the raw base with the final images.
+The two Python stages inherit one pinned base. Both use the
+[Alpine AMD64 archive lock](../deploy/alpine/SHA256SUMS). The image preview
+installs it with networking disabled before building all roles. Compare the
+raw base with the final images. Retain previous published images for rollback.
 The raw input can carry advisories for packages patched or removed before
 the locked wheel install. Run the signed-in replay to exercise password
 verification and paged archive reads on the target C library.
+
+### Locked Alpine packages
+
+A successful Docker cache pull does not guarantee reuse of the package layer.
+Actions caches the exact signed files separately by lock hash. The daily
+vendor check restores or seeds the default branch cache. PR caches are scoped
+to their merge refs and cannot seed main. On a release, the first role needing
+a build fetches any missing files by exact name and checks the hashes. Other
+roles share that result within the preparation budget. If all input tags exist,
+no package download is needed. Docker verifies the hashes again and installs
+only the listed files with Alpine signature checks and no index access.
+
+Caches can be evicted. For a cold checkout run `sh deploy/alpine/packages.sh`
+to populate the ignored directory before repeated builds. If a download fails,
+check availability of the exact files. A checksum failure blocks installation.
+Investigate the source and cache before replacing a suspect copy. Never accept
+a new hash solely because the downloaded file differs.
+
+If a revision has disappeared from both cache and upstream, use the pinned
+Python base and its signed Alpine index to fetch reviewed replacements with
+`apk fetch --no-cache` and exact `name=version` arguments. Verify the Alpine
+branch and architecture in [packages.sh](../deploy/alpine/packages.sh) when
+updating the base. Regenerate the lock with `sha256sum *.apk` in a clean
+directory containing only those files. Review the version and hash changes,
+the offline install, the six image inventories and the signed-in rehearsal
+before merging. Both the lock and installer invalidate all three role tags.
 
 ### GitHub code scanning
 
