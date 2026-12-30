@@ -245,6 +245,10 @@ def run(*args, env=None, stdin=None):
     ).stdout.strip()
 
 
+# Buildx 0.31 prints the entire manifest for the bare .Manifest.Digest template.
+DIGEST_FORMAT = '{{printf "%s" .Manifest.Digest}}'
+
+
 def resolve_published(images, env):
     """Resolve main's input tags once. Scan only immutable references."""
     for image in images:
@@ -259,7 +263,7 @@ def resolve_published(images, env):
             "inspect",
             tag,
             "--format",
-            "{{.Manifest.Digest}}",
+            DIGEST_FORMAT,
             env=env,
         )
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
@@ -277,7 +281,7 @@ def database_ref(repo, env, digest=None):
         "inspect",
         repo + ":2",
         "--format",
-        "{{.Manifest.Digest}}",
+        DIGEST_FORMAT,
         env=env,
     )
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", db_digest):
@@ -390,7 +394,12 @@ def scan(output, record):
         with (db / "trivy.db").open("rb") as file:
             record["database_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
         tar = scan_files / "image.tar"
-        for target in record["images"]:
+        baseline = record.get("baseline", [])
+        if baseline:
+            (output / "baseline").mkdir(mode=0o700)
+        pending = [(output, target) for target in record["images"]]
+        pending.extend((output / "baseline", target) for target in baseline)
+        for destination, target in pending:
             label, ref = target["target"], target["digest"]
             try:
                 if PIN.fullmatch(ref):
@@ -440,7 +449,7 @@ def scan(output, record):
                 report = json.loads(data)
                 counts = validate_report(report, target, platform)
                 verify_installed(report["Results"], target, platform, env)
-                (output / (label + ".json")).write_text(data + "\n")
+                (destination / (label + ".json")).write_text(data + "\n")
                 target.update(
                     status="findings" if counts else "clear", severities=dict(counts)
                 )
@@ -505,8 +514,28 @@ def checked_images(revision, local, published_inputs=False):
     return images
 
 
+def changed_inputs(base, images):
+    """Compare immutable external pins, never execute the base checkout."""
+    if not re.fullmatch("[a-f0-9]{40}", base):
+        raise ValueError("Expected a full base commit ID")
+    previous = external_images(
+        run("git", "show", base + ":Dockerfile"),
+        run("git", "show", base + ":deploy/compose.yml"),
+    )
+    current = {image["target"]: image["digest"] for image in images}
+    return [
+        dict(target=name, digest=ref, status="unavailable")
+        for name, ref in previous.items()
+        if ref != current[name]
+    ]
+
+
 def main(
-    *, local=False, published_inputs=False, output=Path("test-results/image-advisories")
+    *,
+    local=False,
+    published_inputs=False,
+    compare_base=None,
+    output=Path("test-results/image-advisories"),
 ):
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -525,7 +554,18 @@ def main(
         if published_inputs:
             record["published_inputs"] = True
         record["images"] = checked_images(record["sha"], local, published_inputs)
+        if compare_base is not None:
+            if not local:
+                raise ValueError("Only local previews can compare image pins")
+            record["base_sha"] = compare_base
+            record["baseline"] = changed_inputs(compare_base, record["images"])
         scan(output, record)
+        for previous in record.get("baseline", []):
+            if previous["status"] not in ("clear", "findings"):
+                print(
+                    f"::error::Could not verify the previous {previous['target']} inventory"
+                )
+                raise ValueError("Unavailable baseline inventory")
         statuses = {image["status"] for image in record["images"]}
         record["status"] = next(
             status
@@ -573,6 +613,7 @@ if __name__ == "__main__":
     source.add_argument(
         "--local", action="store_true", help="Use the three local PREDICT_*_IMAGE tags"
     )
+    parser.add_argument("--compare-base", help="Base commit for a local pin comparison")
     parser.add_argument(
         "--output", type=Path, default=Path("test-results/image-advisories")
     )

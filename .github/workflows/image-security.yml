@@ -30,6 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Build candidate images without publishing
         run: |
@@ -43,11 +44,13 @@ jobs:
           done < "$RUNNER_TEMP/inputs"
       - name: Verify all six targets and summarize high and critical findings
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PREDICT_WEB_IMAGE: predict-preview:web
           PREDICT_COLLECTOR_IMAGE: predict-preview:collector
           PREDICT_ARCHIVE_IMAGE: predict-preview:archive
         run: |
-          python3 scripts/ci/image_advisories.py --local
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          python3 scripts/ci/image_advisories.py --local --compare-base "$BASE_SHA"
           python3 scripts/ci/image_sarif.py
 
   refresh:

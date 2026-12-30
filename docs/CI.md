@@ -545,7 +545,16 @@ Missing images, incomplete inventories, mismatched revisions and failed SARIF
 processing require investigation. Never submit an empty fallback to clear alerts.
 
 PRs changing the listed image or scanner files build locally on a read-only
-runner token. They print counts only. Only trusted main scans can replace
+runner token. The preview checks the merge commit's first parent against the
+PR base and rescans each changed supplier's previous pin alongside the
+candidate with the same Trivy database. The summary counts distinct high and
+critical advisory IDs per input, including new, retained and removed IDs
+and increases to critical. One ID can affect multiple packages. An ID can
+drop out of these bands without a vendor fix. Review the private inventories
+before approving a replacement. A missing baseline fails the comparison.
+
+The PR base describes the repository. Check the installed digest separately
+before using it as a baseline for [database maintenance](hetzner.md#database-image-maintenance). Only trusted main scans can replace
 the shared analysis. The reporter checks the live main tip before upload
 and waits for GitHub to confirm processing. Full Trivy reports stay on the
 runner. Track fixes in the security alert and verify against a fresh scan
@@ -566,7 +575,7 @@ Retain the baseline tags separately when qualifying a replacement.
 ```bash
 set -euo pipefail
 export DOCKER_DEFAULT_PLATFORM=linux/amd64
-export TRIVY_DB_DIGEST="${TRIVY_DB_DIGEST:-$(docker buildx imagetools inspect mirror.gcr.io/aquasec/trivy-db:2 --format '{{.Manifest.Digest}}')}"
+export TRIVY_DB_DIGEST="${TRIVY_DB_DIGEST:-$(docker buildx imagetools inspect mirror.gcr.io/aquasec/trivy-db:2 --format '{{printf "%s" .Manifest.Digest}}')}"
 rev=$(git rev-parse HEAD)
 evidence=$(mktemp -d)
 .venv/bin/python deploy/image-inputs.py > "$evidence/inputs"
@@ -583,6 +592,11 @@ export PREDICT_ARCHIVE_IMAGE=predict-check-$rev:archive
 .venv/bin/python scripts/ci/image_advisories.py --local --output "$evidence/scan"
 PREDICT_REPLAY_PYTHON="$PWD/.venv/bin/python" PREDICT_CI_REPORT_ROOT="$evidence/replay" bash deploy/smoke.sh
 ```
+
+To include a previous revision's supplier pins, add
+`--compare-base "$base_sha"` to the local scan above, using the full commit ID.
+Run `GITHUB_SHA="$rev" .venv/bin/python scripts/ci/image_sarif.py --directory "$evidence/scan"`
+for the count summary. Keep the baseline and candidate reports private.
 
 Compare the running image IDs with the local scan's Docker IDs. The exported
 config hash binds Trivy's result to the saved platform image even when Docker
