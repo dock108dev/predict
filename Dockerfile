@@ -1,13 +1,10 @@
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 FROM python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193 AS base
 WORKDIR /predict
-# Keep both stages on the same signed Alpine package revisions. A
-# superseded revision requires a reviewed refresh, never a floating upgrade.
-RUN apk fetch --no-cache --output /tmp \
-        busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ssl_client=1.38.0-r13 sqlite-libs=3.54.1-r2 \
-    && sha256sum /tmp/*.apk \
-    && apk add --no-network --no-cache /tmp/*.apk \
-    && rm /tmp/*.apk \
+# The writable bind is ephemeral. Neither APK archives nor the lock are
+# copied into the runtime. apk verifies the signatures with networking off.
+RUN --mount=type=bind,source=deploy/alpine,target=/alpine,rw \
+    INSTALL_APKS=1 sh /alpine/packages.sh \
     && rm -rf /usr/local/lib/python3.14/ensurepip /usr/local/lib/python3.14/site-packages/pip \
         /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
         /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14

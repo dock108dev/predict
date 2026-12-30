@@ -233,3 +233,6 @@ app/reviews/*
 /docs/usability-sprint-20*.md
 /docs/usability-performance-20*.md
 /docs/engineering/my-bets-results-20*/
+
+# Verified Alpine build inputs restored by Actions.
+/deploy/alpine/packages/

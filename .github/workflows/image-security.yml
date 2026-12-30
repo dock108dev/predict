@@ -11,6 +11,8 @@ on:
       - .dockerignore
       - deploy/compose.yml
       - deploy/fast-release.py
+      - deploy/alpine/**
+      - .github/actions/alpine/**
       - deploy/image-inputs.py
       - pyproject.toml
       - uv.lock
@@ -33,6 +35,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - uses: ./.github/actions/alpine
       - name: Build candidate images without publishing
         run: |
           set -euo pipefail
@@ -97,3 +100,4 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/ci/image_updates.py
+      - uses: ./.github/actions/alpine

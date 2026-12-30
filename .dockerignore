@@ -9,6 +9,11 @@
 !scripts/pipeline_storage_report.py
 !scripts/sgo_runtime_census.sql
 !deploy/
+!deploy/alpine/
+!deploy/alpine/SHA256SUMS
+!deploy/alpine/packages.sh
+!deploy/alpine/packages/
+!deploy/alpine/packages/*.apk
 !deploy/check-health.py
 !deploy/compose.yml
 !deploy/predict.Caddyfile

@@ -207,6 +207,7 @@ jobs:
         run: python scripts/ci/install_tools.py
       - uses: ./.github/actions/replay-proxy
         id: proxy
+      - uses: ./.github/actions/alpine
       - name: Validate and prepare images for checked main
         id: prepare
         run: python deploy/fast-release.py
