@@ -80,3 +80,16 @@ jobs:
           path: test-results/image-advisories/metrics.json
           if-no-files-found: error
           retention-days: 14
+
+  updates:
+    name: Check vendor image digests
+    if: >-
+      github.repository == 'dock108dev/predict' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/ci/image_updates.py
