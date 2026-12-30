@@ -643,6 +643,8 @@
       "tests/test_net_win.py",
       "tests/test_main_first.py",
       "tests/test_main_report.py",
+      "tests/test_paper_incidents.py",
+      "tests/test_paper_validation.py",
       "tests/test_main_risk.py",
       "tests/test_market_capacity.py",
       "tests/test_availability_report.py",

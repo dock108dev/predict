@@ -405,7 +405,7 @@ def test_data_game_exact_export_checkpoint_and_back():
         expect(page.locator("#catalog-status")).to_contain_text("1 game")
         expect(
             page.get_by_role("navigation", name="Main").get_by_role("link")
-        ).to_have_text(["Markets", "Games", "Experiments", "Admin"])
+        ).to_have_text(["Markets", "Games", "Paper Trading", "Admin"])
         expect(page.get_by_role("navigation", name="Game sections")).to_have_count(0)
         expect(page.get_by_role("link", name="Men’s D1 reconciliation")).to_have_count(
             0

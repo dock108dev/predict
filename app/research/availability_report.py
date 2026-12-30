@@ -195,23 +195,24 @@ _CURRENT_GRADE = """
 # reads scalar evidence and Inspect loads the full snapshot for just one row.
 _ROWS = """
 SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.revision, o.change_reason,
-       o.original#>>'{row,id}' AS offer_id, o.original#>>'{game_link,sgo_start}' AS sportsbook_start,
-       o.original#>>'{markets,revision_id}' AS market_revision_id,
-       o.original#>>'{markets,ev}' AS markets_ev,
-       (o.original#>>'{markets,purchase_range}')::bool AS purchase_range,
-       o.original->'classification' AS main_classification, o.result->'decision' AS main_decision,
-       o.original->>'evaluated_at' AS evaluated_at, o.deadline AS quote_deadline,
+       r.id AS offer_id, a.game_link->>'sgo_start' AS sportsbook_start,
+       a.markets->>'revision_id' AS market_revision_id,
+       a.markets->>'ev' AS markets_ev,
+       a.markets->>'rule_id' AS rule_id, a.markets->'rules' AS paper_rules,
+       (a.markets->>'purchase_range')::bool AS purchase_range,
+       a.classification AS main_classification, c.decision AS main_decision,
+       a.evaluated_at AS evaluated_at, o.deadline AS quote_deadline,
        c.sportsbook->>'pricing_started_at' AS sportsbook_pricing_started_at,
        c.sportsbook->>'priced_at' AS sportsbook_priced_at,
        o.detected_at, o.committed_at, o.claimed_at, o.sent_at, o.response_at, o.persisted_at, o.disposition,
        CASE WHEN p.observation_id IS NOT NULL THEN jsonb_build_object(
             'status',p.status,'reason',p.reason,'pick',p.pick,'claimed_at',p.claimed_at,'finished_at',p.finished_at,
-            'requested_at',COALESCE(p.execution#>>'{requests,0,requested_at}',p.execution#>>'{book,receipts,0,requested_at}'),
-            'received_at',p.execution#>>'{book,received_at}','receipt',p.execution#>>'{book,receipts,0,sha256}',
+            'requested_at',COALESCE(e.requests#>>'{0,requested_at}',e.book#>>'{receipts,0,requested_at}'),
+            'received_at',e.book->>'received_at','receipt',e.book#>>'{receipts,0,sha256}',
             'updating',(p.grade->>'result_head_id') IS DISTINCT FROM g.outcome_id,
-            'liquidity',p.execution->'liquidity','grade',
+            'liquidity',e.liquidity,'grade',
             """ + _CURRENT_GRADE + """,
-            'probability',p.execution#>>'{reference,probability}','book',p.execution#>>'{reference,book}') END AS paper,
+            'probability',e.reference->>'probability','book',e.reference->>'book') END AS paper,
        a.record#>>'{event,sport}' AS sport, r.game,r.canonical_game_id,r.league,r.family,r.selection_label,
        r.line,r.side,r.line_role,r.kickoff,r.liquidity AS original,
        r.period,
@@ -238,9 +239,9 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
        COALESCE(c.requests,c.exchange->'requests') AS attempts,
        COALESCE(c.budget_stop,c.exchange->'budget_stop',c.prior_result->'budget_stop') AS budget_stop,
        c.prior_result->>'reason' AS prior_reason,
-       p.execution->'requests' AS execution_attempts,p.execution->'budget_stop' AS execution_budget,
-       p.execution->'cooldown' AS execution_cooldown,p.execution->>'stage' AS execution_stage,
-       p.execution->>'reason' AS execution_reason,
+       e.requests AS execution_attempts,e.budget_stop AS execution_budget,
+       e.cooldown AS execution_cooldown,e.stage AS execution_stage,
+       e.reason AS execution_reason,
        COALESCE(c.price_available,x.price_available) AS price_available,
        COALESCE(c.sufficient_depth,x.sufficient_depth) AS sufficient_depth,c.edge_survives,c.timely,
        -- A stopped or interrupted check can have exchange size and fees.
@@ -267,14 +268,18 @@ SELECT o.id::text, o.run_id::text, o.selection_id, o.episode::text, o.venue, o.r
 FROM public.availability_observation o
 LEFT JOIN public.verified_paper_attempt p ON %s AND p.observation_id=o.id AND p.run_id=o.run_id
 LEFT JOIN public.ev_experiment_game g ON g.id=p.game_id
+LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(p.execution)='object' THEN p.execution END)
+    e(requests jsonb, book jsonb, reference jsonb, liquidity jsonb, budget_stop jsonb,
+      cooldown jsonb, stage text, reason text) ON true
 CROSS JOIN LATERAL jsonb_to_record(o.original) a("row" jsonb, record jsonb, book jsonb, reference jsonb,
-                                                below_threshold_at text,verification text)
-CROSS JOIN LATERAL jsonb_to_record(a."row") r(game text,canonical_game_id text,league text,family text,
+                                                game_link jsonb, markets jsonb, classification jsonb,
+                                                evaluated_at text, below_threshold_at text,verification text)
+CROSS JOIN LATERAL jsonb_to_record(a."row") r(id text, game text,canonical_game_id text,league text,family text,
                        selection_label text,line text,side text,line_role text,kickoff text,liquidity jsonb,period text)
 LEFT JOIN LATERAL jsonb_to_record(o.result) c(reason text,flags jsonb,stage text,cooldown jsonb,price_available bool,sufficient_depth bool,
                     edge_survives bool,timely bool,liquidity jsonb,original_fair_ev text,reference_sampled_at text,
                     reference jsonb,book jsonb,exchange jsonb,sportsbook jsonb,
-                    requests jsonb,budget_stop jsonb,prior_result jsonb) ON true
+                    decision jsonb, requests jsonb,budget_stop jsonb,prior_result jsonb) ON true
 LEFT JOIN LATERAL jsonb_to_record(c.exchange) x(disposition text,reason text,timely bool,
                     stage text,cooldown jsonb,price_available bool,sufficient_depth bool,
                     liquidity jsonb,book jsonb,original_fair_ev text,
@@ -284,8 +289,20 @@ LEFT JOIN LATERAL jsonb_to_record(c.sportsbook) s(status text,reason text,timely
                     credits int,price_change text,reference jsonb,http_status int,retry_at text) ON true
 CROSS JOIN LATERAL (SELECT COALESCE(c.book,x.book) AS book,COALESCE(c.reference,s.reference) AS reference) v
 WHERE o.run_id=%s AND (%s::bigint IS NULL OR o.id<=%s)
+  AND (%s::bigint[] IS NULL OR o.id=ANY(%s))
 ORDER BY o.id DESC
 """
+
+# Offers needs exact totals over all revisions but detailed checks only on
+# the visible page. Keep the same SQL semantics for both projections.
+_OFFER_INDEX = """SELECT id,episode,venue,offer_id,market_revision_id,rule_id,paper_rules,
+    main_decision,main_classification,disposition,reason,committed_at,persisted_at,sent_at,
+    verification,exchange_disposition,exchange_reason,exchange_sent_at,exchange_timely,
+    exchange_persisted_at,attempts,execution_attempts,execution_reason,paper,
+    sportsbook_status,sportsbook_reason,sportsbook_requested_at,sportsbook_timely,
+    sportsbook_received_at,sportsbook_http_status,sportsbook_persisted_at,
+    sportsbook_request_id,sportsbook_credits,checked_reference_book
+    FROM (""" + _ROWS + ") AS members ORDER BY id::bigint DESC"
 
 
 def _sportsbook_delay(row):
@@ -334,17 +351,18 @@ def _display_ev(record):
         )
 
 
-def _records(db, run_id, through, *, export=False, paper=False):
+def _records(db, run_id, through, *, export=False, paper=False, compact=False, ids=None):
     if not run_id:
         return
     first = None if paper else set(exchange_checks.first_picks(db, run_id))
     with db.cursor(name="study_report") as cursor:
-        cursor.execute(_ROWS, (export, export, export, paper, run_id, through, through))
+        cursor.execute(_OFFER_INDEX if compact else _ROWS,
+                       (export, export, export, paper, run_id, through, through, ids, ids))
         for record in cursor:
             if record["market_revision_id"] is None:
-                for key in ("market_revision_id", "markets_ev", "purchase_range"):
+                for key in ("market_revision_id", "markets_ev", "purchase_range", "paper_rules", "rule_id"):
                     del record[key]
-            if not export:
+            if not export and not compact:
                 del record["original_input_prices"], record["checked_input_prices"]
                 del record["sportsbook_attempted_prices"]
             if record["verification"] == "combined":
@@ -354,6 +372,15 @@ def _records(db, run_id, through, *, export=False, paper=False):
                     absent = "unverified"
                 for key in ("exchange_disposition", "sportsbook_status"):
                     record[key] = record[key] or absent
+            if compact:
+                for key in ("committed_at","sent_at","persisted_at"):
+                    if record[key]:
+                        record[key] = record[key].isoformat()
+                verified_report.fields(record, MEASURES, _ms, diagnostics=False)
+                exchange_checks.project(record,"verification",record["exchange_reason"],record.pop("attempts"),None,None)
+                exchange_checks.project(record,"execution",record["execution_reason"],record.pop("execution_attempts"),None,None)
+                yield record
+                continue
             for key, (start, end) in (TIMINGS | CHECK_TIMINGS).items():
                 record[key] = _ms(record[start], record[end])
             record["sportsbook_delay"] = _sportsbook_delay(record)
@@ -791,7 +818,7 @@ def _export(records, filters, *, paper=False, origins=None):
             for name, source in (("average", "modeled_average_price"), ("fair", "fair_probability"))
         }
     if origins is not None:
-        columns += market_opportunities.ATTEMPT_COLUMNS
+        columns += market_opportunities.ATTEMPT_COLUMNS + ("rule_id", "paper_rules")
     output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
     try:
         line = StringIO(newline="")
@@ -848,6 +875,7 @@ def read(
     history_key=None,
     full_measurements=False,
     opportunity_filters=None,
+    offers_only=False,
 ):
     runs = db.execute("""SELECT id::text,started_at,stopped_at,settings,worker_at,pressure
         FROM public.availability_run ORDER BY started_at DESC""").fetchall()
@@ -866,7 +894,7 @@ def read(
         return history(records, history_key, page=page, filters=filters or {})
     if export:
         origins = None
-        if run and run["settings"].get("version") == "markets-1":
+        if run and run["settings"].get("version") in ("markets-1","markets-2"):
             origins = {row["id"]: row["opportunity_id"] for row in db.execute(
                 "SELECT id::text, opportunity_id::text FROM public.market_opportunity_revision WHERE run_id=%s", (run_id,))}
         return _export(records, filters or {}, paper=paper, origins=origins)
@@ -890,9 +918,20 @@ def read(
         and at - stamp(run["worker_at"] or run["started_at"])
         > timedelta(seconds=HEARTBEAT_SECONDS)
     )
+    if offers_only and run and run["settings"]["version"] == "markets-2":
+        from app.storage import paper_configuration
+        index = list(_records(db, run_id, None, paper=True, compact=True))
+        ledger = market_opportunities.read(db, run, at,
+            [market_opportunities.attempt(row) for row in reversed(index)], gaps, page=page,
+            size=PAGE_SIZE, filters=opportunity_filters, compact=True, full=full_measurements)
+        version, triggers = paper_configuration.latest(db)
+        return dict(offers_only=True, run=run, settings=run["settings"], current=latest, runs=runs,
+            as_of=at.isoformat(), health=health, gaps=gaps, verifier_overdue=overdue,
+            reviewer=dict(rule_id=version,rules=triggers,incidents=ledger["incidents"]),
+            paper=True, measurements=True, market_opportunities=ledger)
     fills = []
     window = (run["started_at"], run["stopped_at"] or at, through, gaps) if paper else None
-    markets = bool(run and run["settings"].get("version") == "markets-1")
+    markets = bool(run and run["settings"].get("version") in ("markets-1","markets-2"))
     if markets:
         records = list(records)
     report = summarize(records, page=page, filters=filters, paper=paper, fills=fills, window=window)
@@ -908,6 +947,13 @@ def read(
         report["measurements"] = main_measurements.report(db, run, game="*" if full_measurements else None)
         report["exposure"] = main_report.exposure(fills)
         report["purchase_groups"] = main_report.grouped(fills)
+    from app.storage import paper_configuration, main_measurements
+    if paper_configuration.installed(db):
+        versions = paper_configuration.history(db)
+        ledger = report.get("market_opportunities", {})
+        report["reviewer"] = dict(rule_id=versions[-1]["id"], rules=versions[-1]["rules"],
+            defaults=versions[0]["rules"], history=versions, incidents=ledger.get("incidents", []),
+            storage=report.get("measurements",{}).get("storage") or main_measurements.reviewer_storage(db))
     if paper:
         from psycopg import Error as DatabaseError
         from app.diagnostics import failure
@@ -986,6 +1032,9 @@ def snapshot(db, run_id, *, cut=None):
                 # The normalized files carry the full population.
                 ledger.pop("rows")
                 ledger.pop("decisions")
+            # Current controls and settings may postdate a historical run.
+            # The ledger already carries its own version history and incidents.
+            report.pop("reviewer", None)
             archive.writestr("context.json", json.dumps(report, ensure_ascii=False, allow_nan=False))
             with archive.open("opportunities.csv", "w") as sink, read(
                 db, run_id=run_id, export=True

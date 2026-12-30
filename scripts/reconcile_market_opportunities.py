@@ -6,6 +6,7 @@ See docs/markets-experiment.md. This reader deliberately imports no app modules.
 import argparse
 from collections import Counter, defaultdict
 import csv
+from datetime import datetime
 from fractions import Fraction as F
 from io import TextIOWrapper
 import json
@@ -183,10 +184,120 @@ def check_range_gaps(manifest, intervals, revisions, attempts):
         raise ValueError('purchase-range gap summary mismatch')
 
 
-def evaluate(snapshot, source):
+def instant(value):
+    at = datetime.fromisoformat(value)
+    if at.utcoffset() is None:
+        raise ValueError('clock requires an offset')
+    return at
+
+
+def check_reviewer(rows, revisions, attempts, sources):
+    """Rebuild the joins from evidence instead of accepting summary counts."""
+    versions = {}
+    previous = ''
+    for version in rows('rules.csv'):
+        key = version['id']
+        if key in versions or version['prior_id'] != previous or (not versions and key != '0'):
+            raise ValueError('invalid rule history')
+        versions[key] = json.loads(version['rules'])
+        previous = key if key != '0' else ''
+    by_id = {}
+    for revision in revisions:
+        original = json.loads(revision['original'])
+        proof = original['markets']
+        source = sources.get((revision['offer_id'],revision['cause']))
+        if (instant(original['cutoff']) != instant(revision['observed_at'])
+                or source and (instant(source['observed_at']) != instant(revision['observed_at'])
+                               or source['venue'] != original['row']['venue'] or source['game'] != revision['game'])):
+            raise ValueError('source clock or scope mismatch')
+        if versions.get(proof['rule_id']) != proof['rules']:
+            raise ValueError('revision rule mismatch')
+        by_id[revision['id']] = revision['opportunity_id'], proof['rule_id']
+    affected = defaultdict(set)
+    links = set()
+    for link in rows('incident_members.csv'):
+        key, rid = link['incident_id'], link['revision_id']
+        if (key,rid) in links or by_id[rid][0] != link['opportunity_id']:
+            raise ValueError('invalid incident membership')
+        links.add((key,rid))
+        affected[key].add(link['opportunity_id'])
+    incidents = rows('incidents.csv')
+    if (len(incidents) != len(affected) or {i['id']:int(i['intervals']) for i in incidents}
+            != {key:len(values) for key,values in affected.items()}):
+        raise ValueError('incident impact mismatch')
+
+    def calls(a):
+        if a['sportsbook_requested_at']:
+            yield ('sportsgameodds','verification',a['sportsbook_request_id'],a['sportsbook_requested_at'],
+                   a['sportsbook_credits'])
+        for phase in ('verification','execution'):
+            for request in json.loads(a[phase+'_requests'] or '[]'):
+                if request['requested_at']:
+                    yield a['venue'],phase,request['receipt_id'] or '',request['requested_at'],''
+
+    expected = defaultdict(list)
+    credits = {}
+    paid_ids = set()
+    for a in attempts:
+        version = a['rule_id']
+        if by_id[a['market_revision_id']][1] != version or versions[version] != json.loads(a['paper_rules']):
+            raise ValueError('attempt rule mismatch')
+        for provider,phase,request,clock,cost in calls(a):
+            key = provider,phase,request,clock
+            expected[key].append(a['id'])
+            if cost and credits.setdefault(key,cost) != cost:
+                raise ValueError('conflicting charges')
+    actual = defaultdict(list)
+    for r in rows('requests.csv'):
+        key = r['provider'],r['phase'],r['request_id'],r['requested_at']
+        if r['request_id']:
+            identity = (r['provider'],r['request_id'])
+            if identity in paid_ids:
+                raise ValueError('duplicate request')
+            paid_ids.add(identity)
+        if credits.get(key,'') != r['credits']:
+            raise ValueError('request charge mismatch')
+        actual[key].extend(json.loads(r['members']))
+    if actual.keys() != expected.keys() or any(sorted(actual[k]) != sorted(v) for k,v in expected.items()):
+        raise ValueError('request members mismatch')
+    return dict(incidents=len(affected), incident_intervals=sum(map(len,affected.values())),
+                known_credits=sum(int(c) for c in credits.values()))
+
+
+def reservations(path, run_id, anchors, attempts):
+    """Join a coordinated, read-only ledger copy. Never infer sends from holds."""
+    from contextlib import closing
+    import sqlite3
+
+    keys = {a['possible_pull_id']:a['observation_id'] for a in anchors}
+    if (len(keys) != len(anchors) or set(keys.values()) != {a['id'] for a in attempts}
+            or any(key != f'paper.{run_id}.{mid}' for key,mid in keys.items())):
+        raise ValueError('invalid reservation anchors')
+    known = {a['sportsbook_request_id']:a['sportsbook_credits'] for a in attempts if a['sportsbook_request_id']}
+    records, matched = [], set()
+    prefix = f'paper.{run_id}.'
+    with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True)) as db:
+        for pull,request,status,reserved,charged in db.execute("""
+                SELECT t.pull_id,r.id,r.status,r.reserved,r.charged
+                FROM sgo_request_trace t JOIN sgo_object_reservation r ON r.id=t.reservation_id
+                WHERE t.lane='availability' AND substr(t.pull_id,1,?)=? ORDER BY r.created_at,r.id""",
+                (len(prefix),prefix)):
+            if pull not in keys or pull in matched:
+                raise ValueError('unknown or repeated reservation anchor')
+            matched.add(pull)
+            if known.get(request) and int(known[request]) != charged:
+                raise ValueError('ledger charge mismatch')
+            records.append(dict(anchor=keys[pull],request_id=request,status=status,reserved=reserved,
+                                charged=charged,linked_to_saved_request=request in known))
+    return dict(reservations=records, unmatched_requests=sorted(known.keys()-{r['request_id'] for r in records}),
+                unresolved_objects=sum(max(r['reserved'],r['charged'] or 0)
+                                       for r in records if r['status']!='resolved'))
+
+
+def evaluate(snapshot, source, *, ledger=None):
     with ZipFile(snapshot) as archive:
         manifest = json.loads(archive.read('manifest.json'))
-        if (manifest['version'] != 'markets-1' or manifest['scope'] != 'full_run'
+        if (manifest['version'] not in ('markets-1','markets-2') or manifest['scope'] != 'full_run'
                 or manifest['frontier']['gap'] or manifest['frontier']['pending']
                 or source['run_id'] != manifest['run_id'] or source['cut'] != manifest['cut']):
             raise ValueError('incomplete or incompatible cut')
@@ -195,7 +306,7 @@ def evaluate(snapshot, source):
             with archive.open(name) as stream, TextIOWrapper(stream, encoding='utf-8', newline='') as text:
                 records = list(csv.DictReader(text))
             if (len(records) != manifest['file_counts'][name]
-                    or any(r['run_id'] != source['run_id'] for r in records)):
+                    or any(r.get('run_id',source['run_id']) != source['run_id'] for r in records)):
                 raise ValueError('file count or run mismatch')
             return records
 
@@ -206,6 +317,16 @@ def evaluate(snapshot, source):
             # Whole-run checks catch duplicate fills spanning different venues.
             result = reconcile(*inputs)
             check_range_gaps(manifest, *inputs[1:])
+            if manifest['version']=='markets-2':
+                sources = {(t['offer_id'],t['cause']): t for t in source['transitions']
+                           if t['eligible'] and F(t['expected_profit']) > 0}
+                if any(not all(t.get(k) for k in ('game','venue','observed_at')) for t in sources.values()):
+                    raise ValueError('missing source clock or scope')
+                result['reviewer'] = check_reviewer(rows, *inputs[2:], sources)
+                if ledger:
+                    result['account'] = reservations(ledger, source['run_id'], rows('reservation_keys.csv'), inputs[3])
+            elif ledger:
+                raise ValueError('reservation anchors require reviewer evidence')
             result['by_game_venue'] = by_game_venue(source['transitions'], *inputs)
         finally:
             csv.field_size_limit(previous)
@@ -219,7 +340,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('snapshot')
     parser.add_argument('inputs', type=Path)
+    parser.add_argument('--ledger',type=Path,help='Coordinated offline SportsGameOdds SQLite copy')
     args = parser.parse_args()
-    result = evaluate(args.snapshot, json.loads(args.inputs.read_text(encoding='utf-8')))
+    result = evaluate(args.snapshot, json.loads(args.inputs.read_text(encoding='utf-8')), ledger=args.ledger)
     print(json.dumps(result, indent=2))
     raise SystemExit(int(bool(result['missing'] or result['unsupported'])))

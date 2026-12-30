@@ -1,6 +1,6 @@
 # Predict design system
 
-Predict is a research workspace for comparing recorded odds and studying paper trades. The workspace gives the user a scan path through a shared market comparison, a game, and an experiment. Selected values carry their source or comparison population. Read the [design alternatives](docs/design/decisions.md) and [independent review](docs/design/reviews.md) for the selection evidence and screenshots.
+Predict is a research workspace for comparing recorded odds and studying paper trades. The workspace gives the user a scan path through a shared market comparison, a game and its paper trading evidence. Selected values carry their source or comparison population. Read the [design alternatives](docs/design/decisions.md) and [independent review](docs/design/reviews.md) for the selection evidence and screenshots.
 
 ## Visual and layout rules
 
@@ -8,11 +8,13 @@ Predict is a research workspace for comparing recorded odds and studying paper t
 - Use solid, cool-neutral surfaces and steel blue for links, primary actions and active navigation. For hovered or selected market rows, use a thin steel-blue outline and a 20% steel-blue tint over the reading surface. Use the same tint for hovered navigation and secondary controls. Keep green, red and amber for financial and status meanings. `decision-workspace.css` owns the shared tokens, and the `--p-*` aliases support retained components.
 - Ease into hover states briefly. Respect reduced motion and give focused controls a distinct keyboard outline in both themes.
 - Use major spacing of 12, 24 and 48 CSS pixels and 4 or 8 pixels for related labels. A horizontal rule separates cohorts or sections. Use 8-pixel corners and 44-pixel targets for standard fields and actions. Give fields a quiet neutral fill, use solid blue for the main action in each form, and keep utility actions quieter. Use the shared search icon and select chevron. Keep semantic controls, native select pickers, and the system appearance in forced-color mode.
-- The shell carries Markets, Games, Experiments and Admin. Show navigation inline on desktop. On narrow screens use a full-width navigation line and keep market metrics readable in the row. Collection material to interpretation stays reachable in the header. Operational evidence and controls belong under Admin. Theme and time zone live in compact Preferences; the shared fee assumption stays with calculation controls.
+- The shell carries Markets, Games, Paper Trading and Admin. Show navigation inline on desktop. On narrow screens use a full-width navigation line and keep market metrics readable in the row. Collection material to interpretation stays reachable in the header. Operational evidence and controls belong under Admin. Theme and time zone live in compact Preferences; the shared fee assumption stays with calculation controls.
 - The study has a local navigation rail at 960 CSS pixels and above and reflows to tabs at smaller widths. At narrow phone sizes the tabs wrap as a grid. Preserve clear selection and focus indicators. The main workspace width is capped at 1440 CSS pixels.
 - Keep headings, rows, summaries, links and buttons semantic. Hover offers a redundant cue. Target 44 CSS pixels for important touch actions, use a clear focus outline, and avoid sole reliance on color. Verify visible actions and contrast in both supported themes.
 
 ## Market and study patterns
+
+- Open Paper Trading at `/experiments?view=availability&paper=1`. Preserve earlier campaign and study URLs. Place Stop above the tabs, separate display filters from future triggers and keep evidence available before aggregate results. Label ordinary corroboration separately from independent checks, qualification and execution. In the offer list align observed and checked EV on desktop and retain both labels at phone widths.
 
 - Align Posted, After fees, Fair and Net EV in a single comparison strip. Show the selected sportsbook beside fair odds. Associate every modeled after-fee number with its sizing assumption and make the original observed price reachable. Use the actual observation clock for quote age and label any separate board build clock.
 - Prefer a single reading pane for detailed investigation. Keep the original row or a back link reachable and restore its position and focus. Make the two original sportsbook sides and selection policy reviewable in-place. Retain exact evidence locations in the admin links.

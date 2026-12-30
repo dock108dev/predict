@@ -11,7 +11,7 @@ from tests.main_first_fixture import now, publish, response, transport, verify
 class MarketOpportunities(LatestBoardFixture):
     async def asyncSetUp(self):
         with self.connect() as db:
-            db.execute("""TRUNCATE availability_run, ev_experiment_game, native_trading_offer,
+            db.execute("""TRUNCATE availability_run, paper_rule, ev_experiment_game, native_trading_offer,
                 native_trading_snapshot, current_event, sgo_quote_revision CASCADE""")
 
     def start(self, db):
@@ -493,3 +493,126 @@ class MarketOpportunities(LatestBoardFixture):
             availability.control(db,'stop',run)
             market_opportunities.maintain(db)
             assert not availability_jobs.claim(db,K)
+
+    async def test_reviewer_policy_to_fresh_fill_restart_and_replay(self):
+        import csv
+        from io import BytesIO, StringIO
+        import json
+        from zipfile import ZipFile
+
+        import httpx
+
+        from app.comparison import paper_rules
+        from app.research import availability_report, verified_grades
+        from app.research.workspace import SelectionError
+        from app.storage import paper_configuration, paper_game
+        from scripts import weekly_paper
+
+        def same_price(request):
+            reply = response(request)
+            if not request.url.path.endswith('/orderbooks'):
+                return reply
+            data = reply.json()
+            data['orderbooks'][0]['orderbook_fp']['no_dollars'] = [['0.5100', '50.00']]
+            return httpx.Response(200, json=data, headers={'Date': reply.headers['Date']})
+
+        with self.connect() as db:
+            publish(db, price='.49', alternate=False)
+            draft = dict(paper_rules.DEFAULTS, risk_cents=735, minimum_ev_bps=200, main_minutes=20,
+                         alternate_minutes=15, minimum_quantity=25)
+            initial = paper_configuration.change(db, 'apply_rules', None, '0', draft)['rule_id']
+            assert availability.active_run(db) is None
+            run = availability.control(db, 'start_reviewer', None, initial)['run_id']
+            market_opportunities.maintain(db)
+            origin, = db.execute('SELECT * FROM market_opportunity_revision').fetchall()
+            assert origin['status'] == 'main_not_open' and not origin['purchase_range']
+            edit = dict(draft, main_minutes=30)
+            preview = paper_configuration.change(db, 'preview_rules', run, initial, edit)
+            assert (preview['before'], preview['after'], preview['evaluated']) == (0, 1, 1)
+            assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+            version = paper_configuration.change(db, 'apply_rules', run, initial, edit)['rule_id']
+            with self.assertRaises(SelectionError):
+                paper_configuration.change(db, 'apply_rules', run, initial, draft)
+            market_opportunities.maintain(db)
+            revision, = db.execute('SELECT * FROM market_opportunity_revision WHERE closed_at IS NULL').fetchall()
+            assert revision['opportunity_id'] == origin['opportunity_id'] and revision['purchase_range']
+            assert revision['original']['markets']['rule_id'] == version
+            async with transport(same_price) as native:
+                await verify(db, native)
+                job = verified_paper.claim(db, 'kalshi')
+                assert job, db.execute("SELECT disposition,result->>'reason' reason FROM availability_observation").fetchall()
+                with self.assertRaises(SelectionError):
+                    paper_configuration.change(db, 'apply_rules', run, version, draft)
+                await availability_worker._verify_one(db, native, job)
+            trade, = db.execute('SELECT * FROM verified_paper_attempt').fetchall()
+            assert trade['status'] == 'filled', trade['reason']
+            cash = verified_grades._cashflows(trade['execution'])
+            assert cash['cost'] == F('7.35') and cash['expected'] == F('.15')
+            assert paper_game.purchased(db, [job['original']])
+            availability.control(db, 'stop', run)
+            market_opportunities.maintain(db)
+        with self.connect() as db:
+            current = paper_configuration.change(db, 'apply_rules', run, version, paper_rules.DEFAULTS)['rule_id']
+            second = availability.control(db, 'start_reviewer', run, current)['run_id']
+            market_opportunities.maintain(db)
+            assert db.execute('SELECT status FROM market_opportunity_revision WHERE run_id=%s',
+                              (second,)).fetchone()['status'] == 'already_filled'
+            assert not availability_jobs.claim(db, 'kalshi')
+            with db.transaction():
+                report = availability_report.read(db, run_id=run)
+                archive = availability_report.snapshot(db, run, cut=report['market_opportunities']['cut'])
+                page = availability_report.read(db, run_id=run, offers_only=True)
+                assert page['market_opportunities'] == report['market_opportunities']
+            with ZipFile(BytesIO(archive)) as data:
+                rows = list(csv.DictReader(StringIO(data.read('opportunities.csv').decode())))
+                row, = rows
+                assert row['rule_id'] == version and json.loads(row['paper_rules']) == edit
+                assert row['execution_modeled_net_ev'] == '1/49' and not report['paper']['portfolio']['active']['rows'][0]['missing_terms']
+                replay = weekly_paper.evaluate(rows, json.loads(data.read('context.json')))
+                assert replay['coverage']['Decision attempts'] == 1
+
+    async def test_reviewer_concurrent_occurrence_claims_and_rollback(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        from app.storage import paper_game
+
+        with self.connect() as db:
+            publish(db, alternate=False)
+            run = availability.control(db, 'start_reviewer', None, '0')['run_id']
+            ids = []
+            for _ in range(2):
+                market_opportunities.maintain(db)
+                async with transport(response) as native:
+                    await verify(db, native)
+                job = verified_paper.claim(db, 'kalshi')
+                assert job
+                ids.append(job['id'])
+                availability.control(db, 'stop', run)
+                market_opportunities.maintain(db)
+                run = availability.control(db, 'start_reviewer', run, '0')['run_id']
+            original = job['original']
+            with db.transaction():
+                paper_game.try_fill(db, job, lambda state, cause: dict(status='abstained'))
+            assert not paper_game.purchased(db, [original])
+        barrier = Barrier(2)
+
+        def save(ident):
+            with self.connect() as db, db.transaction():
+                candidate = dict(original, record=dict(original['record'], event=dict(
+                    original['record']['event'], id=f'native-{ident}')), game_link=dict(
+                        original['game_link'], canonical_game_id=f'canonical-{ident}', sgo_event_id=f'sgo-{ident}'))
+                attempts = []
+                def persist(state, cause):
+                    attempts.append(cause)
+                    return dict(status=state)
+                barrier.wait(timeout=5)
+                paper_game.try_fill(db, dict(id=ident, original=candidate), persist)
+                return attempts
+
+        # Exercise the SQL fence separately from Stop/claim authority. Both
+        # identities refer to the same teams and schedule despite replacement IDs.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(save, ids)) == [['already_filled'], ['filled']]
+        with self.connect() as db:
+            assert db.execute('SELECT count(DISTINCT observation_id) AS n FROM paper_game_claim').fetchone()['n'] == 1

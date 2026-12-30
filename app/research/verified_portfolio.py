@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 from fractions import Fraction as F
 
-from app.comparison import main_risk, net_win
+from app.comparison import main_risk, net_win, paper_rules
 from app.comparison.pregame_valuation import decimal_display
 from app.storage.store import stamp
 
@@ -23,8 +23,15 @@ def timing(row):
     if row.get("sportsbook_start"):
         start = min(start, stamp(row["sportsbook_start"]))
     lead = start - stamp(row["paper_finished_at"])
-    if not timedelta(minutes=5) < lead <= timedelta(minutes=60):
+    try:
+        rules = main_risk.frozen_rules(row)
+    except ValueError:
+        return "Unknown"
+    role = row.get("line_role", "main") if rules else "main"
+    if paper_rules.window(lead, role, rules):
         return "Outside window"
+    if lead > timedelta(minutes=60):
+        return "Over 60 min"
     return (
         "5–15 min"
         if lead <= timedelta(minutes=15)

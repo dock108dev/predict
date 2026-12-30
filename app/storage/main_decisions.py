@@ -4,7 +4,8 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
-from app.comparison import main_first
+from app.comparison import main_first, paper_rules
+from . import paper_game
 from app.comparison.source_clock import exchange_expiry
 from .store import encoded, hashed, stamp
 
@@ -41,7 +42,10 @@ def _known_alternate(member):
 
 def comparison(rows):
     candidates = [_candidate(o) for o in rows]
-    winner, reason = main_first.choose(candidates)
+    marker = rows[0]['original'].get('markets', {})
+    rules = marker.get('rules')
+    priority = rules['priority'] if rules else 'main_first'
+    winner, reason = main_first.choose(candidates, threshold=paper_rules.minimum_ev(rules), priority=priority)
     # Missing checks are not negative economic evidence. Only a known
     # alternate can never displace an independently confirmed main.
     for candidate, o in zip(candidates, rows, strict=True):
@@ -51,10 +55,13 @@ def comparison(rows):
         if o['original'].get('markets') and candidate['role'] == 'alternate':
             # An interrupted verifier may append its receipt after selection.
             candidate['alternate_confirmed'] = known
-        if winner and winner['role'] == 'main' and known:
+        if priority == 'main_first' and winner and winner['role'] == 'main' and known:
             continue
         winner, reason = None, 'comparison_incomplete'
         break
+    if any((o['original'].get('markets', {}).get('rule_id'), o['original'].get('markets', {}).get('rules'))
+           != (marker.get('rule_id'), rules) for o in rows):
+        winner, reason = None, 'rule_changed'
     return dict(candidates=candidates, winner=winner['id'] if winner else None, reason=reason,
                 unchanged_failures=rows[0]['original'].get('unchanged_failures', []),
                 cutoff=rows[0]['original']['cutoff'])
@@ -86,7 +93,9 @@ def resolve(db):
                 from .availability import WINDOW
                 # The first response can expire while another reader is still working.
                 # Only an alternate is unable to displace a verified main.
-                main = selected['original']['classification']['role'] == 'main'
+                rules = selected['original']['markets'].get('rules')
+                main = (selected['original']['classification']['role'] == 'main'
+                        and (not rules or rules['priority'] == 'main_first'))
                 until = selected['persisted_at'] + WINDOW
                 for peer in rows:
                     if main and peer['original']['classification']['role'] == 'alternate':
@@ -123,7 +132,10 @@ def enroll(db, run, game, at: datetime, originals, *, capacity=None):
     from app.collection.release_drain import admitting
     if not admitting(db):
         return 'release_drain'
+    if originals[0].get('markets', {}).get('rules') and paper_game.purchased(db, originals):
+        return 'already_filled'
     previous = db.execute("""SELECT o.id,o.episode,o.original->>'economic_key' economic_key,
+            o.original#>'{markets,purchase_range}' AS purchase_range,
             o.disposition,o.result#>>'{decision,winner}' AS winner,p.status,p.finished_at
         FROM public.availability_observation o
         LEFT JOIN public.verified_paper_attempt p ON p.observation_id=o.id
@@ -139,12 +151,14 @@ def enroll(db, run, game, at: datetime, originals, *, capacity=None):
             return 'comparison_pending'
         if not run.get('markets') and at < max(finished.values()) + main_first.COOLDOWN:
             return 'comparison_cooldown'
-        # A disappeared peer or a different ticker alone cannot reopen a
-        # game. Retest a previously successful but unselected peer against
-        # genuinely new terms, never an unchanged rejection or failed fill.
+        # The reviewer can check a previously weak offer once when it
+        # first qualifies (for example, the ask gains sufficient depth).
+        # Consult the whole run so cycling settings cannot reset that gate.
         current = {o['economic_key'] for o in originals}
         if not current.difference(o['economic_key'] for o in previous):
-            return 'comparison_unchanged'
+            qualified = {o['economic_key'] for o in originals if run.get('rules') and o['markets']['purchase_range']}
+            if not qualified.difference(o['economic_key'] for o in previous if o['purchase_range'] is True):
+                return 'comparison_unchanged'
         failures = {o['economic_key']: str(o['id']) for o in previous
                     if o['disposition'] != 'confirmed' or o['winner']}
         omitted = [failures[key] for key in sorted(current.intersection(failures))]
@@ -162,14 +176,22 @@ def enroll(db, run, game, at: datetime, originals, *, capacity=None):
     if reason := reserve(db, run, game, originals):
         return reason
     episode = uuid4()
+    admissions = []
     for original in originals:
         row = original['row']
-        db.execute("""INSERT INTO public.availability_observation
+        admission = db.execute("""INSERT INTO public.availability_observation
             (run_id,selection_id,episode,venue,revision,original,change_reason,deadline,detected_at)
-            VALUES (%s,%s,%s,%s,%s,%s,'main_first',%s,%s)""",
+            VALUES (%s,%s,%s,%s,%s,%s,'main_first',%s,%s) RETURNING id""",
             (run['id'], hashed([row['venue'],row['bet_id']]),episode,row['venue'],row['revision'],
-             Jsonb(original),stamp(row['calculation_until']),at))
-    if run.get('markets'):
+             Jsonb(original),stamp(row['calculation_until']),at)).fetchone()
+        admissions.append(admission['id'])
+    if run.get('rules'):
+        db.execute("""UPDATE public.market_opportunity_revision m SET status='checking',
+                evidence_id=coalesce(m.evidence_id, a.first_id)
+            FROM unnest(%s::bigint[],%s::bigint[]) a(revision,first_id)
+            WHERE m.run_id=%s AND m.id=a.revision""",
+            ([o['markets']['revision_id'] for o in originals], admissions,run['id']))
+    elif run.get('markets'):
         db.execute("""UPDATE public.market_opportunity_revision SET status='checking'
             WHERE run_id=%s AND id=ANY(%s)""",
             (run['id'], [o['markets']['revision_id'] for o in originals]))

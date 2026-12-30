@@ -1,6 +1,7 @@
 // Keep sampled observations separate from frozen, independently checked choices.
 import {count,link,money,node,pct,readJSON,stack,table} from './workspace-ui.js';
 import {fairOdds,number,selection} from './workspace-format.js';
+import {markets as marketPolicy,reviewing} from './paper-review.js';
 import {closingDetail} from './sportsbook-close.js';
 
 export const mainPolicy='main-first-v1';
@@ -25,9 +26,9 @@ const reasons={
   highest_main_ev:'Highest verified EV among mains',
   nearest_then_even:'Nearest alternate in each market, then fair probability closest to 50%',
   comparison_incomplete:'An unresolved comparison prevented a purchase',
-  no_verified_choice:'No candidate passed the independent checks',
-  effective_odds_out_of_range:'After-fee odds outside −300 to +300',
-  insufficient_displayed_size:'Too little depth for the full $10 model',
+  no_verified_choice:'No contender qualified for selection',
+  effective_odds_out_of_range:'After-fee odds outside the configured range',
+  insufficient_displayed_size:'Too little depth for the full risk model',
   classification_changed:'Main line or role changed during verification',
   main_anchor_missing:'No verified sportsbook main line',
   main_anchor_conflict:'Conflicting sportsbook main lines',
@@ -59,7 +60,7 @@ export function comparison(decision,{title,when},delays={}) {
   }
   if (!decision.candidates) return body;
   body.append(note(quantity(decision.candidates.length,'contender')+' · '+
-    count(decision.candidates.filter(c=>c.reason===null).length)+' verified'));
+    count(decision.candidates.filter(c=>c.reason===null).length)+' qualified'));
   for (const c of decision.candidates) {
     const selected=c.id===decision.winner;
     const role=title(c.role)+(c.anchor==null||c.role==='main'?'':' · Main '+point(c.anchor)+' · Distance '+point(c.distance));
@@ -237,7 +238,7 @@ function trail(data,game,decisions,scope,tools) {
         closingDetail(data.closing?.trades[d.id]));
     } else if (d.status&&d.comparison?.winner) add(d.finished_at,'Execution · '+title(d.status)+' · '+mainLabel(d.reason,title));
   }
-  if (!decisions.length) add(null,'No comparison recorded',note(supportingFact(game,decisions,scope,tools,data.settings.version==='markets-1')));
+  if (!decisions.length) add(null,'No comparison recorded',note(supportingFact(game,decisions,scope,tools,marketPolicy(data.settings))));
   render();
   const load=async()=>{
     const status=node('li','Reading recorded checks…');
@@ -282,9 +283,9 @@ function history(data,game,decisions,tools,scope) {
   const body=node('div',undefined,'study-history');
   const time=mins=>game.kickoff?when(new Date(Date.parse(game.kickoff)-mins*60000)):'Unavailable';
   const settings=data.settings;
-  body.append(note('Main opens '+time(settings.main_minutes)+' · Alternates '+time(settings.alternate_minutes)+' · Purchases close '+time(settings.stop_minutes)),
+  body.append(reviewing(settings)?note('Each revision uses its recorded trigger version. Open the opportunity to check its window.'):note('Main opens '+time(settings.main_minutes)+' · Alternates '+time(settings.alternate_minutes)+' · Purchases close '+time(settings.stop_minutes)),
     trail(data,game,decisions,scope,tools));
-  if (settings.version==='markets-1') {
+  if (marketPolicy(settings)) {
     if (scope) body.append(note(count(scope.covered)+' of '+count(scope.opportunities)+(scope.opportunities===1?' opportunity':' opportunities')+' received both requests. '+
       count(scope.range_covered)+' of '+count(scope.purchase_range)+' received both in purchase range.'),
       link('Inspect opportunities and both requests',url({run:data.run.id,panel:'positive',game:game.game,cut:data.market_opportunities.cut}),'research-button'));
@@ -302,7 +303,7 @@ function history(data,game,decisions,tools,scope) {
 function sampleHistory(data,game,{api,when,title}) {
   const body=node('div',undefined,'study-history');
   for (const [version,peak] of Object.entries(game.peaks)) {
-    if (data.settings.version==='markets-1') continue;
+    if (marketPolicy(data.settings)) continue;
     const label=peak.max_qualifying==null?'Unknown':(peak.gaps?'At least ':'')+count(peak.max_qualifying);
     body.append(note(definition(version)+' · Peak choices '+label+' · '+count(peak.attempts)+' comparison groups.'));
   }
@@ -329,7 +330,9 @@ function sampleHistory(data,game,{api,when,title}) {
   const skipped=[],exclusions=[];
   for (const [reason,n] of Object.entries(game.reasons)) {
     if (skipReasons.has(reason)) {
-      skipped.push([mainLabel(reason,title),purchase.length?occurrences(purchase,reason):'—',
+      const label=({edge_below_threshold:'EV below 3%',effective_odds_out_of_range:'After-fee odds outside −300 to +300',
+        insufficient_displayed_size:'Too little depth for the full $10 model'})[reason]||mainLabel(reason,title);
+      skipped.push([label,purchase.length?occurrences(purchase,reason):'—',
         occurrences(Object.values(game.windows),reason)]);
     } else exclusions.push([mainLabel(reason,title),count(n)]);
   }
@@ -380,6 +383,7 @@ function state(data,game,decisions) {
   if (data.run.stopped_at) return 'Stopped';
   if (decisions.some(d=>!d.comparison||['waiting','checking','pending'].includes(d.status))) return 'Awaiting decision';
   if (minutes==null) return 'Time unavailable';
+  if (reviewing(data.settings)) return minutes<=0?'Closed':'Observing';
   if (minutes<=data.settings.stop_minutes) return 'Closed';
   if (minutes>data.settings.main_minutes&&!decisions.length) return 'Observing';
   return minutes>data.settings.alternate_minutes?'Mains open':'Both windows open';
@@ -403,14 +407,14 @@ function preference(decisions) {
     }
     if (!verified.some(row=>row.role==='main')||!verified.some(row=>row.role==='alternate')) continue;
     mixed++;
-    if (c.reason==='highest_main_ev'&&verified.some(row=>row.id===c.winner&&row.role==='main')) {
+    if (verified.some(row=>row.id===c.winner&&row.role==='main')) {
       preferred++;
       if (status==='filled') filled++;
     }
   }
   if (unknown===complete.length) return 'Main vs alternate unavailable · Candidate evidence missing.';
   return (unknown?'At least ':'')+mixed+' of '+complete.length+(complete.length===1?' decision':' decisions')+' had both a verified main and alternate. '+
-    (mixed?preferred+(preferred===1?' main selected · ':' mains selected · ')+filled+' filled.':unknown?'':'Main preference untested.')+
+    (mixed?preferred+(preferred===1?' main selected · ':' mains selected · ')+filled+' filled.':unknown?'':'No mixed comparison.')+
     (unknown?' Evidence incomplete for '+unknown+'.':'');
 }
 
@@ -437,7 +441,7 @@ function supportingFact(game,decisions,scope,{title},markets) {
 export function gameDecisions(data,tools) {
   const {when,url}=tools;
   const m=data.measurements;
-  const markets=data.settings.version==='markets-1';
+  const markets=marketPolicy(data.settings);
   const ledger=data.market_opportunities;
   const scopes=new Map((ledger?.splits||[]).filter(s=>s.dimension==='game').map(s=>[s.key,s]));
   const games=new Map(m.games.map(g=>[g.game,g]));
@@ -495,7 +499,7 @@ export function gameDecisions(data,tools) {
       const summary=node('summary');
       const heading=node('span',undefined,'study-pick-name');
       heading.append(node('strong',game.name||game.game),node('small',when(game.kickoff)));
-      const fact=outcome==='Observing'?'Mains open '+when(new Date(Date.parse(game.kickoff)-data.settings.main_minutes*60000)):
+      const fact=outcome==='Observing'&&!reviewing(data.settings)?'Mains open '+when(new Date(Date.parse(game.kickoff)-data.settings.main_minutes*60000)):
         supportingFact(game,decisions,scope,tools,markets);
       summary.append(heading,node('strong',outcome),node('span',fact,'game-fact'));
       item.append(summary);
@@ -516,7 +520,7 @@ export function gameDecisions(data,tools) {
 }
 
 export function samplingReport(data,{block,when}) {
-  const m=data.measurements, markets=data.settings.version==='markets-1';
+  const m=data.measurements, markets=marketPolicy(data.settings);
   const attempts=data.paper.decisions.filter(d=>d.comparison);
   const comparisons=attempts.filter(d=>d.verified>1);
   const populations=Object.entries(m.by_version);

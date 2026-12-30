@@ -273,6 +273,31 @@ def test_all_positive_coverage_includes_blocked_and_requires_both_sends_on_the_s
     )
     assert result["counts"]["groups"] == 1
 
+    # One interval, two versions. The first, weaker revision has the
+    # only two-leg verdict. The second never passed capacity admission.
+    changes = [
+        revision(1, rule_id="0", ev="1/50", book="a"),
+        revision(2, rule_id="1", ev="1/20", book="b", opportunity_id="1", purchase_range=True),
+    ]
+    for scope in ({"rule_id": "1"}, {"min_ev": "4"}, {"book": "b"}):
+        for status in ("both", "conclusive"):
+            assert not report.summarize(changes, checks[:1], [], filters=dict(scope, checked=status))["rows"]
+        missing = report.summarize(changes, checks[:1], [], filters=dict(scope, checked="missing"))
+        item, = missing["rows"]
+        assert item["matching_revision_ids"] == ["2"]
+        assert item["range_gap_revision_id"] == "2"
+        assert item["revisions"][0]["attempts"][0]["conclusive"]
+        assert missing["counts"]["revisions"] == 1
+        assert not any(missing["counts"][field] for field in
+                       ("covered", "verified", "attempts", "known_credits", "groups", "skipped"))
+        assert missing["metrics"]["verification_coverage"] == dict(numerator=0, denominator=1)
+        assert missing["uncovered_reasons"] == {"verification_capacity": 1}
+    scoped = report.summarize(changes, checks[:1], [], filters={"rule_id": "0", "checked": "both"})
+    assert scoped["rows"][0]["latest_revision_id"] == "1"
+    assert scoped["counts"]["known_credits"] == scoped["counts"]["verified"] == 1
+    assert scoped["counts"]["purchase_range"] == 0
+    assert not report.summarize(changes, checks[:1], [], filters={"rule_id": "0", "min_ev": "4"})["rows"]
+
 
 def test_independent_census_distinguishes_twenty_origins_from_one_actionable_check():
     import json
@@ -416,3 +441,50 @@ def test_export_gap_must_point_to_the_last_strong_revision_and_actual_attempt():
 )
 def test_main_fill_time_boundary(minutes, group):
     assert main_report.timing(fill(45 - minutes)) == group
+
+
+def test_incident_scope_counts_shared_request_and_requires_comparable_recovery():
+    from app.research.paper_review import incidents
+
+    def revision(key, second, reason, league='NBA'):
+        at = (NOW + timedelta(seconds=second)).isoformat()
+        attempt = dict(outcome='inconclusive' if reason else 'economic_skip',committed_at=at,
+                       sportsbook_status='blocked' if reason else 'confirmed',sportsbook_reason=reason,
+                       sportsbook_timely=True,sportsbook_persisted_at=at,sportsbook_requested_at=at,
+                       sportsbook_request_id='shared',conclusive=not reason,explanation=reason,
+                       selected=False,persisted_at=at)
+        return dict(id=key,opportunity_id=key,venue='kalshi',game='game',status='checking',
+                    attempts=[attempt],family='total',league=league)
+
+    failed = [revision(str(i),1,'sgo_http_429') for i in range(2)]
+    other = revision('other',2,None,'NFL')
+    incident, = incidents([*failed,other])
+    assert (incident['state'],incident['requests'],incident['intervals'],incident['games']) == ('new',1,2,1)
+    recovered = revision('ok',3,None)
+    success, = incidents([*failed,other,recovered])
+    assert success['state']=='recovered' and success['id']==incident['id']
+    again = revision('miss',7,'sgo_http_429')
+    again['attempts'][0]['sportsbook_request_id']='another'
+    relapse, = incidents([*failed,other,recovered,again],(NOW,NOW+timedelta(seconds=10)))
+    assert (relapse['state'],relapse['requests'],relapse['prior'],relapse['recent'])==('recurring',2,2,1)
+    missing = revision('no_line',1,'reference_exact_pair_unavailable')
+    unrelated = dict(recovered, game='elsewhere', id='elsewhere')
+    assert incidents([missing,unrelated])[0]['state']=='new'
+    assert incidents([missing,recovered])[0]['state']=='recovered'
+    for cause in ('reference_line_missing','reference_exact_pair_unavailable'):
+        failed_line = dict(revision('no_quote',1,cause),book='fanduel')
+        def later(book,game='game'):
+            return dict(recovered,game=game,book='fanduel',
+                        attempts=[dict(recovered['attempts'][0],checked_reference_book=book)])
+        assert incidents([failed_line,later('fanduel','another')])[0]['state']=='new'
+        assert incidents([failed_line,later('draftkings')])[0]['state']=='new'
+        assert incidents([failed_line,later('fanduel')])[0]['state']=='recovered'
+    attempt = recovered['attempts'][0]
+    attempt.update(selected=True,paper_status='unfilled',paper_finished_at=attempt['persisted_at'],
+                   execution_reason='below_minimum_quantity')
+    assert not incidents([recovered])
+    attempt.update(paper_status='filled',execution_reason='filled',grades=[
+        dict(grade=dict(state=state), recorded_at=(NOW+timedelta(seconds=i)).isoformat())
+        for i,state in enumerate(('pending','unresolved','win'))])
+    corrected, = incidents([recovered])
+    assert corrected['stage']=='grading' and corrected['state']=='recovered'

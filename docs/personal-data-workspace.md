@@ -1,5 +1,8 @@
 # Personal data workspace
 
+[Paper Trading](paper-trading.md) connects Markets offers to their checks,
+trigger versions, simulated purchases and incident history.
+
 The remembered owner login covers Markets, Games, Experiments, Admin, collection
 controls, evidence downloads and APIs. [Open Predict](https://predict.dock108.dev/)
 

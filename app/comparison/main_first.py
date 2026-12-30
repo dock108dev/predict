@@ -54,13 +54,15 @@ def classify(record, ref, inputs, at):
                         'alternate','receipt_sha256','source_at','received_at')} for q in prices])
 
 
-def choose(candidates):
+def choose(candidates, *, threshold=MINIMUM_EV, priority="main_first"):
     """Rank qualified, independently verified terms. Never order by response or SQL id."""
-    eligible = [c for c in candidates if not c.get('reason') and rounded_ev(c['ev']) >= MINIMUM_EV]
+    eligible = [c for c in candidates if not c.get('reason') and rounded_ev(c['ev']) >= threshold]
 
     def best(c):
         return -F(c['ev']), c['id']
 
+    if priority == 'highest_ev' and eligible:
+        return min(eligible, key=best), 'highest_ev'
     mains = [c for c in eligible if c['role'] == 'main']
     if mains:
         return min(mains, key=best), 'highest_main_ev'

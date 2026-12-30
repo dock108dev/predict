@@ -1,5 +1,8 @@
 # Predict
 
+Open [Paper Trading](docs/paper-trading.md) to review positive Markets offers,
+independent checks, simulated purchases and trigger history.
+
 The [personal server](https://predict.dock108.dev/) requires the existing owner
 login. Open **Markets** for current prices, offer details and **Verify**,
 **Games** for upcoming games and market comparisons, or **Experiments** for

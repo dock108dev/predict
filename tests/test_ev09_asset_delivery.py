@@ -231,7 +231,7 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(f"<title>{title}</title>", html)
                 self.assertIn('data-workspace-nav', html)
             navigation = await (await client.get('/view/current/workspace-nav.js')).text()
-            for title in ('Markets', 'Games', 'Experiments', 'Admin'):
+            for title in ('Markets', 'Games', 'Paper Trading', 'Admin'):
                 self.assertIn(f"label:'{title}'", navigation)
             self.assertNotIn("label:'Audit'", navigation)
             self.assertNotIn("label:'Watchlist'", navigation)

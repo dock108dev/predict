@@ -989,9 +989,9 @@ async def exercise_portfolio_replay(page, home, data):
 
     await page.route(path, failed_read, times=1)
     await page.goto(home)
-    await expect(page.get_by_text("Loading experiment…")).to_be_visible()
+    await expect(page.get_by_text("Reading paper decisions…")).to_be_visible()
     release.set()
-    retry = page.get_by_role("button", name="Retry experiment")
+    retry = page.get_by_role("button", name="Retry Paper Trading")
     await expect(retry).to_be_visible()
     await check_layout(page, "portfolio-retry")
 
@@ -1340,6 +1340,201 @@ def main_grade(db, trade, state):
         WHERE observation_id=%s""",
         (Jsonb(grade), trade["observation_id"]),
     )
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class PaperReviewer(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+
+    async def test_review_filters_rules_and_stop(self):
+        from app.storage import market_opportunities, verified_paper
+        from app.collection import availability_worker
+        from tests.main_first_fixture import publish, transport, response, verify
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        errors = []
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as pw,
+        ):
+            browser = await pw.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            page = await browser.new_page(viewport=dict(width=360, height=844))
+            page.set_default_timeout(7500)
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            home = str(server.make_url("/experiments?view=availability&paper=1"))
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+
+                async def capture(name):
+                    await page.evaluate("document.fonts.ready")
+                    for theme in ("light", "dark"):
+                        await page.evaluate(
+                            "(theme) => document.documentElement.dataset.theme = theme",
+                            theme,
+                        )
+                        for width in (320, 390, 540, 768, 1280):
+                            await page.set_viewport_size(dict(width=width, height=844))
+                            await check_layout(page, f"{name}-{theme}-{width}")
+                            if folder := os.getenv("PREDICT_REVIEW_SCREENS"):
+                                await page.screenshot(
+                                    path=Path(folder) / f"{name}-{theme}-{width}.png"
+                                )
+
+                await page.goto(home)
+                await expect(page.get_by_text("Reviewer off")).to_be_visible()
+                await capture("off")
+                await page.get_by_role("button", name="Review start").press("Enter")
+                dialog = page.get_by_role("dialog")
+                await expect(dialog).to_contain_text("sportsbook credits")
+                await dialog.get_by_role("button", name="Start Paper Trading").click()
+                await expect(
+                    page.get_by_text("No positive offers recorded", exact=False)
+                ).to_be_visible()
+                await capture("empty")
+                with self.connect() as db:
+                    publish(db)
+                    market_opportunities.maintain(db)
+                    async with transport(response) as native:
+                        await verify(db, native)
+                        job = verified_paper.claim(db, "kalshi")
+                        assert job
+                        await availability_worker._verify_one(db, native, job)
+                    trade = db.execute(
+                        "SELECT * FROM verified_paper_attempt WHERE status='filled'"
+                    ).fetchone()
+                    assert trade
+                    main_grade(db, trade, "win")
+
+                await page.get_by_role("button", name="Refresh").click()
+                rows = page.locator(".market-interval")
+                await expect(rows).to_have_count(2)
+                await capture("offers")
+                await expect(rows.filter(has_text="Alternate")).to_contain_text(
+                    "A verified main took priority"
+                )
+                api = str(server.make_url("/api/research/workspace/availability"))
+                if folder := os.getenv("PREDICT_REVIEW_SCREENS"):
+                    report = await page.request.get(api)
+                    (Path(folder) / "offers.json").write_bytes(await report.body())
+                    export_url = await page.get_by_role(
+                        "link", name="Export full run ZIP"
+                    ).evaluate("el => el.href")
+                    exported = await page.request.get(export_url)
+                    assert exported.ok
+                    (Path(folder) / "offers.zip").write_bytes(await exported.body())
+                chosen = rows.filter(has_text="Filled")
+                summary = chosen.locator(":scope > summary")
+                await summary.press("Enter")
+                await expect(chosen).to_contain_text("Local validation · Consistent")
+                await expect(chosen).to_contain_text("Current result · Win")
+                await capture("evidence")
+                await page.get_by_role("button", name="Refresh").click()
+                await expect(chosen).to_have_attribute("open", "")
+                await page.get_by_text("Filters & sort").click()
+                await page.get_by_label("Latest outcome").select_option("unselected")
+                await page.get_by_role("button", name="Apply filters").click()
+                await expect(rows).to_have_count(1)
+                await expect(rows).to_contain_text("Qualified but unselected")
+                async with page.expect_download() as download:
+                    await page.get_by_role("link", name="Filtered CSV").click()
+                path = await (await download.value).path()
+                matches = list(csv.DictReader(StringIO(path.read_text())))
+                assert [row["outcome"] for row in matches] == ["unselected"]
+                await page.get_by_role("link", name="Settings", exact=True).click()
+                await capture("settings")
+                await page.get_by_label("Minimum odds").fill("0")
+                await page.get_by_role("button", name="Preview changes").click()
+                await expect(
+                    page.locator(".review-editor [role=status]")
+                ).to_contain_text("Preview unavailable")
+                await page.get_by_role("button", name="Discard draft").click()
+                await page.get_by_label("Minimum EV (%)").fill("5.00")
+                await page.get_by_role("button", name="Preview changes").click()
+                await expect(page.locator(".review-preview")).to_contain_text(
+                    "2 retained revisions"
+                )
+                await page.get_by_role(
+                    "button", name="Apply to future decisions"
+                ).click()
+                await expect(
+                    page.get_by_text("Future triggers · Version 1")
+                ).to_be_visible()
+                # Both lines received checks under version 0. The rule change
+                # retains the interval without reopening the purchased game.
+                with self.connect() as db:
+                    market_opportunities.maintain(db)
+                scope = home + "&panel=positive&rule_id=1&checked="
+                await page.goto(scope + "both")
+                await expect(
+                    page.get_by_text("No positive offers recorded", exact=False)
+                ).to_be_visible()
+                await page.goto(scope + "missing")
+                await expect(rows).to_have_count(2)
+                await expect(page.locator(".review-counts")).to_contain_text("0 / 2")
+                await expect(rows.first.locator("summary")).to_contain_text("Rule 1")
+                await expect(rows.first.locator("summary")).to_contain_text("No check")
+                await rows.first.locator("summary").press("Enter")
+                await expect(rows.first).to_contain_text("Outside filters")
+                await expect(rows.first).to_contain_text("Check #")
+                async with page.expect_download() as download:
+                    await page.get_by_role("link", name="Filtered CSV").click()
+                path = await (await download.value).path()
+                matches = list(csv.DictReader(StringIO(path.read_text())))
+                assert len(matches) == 2
+                for record in matches:
+                    assert (
+                        record["covered"]
+                        == record["verified"]
+                        == record["filled"]
+                        == "False"
+                    )
+                    assert (
+                        record["attempt_count"] == "0"
+                        and record["revision_count"] == "1"
+                    )
+                await page.get_by_role("link", name="Clear filters").click()
+                await expect(rows.get_by_text("Filled", exact=True)).to_have_count(1)
+                await page.get_by_role("button", name="Stop Paper Trading").click()
+                await expect(
+                    page.get_by_role("button", name="Review start")
+                ).to_be_visible()
+                await page.get_by_role("link", name="Purchases").click()
+                await expect(rows).to_have_count(1)
+                with self.connect() as db:
+                    main_grade(db, trade, "loss")
+                await page.reload()
+                await expect(page.get_by_text("Results changed")).to_be_visible()
+                await capture("stale")
+                await page.get_by_role("link", name="Refresh opportunities").click()
+                await expect(rows).to_contain_text("Loss")
+                await page.route(
+                    api + "*",
+                    lambda route: route.fulfill(status=503, json={"error": "Offline"}),
+                    times=1,
+                )
+                await page.reload()
+                await expect(
+                    page.get_by_role("button", name="Retry Paper Trading")
+                ).to_be_visible()
+                await capture("error")
+                await page.get_by_role("button", name="Retry Paper Trading").click()
+                await expect(rows).to_contain_text("Loss")
+                assert not errors
+            await browser.close()
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")

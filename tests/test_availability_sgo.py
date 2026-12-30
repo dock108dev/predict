@@ -614,3 +614,27 @@ async def test_handoff_leaves_an_unfinished_page_alone(tmp_path, change):
     assert worker.request_lock.locked() and worker.page_in_progress
     worker.transport.fetch.assert_not_awaited()
     worker.usage_reader.assert_not_awaited()
+
+
+@run_async
+async def test_reviewer_anchor_reconciles_uncertain_charge_without_inferring_a_dispatch(tmp_path):
+    from app.storage.availability_checks import reviewer_pull_id
+    from scripts.reconcile_market_opportunities import reservations
+
+    worker, args, _ = await setup(tmp_path)
+    keys = [dict(possible_pull_id=reviewer_pull_id('run',i), observation_id=str(i)) for i in (1,2)]
+    worker.transport.fetch.side_effect = lambda *_: PageResponse(503,b'unavailable',now().isoformat(),None)
+    evidence, page = await sgo.fetch(worker.service, **args, markets=True, pull_id=keys[1]['possible_pull_id'])
+    assert page is None and evidence['request_id'] and evidence['credits'] is None
+    # Simulate loss of the SQL reply after the account ledger was charged.
+    attempts = [dict(id=str(i),sportsbook_request_id='',sportsbook_credits='') for i in (1,2)]
+    audit = reservations(tmp_path/'ledger','run',keys,attempts)
+    assert audit['unresolved_objects']==1 and not audit['unmatched_requests']
+    row, = audit['reservations']
+    assert row['anchor']=='2' and not row['linked_to_saved_request'] and row['status']=='interrupted'
+    for attempt in attempts:
+        attempt['sportsbook_request_id']=evidence['request_id']
+    audit = reservations(tmp_path/'ledger','run',keys,attempts)
+    assert audit['unresolved_objects']==1 and audit['reservations'][0]['linked_to_saved_request']
+    assert not reservations(tmp_path/'ledger','unrelated',[],[])['reservations']
+    worker.transport.fetch.assert_awaited_once()

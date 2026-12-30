@@ -18,7 +18,7 @@ SETTINGS = dict(version='availability-1', net_win_usd='25', minimum_ev='3/100',
 WINDOW = timedelta(milliseconds=SETTINGS['result_window_ms'])
 
 
-def control(db, action, expected_run):
+def control(db, action, expected_run, rule_id=None):
     """A stale tab cannot stop a later run or restart one the owner stopped."""
     from app.research.workspace import SelectionError
     from .native_trading import PUBLICATION_LOCK
@@ -30,14 +30,14 @@ def control(db, action, expected_run):
         prior = db.execute("""SELECT id::text,stopped_at FROM public.availability_run
             ORDER BY started_at DESC LIMIT 1 FOR UPDATE""").fetchone()
         active = prior and prior['stopped_at'] is None
-        if (prior and prior['id']) != expected_run or action not in ('start', 'start_paper', 'start_main', 'start_markets', 'stop'):
+        if (prior and prior['id']) != expected_run or action not in ('start', 'start_paper', 'start_main', 'start_markets', 'start_reviewer', 'stop'):
             raise SelectionError('Study changed. Refresh before changing the run.')
-        if action in ('start', 'start_paper', 'start_main', 'start_markets') and not active:
+        if action in ('start', 'start_paper', 'start_main', 'start_markets', 'start_reviewer') and not active:
             run = str(uuid4())
             settings = SETTINGS
             if action == 'start_paper':
                 settings = dict(SETTINGS, paper_policy=verified_paper.POLICY, execution_window_ms=5000)
-            elif action in ('start_main', 'start_markets'):
+            elif action in ('start_main', 'start_markets', 'start_reviewer'):
                 from app.comparison import main_risk
                 from .main_sampler import ORIGINAL_RETRY
                 settings = dict(version='availability-2', paper_policy=main_first.POLICY, retry_policy=ORIGINAL_RETRY,
@@ -45,15 +45,27 @@ def control(db, action, expected_run):
                     observation_hours=24, main_minutes=60, alternate_minutes=30, stop_minutes=5,
                     cooldown_seconds=int(main_first.COOLDOWN.total_seconds()), execution_window_ms=5000,
                     dispatch_target_ms=1000, result_window_ms=5000, reference='sportsgameodds', venues=list(VENUES))
-                if action == 'start_markets':
+                if action in ('start_markets', 'start_reviewer'):
                     from .main_sampler import SURPLUS_RETRY
                     from .native_trading_dashboard import ALTERNATE_ODDS_LIMIT
                     settings.update(version='markets-1', retry_policy=SURPLUS_RETRY, cooldown_seconds=0,
                                     discovery='positive_after_fees', net_win_usd='25',
                                     alternate_odds_limit=ALTERNATE_ODDS_LIMIT, admission='markets_first')
+            if action == 'start_reviewer':
+                from .paper_configuration import latest
+                version, rules = latest(db)
+                if rule_id is not None and rule_id != version:
+                    raise SelectionError('Paper rules changed. Refresh before starting.')
+                settings.update(version='markets-2', rule_id=version, rules=rules,
+                    risk_usd=str(Fraction(rules['risk_cents'],100)),
+                    minimum_ev=str(Fraction(rules['minimum_ev_bps'],10000)),
+                    odds=[rules['min_odds'],rules['max_odds']], main_minutes=rules['main_minutes'],
+                    alternate_minutes=rules['alternate_minutes'], stop_minutes=rules['stop_minutes'])
             created = db.execute('INSERT INTO public.availability_run(id,settings) VALUES (%s,%s) RETURNING started_at',
                                  (run, Jsonb(settings))).fetchone()
-            if action == 'start_markets':
+            if action in ('start_markets', 'start_reviewer'):
+                if action == 'start_reviewer' and version != '0':
+                    db.execute('UPDATE public.availability_run SET current_rule_id=%s WHERE id=%s', (version, run))
                 from .market_delivery import start
                 start(db, run, created['started_at'])
         elif action == 'stop' and active:
@@ -71,7 +83,7 @@ def control(db, action, expected_run):
 
 def active_run(db):
     # Never hold a control lock over HTTP.
-    return db.execute("""SELECT id,started_at,stopped_at,pressure,settings->>'version'='markets-1' AS markets,
+    return db.execute("""SELECT id,started_at,stopped_at,pressure,settings->>'version' IN ('markets-1','markets-2') AS markets,
         settings->'alternate_odds_limit' AS alternate_odds_limit,settings->>'paper_policy' AS paper_policy,
         settings->>'retry_policy' AS retry_policy FROM public.availability_run
         WHERE stopped_at IS NULL""").fetchone()

@@ -2,11 +2,12 @@
 
 from collections import Counter, defaultdict
 import csv
-from io import TextIOWrapper
+from io import StringIO, TextIOWrapper
+from fractions import Fraction as F
 import json
 
-from app.storage.store import hashed
-from . import verified_grades
+from app.storage.store import hashed, stamp
+from . import paper_review, verified_grades
 from .workspace import SelectionError
 
 CONCLUSIVE = {"confirmed", "price_moved", "insufficient_depth", "edge_below_threshold"}
@@ -24,15 +25,23 @@ GRADE_COLUMNS = ("id", "observation_id", "recorded_at", "grade")
 def revisions(db, run_id, *, full=False):
     # The export carries the original witnesses. Do not deserialize full L2 books
     # or duplicate their bytes in the ordinary report.
-    columns = """original#>>'{row,game}' AS name, original#>>'{row,venue}' AS venue,
-        original#>>'{row,selection_label}' AS selection_label, original#>>'{row,kickoff}' AS kickoff,
-        original#>>'{row,family}' AS family, original#>>'{row,line}' AS line,
-        original#>>'{row,side}' AS side"""
+    columns = """a.row->>'game' AS name, a.row->>'venue' AS venue,
+        a.row->>'selection_label' AS selection_label, a.row->>'kickoff' AS kickoff,
+        a.row->>'family' AS family, a.row->>'line' AS line, a.row->>'side' AS side,
+        a.row->>'league' AS league, a.row->>'line_role' AS role, a.reference->>'book' AS book,
+        a.markets->>'rule_id' AS rule_id, a.markets->>'ev' AS ev,
+        a.markets->>'effective_odds' AS odds, a.book#>>'{levels,0,quantity}' AS available"""
+    join = """ CROSS JOIN LATERAL jsonb_to_record(original)
+              a("row" jsonb, reference jsonb, markets jsonb, book jsonb)"""
+    installed = db.execute("SELECT to_regclass('public.paper_rule') IS NOT NULL AS ok").fetchone()['ok']
+    source = ("evidence AS original FROM public.paper_revision_evidence" if installed
+              else "original FROM public.market_opportunity_revision")
     with db.cursor(name="markets_revisions") as cursor:
         cursor.execute("""SELECT id::text, run_id::text, opportunity_id::text, game, offer_id,
             selection_key, cause, observed_at, purchase_range, status, closed_at, close_reason, """
-            + ("original" if full else columns) + """
-            FROM public.market_opportunity_revision WHERE run_id=%s ORDER BY id::bigint""", (run_id,))
+            + ("corroboration, admission_faults, " if installed else "NULL AS corroboration, NULL AS admission_faults, ")
+            + (source if full else columns + " FROM public.market_opportunity_revision " + join)
+            + " WHERE run_id=%s ORDER BY id::bigint", (run_id,))
         for record in cursor:
             for clock in ("observed_at", "closed_at"):
                 if record[clock]:
@@ -46,13 +55,16 @@ def _page_evidence(db, run_id, rows):
     wanted = {int(r["id"]): r for item in rows for r in item["revisions"]}
     if not wanted:
         return
+    source = ("(SELECT id,run_id,evidence AS original FROM public.paper_revision_evidence) e"
+              if db.execute("SELECT to_regclass('public.paper_rule') IS NOT NULL AS ok").fetchone()['ok']
+              else "public.market_opportunity_revision")
     for record in db.execute("""SELECT id, original->'markets' AS markets,
         original#>'{row,liquidity}' AS terms, original#>>'{row,period}' AS period,
         original#>>'{row,revision}' AS revision, original#>>'{book,received_at}' AS received_at,
         original#>>'{book,source_at}' AS source_at, original#>>'{book,levels,0,quantity}' AS quantity,
         original#>>'{book,levels,0,price}' AS price, original->'reference' AS reference,
         original#>>'{classification,role}' AS role
-        FROM public.market_opportunity_revision WHERE run_id=%s AND id=ANY(%s)""", (run_id, list(wanted))):
+        FROM """ + source + " WHERE run_id=%s AND id=ANY(%s)", (run_id, list(wanted))):
         wanted[record.pop("id")].update(record)
 
 
@@ -163,10 +175,10 @@ def _ratio(n, d):
     return dict(numerator=n, denominator=d)
 
 
-def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=False):
+def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=False, window=None):
     """Count each level independently before joining one-to-many evidence."""
+    from .availability_report import _selection_text
     filters = filters or {}
-    members = defaultdict(list)
     groups = {}
     requests = {}
     revisions_by_id = {}
@@ -183,7 +195,6 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
         if not revision:
             raise SelectionError("A verification attempt is missing its Markets revision.")
         revision["attempts"].append(member)
-        members[revision["opportunity_id"]].append(member)
         member["grades"] = history[member["id"]]
         if member["main_decision"]:
             groups[member["episode"]] = member["main_decision"]
@@ -194,10 +205,18 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
                 member["explanation"] = choice["reason"]
             else:
                 member.update(outcome="comparison_pending", explanation="comparison_pending")
+    faults = paper_review.incidents(revisions_by_id.values(),window)
     summaries = []
-    for key, changes in intervals.items():
+    checked = []
+    peaks = {}
+    for key, history_rows in intervals.items():
+        # Match evidence before reducing to one opportunity. Only the expanded
+        # timeline and its comparison links can draw on out-of-scope revisions.
+        changes = [r for r in history_rows if paper_review.matches_revision(r, filters)] if filters else history_rows
+        if not changes:
+            continue
         first, last = changes[0], changes[-1]
-        checks = members[key]
+        checks = [m for r in changes for m in r["attempts"]]
         outcome, reason = _outcome(last, checks)
         interval = {k: first[k] for k in ("run_id", "opportunity_id", "game", "offer_id", "selection_key",
                     "observed_at", "venue", "name", "family", "side", "line", "selection_label")}
@@ -211,6 +230,8 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
                         qualified=any(m["qualified"] for m in checks), selected=any(m["selected"] for m in checks),
                         filled=outcome == "filled", skipped=any(m["outcome"] == "economic_skip" for m in checks))
         _range_gap(interval, changes)
+        if not paper_review.matches_summary(interval, filters):
+            continue
         if filters.get("gap") and not interval["range_gap_reason"]:
             continue
         if filters.get("game") and filters["game"] != interval["game"]:
@@ -220,12 +241,21 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
         if filters.get("outcome") and filters["outcome"] != outcome:
             continue
         search = filters.get("search", "").casefold().strip()
-        if search and not any(search in str(interval[k]).casefold() for k in
+        if search and search not in _selection_text(interval).casefold() and not any(search in str(interval[k]).casefold() for k in
                               ("name", "selection_label", "family", "line", "side", "reason", "opportunity_id")):
             continue
+        if len(changes) != len(history_rows):
+            interval["matching_revision_ids"] = [r["id"] for r in changes]
+        if filters.get("sort") == "ev":
+            peaks[key] = max(F(r["ev"]) for r in changes)
+        checked.extend(checks)
         summaries.append(interval)
-    summaries.sort(key=lambda s: int(s["latest_revision_id"]), reverse=True)
-    checked = [a for s in summaries for a in members[s["opportunity_id"]]]
+    if filters.get("sort") == "ev":
+        summaries.sort(key=lambda s: peaks[s["opportunity_id"]], reverse=True)
+    elif filters.get("sort") == "oldest":
+        summaries.sort(key=lambda s: int(s["origin_revision_id"]))
+    else:
+        summaries.sort(key=lambda s: int(s["latest_revision_id"]), reverse=True)
     for member in checked:
         if member["sportsbook_requested_at"] and member["sportsbook_request_id"]:
             request = member["sportsbook_request_id"]
@@ -276,29 +306,60 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
     decisions = {}
     for item in rows:
         item["revisions"] = intervals[item["opportunity_id"]]
-        for m in members[item["opportunity_id"]]:
-            if m["episode"] in groups:
-                decisions[m["episode"]] = groups[m["episode"]]
-    return dict(counts=counts, outcomes=outcomes, metrics=metrics, rows=rows, decisions=decisions, results=totals, splits=splits,
+        for revision in item["revisions"]:
+            for m in revision["attempts"]:
+                if m["episode"] in groups:
+                    decisions[m["episode"]] = groups[m["episode"]]
+    return dict(counts=counts, incidents=faults, outcomes=outcomes, metrics=metrics, rows=rows, decisions=decisions, results=totals, splits=splits,
                 range_uncovered_reasons=Counter(s["range_gap_reason"] for s in summaries if s["range_gap_reason"]),
                 uncovered_reasons=Counter(s["reason"] for s in summaries if not s["covered"]),
                 attempt_outcomes=Counter(m["outcome"] for m in checked), page=page,
                 has_next=start+size < len(summaries), filters=filters)
 
 
-def read(db, run, at, attempts, gaps, **options):
+def read(db, run, at, attempts, gaps, *, compact=False, **options):
     grades = _grades(db, run["id"])
     frontier = _frontier(db, run["id"], at)
     changes = list(revisions(db, run["id"]))
+    versions = []
+    if run["settings"]["version"] == "markets-2":
+        from app.storage.paper_configuration import history
+        versions = [v for v in history(db) if not run["stopped_at"] or not v["effective_at"]
+                    or v["effective_at"] <= run["stopped_at"]]
     # A mutable correction or a late leg invalidates the read even if no new
     # observation has been admitted. Never splice two cuts together.
+    # Snapshot tokens are local to this installation. A late receipt changes
+    # the row version even when its disposition and all send clocks stay put.
+    membership = attempts
+    if run["settings"]["version"] == "markets-2":
+        versions_by_id = db.execute("""SELECT o.id::text, o.xmin::text AS observed, p.xmin::text AS paper
+            FROM public.availability_observation o LEFT JOIN public.verified_paper_attempt p ON p.observation_id=o.id
+            WHERE o.run_id=%s ORDER BY o.id""",(run["id"],)).fetchall()
+        membership = [versions_by_id, [[a["id"], a["grade_state"], a["grade_reason"]] for a in attempts]]
     cut = hashed([run["id"], run["settings"], run["stopped_at"], frontier, gaps, grades,
-                  [[r["id"], r["status"], r["closed_at"], r["close_reason"]] for r in changes],
-                  attempts])
-    report = summarize(changes, attempts, grades, **options)
+                  [[r["id"], r["status"], r["closed_at"], r["close_reason"],r["corroboration"],r["admission_faults"]] for r in changes], versions,
+                  membership])
+    # Use a stable evidence clock. Reloading an unchanged report must not
+    # move an incident from one comparison period to the other.
+    clocks = [run["started_at"],run["stopped_at"]]
+    clocks.extend(g["recorded_at"] for g in grades)
+    for r in changes:
+        clocks.extend([r["observed_at"],r["closed_at"],*(r["admission_faults"] or {}).values()])
+    for m in attempts:
+        clocks.extend(m.get(k) for k in ("committed_at","persisted_at","paper_finished_at"))
+    through = max(stamp(c) for c in clocks if c)
+    report = summarize(changes, attempts, grades, window=(run["started_at"],through), **options)
+    report["incident_through"] = through.isoformat()
     if not options["full"]:
         _page_evidence(db, run["id"], report["rows"])
-    report.update(frontier=frontier, cut=cut)
+        if compact:
+            from .availability_report import _records
+            visible = {int(a["id"]): a for item in report["rows"]
+                       for rev in item["revisions"] for a in rev["attempts"]}
+            if visible:
+                for row in _records(db, run["id"], None, paper=True, ids=list(visible)):
+                    visible[int(row["id"])].update(row)
+    report.update(frontier=frontier, cut=cut, versions=versions)
     return report
 
 
@@ -320,7 +381,7 @@ def archive_tables(archive, db, report, csv_value):
 
     rows = ledger["rows"]
     write("intervals.csv", INTERVAL_COLUMNS, rows)
-    write("revisions.csv", REVISION_COLUMNS, revisions(db, run["id"], full=True))
+    write("revisions.csv", REVISION_COLUMNS + ("corroboration","admission_faults"), revisions(db, run["id"], full=True))
     write("grades.csv", GRADE_COLUMNS, _grades(db, run["id"]))
     groups = defaultdict(list)
     requests = {}
@@ -353,7 +414,21 @@ def archive_tables(archive, db, report, csv_value):
     write("fills.csv", ("id", "market_revision_id", "offer_id", "paper_finished_at", "execution_receipt",
           "execution_modeled_stake_usd", "execution_modeled_expected_profit_usd", "grade_state",
           "grade_result_head_id", "grade_pnl_usd"), fills)
-    manifest = dict(version="markets-1", cut=ledger["cut"], as_of=report["as_of"],
+    if run["settings"]["version"] == "markets-2":
+        from app.storage.availability_checks import reviewer_pull_id
+        # Only an actual account trace can establish which member anchored
+        # the reservation. Never count possible anchors as paid requests.
+        write("reservation_keys.csv", ("run_id","observation_id","possible_pull_id"),
+              (dict(run_id=run["id"],observation_id=mid,possible_pull_id=reviewer_pull_id(run["id"],mid))
+               for ids in groups.values() for mid in ids))
+        write("rules.csv", ("id", "prior_id", "effective_at", "rules"),ledger["versions"])
+        write("incidents.csv", ("id","stage","source","scope","cause","state","first_at","last_at",
+              "success_at","response_at","economic_at","economic_reason",
+              "intervals","games","requests","eligible","prior","recent"),ledger["incidents"])
+        write("incident_members.csv", ("incident_id","revision_id","opportunity_id"),
+              (dict(incident_id=key,revision_id=r["id"],opportunity_id=item["opportunity_id"])
+               for item in rows for r in item["revisions"] for key in set(r.get("incident_ids",()))))
+    manifest = dict(version=run["settings"]["version"], cut=ledger["cut"], as_of=report["as_of"],
                     run_id=run["id"], settings=run["settings"], scope="full_run", filters={},
                     time_zone="America/New_York", frontier=ledger["frontier"], gaps=report["gaps"],
                     file_counts=file_counts, metrics=ledger["metrics"],
@@ -363,3 +438,18 @@ def archive_tables(archive, db, report, csv_value):
                                      opportunities="One row per admitted comparison member",
                                      grades="Grade versions by fill in recorded order"))
     archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, allow_nan=False))
+
+
+def scoped_csv(db, run_id, cut, filters):
+    """Use the same summary and selection as the screen, before pagination."""
+    from . import availability_report as reports
+    report = reports.read(db,run_id=run_id,opportunity_filters=filters,full_measurements=True,offers_only=True)
+    ledger = report.get("market_opportunities")
+    if not ledger or cut != ledger["cut"]:
+        raise SelectionError("The report changed. Refresh before exporting matching opportunities.")
+    output = StringIO()
+    writer = csv.writer(output)
+    writer.writerow((*INTERVAL_COLUMNS,"cut","filters"))
+    for item in ledger["rows"]:
+        writer.writerow([*(reports._csv_value(item[k]) for k in INTERVAL_COLUMNS),cut,reports._csv_value(filters)])
+    return output.getvalue()

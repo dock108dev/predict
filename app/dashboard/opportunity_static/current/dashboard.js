@@ -1609,7 +1609,9 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
   const gameId = nativeEvent && row.member_start ? `${row.venue}:${nativeEvent}` : row.source_event_id;
   const game = gameId ? link('View game', '/games?' + new URLSearchParams({upcoming_game:gameId,
     upcoming_start:row.member_start || row.kickoff, sport:row.league})) : null;
-  inspectorActions.replaceChildren(...[selected.verification && inspectorVerify, game].filter(Boolean));
+  const paper = row.id && ['kalshi','polymarket_us'].includes(row.venue) ?
+    link('Paper history', '/experiments?' + new URLSearchParams({view:'availability',paper:'1',panel:'positive',offer:row.id})) : null;
+  inspectorActions.replaceChildren(...[selected.verification && inspectorVerify, game, paper].filter(Boolean));
   if (!inspector.open) {
     inspector.show();
     inspectorBack.focus({preventScroll: true});

@@ -135,3 +135,20 @@ and ten views. Keyboard checks exercised game expansion, trade inspection,
 dialog dismissal and Back. These are local desktop Chromium observations.
 Physical Safari, installed behavior, live operation and owner acceptance
 remain unverified.
+
+## Paper Trading reviewer
+
+These captures compare the Markets study on `8af00202` with the reviewer on the same synthetic two-line Kalshi fixture. Chromium used an 844 px viewport height, a disposable PostgreSQL 16 database and injected exchange and reference responses. The timestamps, account state and paper purchases are illustrative.
+
+| View | Markets study | Reviewer | First offer |
+| --- | --- | --- | --- |
+| 390 px dark | [Before](paper/before-390.png) | [After](paper/after-390.png) | Previously below the fold, now a complete first row starting near y=696. |
+| 1280 px light | [Before](paper/before-1280.png) | [After](paper/after-1280.png) | Starts near y=486, previously y=504. Observed and independently checked EV now align across outcomes. |
+
+Additional rendered checks cover the [light phone](paper/after-light-390.png) and [dark desktop](paper/after-dark-1280.png).
+
+The Offers view keeps search visible and moves the remaining display filters into a disclosure. Summary links lead to the evidence behind a count. Open faults cover the whole run. Settings keeps draft, preview and prospective changes separate from display filters. Stop stays available above the tabs.
+
+An independent walkthrough exposed three misleading conclusions. A higher-EV alternate now says that a verified main took priority. Confirmed terms can still fail the economic threshold, so the comparison counts qualified contenders. A successful check and subsequent failure to fill are reported separately. The retest also found all three admission delays in a recovered incident’s offer timeline.
+
+`PaperReviewer` in `browser_tests/test_availability_study.py` checks 320, 390, 540, 768 and 1280 px in both themes. Off, empty, populated, expanded, settings, stale and error states passed 70 document-width checks. The journey exercises keyboard activation, refresh with an expanded offer, filtered CSV reconciliation, invalid input, prospective rule application, Stop, a grade correction and retry after an HTTP error. Set `PREDICT_REVIEW_SCREENS` to a disposable output directory to capture the states. This pass leaves physical mobile Safari, assistive technology and live operation unverified.

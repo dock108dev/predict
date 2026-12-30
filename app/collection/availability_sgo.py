@@ -99,6 +99,23 @@ def _markets_room(worker, at, objects, evidence):
     return max(0, turns - 1)
 
 
+def defer_weak(service):
+    """Reuse the last local rate refusal for at most one result window.
+
+    This is only an admission hint. It never authorizes a read, survives
+    restart, or delays a purchase-range comparison. An account rebind,
+    clock reversal or rate rollover immediately invalidates the snapshot.
+    """
+    worker = getattr(service, 'workers', {}).get('sportsgameodds')
+    sample = getattr(worker, 'availability_rate_refusal', None)
+    if not sample:
+        return False
+    window, checked, rate, requests = sample
+    now = worker.now()
+    return (worker.window_id == window and checked <= now < min(checked + WINDOW, rate['next_at'])
+            and not weak_turn_available(rate, requests, now, WINDOW.total_seconds()))
+
+
 def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evidence=None):
     """Apply study-only ceilings inside the shared slot, before reservation."""
     ledger, window = worker.ledger, worker.window_id
@@ -111,7 +128,9 @@ def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evide
         requests += _markets_room(worker, at, objects, evidence)
         if rate['available'] < 1 + requests:
             raise Blocked('sgo_request_headroom')
+        worker.availability_rate_refusal = None
         if weak_only and not weak_turn_available(rate, requests, at, WINDOW.total_seconds()):
+            worker.availability_rate_refusal = (window, at, rate.copy(), requests)
             raise Blocked('sgo_purchase_headroom')
         return objects, requests
     cycle = ledger.rolling_objects(window, since=at - timedelta(minutes=15), lane=LANE)
@@ -303,7 +322,7 @@ def _check_event(page, event_id, league, start):
         raise Blocked('sgo_event_unavailable')
 
 
-async def _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only):
+async def _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only, pull_id=None):
     params = worker.params(event_ids=[event_id], include_alternates=True)
     params['bookmakerID'] = ','.join(BEST_BOOKS)
     protected = _protected(worker)
@@ -363,6 +382,8 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
         protect_capacity=lambda: protected, plan_ordinary=True, expected_reset_day=worker.expected_reset_day,
         request_deadline=lambda: deadline, receipt_retainer=retain)
     collector.observe_progress = progress
+    if pull_id:
+        collector.pull_id = pull_id
     try:
         page = await collector.fetch(params, worker.key, lane=LANE)
     except ValueError:
@@ -380,7 +401,7 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
 
 
 async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watch=None, freeze=None,
-                markets=False, weak_only=False):
+                markets=False, weak_only=False, pull_id=None):
     """Return JSON-safe transport evidence and a parsed Page or None."""
     evidence = dict(status='unverified', reason=None, event_id=event_id, request_id=None,
                     requested_at=None, received_at=None, receipt_sha256=None, credits=0)
@@ -399,7 +420,7 @@ async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watc
             loop = asyncio.get_running_loop()
             entered = loop.time()
             try:
-                page = await _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only)
+                page = await _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only, pull_id)
                 if not hasattr(worker, 'verification_turn_seconds'):
                     worker.verification_turn_seconds = deque(maxlen=TRACE_LIMIT)
             finally:

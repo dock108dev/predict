@@ -101,7 +101,17 @@ def test_sportsbook_headroom_uses_current_ledger_and_preserves_legacy_share(tmp_
     # Weak scheduling uses the actual oldest charged request and rate.
     with pytest.raises(sgo.Blocked, match='sgo_purchase_headroom'):
         sgo._admit(owner, AT, markets=True, weak_only=True)
+    service.workers = {'sportsgameodds':owner}
+    owner.now = lambda: AT
+    assert sgo.defer_weak(service)
+    owner.window_id = 'new:window'
+    assert not sgo.defer_weak(service)
+    owner.window_id = window
+    owner.now = lambda: AT + timedelta(seconds=5)
+    assert not sgo.defer_weak(service)
+    owner.now = lambda: AT
     sgo._admit(owner, AT, markets=True)
+    assert not sgo.defer_weak(service)
     sgo._admit(owner, AT+timedelta(seconds=12), markets=True, weak_only=True)
     ledger.reserve(window, 'unresolved', objects=1, now=AT)
     with pytest.raises(sgo.Blocked, match='sgo_account_reservation_pending'):
@@ -228,3 +238,22 @@ def test_ordinary_start_during_study_permission_check_revokes_study_turn():
                     await task
             assert sent == ['/ordinary/book'] and not reader.requests
     asyncio.run(exercise())
+
+
+def test_early_slate_costs_only_in_supplementary_simulation(tmp_path):
+    from scripts.replay_paper_capacity import slate
+
+    current = slate(tmp_path/'current', policy='markets')
+    review = slate(tmp_path/'review', policy='review')
+    assert current['captured'] == 4 and review['captured'] == 16
+    for key in ('exchange_bytes', 'paid_requests', 'paired', 'conclusive', 'purchase_paired'):
+        assert current[key] == review[key]
+    same = slate(tmp_path/'one', policy='surplus', early_games=1, lines=12)
+    separate = slate(tmp_path/'many', policy='paced')
+    assert same['paired'] == separate['paired'] == 16
+    assert (same['objects'], separate['objects']) == (5,16)
+    empty = slate(tmp_path/'empty', policy='surplus', fault='empty')
+    assert empty['objects'] == empty['paired'] > 0 and empty['conclusive'] == 0
+    lost = slate(tmp_path/'lost', policy='surplus', fault='uncertain')
+    assert lost['held'] == 1 and lost['paired'] == lost['objects'] == 0
+    assert lost['reasons']['sgo_account_reservation_pending'] == 15

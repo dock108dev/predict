@@ -17,6 +17,11 @@ def combined(job):
     return job['original'].get('verification') == 'combined'
 
 
+def reviewer_pull_id(run_id, observation_id):
+    """Local reservation anchor only. Does not imply a send or membership."""
+    return f'paper.{run_id}.{observation_id}'
+
+
 def claim_event(db, *, extend=None):
     """Claim one event or finish the same cohort at the dispatch boundary."""
     from .native_trading import PUBLICATION_BATCH

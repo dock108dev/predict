@@ -31,7 +31,7 @@ from app.storage.native_trading_sgo_publication import queue_page
 from app.storage.sportsgameodds_reference import prepare_page, upsert_rows
 from app.storage.store import stamp
 from integration_tests.test_main_contention import K, P, add_poly, sports
-from scripts.reconcile_market_opportunities import reconcile
+from scripts.reconcile_market_opportunities import check_reviewer, reconcile
 from tests.latest_board_fixture import LatestBoardFixture
 from tests.main_first_fixture import now, publish, transport
 from tests.test_availability_sportsbook import body
@@ -104,9 +104,9 @@ def burst(writer, books, tick, price, at):
 
 def pending_causes(db, causes):
     """Freeze ingress ordinals before recovery. Never take expected causes from a revision."""
-    for packet in db.execute('SELECT id,source,offers FROM market_delivery ORDER BY id'):
+    for packet in db.execute('SELECT id,source,offers,accepted_at FROM market_delivery ORDER BY id'):
         for i,offer in enumerate(packet['offers']):
-            causes[offer].append(f"{packet['source']}:{packet['id']}:{i}")
+            causes[offer].append((f"{packet['source']}:{packet['id']}:{i}",packet['accepted_at'].isoformat()))
 
 
 def retained(db):
@@ -128,6 +128,12 @@ def audit(db, run, books, causes):
         def rows(name):
             with archive.open(name+'.csv') as stream, TextIOWrapper(stream, encoding='utf-8', newline='') as reader:
                 return list(csv.DictReader(reader))
+        if report['versions']:
+            sources = {o['id']:o for o in db.execute('SELECT id,canonical_game_id,venue FROM native_trading_offer')}
+            check_reviewer(lambda file: rows(file.removesuffix('.csv')), rows('revisions'), rows('opportunities'),
+                {(offer,cause):dict(observed_at=at, game=sources[offer]['canonical_game_id'],
+                                    venue=sources[offer]['venue'])
+                 for offer,entries in causes.items() for cause,at in entries})
         intervals, revisions, attempts = [rows(name) for name in ('intervals','revisions','opportunities')]
     by_game = defaultdict(list)
     for row in revisions:
@@ -149,7 +155,7 @@ def audit(db, run, books, causes):
         assert len(records) == len(expected), (game, venue, [r['cause'] for r in records])
         proof = {}
         offer = ids[game,venue]
-        arrivals = causes[offer]
+        arrivals = [c for c,_ in causes[offer]]
         # The 66-cent observation before re-entry closes an interval without creating a revision.
         assert len(arrivals) == len(expected)+1 and arrivals[-2].startswith('exchange:')
         arrivals = arrivals[:-2] + arrivals[-1:]
@@ -164,7 +170,8 @@ def audit(db, run, books, causes):
         result = reconcile(proof, [r for r in intervals if r['offer_id']==offer], records, selected)
         assert not result['missing'] and not result['unsupported'], result
         counts[f'{game}/{venue}'] = [list(r.values()) for r in result['metrics'].values()]
-    assert len(attempts) == 2 and sum(a['paper_status']=='filled' for a in attempts) == 1
+    assert len(attempts) == 2 and sum(a['paper_status']=='filled' for a in attempts) == 1, [
+        (a['venue'], a['disposition'], a['paper_status'], a['paper_reason']) for a in attempts]
     clocks = {}
     observed = {r['id']:stamp(r['observed_at']) for r in revisions}
     for a in attempts:
@@ -237,6 +244,10 @@ class MarketPublicationLoad(LatestBoardFixture):
                 # Saving an execution needs a nonblocking publication fence.
                 # Finish the unrelated write before claiming the winner.
                 await background
+                if os.getenv('PREDICT_MARKETS_REVIEWER') == '1':
+                    # A new alternate is a potential competitor until delivery
+                    # proves otherwise. Service it before the deliberate stall.
+                    assert market_opportunities.maintain(db)
                 job = verified_paper.claim(db,P)
                 assert job, db.execute("SELECT venue,disposition,result->>'reason' why FROM availability_observation").fetchall()
                 await worker._verify_one(db,native,job)
@@ -288,7 +299,8 @@ class MarketPublicationLoad(LatestBoardFixture):
             causes = defaultdict(list)
             try:
                 assert ready.wait(10)
-                run = availability.control(db, 'start_markets', None)['run_id'] if enabled else None
+                action = 'start_reviewer' if os.getenv('PREDICT_MARKETS_REVIEWER') == '1' else 'start_markets'
+                run = availability.control(db, action, None)['run_id'] if enabled else None
                 if run:
                     pending_causes(db, causes)
                     assert market_opportunities.maintain(db)

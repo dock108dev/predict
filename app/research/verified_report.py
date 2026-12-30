@@ -59,7 +59,7 @@ def american_price(value):
     return american(1 / price) if 0 < price < 1 else None
 
 
-def fields(row, measures, ms):
+def fields(row, measures, ms, *, diagnostics=True):
     attempt = row.pop("paper") or {}
     grade = attempt.get("grade") or {}
     status = attempt.get("status")
@@ -100,7 +100,8 @@ def fields(row, measures, ms):
         if attempt.get("updating"):
             row["grade_reason"] = "result_update_pending"
     verified_portfolio.project(row)
-    paper_diagnostics.project(row)
+    if diagnostics:
+        paper_diagnostics.project(row)
 
 
 def previous_final(db, original, grade):

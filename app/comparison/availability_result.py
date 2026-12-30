@@ -2,7 +2,7 @@
 from fractions import Fraction
 
 from app.storage.store import stamp
-from . import execution_contract, main_risk, net_win
+from . import execution_contract, main_risk, net_win, paper_rules
 
 
 def unknown(reason):
@@ -31,6 +31,9 @@ def assess(original, book, reference, *, at, trigger_at, reference_reason=None, 
     latest = Fraction(reference['probability']) if reference else None
     terms = dict(at=at, expected=expected, price_limit=limit)
     main = original.get('paper_policy') == main_risk.POLICY
+    rules = original.get('markets', {}).get('rules') if main else None
+    if rules is not None:
+        terms['rules'] = rules
     price_book = main_risk.evaluate if main else net_win.evaluate
     execution = price_book(book, probability=latest, **terms)
     unchanged = execution if latest == before else price_book(book, probability=before, **terms)
@@ -44,7 +47,7 @@ def assess(original, book, reference, *, at, trigger_at, reference_reason=None, 
         if status in ('full_size', 'partial_size'):
             size = status == 'full_size'
     decision = net_win.rounded_ev if round_ev or main else Fraction
-    survives = None if ev is None else decision(ev) >= net_win.MINIMUM_EV
+    survives = None if ev is None else decision(ev) >= paper_rules.minimum_ev(rules)
     odds_failed = main and ev is not None and not execution['effective_odds_in_range']
     flags = []
     if price is False:
@@ -64,7 +67,11 @@ def assess(original, book, reference, *, at, trigger_at, reference_reason=None, 
         flags.append(reference_reason or 'reference_missing')
     if execution.get('reason') and execution['reason'] not in flags:
         flags.append(execution['reason'])
-    if price and size and survives:
+    if price and size and execution.get('minimum_quantity_met') is False:
+        # Keep the independently observed ability to fill separate from an
+        # owner's additional best-price liquidity requirement.
+        disposition = 'insufficient_depth'
+    elif price and size and survives:
         disposition = 'confirmed'
     elif price and size and odds_failed:
         disposition = 'edge_below_threshold'
@@ -75,6 +82,8 @@ def assess(original, book, reference, *, at, trigger_at, reference_reason=None, 
     reason = disposition
     if disposition == 'inconclusive':
         reason = reference_reason or execution.get('reason') or 'missing_terms'
+    elif disposition == 'insufficient_depth' and size:
+        reason = main_risk.LIQUIDITY_REASON
     elif odds_failed:
         reason = main_risk.ODDS_REASON
     return dict(price_available=price, sufficient_depth=size, edge_survives=survives,
