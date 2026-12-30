@@ -1480,6 +1480,14 @@ class PaperReviewer(LatestBoardFixture):
                 path = await (await download.value).path()
                 matches = list(csv.DictReader(StringIO(path.read_text())))
                 assert [row["outcome"] for row in matches] == ["unselected"]
+                await page.get_by_role("link", name="Diagnostics", exact=True).click()
+                await expect(
+                    page.get_by_text("Shared evidence storage")
+                ).to_be_visible()
+                await expect(
+                    page.get_by_text("Decision pool estimate · Unavailable")
+                ).to_be_visible()
+                await capture("diagnostics")
                 await page.get_by_role("link", name="Settings", exact=True).click()
                 await capture("settings")
                 await page.get_by_label("Minimum odds").fill("0")
