@@ -78,6 +78,19 @@ class PaperReviewer(LatestBoardFixture):
             with db.transaction():
                 report = availability_report.read(db,run_id=rid)
                 assert report['market_opportunities']==availability_report.read(db,run_id=rid,offers_only=True)['market_opportunities']
+                # The visible interval spans a standalone detection and one
+                # sharing its first admission. Both need the full inputs.
+                interval, = report['market_opportunities']['rows']
+                originals = db.execute("""SELECT id,evidence FROM paper_revision_evidence
+                    WHERE run_id=%s ORDER BY id""", (rid,)).fetchall()
+                for change, saved in zip(interval['revisions'], originals, strict=True):
+                    body = saved['evidence']
+                    assert change['id'] == str(saved['id'])
+                    assert change['markets'] == body['markets']
+                    assert change['terms'] == body['row']['liquidity']
+                    assert change['reference'] == body['reference']
+                    assert change['revision'] == body['row']['revision']
+                    assert change['quantity'] == body['book']['levels'][0]['quantity']
                 cut = report['market_opportunities']['cut']
                 blob = availability_report.snapshot(db,rid,cut=cut)
             transitions = [dict(game=native['canonical_game_id'],venue='kalshi',offer_id=native['id'],

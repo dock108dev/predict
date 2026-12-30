@@ -104,6 +104,37 @@ class MainMeasurements(LatestBoardFixture):
             assert not availability.active_run(db)
             assert db.execute("SELECT attempts FROM main_paper_game WHERE game='g'").fetchone()['attempts'] == 4
 
+    async def test_stale_admission_snapshot_cannot_overbook_the_last_cohort(self):
+        from psycopg.errors import SerializationFailure
+        from app.storage.main_decisions import enroll
+
+        at = KICKOFF - timedelta(minutes=30)
+
+        def admit(db, game):
+            pair = [dict(paper_policy='main-first-v1', opportunity=game, row=dict(
+                canonical_game_id=game, venue='kalshi', bet_id=game+side, revision='r1',
+                calculation_until=KICKOFF.isoformat(), kickoff=KICKOFF.isoformat(),
+                game='New York at Boston')) for side in ('over', 'under')]
+            return enroll(db, self.run, game, at, pair)
+
+        with self.connect() as first, self.connect() as stale:
+            # Two uncompleted members fit once. Interleave real transactions
+            # deterministically, with the second snapshot pinned before COMMIT.
+            cap = measures.WINDOW_POOL + measures._charge(first) + 1536 * measures.KIB
+            with patch.object(measures, 'BUDGET', cap):
+                with self.assertRaises(SerializationFailure), stale.transaction():
+                    stale.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    stale.execute("SELECT generation FROM main_paper_budget").fetchone()
+                    with first.transaction():
+                        assert admit(first, 'winner') is None
+                    admit(stale, 'loser')
+                with stale.transaction():
+                    assert admit(stale, 'loser') == 'decision_capacity'
+                assert stale.execute("SELECT count(*) n FROM availability_observation").fetchone()['n'] == 2
+                assert not stale.execute("SELECT 1 FROM main_paper_game WHERE game='loser'").fetchone()
+                assert measures.reviewer_storage(stale)['reservations'] == 2 * (
+                    3 * measures.RESULT_LIMIT + 2 * measures.EXECUTION_LIMIT)
+
     async def test_cohort_survives_absent_samples_and_late_checks_keep_their_allowance(self):
         from app.storage.main_decisions import enroll
 
@@ -239,6 +270,25 @@ class MainMeasurements(LatestBoardFixture):
         with self.connect() as db:
             [matched] = measures.report(db, self.run)['games']
             assert source in matched['source_history']
+
+    async def test_forecast_respects_last_admission_even_when_retained_history_is_small(self):
+        with self.connect() as db:
+            cost = measures._decision_cost(db)
+            cost.update(fills=10, first=KICKOFF-timedelta(days=1), last=KICKOFF,
+                        retained=10*64*measures.KIB)
+
+            def forecast(free):
+                cap = measures.BUDGET - measures.WINDOW_POOL
+                with patch.object(measures, '_decision_cost', return_value=dict(cost, charged=cap-free)):
+                    return measures.reviewer_storage(db)['forecast_fills']
+
+            minimum = (3*measures.RESULT_LIMIT + 2*measures.EXECUTION_LIMIT
+                       + 3*measures.CLOSE_LIMIT + 32*measures.KIB)
+            assert forecast(minimum-1) == [0, 0]
+            assert forecast(minimum+64*measures.KIB) == [1, 2]
+            # With a high historical cost it remains the limiting factor.
+            cost.update(retained=10*minimum*2)
+            assert forecast(minimum*2) == [0, 1]
 
     async def test_storage_report_charges_the_same_pending_work_after_reconnect(self):
         from app.storage import main_decisions, market_delivery

@@ -152,3 +152,18 @@ The Offers view keeps search visible and moves the remaining display filters int
 An independent walkthrough exposed three misleading conclusions. A higher-EV alternate now says that a verified main took priority. Confirmed terms can still fail the economic threshold, so the comparison counts qualified contenders. A successful check and subsequent failure to fill are reported separately. The retest also found all three admission delays in a recovered incident’s offer timeline.
 
 `PaperReviewer` in `browser_tests/test_availability_study.py` checks 320, 390, 540, 768 and 1280 px in both themes. Off, empty, populated, expanded, settings, stale and error states passed 70 document-width checks. The journey exercises keyboard activation, refresh with an expanded offer, filtered CSV reconciliation, invalid input, prospective rule application, Stop, a grade correction and retry after an HTTP error. Set `PREDICT_REVIEW_SCREENS` to a disposable output directory to capture the states. This pass leaves physical mobile Safari, assistive technology and live operation unverified.
+
+## Paper Trading evidence review after #256
+
+The same two-line synthetic Kalshi scenario ran in Chromium with a disposable PostgreSQL 16 database before and after this change. The baseline used the interface on `7bcf77ed`. The clock, run IDs, prices and account state are fixtures. The screenshots are 844 px tall.
+
+| Offers | Before | After | Observation |
+| --- | --- | --- | --- |
+| 1280 px light | [Before](paper/review-before-1280.png) | [After](paper/review-after-1280.png) | First row still starts near y=486. Both rows fit above the two disclosures. Four repeated counts and a repeated heading are gone. |
+| 390 px dark | [Before](paper/review-before-390.png) | [After](paper/review-after-390.png) | First row still starts near y=696. The separate evidence labels add about 19 px. The full row fits at this height when there are no warnings. |
+
+With [no exchange requests available](paper/review-local-390.png), both positives pass local checks, neither has recorded sends and both are range gaps. Once capacity becomes available, both qualify independently, the main is selected and one simulated purchase is graded. Compare the [light phone](paper/review-light-390.png) and [dark desktop](paper/review-dark-1280.png). Stop remains above the tabs. Coverage warnings still take precedence over fitting an offer on the first screen.
+
+The six summary counts remain visible. Open run faults ignore display filters. A row describes the latest matching evidence, while the counts include earlier matching revisions. A paired dispatch counts toward coverage even when there is no verdict. Only a conclusive comparison gets a checked EV in the summary. The keyboard disclosure retains the additional milestones, denominators, unknown discovery completeness, request costs and scope. Purchase-range blockers and their investigation links stay outside it.
+
+`PaperReviewer` passed 90 document-width checks across the original five widths, both themes and nine states including deferred checks and Diagnostics. The test also exercises the disclosure by keyboard. Separate synthetic API variants retain a numeric EV after an interruption and verify that neither a one-sided dispatch nor a paired inconclusive attempt shows that value as checked. This is browser and database fixture evidence. Physical Safari, screen readers and live operation remain unverified.

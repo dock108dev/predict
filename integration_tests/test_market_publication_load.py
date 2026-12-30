@@ -12,7 +12,7 @@ import json
 from math import ceil
 import os
 from threading import Event
-from time import perf_counter
+from time import perf_counter, thread_time
 from types import SimpleNamespace
 from zipfile import ZipFile
 
@@ -78,7 +78,7 @@ def slate(db, starts):
 
 
 def burst(writer, books, tick, price, at):
-    samples, locks = [], []
+    samples, locks, traces = [], [], []
     venue = books[0][1]['venue']
     levels = [dict(price=f'0.{price+i}', quantity=str(80+i)) for i in range(24)]
     for offset in range(0, len(books), 24):
@@ -88,18 +88,30 @@ def burst(writer, books, tick, price, at):
                          receipts=[dict(status=200, received_at=at.isoformat(), date=format_datetime(at,usegmt=True))])
                    for i, (_, book) in enumerate(batch)}
         timing = {}
+        cpu = thread_time()
+        retry_ms = retry_lock_ms = 0
         try:
             result = writer.write(payload, exchange=venue, timing=timing)
         except native_trading.ExclusivePublicationRequired:
             # As in the collector, a new game needs a fresh exclusive transaction.
-            locks.append(timing['publication_lock_ms'])
+            retry_lock_ms = timing['publication_lock_ms']
+            locks.append(retry_lock_ms)
+            retry_ms = (now()-stamp(timing['writer_started_at'])).total_seconds()*1000
             timing = {}
             result = writer.write({k:dict(v,_retry_publication=True) for k,v in payload.items()},timing=timing)
         assert result.get('published') == len(batch), result.get('reason')
         locks.append(timing['publication_lock_ms'])
         elapsed = (stamp(timing['commit_observed_by'])-at).total_seconds()*1000
+        # Queue includes preceding chunks on this lane. Report each physical
+        # commit once. Projection contains matching and snapshot writes.
+        start = (stamp(timing['writer_started_at'])-at).total_seconds()*1000
+        traces.append(dict(venue=venue, tick=tick, offset=offset, size=len(batch),
+                           generation_reads=timing['generation_reads'],
+                           queue_ms=round(start-retry_ms, 3), retry_ms=round(retry_ms, 3), retry_lock_ms=retry_lock_ms,
+                           cpu_ms=round(1000*(thread_time()-cpu), 3), receipt_ms=round(elapsed, 3),
+                           **{k:v for k,v in timing.items() if k.endswith('_ms')}))
         samples.extend((elapsed, game, venue) for game, _ in batch)
-    return samples, locks
+    return samples, locks, traces
 
 
 def pending_causes(db, causes):
@@ -220,7 +232,7 @@ class MarketPublicationLoad(LatestBoardFixture):
 
     async def traffic(self, db, pool, writer, books, games, handler, run):
         """Ordinary book probes share the physical limiter and budget with the comparison."""
-        sent, margin, samples, locks, elapsed = [], [], [], [], []
+        sent, margin, samples, locks, elapsed, traces = [], [], [], [], [], []
 
         def route(request):
             if request.url.host == 'example.invalid':
@@ -266,7 +278,8 @@ class MarketPublicationLoad(LatestBoardFixture):
                 lanes = [pool.submit(burst,writer,books[lane::2],tick,price,at) for lane in range(2)]
                 _, *outcomes = await asyncio.gather(ordinary(), *(asyncio.wrap_future(lane) for lane in lanes))
                 wave = []
-                for commits, waits in outcomes:
+                for commits, waits, trace in outcomes:
+                    traces.extend(trace)
                     wave.extend(commits)
                     locks.extend(waits)
                 samples.extend(wave)
@@ -277,7 +290,7 @@ class MarketPublicationLoad(LatestBoardFixture):
         async with transport(route) as native:
             await native.dashboard_call(collect(), DEFAULT)
         assert Counter(sent) == {'/kalshi/orderbooks':4, '/polymarket_us/book':4}
-        return margin, samples, locks, elapsed
+        return margin, samples, locks, elapsed, traces
 
     async def arm(self, count, enabled):
         service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=[])
@@ -293,6 +306,14 @@ class MarketPublicationLoad(LatestBoardFixture):
                 references(db, games, changed=False)
             games = dict(game=start, **games)
             books = slate(db,games)
+            # Same source slate and offers, with the canonical identities
+            # already registered. Isolate cold exclusive fallback contention.
+            registered = os.getenv('PREDICT_MARKETS_REGISTERED') == '1'
+            if registered:
+                with db.cursor() as cursor:
+                    cursor.executemany("""INSERT INTO native_trading_sgo_game(sgo_event_id,canonical_game_id)
+                        VALUES (%s,%s) ON CONFLICT (sgo_event_id) DO NOTHING""",
+                        [(a['event']['id'], a['canonical_game_id']) for a in native_trading.anchors(db, now())])
             before = retained(db)
             stop, ready = Event(), Event()
             readers = pool.submit(self.read_boards,stop,ready)
@@ -304,7 +325,7 @@ class MarketPublicationLoad(LatestBoardFixture):
                 if run:
                     pending_causes(db, causes)
                     assert market_opportunities.maintain(db)
-                margin, samples, locks, elapsed = await self.traffic(db,pool,writer,books,games,handler,run)
+                margin, samples, locks, elapsed, traces = await self.traffic(db,pool,writer,books,games,handler,run)
                 assert native_trading.prune_snapshots(db,now()+timedelta(hours=1))['retired'] >= 4*count
             finally:
                 stop.set()
@@ -333,8 +354,14 @@ class MarketPublicationLoad(LatestBoardFixture):
                 assert not market_delivery.pending(db,run) and not market_delivery.blocked(db,run)
                 result.update(audit(db,run,books,causes), drained_bytes=retained(db)-before)
         assert len(samples) == 6*count
+        # Both venues start with heads for the first game. The second and
+        # third waves need the new reference generation but no extra lookups.
+        assert sum(t['generation_reads'] for t in traces if t['tick'] == 1) == 2 * (count - 1)
+        assert all(t['generation_reads'] == 0 for t in traces if t['tick'] > 1)
+        if registered:
+            assert all(not t['retry_ms'] for t in traces)
         times = [entry[0] for entry in samples]
-        result.update(games=count, enabled=enabled, receipt_ms=pct(times), worst=max(samples),
+        result.update(games=count, enabled=enabled, registered=registered, traces=traces, receipt_ms=pct(times), worst=max(samples),
                       reader_ms=pct(reads), reads=len(reads), lock_ms=pct(locks),
                       commits=list(Counter(times).items()), lock_samples=locks,
                       burst_ms=elapsed, oldest_s=float(oldest or 0), queued_bytes=queued, starts=len(margin),

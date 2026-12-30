@@ -18,11 +18,14 @@ check for a ready execution after a verification group.
 
 Before admission, the [forecast](../app/collection/market_capacity.py)
 counts two calls per Kalshi member and a book per Polymarket US member.
-One subsequent listing can serve two different slugs for the same typed
-event. Even with perfect pairing seven Polymarket US books need eleven
-starts. At least five seconds elapse before the last start, so that group
-cannot fit. Actual pairing also requires adjacent compatible claims and
-enough time to finish both reads. The forecast uses the current wait and
+Only adjacent claims in that venue's queue can share a listing. The game
+arrives in purchase-range order, then revision ID order. Distinct slugs
+must match on event, league, family and start. The forecast allows a shared
+listing only if at least half the result window remains after the first book.
+The reader claims the adjacent peer before either GET, so a late peer gets
+its own listing and cannot pair with the next claim. Even with ideal
+pairing, seven books need eleven starts and cannot fit.
+The forecast uses the current wait and
 median of up to sixteen successful HTTP response times from the last
 verification window. Without observations it checks the physical minimum.
 A stale estimate cannot authorize a request.
@@ -62,8 +65,10 @@ the rolling minute. It allows an initial burst of one verification
 window's share, then accrues the remaining unprotected rate proportionally.
 A purchase-range group can draw the remaining slots immediately. Both
 use the same ledger and protected reservations. A refused weak request
-records `sgo_purchase_headroom`. A later material change can receive its own
-decision. This choice reduces weak coverage when demand peaks.
+records `sgo_purchase_headroom`. The ongoing reviewer can also defer weak
+work before enrollment from the [most recent rate observation](paper-verification.md).
+A later material change can receive its own decision. This choice reduces
+weak coverage when demand peaks.
 
 ## Reproduce the synthetic comparisons
 

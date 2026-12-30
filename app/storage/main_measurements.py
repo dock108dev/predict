@@ -98,6 +98,18 @@ def _pool(used, limit, margin=0):
                 remaining_bytes=max(0, limit - used - margin))
 
 
+def _member_bytes(size):
+    return 3 * (size + RESULT_LIMIT) + 2 * EXECUTION_LIMIT + 3 * CLOSE_LIMIT + 32 * KIB
+
+
+def _forecast(free, per_fill):
+    # The final fill must first clear admission. Even a single member with
+    # a zero-byte original needs more than many completed purchases. Its
+    # reservation is released as it settles, so do not charge it twice.
+    first = max(per_fill, _member_bytes(0))
+    return 0 if free < first else 1 + (free - first) // per_fill
+
+
 def reviewer_storage(db):
     """Shared across all runs. Report the same charge used by admission.
 
@@ -121,7 +133,7 @@ def reviewer_storage(db):
     if cost['fills'] >= 10 and cost['last'] - cost['first'] >= timedelta(days=1):
         per_fill = max(1, cost['retained'] // cost['fills'])
         free = decision['remaining_bytes']
-        estimate = [free // (2 * per_fill + 3 * CLOSE_LIMIT), free // per_fill]
+        estimate = [_forecast(free, 2 * per_fill + 3 * CLOSE_LIMIT), _forecast(free, per_fill)]
     return dict(**pools, limiting_pool=limiting, oldest_pending=oldest.isoformat() if oldest else None,
                 reservations=cost['reservations'], fills=cost['fills'], retained_bytes=cost['retained'],
                 retained_bytes_per_fill=per_fill, forecast_fills=estimate)
@@ -146,7 +158,7 @@ def reserve(db, run, game, originals):
     sizes = [len(encoded(item)) for item in originals]
     if max(sizes) > ORIGINAL_LIMIT:
         return 'evidence_too_large'
-    needed = sum(3 * (size + RESULT_LIMIT) + 2 * EXECUTION_LIMIT + 3 * CLOSE_LIMIT + 32 * KIB for size in sizes)
+    needed = sum(_member_bytes(size) for size in sizes)
     if run.get('pressure') or not _runway(db, needed, optional=False):
         return 'storage_pressure'
     # Serialize across games even on repeatable-read snapshots. A stale

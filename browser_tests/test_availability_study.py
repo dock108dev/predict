@@ -1407,6 +1407,22 @@ class PaperReviewer(LatestBoardFixture):
                 await capture("empty")
                 with self.connect() as db:
                     publish(db)
+                    market_opportunities.maintain(db, {"kalshi": {"requests": 0}})
+                    assert not db.execute(
+                        "SELECT 1 FROM availability_observation"
+                    ).fetchone()
+                await page.get_by_role("button", name="Refresh").click()
+                rows = page.locator(".market-interval")
+                await expect(rows).to_have_count(2)
+                await expect(
+                    page.get_by_role("link", name="Inspect purchase-range gaps")
+                ).to_be_visible()
+                first_check = rows.first.locator(":scope > summary")
+                await expect(first_check).to_contain_text("Local check passed")
+                await expect(first_check).to_contain_text("Local only")
+                await expect(first_check).not_to_contain_text("Independently verified")
+                await capture("deferred")
+                with self.connect() as db:
                     market_opportunities.maintain(db)
                     async with transport(response) as native:
                         await verify(db, native)
@@ -1420,12 +1436,22 @@ class PaperReviewer(LatestBoardFixture):
                     main_grade(db, trade, "win")
 
                 await page.get_by_role("button", name="Refresh").click()
-                rows = page.locator(".market-interval")
-                await expect(rows).to_have_count(2)
-                await capture("offers")
                 await expect(rows.filter(has_text="Alternate")).to_contain_text(
                     "A verified main took priority"
                 )
+                await expect(rows).to_have_count(2)
+                await expect(first_check).to_contain_text("Independently verified")
+                await expect(first_check).not_to_contain_text("Local only")
+                await capture("offers")
+                coverage = page.get_by_text(
+                    "Coverage, decisions and API usage", exact=True
+                )
+                await coverage.press("Enter")
+                await expect(page.get_by_text("No independent census")).to_be_visible()
+                await expect(
+                    page.get_by_text("Known credits", exact=False)
+                ).to_be_visible()
+                await coverage.press("Enter")
                 api = str(server.make_url("/api/research/workspace/availability"))
                 if folder := os.getenv("PREDICT_REVIEW_SCREENS"):
                     report = await page.request.get(api)
@@ -1454,6 +1480,14 @@ class PaperReviewer(LatestBoardFixture):
                 path = await (await download.value).path()
                 matches = list(csv.DictReader(StringIO(path.read_text())))
                 assert [row["outcome"] for row in matches] == ["unselected"]
+                await page.get_by_role("link", name="Diagnostics", exact=True).click()
+                await expect(
+                    page.get_by_text("Shared evidence storage")
+                ).to_be_visible()
+                await expect(
+                    page.get_by_text("Decision pool estimate · Unavailable")
+                ).to_be_visible()
+                await capture("diagnostics")
                 await page.get_by_role("link", name="Settings", exact=True).click()
                 await capture("settings")
                 await page.get_by_label("Minimum odds").fill("0")
@@ -1479,14 +1513,20 @@ class PaperReviewer(LatestBoardFixture):
                     market_opportunities.maintain(db)
                 scope = home + "&panel=positive&rule_id=1&checked="
                 await page.goto(scope + "both")
-                await expect(
-                    page.get_by_text("No positive offers recorded", exact=False)
-                ).to_be_visible()
+                # Taking screenshots can outlast the fixture's verifier heartbeat.
+                # Check membership independently of the coverage warning.
+                await expect(page.locator(".review-counts strong").first).to_have_text(
+                    "0"
+                )
+                await expect(rows).to_have_count(0)
                 await page.goto(scope + "missing")
                 await expect(rows).to_have_count(2)
                 await expect(page.locator(".review-counts")).to_contain_text("0 / 2")
                 await expect(rows.first.locator("summary")).to_contain_text("Rule 1")
-                await expect(rows.first.locator("summary")).to_contain_text("No check")
+                await expect(first_check).to_contain_text("No sends recorded")
+                await expect(first_check).not_to_contain_text(
+                    "Earlier conclusive check"
+                )
                 await rows.first.locator("summary").press("Enter")
                 await expect(rows.first).to_contain_text("Outside filters")
                 await expect(rows.first).to_contain_text("Check #")
@@ -1533,8 +1573,42 @@ class PaperReviewer(LatestBoardFixture):
                 await capture("error")
                 await page.get_by_role("button", name="Retry Paper Trading").click()
                 await expect(rows).to_contain_text("Loss")
+                await self.check_dispatch_labels(page, api, home)
                 assert not errors
             await browser.close()
+
+    async def check_dispatch_labels(self, page, api, home):
+        # Synthetic response variants retain a numeric EV to catch a misleading
+        # “Checked” price when one leg or the independent verdict is missing.
+        async def incomplete(route):
+            report = await (await route.fetch()).json()
+            rows = report["market_opportunities"]["rows"]
+            for row, both in zip(rows, (True, False), strict=True):
+                attempt = row["revisions"][0]["attempts"][0]
+                assert attempt["checked_modeled_net_ev"] is not None
+                outcome = "inconclusive" if both else "blocked"
+                row.update(
+                    covered=both,
+                    verified=False,
+                    filled=False,
+                    outcome=outcome,
+                    reason="interrupted",
+                )
+                attempt.update(
+                    both=both, conclusive=False, qualified=False, outcome=outcome
+                )
+                if not both:
+                    attempt["sportsbook_requested_at"] = None
+            await route.fulfill(json=report)
+
+        await page.route(api + "*", incomplete, times=1)
+        await page.goto(home + "&panel=positive&rule_id=0")
+        summaries = page.locator(".market-interval > summary")
+        await expect(summaries).to_have_count(2)
+        await expect(summaries.first).to_contain_text("Both sent")
+        await expect(summaries.first).to_contain_text("No verdict")
+        await expect(summaries.last).to_contain_text("Exchange only")
+        await expect(summaries.filter(has_text="Checked ")).to_have_count(0)
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")

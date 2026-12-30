@@ -194,9 +194,10 @@ export function diagnosticsPanel(data,{block,title,url,when}) {
   if (s) section.append(block('Shared evidence storage',
     table(['Pool','Used MiB','Limit MiB','Admissible MiB'],['decision','windows','delivery'].map(key=>[
       title(key),mib(s[key].used_bytes),mib(s[key].limit_bytes),mib(s[key].remaining_bytes)])),
-    note('Delivery is included in decisions. Admission reserves space for the next write. Reserved '+mib(s.reservations)+' MiB · Least spare capacity '+title(s.limiting_pool)+
+    note('Delivery counts toward decisions. Reserved for outstanding work '+mib(s.reservations)+' MiB · Lowest percentage remaining '+title(s.limiting_pool)+
       ' · Oldest pending '+when(s.oldest_pending)),
-    note('Estimated additional fills · '+(s.forecast_fills?s.forecast_fills.map(count).join('–'):'Unavailable')+
-      ' · Based on '+count(s.fills)+' purchases across runs. Future revision volume may change the estimate.')));
+    note('Decision pool estimate · '+(s.forecast_fills?s.forecast_fills.map(count).join('–')+' additional fills':
+      'Unavailable until 10 purchases and a day of attempts')+' · Purchases across runs '+count(s.fills)),
+    note('Larger comparisons, delivery limits or low server space can stop admission sooner.')));
   return section;
 }

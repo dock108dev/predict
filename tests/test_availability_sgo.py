@@ -390,6 +390,35 @@ async def test_ninth_check_is_locally_blocked_before_any_network_activity(tmp_pa
     assert worker.transport.fetch.await_count == worker.usage_reader.await_count == len(request_ids) == 8
 
 
+@pytest.mark.parametrize('stop', [False, True])
+@run_async
+async def test_weak_hint_uses_last_preflight_only_after_a_real_attempt(tmp_path, stop):
+    worker, args, usage = await setup(tmp_path)
+    account = worker.window_id.split(':', 1)[0]
+
+    async def refresh(_):
+        # The initial sample is empty. Consume other slots during metering.
+        for _ in range(9):
+            worker.ledger.reserve_request(account, requests_per_minute=50, now=now())
+        return dict(usage, at=now())
+
+    worker.usage_reader.side_effect = refresh
+    args['freeze'] = AsyncMock(return_value='stopped' if stop else None)
+    evidence, page = await sgo.fetch(worker.service, **args, markets=True)
+    if stop:
+        assert not page and evidence['reason'] == 'stopped'
+        assert not sgo.defer_weak(worker.service)
+        worker.transport.fetch.assert_not_awaited()
+    else:
+        assert page and evidence['credits'] == 1
+        assert sgo.defer_weak(worker.service)
+        assert worker.availability_rate_hint[2] == worker.ledger.request_capacity(worker.window_id, now=now())
+        worker.transport.fetch.assert_awaited_once()
+        # A qualifying comparison retains its ordinary admission rights.
+        assert sgo._admit(worker, now(), markets=True)
+    worker.usage_reader.assert_awaited_once()
+
+
 @run_async
 async def test_exact_event_with_next_cursor_costs_one_read_and_still_requires_complete_pairs(tmp_path):
     from app.comparison.availability_sportsbook import verify

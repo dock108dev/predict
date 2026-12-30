@@ -566,7 +566,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         deferred_reason = None
         prior_sql = """SELECT o.*, snap.book_evidence->>'admitted_at' evidence_admitted_at,
                 snap.dashboard_last_known, snap.fee_mode,
-                snap.dashboard_depth,
+                snap.dashboard_depth, pending.revision pending_revision,
                 CASE WHEN saved.reference_as_of IS NULL THEN snap.reference
                      ELSE jsonb_build_object('probability',snap.reference->'probability',
                           'main_line_evidence',snap.reference->'main_line_evidence') END reference,
@@ -579,6 +579,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         'best_level_purchase_usd',saved.liquidity->'best_level_purchase_usd')) previous_row
             FROM public.native_trading_offer o
             JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
+            LEFT JOIN public.native_trading_reference_pending pending
+                ON pending.event_id=o.game_link->>'sgo_event_id'
             LEFT JOIN LATERAL jsonb_to_record(s.payload)
                 snap("row" jsonb, book_evidence jsonb, dashboard_last_known jsonb, fee_mode jsonb,
                      reference jsonb, dashboard_depth jsonb) ON true
@@ -612,7 +614,12 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         novig_outcomes = sorted({image["outcome_id"] for cid, book in batch
                                  for image in (book, priors.get(cid, {}).get("book"))
                                  if image and image.get("venue") == "novig" and image.get("outcome_id")})
-        generations = {}
+        # The locked prior read already has the current generation for each
+        # known event, including a missing pending row. New or relinked events
+        # still need a lookup when absent from this batch's prior identities.
+        generations = {row["game_link"]["sgo_event_id"]: row["pending_revision"]
+                       for row in priors.values() if row["game_link"].get("sgo_event_id")}
+        generation_reads = 0
 
         def remember(cid, reference_until, book, ref, line_role=None):
             refs[cid] = reference_until
@@ -809,9 +816,11 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 if source_start is not None:
                     rows = [row for row in rows if stamp(row["facts"]["starts_at"]) == source_start]
                 cached[eid, source_start] = reference_inputs(eid, rows, at), rows
-                if eid:
-                    generations[eid] = db.execute('''SELECT revision FROM public.native_trading_reference_pending
+                if eid and eid not in generations:
+                    generation_reads += 1
+                    pending = db.execute('''SELECT revision FROM public.native_trading_reference_pending
                         WHERE event_id=%s''', (eid,)).fetchone()
+                    generations[eid] = pending["revision"] if pending else None
             indexed, rows = cached[eid, source_start]
             ref, reference_until, reason = reference(record, game_link, indexed, at=at)
             main_line = None
@@ -839,8 +848,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 book_evidence=evidence,
             )
             payload["sgo_comparison"] = audit(record, receipt, rows)
-            if pending := generations.get(eid):
-                payload['reference_delivery_revision'] = pending['revision']
+            if generation := generations.get(eid):
+                payload['reference_delivery_revision'] = generation
             if sgo_delivery is not None:
                 payload["sgo_delivery"] = dict(sgo_delivery[cid])
                 delivery = payload['sgo_delivery']
@@ -916,7 +925,6 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         payload["dashboard_last_known"] = previous_values
                         snapshot_parts.append(previous_values)
             snapshot = hashed(snapshot_parts)
-            generation = payload.get("reference_delivery_revision")
             head_link = dict(game_link, reference_delivery_revision=generation) if generation else game_link
             ev = current_row["calculation"]["net_ev_ratio"]
             net_ev = None if ev is None else Decimal(F(ev).numerator) / Decimal(F(ev).denominator)
@@ -1117,6 +1125,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 timing['exact_outcomes'] = exact_outcomes
             timing.update(offer_projection_ms=round((monotonic() - projection_started) * 1000, 3),
                           exact_matches_checked=len(links), reference_events_read=len(cached),
+                          generation_reads=generation_reads,
                           matching_and_reference_ms=round(matching_seconds * 1000, 3),
                           snapshot_and_head_writes_ms=round(writes_seconds * 1000, 3),
                           notice_witnesses=[w for scope, w in witnesses.items()
@@ -1128,7 +1137,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
 
             if deliveries:
                 from .market_delivery import exchange as deliver
+                delivery_started = monotonic() if timing is not None else None
                 deliver(db, markets, at, deliveries, cached, mode, exchange)
+                if delivery_started is not None:
+                    timing["market_delivery_ms"] = round((monotonic() - delivery_started) * 1000, 3)
             if not markets:
                 guarded_capture(db, capture, study_updates, at)
         result = dict(state="ready", published=count, references=refs, reference_main_lines=reference_main_lines,
