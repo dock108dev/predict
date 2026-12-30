@@ -442,6 +442,10 @@ def test_incident_scope_counts_shared_request_and_requires_comparable_recovery()
     again['attempts'][0]['sportsbook_request_id']='another'
     relapse, = incidents([*failed,other,recovered,again],(NOW,NOW+timedelta(seconds=10)))
     assert (relapse['state'],relapse['requests'],relapse['prior'],relapse['recent'])==('recurring',2,2,1)
+    missing = revision('no_line',1,'reference_exact_pair_unavailable')
+    unrelated = dict(recovered, game='elsewhere', id='elsewhere')
+    assert incidents([missing,unrelated])[0]['state']=='new'
+    assert incidents([missing,recovered])[0]['state']=='recovered'
     attempt = recovered['attempts'][0]
     attempt.update(selected=True,paper_status='unfilled',paper_finished_at=attempt['persisted_at'],
                    execution_reason='below_minimum_quantity')

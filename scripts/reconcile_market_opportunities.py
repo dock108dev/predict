@@ -183,6 +183,79 @@ def check_range_gaps(manifest, intervals, revisions, attempts):
         raise ValueError('purchase-range gap summary mismatch')
 
 
+def check_reviewer(rows, revisions, attempts, sources):
+    """Rebuild the joins from evidence instead of accepting summary counts."""
+    versions = {}
+    previous = ''
+    for version in rows('rules.csv'):
+        key = version['id']
+        if key in versions or version['prior_id'] != previous or (not versions and key != '0'):
+            raise ValueError('invalid rule history')
+        versions[key] = json.loads(version['rules'])
+        previous = key if key != '0' else ''
+    by_id = {}
+    for revision in revisions:
+        original = json.loads(revision['original'])
+        proof = original['markets']
+        source = sources.get((revision['offer_id'],revision['cause']))
+        if (original['cutoff'] != revision['observed_at']
+                or source and (source['observed_at'] != revision['observed_at']
+                               or source['venue'] != original['row']['venue'] or source['game'] != revision['game'])):
+            raise ValueError('source clock or scope mismatch')
+        if versions.get(proof['rule_id']) != proof['rules']:
+            raise ValueError('revision rule mismatch')
+        by_id[revision['id']] = revision['opportunity_id'], proof['rule_id']
+    affected = defaultdict(set)
+    links = set()
+    for link in rows('incident_members.csv'):
+        key, rid = link['incident_id'], link['revision_id']
+        if (key,rid) in links or by_id[rid][0] != link['opportunity_id']:
+            raise ValueError('invalid incident membership')
+        links.add((key,rid))
+        affected[key].add(link['opportunity_id'])
+    incidents = rows('incidents.csv')
+    if (len(incidents) != len(affected) or {i['id']:int(i['intervals']) for i in incidents}
+            != {key:len(values) for key,values in affected.items()}):
+        raise ValueError('incident impact mismatch')
+
+    def calls(a):
+        if a['sportsbook_requested_at']:
+            yield ('sportsgameodds','verification',a['sportsbook_request_id'],a['sportsbook_requested_at'],
+                   a['sportsbook_credits'])
+        for phase in ('verification','execution'):
+            for request in json.loads(a[phase+'_requests'] or '[]'):
+                if request['requested_at']:
+                    yield a['venue'],phase,request['receipt_id'] or '',request['requested_at'],''
+
+    expected = defaultdict(list)
+    credits = {}
+    paid_ids = set()
+    for a in attempts:
+        version = a['rule_id']
+        if by_id[a['market_revision_id']][1] != version or versions[version] != json.loads(a['paper_rules']):
+            raise ValueError('attempt rule mismatch')
+        for provider,phase,request,clock,cost in calls(a):
+            key = provider,phase,request,clock
+            expected[key].append(a['id'])
+            if cost and credits.setdefault(key,cost) != cost:
+                raise ValueError('conflicting charges')
+    actual = defaultdict(list)
+    for r in rows('requests.csv'):
+        key = r['provider'],r['phase'],r['request_id'],r['requested_at']
+        if r['request_id']:
+            identity = (r['provider'],r['request_id'])
+            if identity in paid_ids:
+                raise ValueError('duplicate request')
+            paid_ids.add(identity)
+        if credits.get(key,'') != r['credits']:
+            raise ValueError('request charge mismatch')
+        actual[key].extend(json.loads(r['members']))
+    if actual.keys() != expected.keys() or any(sorted(actual[k]) != sorted(v) for k,v in expected.items()):
+        raise ValueError('request members mismatch')
+    return dict(incidents=len(affected), incident_intervals=sum(map(len,affected.values())),
+                known_credits=sum(int(c) for c in credits.values()))
+
+
 def evaluate(snapshot, source):
     with ZipFile(snapshot) as archive:
         manifest = json.loads(archive.read('manifest.json'))
@@ -195,7 +268,7 @@ def evaluate(snapshot, source):
             with archive.open(name) as stream, TextIOWrapper(stream, encoding='utf-8', newline='') as text:
                 records = list(csv.DictReader(text))
             if (len(records) != manifest['file_counts'][name]
-                    or any(r['run_id'] != source['run_id'] for r in records)):
+                    or any(r.get('run_id',source['run_id']) != source['run_id'] for r in records)):
                 raise ValueError('file count or run mismatch')
             return records
 
@@ -206,6 +279,12 @@ def evaluate(snapshot, source):
             # Whole-run checks catch duplicate fills spanning different venues.
             result = reconcile(*inputs)
             check_range_gaps(manifest, *inputs[1:])
+            if manifest['version']=='markets-2':
+                sources = {(t['offer_id'],t['cause']): t for t in source['transitions']
+                           if t['eligible'] and F(t['expected_profit']) > 0}
+                if any(not all(t.get(k) for k in ('game','venue','observed_at')) for t in sources.values()):
+                    raise ValueError('missing source clock or scope')
+                result['reviewer'] = check_reviewer(rows, *inputs[2:], sources)
             result['by_game_venue'] = by_game_venue(source['transitions'], *inputs)
         finally:
             csv.field_size_limit(previous)

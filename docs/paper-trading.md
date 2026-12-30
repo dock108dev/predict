@@ -1,0 +1,140 @@
+# Paper Trading
+
+Open **Paper Trading** from Markets or the navigation bar. A saved link to
+`/experiments?view=availability&paper=1` follows the current study.
+**Offers** shows positive intervals. **Decisions** explains the competing
+lines. **Trades** separates open and settled simulated purchases.
+**Diagnostics** shows faults, delivery, sampling and storage. Use **Settings**
+for future triggers and **Results** for earlier performance. Review execution
+and missing evidence first. A small, selectively verified sample cannot
+establish profitability.
+
+## Population and clocks
+
+Capture runs only while the owner has started the reviewer and the
+collector has eligible inputs. The consumer follows committed exchange,
+reference, mapping, schedule, fee and authority changes in delivery order,
+even with the browser closed. A source timestamp, receipt, accepted
+publication, observation, admission, dispatch, response, persisted verdict
+and execution describe different events. Observation uses the accepted
+transition or scheduled boundary, even after a delayed drain. Use the
+earlier known game start. Keep gaps and stale warnings with any conclusion.
+
+| Path | Recorded population | Fresh checks and simulated purchases |
+|---|---|---|
+| Kalshi and Polymarket US | Committed supported pregame full-game moneylines, spreads and totals with exact positive Markets EV for the standard $25 net-profit target. Includes thin and previously purchased games. | Only within the saved scope and time window, with fees enabled and current authority. Economic checks use a separate risk model. |
+| Alternate lines | Same valuation within the configured Markets posted odds limit frozen at Start, normally ±500. | Same safeguards and the alternate window. |
+| Fee-disabled valuations | Positive under the saved hypothetical fee mode, marked separately on the revision. | Local only. |
+| Novig | Separate stake-based Markets path without the supported native verification and execution contract. Outside reviewer denominators. | None. |
+| Custom size, display-only estimates or group winners | No separate observation. Search the underlying standard offer. | Display controls have no trading authority. |
+| Missing fair input, lost continuity or unavailable valuation | No supported positive valuation until inputs return. A previously observed interval can end with unknown economics. | No inference of a loss or negative EV. |
+
+A line identifies an occurrence, venue, exact selection, side, strike,
+settlement context and event mapping. A positive **interval** starts on
+entry and retains its origin across material **revisions**. A native ID
+replacement with the same selection records a revision. Mapping or schedule
+changes can create a new identity. A known zero, negative valuation,
+withdrawal, expiry or interruption ends continuity. Return begins a new
+interval. Stop ends this run. Restart of the worker resumes the durable
+queue. A later owner Start creates a new observation period and keeps the
+reviewer's existing game claims.
+
+A price, available quantity, reference pair, role, anchor, fee basis,
+trigger version or eligibility boundary can change the saved evidence.
+Repeat timestamps do not create new revisions. For a complete book, a
+quantity above both the required order and configured minimum need not
+change retry eligibility. A weak-only refusal can defer a comparison.
+An unchanged failed comparison cannot spend again just because the page
+refreshed. An improved comparison rechecks all potential winners.
+
+### Read an example
+
+- At T−120 a main shows +1.8%. It enters Offers immediately. Local validation shares Markets pricing and reconciles side, line, reciprocal prices, de-vigged probability, timestamps, identity, quantity, fee, debit and exact EV. A contradiction or unknown blocks purchase. This cannot independently confirm a provider's inputs.
+- An identical later receipt can supply one corroborating observation. An exchange-only renewal establishes the same displayed price and size. It cannot establish that the reference survived. No renewal extends an execution clock.
+- At T−60 an unchanged main is screened again. An in-window weak line can receive fresh checks under existing capacity rules. If +1.8% improves to +4%, both requests must be sent again on a qualifying revision to count toward purchase-range coverage. An EV of +0.004% is positive even if a two-decimal rendering rounds to zero.
+- A **comparison** freezes the competing members for one game and rule. Each member **attempt** needs its own exchange evidence and an eligible post-admission SportsGameOdds request. Compatible members can share a fresh event page. Both checks must finish within five seconds and before earlier expiry. Keep valid individual legs even when the combined save is late.
+- A verified +4.17% main can beat a verified +11.23% alternate under main-first. A **fill** requires another book with enough legal quantity at the original price or better within five seconds after selection and before any earlier cutoff. Losing depth leaves a selected, unfilled decision. The displayed purchase is a simulation.
+
+Use the [five coverage ratios](markets-experiment.md#read-a-run) with these
+expanded origins. A send can fail. An on-time economic rejection can be
+conclusive. One attempted leg cannot pair with a different attempt. Missing
+denominators are unavailable. Never extrapolate unseen origins from a ZIP.
+
+## Change future decisions
+
+The [rule contract](../app/comparison/paper_rules.py) starts at version 0.
+All supported sports and leagues, both venues, full games and both line
+roles are enabled. A main opens at T−60 minutes and an alternate at T−30.
+Both close exclusively at T−5. The largest full legal quantity under $10
+all-in must meet exact effective American odds from −300 through +300 and
+at least 3.00% after-fee EV rounded half up. For example, 2.995% passes.
+Highest qualified main wins, then the nearest qualifying alternate in
+each market competes on EV. Highest EV across eligible lines is optional.
+
+Limit sports, leagues, venues, markets and roles independently. Empty sport
+or league lists mean all, subject to the other selection. Choose 0.01–100%
+EV in basis points, $0.01–10 risk in cents, 0–1,000,000 whole contracts at
+the best price, and narrower signed odds using +100 for even money. Open
+within 24 hours and close at least five minutes before start. Alternates
+cannot open before mains. Full legal depth, fees, two trusted complete pairs
+for the exact line, identity, independent verification, execution, source
+holds, account reserves and one simulated purchase per occurrence remain
+mandatory.
+
+Preview evaluates up to the last 500 retained revisions at their original
+clocks. The diff compares provisional screens. It cannot predict external
+availability, queue order or fills. Apply checks the displayed run and
+version under the publication lock and rejects outstanding work. On an
+active reviewer a new ordered snapshot revalues current heads prospectively.
+An interrupted edit either commits the version and snapshot together or
+neither. Refresh before retrying an uncertain save. Restoring prior values
+appends a version. Settings alone cannot start the reviewer. Prior studies
+keep their policy. Run settings describe startup. Use each revision's
+`markets.rule_id` and each attempt's `rule_id` for historical decisions.
+
+## Investigate and reconcile
+
+Filter Offers by UTC dates and the recorded terms. A revision must match
+the selected numeric and category filters together. The result includes
+the entire matching interval. The outcome reflects its latest state or
+a retained purchase. An interval that was ever in range can show a gap
+even after a weaker update. Expand the matching revisions and check the
+send clocks. Times in the workspace use Eastern time unless specified.
+
+An **incident** groups attributable failures by stage, source, cause,
+league and market. Exact-pair recovery needs the corresponding game, line,
+side and book. Grading recovery needs that game. Compare distinct affected
+intervals with those reaching the same stage and scope. Failed request IDs
+are deduplicated separately. The two equal comparison periods run from
+Start through the last evidence clock or Stop. A later comparable success
+can mark recovery. A further failure reopens it. Silence, an intentional
+hold, a price change or Stop cannot prove recovery. Admission history keeps
+one clock per blocker per revision, so repeated identical refusals can be
+underrepresented. Incidents are run-scoped.
+
+**Matching CSV** follows the current filters across pages. **Full ZIP**
+ignores display filters. Both reject a stale cutoff. Refresh and retry if
+a receipt, grade, rule or delivery state changes. Snapshot tokens are local
+to the database and can change after restore. Keep the manifest and input
+tape with each export. Start with [the independent census](markets-experiment.md#reconcile-a-controlled-replay).
+For `markets-2` supply canonical `game`, `venue` and ISO `observed_at` for each
+positive transition. Compare both unmatched lists and the ratios per game
+and venue. The reader checks rule lineage, attempt versions, incident impact
+and distinct request membership and charges. Run [weekly replay](weekly-paper.md)
+for selection, exact execution and grade reconciliation.
+
+Follow `intervals.csv` to `revisions.csv`, then match `market_revision_id`
+in `opportunities.csv`. Use episode in `groups.csv`, member IDs in
+`requests.csv`, `fills.csv` and `grades.csv`, and `incident_members.csv`
+to join `incidents.csv`. Review `rules.csv` in version order. Source receipts
+and exact values remain inspectable after the temporary working heads
+rotate. An uncertain charge remains unknown. Account-wide outstanding
+reservations outside the run require separate operator reconciliation.
+
+## Upgrade and rollback
+
+1. Keep release, collection and activation under owner control. Inventory the current and stopped run IDs, settings, latest delivery cursors, pending checks and executions, outstanding charge reservations, fills and grade versions. Save a consistent export and verify an isolated restore of the coordinated backup, grants, source pauses, Stop and account ledgers. Check [space for staging and recovery](paper-capacity.md).
+2. Use the existing [maintenance and grants procedure](postgresql-roles.md) through migration 172. It adds rule history, occurrence claims, evidence links and guards. It neither starts work nor backfills or rewrites older decisions. Upgrade the reader, publisher, collector and grader together before any reviewer start. An earlier schema can still show legacy studies. A stale worker cannot safely operate the reviewer.
+3. The current workspace follows the latest run. Existing studies keep their old links, explicit controls, exports and policy. A running older study must finish or be explicitly stopped first. The reviewer does not import old study fills as new claims. Check for overlapping active games before the first transition. Future reviewer fills claim canonical, provider and schedule aliases atomically across runs. A rematch needs distinct occurrence evidence.
+4. Before a separate owner-authorized start, verify disk, SQL, backup headroom, account entitlement, reserves, source health and normal Markets cadence. Obtain the latency decision in [#215](https://github.com/dock108dev/predict/issues/215). Keep [account verification](https://github.com/dock108dev/predict/issues/204) separate. No additional paid early review is enabled.
+5. To roll back, Stop, drain and reconcile outstanding work, verify that sends and fills cease, and retain compatible readers, grading and export for protected evidence. Do not drop columns, unlink proofs, restore over newer decisions or run an older collector against active reviewer work. If a chain is damaged, preserve the last contiguous cursor and gap, investigate on an isolated restore and reconcile uncertain requests before any restart.

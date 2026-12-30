@@ -1,6 +1,6 @@
 # Paper Trading capacity and storage
 
-Keep supplemental early checks off. In one synthetic burst, 12 additional early lines cost either one additional sportsbook object or 12, depending on which games they belong to. In both cases they needed 24 more Kalshi reads. Two complete two-member comparisons per purchase already exceeded the evidence budget before adding existing runs. Keep activation, additional spending and any allocation change with the owner. No production observation or external provider call contributed to these measurements.
+Keep supplemental early checks off. In one synthetic burst, 12 additional early lines cost either one additional sportsbook object or 12, depending on which games they belong to. In both cases they needed 24 more Kalshi reads. Sharing protected evidence cut the 1,000-purchase stress charge from 115.03 to 88.81 MiB after ordinary PostgreSQL vacuum. A transient 104.42 MiB charge still exceeded the 96 MiB decision limit even with no prior runs. Keep activation, additional spending and any allocation change with the owner. No production observation or external provider call contributed to these measurements.
 
 ## What the collector does
 
@@ -12,7 +12,7 @@ Keep supplemental early checks off. In one synthetic burst, 12 additional early 
 
 ## Coverage versus cost
 
-The [slate replay](../scripts/replay_paper_capacity.py) uses the local object ledger, Markets rate admission, whole-group timing forecast and synthetic clocks. Four actionable games and 12 early lines arrive together. Each line stays present for 60 seconds. Assume an idle Kalshi reader, 125 ms for each of two 16 KiB responses, one fresh meter check and one paid exact-event page per admitted game, 50 requests per minute, one protected slot, sufficient day and cycle capacity, and no other due work. Successful checks end in a conclusive economic pass without execution. The last two options below are hypothetical. They have no trading authority. The paced scenario waits in 250 ms increments before enrolling under a weak-rate refusal.
+The [slate replay](../scripts/replay_paper_capacity.py) uses the local object ledger, Markets rate admission, whole-group timing forecast and synthetic clocks. Four actionable games and 12 early lines arrive together. Each line stays present for 60 seconds. Assume an idle Kalshi reader, 125 ms for each of two 16 KiB responses, one fresh meter check and one paid exact-event page per admitted game, 50 requests per minute, one protected slot, sufficient day and cycle capacity, and no other due work. Successful checks end in a conclusive economic pass without execution. The three surplus scenarios below are hypothetical. They have no trading authority. The paced scenario waits in 250 ms increments before enrolling under a weak-rate refusal.
 
 | Scenario | Captured / 16 authored | Both sends / 16 authored | Purchase range | Paid pages / objects | Exchange GETs / KiB | p95 wait / dispatch ms |
 |---|---:|---:|---:|---:|---:|---:|
@@ -42,7 +42,28 @@ Each policy reconciled 256/256 positive intervals through the full archive, 8/25
 
 The first reviewer replay abstained on pending delivery. A newly arriving same-game alternate can change the winner. The replay now services that packet before claiming execution to establish that the alternate is nonpositive. It then deliberately stalls, prunes, stops, rolls back a drain, reconnects and reconciles all remaining waves. This extra drain also moves the start of backlog accumulation. The observed tail increase requires owner review under #215. These sample sizes cannot demonstrate live equivalence.
 
+A subsequent two-rotation run with the shared evidence link and explicit source-clock checks gave the same 256 intervals, eight paired checks, four fills and zero ordinary deadline misses. At 2 games the ordinary p50 / p95 / p99 was 56 / 131 / 131 ms versus 68 / 138 / 138 ms with review. At 30 games the figures were 288 / 464 / 652 ms versus 321 / 527 / 623 ms. The worst observation wait, paired dispatch, verdict and subsequent execution were 128, 203, 764 and 1,024 ms respectively. The oldest pending packet reached 1.71 seconds. The smallest deadline margin was 5.236 seconds. The two runs show why one favorable p99 cannot establish non-interference.
+
 ## Physical storage and admission
+
+### Shared evidence and query costs
+
+PostgreSQL stores all protected history on disk. The decision budget is an application admission check inherited from a [smaller installation](main-storage.md#allocation-and-rollover). It is independent of how many rows fit on screen. A 16 GiB shared SQL profile would allocate only 0.78% to the whole 128 MiB study. Check actual shared usage, physical disk, retention, backups and staging space before changing it.
+
+The first admission of a `markets-2` revision already freezes the full body. Within that transaction [migration 172](../app/storage/migrations/172_paper_reviewer.sql) requires the same run, revision and exact JSONB equality after removing the admission-only fields and restoring the detection clock. A foreign key protects the admission. The revision retains the clock and query fields. Readers use `paper_revision_evidence.evidence` to recover the full detection. A different link, unlink or mismatch fails. An unadmitted revision stays self-contained. This does not touch old rows or depend on temporary working quotes.
+
+| Study milestone | Original charge MiB | Shared evidence charge MiB |
+|---|---:|---:|
+| 1,000 fills, corrections and closes | 61.84 | 48.95 |
+| Plus 2,000 revisions without checks | 78.59 | 64.91 |
+| Plus 1,000 two-member inconclusive comparisons, before final vacuum | 115.03 | 104.42 |
+| Same workload after final vacuum | — | 88.81 |
+
+The fixture runs ordinary VACUUM on the revision relation after each bulk admission wave to measure the effect of reclaiming superseded large values. It performs no production maintenance. It bypasses admission to measure demand. In the last stage, 92,413,952 physical bytes included 4,800,512 index bytes and 72,630,272 TOAST bytes including their indexes. WAL generation was 127,175,000 bytes. A 19,732,534-byte dump restored into 109,607,959 bytes. All 4,000 reconstructed revision fingerprints, 1,000 fills and 2,000 grade versions survived. A second run measured 88.87 MiB charged. A real mixed ledger can retain dead pages longer. Use the transient and full-copy scenarios for planning.
+
+On the second run the Offers query took 1.782 s server-side. It requests a smaller SQL projection over the run for matching, incident counts and denominators. Only visible attempt IDs fetch full check fields, and visible revisions fetch original terms. The application still scans projected rows and sorts intervals for exact cross-revision matches. The same page, including its membership cutoff and totals, matched the full report (5.214 s). The full ZIP took 18.342 s and contained 176,743,453 bytes compressed to 9,905,169. The 10 s per-statement guard remained in effect. These times are one local sample, excluding download and rendering.
+
+### Full-copy baseline and conservative planning
 
 The [sizing fixture](../scripts/benchmark_paper_storage.py) starts one real synthetic Kalshi main and alternate comparison, shared sportsbook read, execution and Stop. It bulk-copies the saved shapes in a private database to measure sizes beyond the allowed gate. Only the first execution tests actual selection. Cloned payloads intentionally repeat receipt IDs, use simplified game identities, retain full results even for inconclusives, and exercise the real indexes and correction trigger. This is a physical sensitivity test, unsuitable for financial inference.
 
@@ -72,7 +93,7 @@ At the final bulk stage, adding hypothetical 12 MiB history, 8 MiB live delivery
 
 ### Duplication, backup and recovery
 
-The original body was 19,362 serialized bytes, 7,256 bytes in PostgreSQL and 4,340 bytes with zlib. On the stress dataset, temporary ID-keyed compressed original bodies consumed 22,536,192 bytes versus 35,651,584 for full indexed revisions. Compressed groups of immutable attempt bodies and results consumed 25,133,056 versus 70,361,088 for full observations. A link-only index and two IDs used 311,296 bytes. These are lower bounds. Each still needs metadata, admission deltas, indexes, correction access, recovery and uncompressed working space. Keep independent saved originals until a versioned reader and crash recovery can reproduce every decision from shared bodies. Already, identical renewals retain one material revision and bounded corroboration, while delivery shares event witnesses across up to 24 members.
+The original body was 19,362 serialized bytes, 7,256 bytes in PostgreSQL and 4,340 bytes with zlib. On the stress dataset, temporary ID-keyed compressed original bodies consumed 22,536,192 bytes versus 35,651,584 for full indexed revisions. Compressed groups of immutable attempt bodies and results consumed 25,133,056 versus 70,361,088 for full observations. A link-only index and two IDs used 311,296 bytes. These are lower bounds. Each still needs metadata, admission deltas, indexes, correction access, recovery and uncompressed working space. The final implementation shares the first immutable admission as described above. It does not group unrelated decisions into opaque compressed blobs. Already, identical renewals retain one material revision and bounded corroboration, while delivery shares event witnesses across up to 24 members.
 
 The measured workload generated 117,411,840 WAL bytes from seed through the last comparison. WAL volume differs from peak retention. An isolated full logical dump consumed 23,803,837 bytes, a fresh restore database 138,509,335 bytes. Reopening verified 1,000 fills and 2,000 grade versions. Budget separate staging space for the 162,313,172 bytes of dump plus restored database **in addition to** source data, temporary files, WAL, encryption, older backups and the installation’s disk floor. An earlier legacy-shaped run took 7.610 s to read and 23.655 s to export. The reviewer stress read took 9.389 s and ZIP generation 24.010 s with the ten-second per-statement guard, producing 9,773,006 compressed bytes from 175,966,210 archive bytes. Repeated cloned data compresses favorably. This single server-side timing leaves limited margin for a slow host. The shared charge scan took 105 ms at this beyond-cap load. No simultaneous export, live allocation or host backup headroom is established.
 

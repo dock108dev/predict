@@ -989,9 +989,9 @@ async def exercise_portfolio_replay(page, home, data):
 
     await page.route(path, failed_read, times=1)
     await page.goto(home)
-    await expect(page.get_by_text("Loading experiment…")).to_be_visible()
+    await expect(page.get_by_text("Reading paper decisions…")).to_be_visible()
     release.set()
-    retry = page.get_by_role("button", name="Retry experiment")
+    retry = page.get_by_role("button", name="Retry Paper Trading")
     await expect(retry).to_be_visible()
     await check_layout(page, "portfolio-retry")
 

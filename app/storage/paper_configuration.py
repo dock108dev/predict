@@ -86,7 +86,7 @@ def change(db, action, expected_run, rule_id, draft):
             version = _apply(db, run, version, rules)
         elif run:
             with db.cursor(name='paper_preview') as cur:
-                cur.execute("""SELECT original, observed_at FROM public.market_opportunity_revision
+                cur.execute("""SELECT evidence AS original, observed_at FROM public.paper_revision_evidence
                     WHERE run_id=%s ORDER BY id DESC LIMIT 500""", (expected_run,))
                 for row in cur:
                     original, at = row['original'], stamp(row['observed_at'])

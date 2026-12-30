@@ -91,6 +91,7 @@ const workspaceTabs=markets=>[['decisions','Decisions'],[markets?'positive':'obs
 const reviewerTabs=[['positive','Offers'],['decisions','Decisions'],['active','Trades'],['incidents','Diagnostics'],['settings','Settings'],['performance','Results']];
 const sectionsFor=data=>reviewing(data.settings)?reviewerTabs:data.measurements?workspaceTabs(markets(data.settings)):data.paper?paperTabs:tabs;
 const localSections=data=>{
+  if (data.offers_only) return [];
   const {active,settled}=data.paper.portfolio;
   return [
     markets(data.settings)?[['positive','Opportunities'],['observations','Check history']]:[],
@@ -860,11 +861,13 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   const selectIntervals=run=>{
     request.set('run',run);
     request.set('opportunities','1');
+    request.set('compact','1');
     for (const key of opportunityKeys) if (query.get(key)) request.set(key,query.get(key));
   };
   if (requested==='positive') {
     if (params.run) selectIntervals(params.run);
   } else if (sort) request.set('sort',sort);
+  if (!requested&&query.has('paper')&&!request.size) request.set('compact','1');
   let data=await readJSON(api+'?'+request,{signal});
   if (signal.aborted) return;
   if (params.run&&params.run!==data.run?.id) throw Error('The selected study changed.');

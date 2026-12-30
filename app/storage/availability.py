@@ -56,7 +56,11 @@ def control(db, action, expected_run, rule_id=None):
                 version, rules = latest(db)
                 if rule_id is not None and rule_id != version:
                     raise SelectionError('Paper rules changed. Refresh before starting.')
-                settings.update(version='markets-2', rule_id=version, rules=rules)
+                settings.update(version='markets-2', rule_id=version, rules=rules,
+                    risk_usd=str(Fraction(rules['risk_cents'],100)),
+                    minimum_ev=str(Fraction(rules['minimum_ev_bps'],10000)),
+                    odds=[rules['min_odds'],rules['max_odds']], main_minutes=rules['main_minutes'],
+                    alternate_minutes=rules['alternate_minutes'], stop_minutes=rules['stop_minutes'])
             created = db.execute('INSERT INTO public.availability_run(id,settings) VALUES (%s,%s) RETURNING started_at',
                                  (run, Jsonb(settings))).fetchone()
             if action in ('start_markets', 'start_reviewer'):

@@ -21,6 +21,7 @@ class PaperReviewer(LatestBoardFixture):
     async def test_window_edit_reprices_at_one_cut(self):
         with self.connect() as db:
             publish(db, minutes=120, alternate=False)
+            native, = db.execute('SELECT id,canonical_game_id FROM native_trading_offer').fetchall()
             rid = availability.control(db, 'start_reviewer', None, '0')['run_id']
             packet = db.execute("SELECT id,accepted_at FROM market_delivery").fetchone()
             assert market_opportunities.maintain(db)
@@ -44,19 +45,31 @@ class PaperReviewer(LatestBoardFixture):
             assert prior['opportunity_id'] == latest['opportunity_id']
             assert latest['purchase_range'] and latest['status']=='checking', latest['status']
             assert latest['original']['markets']['rule_id'] == applied['rule_id']
+            assert latest['evidence_id'] and not prior['evidence_id']
+            import psycopg
+            for query in ('UPDATE market_opportunity_revision SET evidence_id=NULL WHERE evidence_id IS NOT NULL',
+                          'UPDATE market_opportunity_revision SET evidence_id=(SELECT id FROM availability_observation) WHERE evidence_id IS NULL'):
+                with self.assertRaises(psycopg.errors.CheckViolation), db.transaction():
+                    db.execute(query)
             self.assertRaises(SelectionError, paper_configuration.change, db, 'apply_rules', rid, applied['rule_id'], DEFAULTS)
             availability.control(db,'stop',rid)
             market_opportunities.maintain(db)
             with db.transaction():
                 report = availability_report.read(db,run_id=rid)
+                assert report['market_opportunities']==availability_report.read(db,run_id=rid,offers_only=True)['market_opportunities']
                 cut = report['market_opportunities']['cut']
                 blob = availability_report.snapshot(db,rid,cut=cut)
-            transitions = [dict(game=first['game'],venue='kalshi',offer_id=first['offer_id'],
+            transitions = [dict(game=native['canonical_game_id'],venue='kalshi',offer_id=native['id'],
                 cause=f"{kind}:{item['id']}:0",observed_at=item['accepted_at'].isoformat(),
                 terms=kind, eligible=True, expected_profit='2', debit='48',purchase_range=kind=='rules')
                 for kind, item in [('start',packet), ('rules',update)]]
             audit = evaluate(BytesIO(blob),dict(run_id=rid,cut=cut,transitions=transitions))
             assert not audit['missing'] and not audit['unsupported']
+            source = dict(run_id=rid,cut=cut,transitions=transitions[:1])
+            assert evaluate(BytesIO(blob),source)['unsupported']
+            for patch in (dict(observed_at='wrong'),dict(venue='wrong')):
+                source['transitions'] = [dict(transitions[0],**patch),transitions[1]]
+                self.assertRaises(ValueError,evaluate,BytesIO(blob),source)
 
     async def test_repeat_corroboration_reentry_window_and_filters(self):
         from email.utils import format_datetime
@@ -109,3 +122,44 @@ class PaperReviewer(LatestBoardFixture):
                 assert closed['opportunity_id']==revised['opportunity_id']
                 assert market_delivery.drain(db,run,kickoff)
                 assert not db.execute('SELECT 1 FROM market_opportunity_revision WHERE closed_at IS NULL').fetchall()
+
+    async def test_exact_tiny_positive_and_uncertain_peer(self):
+        from unittest.mock import patch
+        from app.comparison import main_first
+        from app.storage import native_trading
+        from app.storage.market_opportunities import _signals
+
+        with self.connect() as db:
+            publish(db, alternate=True)
+            rid = availability.control(db,'start_reviewer',None,'0')['run_id']
+            classify = main_first.classify
+
+            def missing(record, ref, inputs, at):
+                result = classify(record,ref,inputs,at)
+                if result['role']=='alternate':
+                    raise ValueError('main_anchor_missing')
+                return result
+
+            with patch.object(main_first,'classify',missing):
+                market_opportunities.maintain(db)
+            rows = db.execute("SELECT status,original FROM market_opportunity_revision").fetchall()
+            assert {r['status'] for r in rows}=={'main_anchor_missing','comparison_incomplete'}
+            assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+            main = next(r['original'] for r in rows if r['status']=='comparison_incomplete')
+            head = dict(view=main['row'],book=main['book'],game_link=main['game_link'],record=main['record'])
+            at = now()
+            # Author the exact fair pair at the calculator boundary. One
+            # American odds point produces less than 0.005% on a 50-cent ask.
+            head['book']['levels'][0]['price']='0.50'
+            ref = main['reference']
+            for q,price in zip(ref['prices'],(-1001,-1000)):
+                q['price_american']=price
+            probability = F(1001,1101) / (F(1001,1101) + F(1000,1100))
+            ref['probability']=str(probability)
+            run = dict(id=rid,alternate_odds_limit=500,rules=DEFAULTS,rule_id='0')
+            with patch.object(native_trading,'reference',return_value=(ref,at+timedelta(minutes=10),None)), \
+                    patch.object(main_first,'classify',return_value=main['classification']):
+                original, reason = _signals(run,head,None,at,main['fee_mode'],'tiny')
+                assert not reason
+                assert 0 < F(original['markets']['ev']) == 2*probability-1 < F('0.00005')
+                assert not original['markets']['purchase_range']

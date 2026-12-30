@@ -57,9 +57,9 @@ def replicate(db, *, count, label):
           purchase_range,original,status,closed_at,close_reason)
         SELECT run_id,md5(offer_id||i::text)::uuid,'game-'||i,offer_id||'-'||i,
             selection_key||i,%s,observed_at,economic_key,purchase_range,
-            jsonb_set(original,'{row,canonical_game_id}',to_jsonb('game-'||i)),
+            jsonb_set(evidence,'{row,canonical_game_id}',to_jsonb('game-'||i)),
             'superseded',observed_at,'revised'
-        FROM (SELECT * FROM market_opportunity_revision ORDER BY id LIMIT 2) src
+        FROM (SELECT * FROM paper_revision_evidence ORDER BY id LIMIT 2) src
         CROSS JOIN generate_series(1,%s) i""",
         (label, count),
     )
@@ -80,6 +80,12 @@ def attempts(db, label, *, success):
         FROM (SELECT * FROM availability_observation ORDER BY id LIMIT 2) o
         JOIN market_opportunity_revision m ON m.cause=%s AND m.offer_id = (o.original#>>'{row,id}')||'-'||substr(m.game,6)""",
         (success, label),
+    )
+    db.execute(
+        """UPDATE market_opportunity_revision m SET evidence_id=o.id
+        FROM availability_observation o WHERE m.id=(o.original#>>'{markets,revision_id}')::bigint
+        AND m.cause=%s AND o.original#>>'{markets,rule_id}' IS NOT NULL""",
+        (label,),
     )
     db.execute(
         """INSERT INTO main_paper_game (run_id,game,attempts,market_driven)
@@ -121,7 +127,7 @@ def compact_options(db):
                   FROM availability_observation""")
     with db.transaction(), db.cursor(name="bodies") as cursor:
         cursor.execute(
-            "SELECT id,original FROM market_opportunity_revision ORDER BY id"
+            "SELECT id,evidence AS original FROM paper_revision_evidence ORDER BY id"
         )
         batch = []
         for item in cursor:
@@ -150,8 +156,11 @@ def export(db, run):
     started = perf_counter()
     with db.transaction():
         db.execute("SET LOCAL statement_timeout='10s'")
+        offers = availability_report.read(db, run_id=run, offers_only=True)
+        page = perf_counter()
         report = availability_report.read(db, run_id=run)
         read = perf_counter()
+        assert offers["market_opportunities"] == report["market_opportunities"]
         data = availability_report.snapshot(
             db, run, cut=report["market_opportunities"]["cut"]
         )
@@ -160,7 +169,8 @@ def export(db, run):
         assert archive.testzip() is None
         size = sum(i.file_size for i in archive.infolist())
     return dict(
-        read_s=round(read - started, 3),
+        page_s=round(page - started, 3),
+        read_s=round(read - page, 3),
         zip_s=round(done - read, 3),
         zip_bytes=len(data),
         raw_bytes=size,
@@ -171,6 +181,13 @@ def backup(owner, db):
     """Utility commands inherit only the disposable postgresql lane's connection."""
     assert db.info.host == os.environ["PGHOST"] == os.environ["DA_TEST_PGSOCKET"]
     assert db.info.host.startswith("/tmp/predict-pg-")
+
+    def fingerprints(conn):
+        return conn.execute("""SELECT id,md5(evidence::text) AS checksum FROM paper_revision_evidence
+            ORDER BY id""").fetchall()
+
+    before = fingerprints(db)
+    assert len(before) == 4000 and all(row["checksum"] for row in before)
     dest = "sizing_" + uuid4().hex
     data = subprocess.check_output(["pg_dump", "-Fc", owner.name], timeout=120)
     db.execute(
@@ -183,6 +200,7 @@ def backup(owner, db):
         timeout=120,
     )
     with owner.connect(dest) as restored:
+        assert fingerprints(restored) == before
         assert sample(restored)["fills"] == 1000
         assert (
             restored.execute(
@@ -192,6 +210,7 @@ def backup(owner, db):
         )
         return dict(
             backup_bytes=len(data),
+            restored=sample(restored),
             restored_db_bytes=restored.execute(
                 "SELECT pg_database_size(current_database()) AS n"
             ).fetchone()["n"],
@@ -222,8 +241,8 @@ class PaperStorage(LatestBoardFixture):
                 ).fetchone()["n"]
                 == 2
             )
-            original = db.execute("""SELECT original,pg_column_size(original) AS size
-                FROM market_opportunity_revision ORDER BY id LIMIT 1""").fetchone()
+            original = db.execute("""SELECT evidence AS original,pg_column_size(evidence) AS size
+                FROM paper_revision_evidence ORDER BY id LIMIT 1""").fetchone()
             raw = encoded(original["original"])
             print(
                 "shape",
@@ -247,6 +266,8 @@ class PaperStorage(LatestBoardFixture):
             record("origins")
             attempts(db, "initial", success=True)
             record("confirmed")
+            db.execute("VACUUM market_opportunity_revision")
+            record("after_vacuum")
             fills(db, "initial")
             record("filled")
             assert stats["filled"]["fills"] == 1000
@@ -260,6 +281,8 @@ class PaperStorage(LatestBoardFixture):
             record("revisions")
             attempts(db, "changed", success=False)
             record("inconclusive")
+            db.execute("VACUUM market_opportunity_revision")
+            record("after_final_vacuum")
             assert (
                 db.execute(
                     "SELECT count(*) AS n FROM availability_observation"

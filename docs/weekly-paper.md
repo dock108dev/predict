@@ -1,5 +1,8 @@
 # Weekly verified-paper evaluation
 
+For the current reviewer, start with [Paper Trading](paper-trading.md).
+The Markets study controls below apply to historical policies.
+
 Use **Experiments → Results** for Main-first and Markets. Earlier verified
 paper runs call this **Performance**. The weekly report
 adds operating days, related positions, coverage, forecast errors and changes

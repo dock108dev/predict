@@ -73,7 +73,7 @@ ECONOMIC = {main_risk.LIQUIDITY_REASON,'confirmed','price_moved','insufficient_d
             'insufficient_displayed_size','depth_changed','price_changed','edge_lost','insufficient_liquidity'}
 INTENTIONAL = {'owner_stop','stopped','source_paused','pre_pause_receipt','release_drain',
                'source_hold','held','already_filled','rule_changed','superseded','revision_superseded'}
-ADMISSION = {'sgo_purchase_headroom','storage_pressure','evidence_too_large','verification_capacity','ordinary_collection_due','provider_budget','provider_budget_unavailable',
+ADMISSION = {'comparison_incomplete','sgo_purchase_headroom','storage_pressure','evidence_too_large','verification_capacity','ordinary_collection_due','provider_budget','provider_budget_unavailable',
              'delivery_gap','local_cooldown','storage_capacity','decision_capacity','occurrence_changed',
              'reference_interrupted','stream_interrupted','local_contradiction','local_unknown'}
 
@@ -102,13 +102,20 @@ def incidents(changes, window=None):
 
     for r in changes:
         def record(stage, source, clock, cause=None, success=False, requests=()):
-            scope = (stage,source,r.get('league'),r['family'])
-            eligible[scope].add(r['opportunity_id'])
+            broad = (stage,source,r.get('league'),r['family'])
+            # A result or missing exact pair needs a narrower recovery
+            # witness than a transport outage affecting a whole feed.
+            exact = (r['game'], r.get('line'), r.get('side'), r.get('book'))
+            specific = r['game'] if stage == 'grading' else exact
+            scope = (*broad, specific if stage == 'grading' or 'pair' in (cause or '') else None)
+            for detail in (specific, None):
+                eligible[(*broad,detail)].add(r['opportunity_id'])
             if not clock:
                 return
             at = stamp(clock)
             if success:
-                successes[scope].append(at)
+                for detail in (specific, None):
+                    successes[(*broad,detail)].append(at)
             elif cause and cause not in ECONOMIC | INTENTIONAL:
                 key = (*scope, cause)
                 groups[key].append((at,r,requests))
@@ -152,7 +159,7 @@ def incidents(changes, window=None):
                     record('grading',venue,grade['recorded_at'],'result_unresolved',state!='unresolved')
     result = []
     for key, failures in groups.items():
-        stage,source,league,family,cause = key
+        stage,source,league,family,specific,cause = key
         times = sorted(t for t,_,_ in failures)
         first,last = times[0],times[-1]
         success = max(successes[key[:-1]],default=None)
@@ -166,7 +173,7 @@ def incidents(changes, window=None):
             prior = len({r['opportunity_id'] for t,r,_ in failures if start <= t < middle})
             recent = len({r['opportunity_id'] for t,r,_ in failures if middle <= t <= end})
         result.append(dict(id=hashed(key), cause=cause, source=source, stage=stage,
-            scope=' · '.join(filter(None,(league,family))), first_at=first.isoformat(),last_at=last.isoformat(),
+            scope=' · '.join(filter(None,(league,family, 'Exact line' if isinstance(specific,tuple) else 'Game' if specific else None))), first_at=first.isoformat(),last_at=last.isoformat(),
             success_at=success.isoformat() if success else None, state=state, duration_seconds=(last-first).total_seconds(),
             intervals=len({r['opportunity_id'] for _,r,_ in failures}), games=len({r['game'] for _,r,_ in failures}),
             requests=None if None in requests else len(requests), eligible=len(eligible[key[:-1]]),

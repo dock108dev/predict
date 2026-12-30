@@ -1,5 +1,8 @@
 # Markets paper experiment
 
+This guide describes the earlier `markets-1` policy. For new starts see
+[Paper Trading](paper-trading.md).
+
 In **Experiments**, choose **Review Markets experiment**. Starting this policy
 can consume sportsbook credits. The feature is opt-in. Deploying the code
 does not start an experiment, buy a contract or change an existing run.

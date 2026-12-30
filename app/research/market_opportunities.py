@@ -34,12 +34,14 @@ def revisions(db, run_id, *, full=False):
     join = """ CROSS JOIN LATERAL jsonb_to_record(original)
               a("row" jsonb, reference jsonb, markets jsonb, book jsonb)"""
     installed = db.execute("SELECT to_regclass('public.paper_rule') IS NOT NULL AS ok").fetchone()['ok']
+    source = ("evidence AS original FROM public.paper_revision_evidence" if installed
+              else "original FROM public.market_opportunity_revision")
     with db.cursor(name="markets_revisions") as cursor:
         cursor.execute("""SELECT id::text, run_id::text, opportunity_id::text, game, offer_id,
             selection_key, cause, observed_at, purchase_range, status, closed_at, close_reason, """
             + ("corroboration, admission_faults, " if installed else "NULL AS corroboration, NULL AS admission_faults, ")
-            + ("original" if full else columns) + " FROM public.market_opportunity_revision "
-            + ("" if full else join) + " WHERE run_id=%s ORDER BY id::bigint", (run_id,))
+            + (source if full else columns + " FROM public.market_opportunity_revision " + join)
+            + " WHERE run_id=%s ORDER BY id::bigint", (run_id,))
         for record in cursor:
             for clock in ("observed_at", "closed_at"):
                 if record[clock]:
@@ -53,13 +55,16 @@ def _page_evidence(db, run_id, rows):
     wanted = {int(r["id"]): r for item in rows for r in item["revisions"]}
     if not wanted:
         return
+    source = ("(SELECT id,run_id,evidence AS original FROM public.paper_revision_evidence) e"
+              if db.execute("SELECT to_regclass('public.paper_rule') IS NOT NULL AS ok").fetchone()['ok']
+              else "public.market_opportunity_revision")
     for record in db.execute("""SELECT id, original->'markets' AS markets,
         original#>'{row,liquidity}' AS terms, original#>>'{row,period}' AS period,
         original#>>'{row,revision}' AS revision, original#>>'{book,received_at}' AS received_at,
         original#>>'{book,source_at}' AS source_at, original#>>'{book,levels,0,quantity}' AS quantity,
         original#>>'{book,levels,0,price}' AS price, original->'reference' AS reference,
         original#>>'{classification,role}' AS role
-        FROM public.market_opportunity_revision WHERE run_id=%s AND id=ANY(%s)""", (run_id, list(wanted))):
+        FROM """ + source + " WHERE run_id=%s AND id=ANY(%s)", (run_id, list(wanted))):
         wanted[record.pop("id")].update(record)
 
 
@@ -302,7 +307,7 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
                 has_next=start+size < len(summaries), filters=filters)
 
 
-def read(db, run, at, attempts, gaps, **options):
+def read(db, run, at, attempts, gaps, *, compact=False, **options):
     grades = _grades(db, run["id"])
     frontier = _frontier(db, run["id"], at)
     changes = list(revisions(db, run["id"]))
@@ -313,9 +318,17 @@ def read(db, run, at, attempts, gaps, **options):
                     or v["effective_at"] <= run["stopped_at"]]
     # A mutable correction or a late leg invalidates the read even if no new
     # observation has been admitted. Never splice two cuts together.
+    # Snapshot tokens are local to this installation. A late receipt changes
+    # the row version even when its disposition and all send clocks stay put.
+    membership = attempts
+    if run["settings"]["version"] == "markets-2":
+        versions_by_id = db.execute("""SELECT o.id::text, o.xmin::text AS observed, p.xmin::text AS paper
+            FROM public.availability_observation o LEFT JOIN public.verified_paper_attempt p ON p.observation_id=o.id
+            WHERE o.run_id=%s ORDER BY o.id""",(run["id"],)).fetchall()
+        membership = [versions_by_id, [[a["id"], a["grade_state"], a["grade_reason"]] for a in attempts]]
     cut = hashed([run["id"], run["settings"], run["stopped_at"], frontier, gaps, grades,
                   [[r["id"], r["status"], r["closed_at"], r["close_reason"],r["corroboration"],r["admission_faults"]] for r in changes], versions,
-                  attempts])
+                  membership])
     # Use a stable evidence clock. Reloading an unchanged report must not
     # move an incident from one comparison period to the other.
     clocks = [run["started_at"],run["stopped_at"]]
@@ -329,6 +342,13 @@ def read(db, run, at, attempts, gaps, **options):
     report["incident_through"] = through.isoformat()
     if not options["full"]:
         _page_evidence(db, run["id"], report["rows"])
+        if compact:
+            from .availability_report import _records
+            visible = {int(a["id"]): a for item in report["rows"]
+                       for rev in item["revisions"] for a in rev["attempts"]}
+            if visible:
+                for row in _records(db, run["id"], None, paper=True, ids=list(visible)):
+                    visible[int(row["id"])].update(row)
     report.update(frontier=frontier, cut=cut, versions=versions)
     return report
 
@@ -406,7 +426,7 @@ def archive_tables(archive, db, report, csv_value):
 def scoped_csv(db, run_id, cut, filters):
     """Use the same summary and selection as the screen, before pagination."""
     from . import availability_report as reports
-    report = reports.read(db,run_id=run_id,opportunity_filters=filters,full_measurements=True)
+    report = reports.read(db,run_id=run_id,opportunity_filters=filters,full_measurements=True,offers_only=True)
     ledger = report.get("market_opportunities")
     if not ledger or cut != ledger["cut"]:
         raise SelectionError("The report changed. Refresh before exporting matching opportunities.")

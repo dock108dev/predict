@@ -561,6 +561,8 @@ class MarketOpportunities(LatestBoardFixture):
             with db.transaction():
                 report = availability_report.read(db, run_id=run)
                 archive = availability_report.snapshot(db, run, cut=report['market_opportunities']['cut'])
+                page = availability_report.read(db, run_id=run, offers_only=True)
+                assert page['market_opportunities'] == report['market_opportunities']
             with ZipFile(BytesIO(archive)) as data:
                 rows = list(csv.DictReader(StringIO(data.read('opportunities.csv').decode())))
                 row, = rows

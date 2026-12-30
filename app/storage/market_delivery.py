@@ -308,12 +308,17 @@ def _observe(db, run, state, at, cause):
             return None
         end = min(end, stamp(excluded['valid_until']))
         state['end'] = end.isoformat()
-        due = [end]
-        for name in ('main_minutes','alternate_minutes','stop_minutes'):
-            boundary = start - timedelta(minutes=rules[name])
-            if at < boundary < end:
-                due.append(boundary)
-        return min(due)
+        # Persist only a compact expiry for a line outside the configured
+        # scope. A rule edit publishes a new complete snapshot.
+        reason = excluded['exclusion']
+        if reason in ('main_not_open', 'alternate_not_open'):
+            name = reason.removesuffix('_not_open') + '_minutes'
+        elif not reason or excluded['uncertain']:
+            name = 'stop_minutes'
+        else:
+            return end
+        boundary = start - timedelta(minutes=rules[name])
+        return min(boundary, end) if at < boundary else end
     if excluded in ('main_not_open', 'alternate_not_open'):
         opening = start - main_first.OPEN[excluded.removesuffix('_not_open')]
         return opening if opening < end else None

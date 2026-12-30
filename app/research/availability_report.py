@@ -289,8 +289,19 @@ LEFT JOIN LATERAL jsonb_to_record(c.sportsbook) s(status text,reason text,timely
                     credits int,price_change text,reference jsonb,http_status int,retry_at text) ON true
 CROSS JOIN LATERAL (SELECT COALESCE(c.book,x.book) AS book,COALESCE(c.reference,s.reference) AS reference) v
 WHERE o.run_id=%s AND (%s::bigint IS NULL OR o.id<=%s)
+  AND (%s::bigint[] IS NULL OR o.id=ANY(%s))
 ORDER BY o.id DESC
 """
+
+# Offers needs exact totals over all revisions but detailed checks only on
+# the visible page. Keep the same SQL semantics for both projections.
+_OFFER_INDEX = """SELECT id,episode,venue,offer_id,market_revision_id,rule_id,paper_rules,
+    main_decision,main_classification,disposition,reason,committed_at,persisted_at,sent_at,
+    verification,exchange_disposition,exchange_reason,exchange_sent_at,exchange_timely,
+    exchange_persisted_at,attempts,execution_attempts,execution_reason,paper,
+    sportsbook_status,sportsbook_reason,sportsbook_requested_at,sportsbook_timely,
+    sportsbook_persisted_at,sportsbook_request_id,sportsbook_credits
+    FROM (""" + _ROWS + ") AS members ORDER BY id::bigint DESC"
 
 
 def _sportsbook_delay(row):
@@ -339,17 +350,18 @@ def _display_ev(record):
         )
 
 
-def _records(db, run_id, through, *, export=False, paper=False):
+def _records(db, run_id, through, *, export=False, paper=False, compact=False, ids=None):
     if not run_id:
         return
     first = None if paper else set(exchange_checks.first_picks(db, run_id))
     with db.cursor(name="study_report") as cursor:
-        cursor.execute(_ROWS, (export, export, export, paper, run_id, through, through))
+        cursor.execute(_OFFER_INDEX if compact else _ROWS,
+                       (export, export, export, paper, run_id, through, through, ids, ids))
         for record in cursor:
             if record["market_revision_id"] is None:
                 for key in ("market_revision_id", "markets_ev", "purchase_range", "paper_rules", "rule_id"):
                     del record[key]
-            if not export:
+            if not export and not compact:
                 del record["original_input_prices"], record["checked_input_prices"]
                 del record["sportsbook_attempted_prices"]
             if record["verification"] == "combined":
@@ -359,6 +371,15 @@ def _records(db, run_id, through, *, export=False, paper=False):
                     absent = "unverified"
                 for key in ("exchange_disposition", "sportsbook_status"):
                     record[key] = record[key] or absent
+            if compact:
+                for key in ("committed_at","sent_at","persisted_at"):
+                    if record[key]:
+                        record[key] = record[key].isoformat()
+                verified_report.fields(record, MEASURES, _ms, diagnostics=False)
+                exchange_checks.project(record,"verification",record["exchange_reason"],record.pop("attempts"),None,None)
+                exchange_checks.project(record,"execution",record["execution_reason"],record.pop("execution_attempts"),None,None)
+                yield record
+                continue
             for key, (start, end) in (TIMINGS | CHECK_TIMINGS).items():
                 record[key] = _ms(record[start], record[end])
             record["sportsbook_delay"] = _sportsbook_delay(record)
@@ -853,6 +874,7 @@ def read(
     history_key=None,
     full_measurements=False,
     opportunity_filters=None,
+    offers_only=False,
 ):
     runs = db.execute("""SELECT id::text,started_at,stopped_at,settings,worker_at,pressure
         FROM public.availability_run ORDER BY started_at DESC""").fetchall()
@@ -895,6 +917,17 @@ def read(
         and at - stamp(run["worker_at"] or run["started_at"])
         > timedelta(seconds=HEARTBEAT_SECONDS)
     )
+    if offers_only and run and run["settings"]["version"] == "markets-2":
+        from app.storage import paper_configuration
+        index = list(_records(db, run_id, None, paper=True, compact=True))
+        ledger = market_opportunities.read(db, run, at,
+            [market_opportunities.attempt(row) for row in reversed(index)], gaps, page=page,
+            size=PAGE_SIZE, filters=opportunity_filters, compact=True, full=full_measurements)
+        version, triggers = paper_configuration.latest(db)
+        return dict(offers_only=True, run=run, settings=run["settings"], current=latest, runs=runs,
+            as_of=at.isoformat(), health=health, gaps=gaps, verifier_overdue=overdue,
+            reviewer=dict(rule_id=version,rules=triggers,incidents=ledger["incidents"]),
+            paper=True, measurements=True, market_opportunities=ledger)
     fills = []
     window = (run["started_at"], run["stopped_at"] or at, through, gaps) if paper else None
     markets = bool(run and run["settings"].get("version") in ("markets-1","markets-2"))
@@ -998,6 +1031,9 @@ def snapshot(db, run_id, *, cut=None):
                 # The normalized files carry the full population.
                 ledger.pop("rows")
                 ledger.pop("decisions")
+            # Current controls and settings may postdate a historical run.
+            # The ledger already carries its own version history and incidents.
+            report.pop("reviewer", None)
             archive.writestr("context.json", json.dumps(report, ensure_ascii=False, allow_nan=False))
             with archive.open("opportunities.csv", "w") as sink, read(
                 db, run_id=run_id, export=True

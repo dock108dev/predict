@@ -113,7 +113,8 @@ def mount(app):
             return web.Response(body=result, content_type='application/zip', headers={**HEADERS,
                 'Content-Disposition':'attachment; filename="predict-paper.zip"'})
         if 'opportunities' in query:
-            if (len(query)!=len(set(query)) or set(query)-paper_review.FILTERS-{'run','opportunities','page','cut','export'}
+            if (len(query)!=len(set(query)) or set(query)-paper_review.FILTERS-{'run','opportunities','page','cut','export','compact'}
+                    or query.get('compact') not in (None,'1')
                     or query.get('export') not in (None,'1') or 'export' in query and 'cut' not in query
                     or query['opportunities'] != '1' or query.get('gap') not in (None, 'range') or not query.get('run')
                     or not 0 < len(query.get('game','*')) <= 512
@@ -134,10 +135,12 @@ def mount(app):
                     'Content-Disposition':'attachment; filename="predict-opportunities.csv"'})
             value = await work(availability_report.read, run_id=study_run(query['run']),
                 page=int(query.get('page','1')), lane=study_reads,
-                opportunity_filters=filters)
+                opportunity_filters=filters, offers_only='compact' in query)
             if 'cut' in query and query['cut'] != value.get('market_opportunities',{}).get('cut'):
                 value['cut_changed'] = True
             return _response(value)
+        if len(query)==1 and query.get('compact')=='1':
+            return _response(await work(availability_report.read, offers_only=True, lane=study_reads))
         filters = {key:query[key] for key in ('venue','disposition','verification','search','paper_status','paper_outcome','sort','portfolio','cohort','band') if key in query}
         page = query.get('page','1')
         through = query.get('through')

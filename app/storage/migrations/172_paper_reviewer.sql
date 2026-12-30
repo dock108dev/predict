@@ -61,3 +61,50 @@ $$;
 CREATE TRIGGER check_reviewer_execution BEFORE UPDATE OF status ON public.verified_paper_attempt
     FOR EACH ROW WHEN (NEW.status='filled' AND OLD.status <> 'filled')
     EXECUTE FUNCTION public.check_reviewer_execution();
+
+-- For a new reviewer revision only, share its first immutable admission.
+-- Keep the original clock verbatim, including its timezone and precision.
+ALTER TABLE public.market_opportunity_revision
+    ADD COLUMN evidence_id bigint REFERENCES public.availability_observation(id);
+
+CREATE FUNCTION public.paper_detection(admission jsonb, detection jsonb)
+RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT AS $$
+    SELECT (admission - 'evaluated_at' - 'opportunity' #- '{markets,revision_id}')
+           || jsonb_build_object('cutoff', detection->'cutoff')
+$$;
+
+CREATE FUNCTION public.link_paper_detection() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    body jsonb;
+BEGIN
+    IF NEW.evidence_id IS NOT DISTINCT FROM OLD.evidence_id THEN
+        RETURN NEW;
+    END IF;
+    SELECT o.original INTO body FROM public.availability_observation o
+        JOIN public.availability_run r ON r.id=o.run_id
+        WHERE o.id=NEW.evidence_id AND o.run_id=OLD.run_id
+          AND r.settings->>'version'='markets-2'
+          AND o.original#>>'{markets,revision_id}'=OLD.id::text;
+    IF OLD.evidence_id IS NOT NULL OR body IS NULL
+       OR public.paper_detection(body, OLD.original) IS DISTINCT FROM OLD.original THEN
+        RAISE EXCEPTION 'paper evidence mismatch' USING ERRCODE='23514';
+    END IF;
+    -- The ordinary SQL report and scheduler use this small projection.
+    -- Admission, page detail, rule previews and export use the full view.
+    NEW.original := jsonb_build_object(
+        'cutoff', OLD.original->'cutoff',
+        'markets', (OLD.original->'markets') - 'rules',
+        'row', (OLD.original->'row') - ARRAY['liquidity','calculation','display','times','posted','revision','bet_id','native_source'],
+        'reference', jsonb_build_object('book',OLD.original#>'{reference,book}'),
+        'book', jsonb_build_object('levels',jsonb_build_array(OLD.original#>'{book,levels,0}')));
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER link_paper_detection BEFORE UPDATE OF evidence_id ON public.market_opportunity_revision
+    FOR EACH ROW EXECUTE FUNCTION public.link_paper_detection();
+
+CREATE VIEW public.paper_revision_evidence AS
+    SELECT m.*, CASE WHEN m.evidence_id IS NULL THEN m.original
+        ELSE public.paper_detection(o.original, m.original) END AS evidence
+    FROM public.market_opportunity_revision m
+    LEFT JOIN public.availability_observation o ON o.id=m.evidence_id AND o.run_id=m.run_id;

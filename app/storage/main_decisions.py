@@ -173,14 +173,22 @@ def enroll(db, run, game, at: datetime, originals, *, capacity=None):
     if reason := reserve(db, run, game, originals):
         return reason
     episode = uuid4()
+    admissions = []
     for original in originals:
         row = original['row']
-        db.execute("""INSERT INTO public.availability_observation
+        admission = db.execute("""INSERT INTO public.availability_observation
             (run_id,selection_id,episode,venue,revision,original,change_reason,deadline,detected_at)
-            VALUES (%s,%s,%s,%s,%s,%s,'main_first',%s,%s)""",
+            VALUES (%s,%s,%s,%s,%s,%s,'main_first',%s,%s) RETURNING id""",
             (run['id'], hashed([row['venue'],row['bet_id']]),episode,row['venue'],row['revision'],
-             Jsonb(original),stamp(row['calculation_until']),at))
-    if run.get('markets'):
+             Jsonb(original),stamp(row['calculation_until']),at)).fetchone()
+        admissions.append(admission['id'])
+    if run.get('rules'):
+        db.execute("""UPDATE public.market_opportunity_revision m SET status='checking',
+                evidence_id=coalesce(m.evidence_id, a.first_id)
+            FROM unnest(%s::bigint[],%s::bigint[]) a(revision,first_id)
+            WHERE m.run_id=%s AND m.id=a.revision""",
+            ([o['markets']['revision_id'] for o in originals], admissions,run['id']))
+    elif run.get('markets'):
         db.execute("""UPDATE public.market_opportunity_revision SET status='checking'
             WHERE run_id=%s AND id=ANY(%s)""",
             (run['id'], [o['markets']['revision_id'] for o in originals]))

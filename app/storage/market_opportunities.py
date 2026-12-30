@@ -15,7 +15,7 @@ from .store import hashed, stamp
 
 UNSENT = ('queued', 'comparison_pending')
 READY = (*UNSENT, 'provider_budget', 'provider_budget_unavailable', 'local_cooldown',
-         'verification_capacity', 'ordinary_collection_due', 'sgo_purchase_headroom')
+         'verification_capacity', 'ordinary_collection_due', 'sgo_purchase_headroom', 'comparison_incomplete')
 CLOSE = """UPDATE public.market_opportunity_revision SET closed_at=%s,close_reason=%s,
     status=CASE WHEN status=ANY(%s) THEN %s ELSE status END """
 
@@ -83,9 +83,15 @@ def _signals(run, head, inputs, at, mode, cause):
     if rules:
         from .paper_validation import local_check
         local = local_check(original, at)
-        exclusion = exclusion or ('fees_disabled' if not mode['enabled'] else
-                      'local_' + local if local != 'consistent' else paper_rules.screen(original, rules, at))
-        original['markets'].update(local=local, exclusion=exclusion, rules=rules, rule_id=run['rule_id'],
+        # An uncertain in-scope contender can still change the winner. Only
+        # an affirmative scope or time exclusion can safely remove it.
+        scope = paper_rules.screen(original, rules, at)
+        if scope == 'roles_excluded' and exclusion:
+            scope = paper_rules.window(start-at, rules['roles'][0], rules)
+        uncertain = not scope and bool(exclusion or local != 'consistent') and mode['enabled']
+        exclusion = ('fees_disabled' if not mode['enabled'] else scope or exclusion
+                     or ('local_' + local if local != 'consistent' else None))
+        original['markets'].update(local=local, uncertain=uncertain, exclusion=exclusion, rules=rules, rule_id=run['rule_id'],
             valid_until=end.isoformat(), purchase_range=not exclusion and depth['qualifies'])
     return original, None
 
@@ -185,7 +191,7 @@ def current(db, job, at, *, execution=False, mode=None):
             return 'revision_pending'
         if db.execute("""SELECT 1 FROM public.market_opportunity_revision m
                 WHERE m.run_id=%s AND game=%s AND closed_at IS NULL
-                AND m.original#>>'{markets,exclusion}' IS NULL
+                AND (m.original#>>'{markets,exclusion}' IS NULL OR m.original#>>'{markets,uncertain}'='true')
                 AND NOT EXISTS (SELECT 1 FROM public.availability_observation o
                     JOIN public.availability_observation w ON w.run_id=o.run_id AND w.episode=o.episode
                     WHERE w.id=%s AND o.original#>>'{markets,revision_id}'=m.id::text) LIMIT 1""",
@@ -225,12 +231,15 @@ def current(db, job, at, *, execution=False, mode=None):
 
 
 def _admit(db, run, game, at, capacity, controls, anchors):
-    rows = db.execute("""SELECT id,original,status,purchase_range FROM public.market_opportunity_revision
-        WHERE run_id=%s AND game=%s AND closed_at IS NULL
+    source = ("SELECT id,evidence AS original FROM public.paper_revision_evidence" if run.get('rules')
+              else "SELECT id,original FROM public.market_opportunity_revision")
+    rows = db.execute(source + """ WHERE run_id=%s AND game=%s AND closed_at IS NULL
         ORDER BY purchase_range DESC,id""", (run['id'],game)).fetchall()
     originals = []
     for row in rows:
         original = row['original']
+        if original['markets'].get('uncertain'):
+            return 'comparison_incomplete'
         if original['markets'].get('exclusion'):
             continue
         if run.get('rules') and original['markets'].get('rule_id') != run['rule_id']:
@@ -324,14 +333,14 @@ def _renewals(db, rid):
     with db.transaction() as optional:
         changed = db.execute("""WITH confirmations AS (
             SELECT m.id,h.published_at,h.snapshot_id,h.book->>'received_at' AS received
-            FROM public.market_opportunity_revision m
+            FROM public.paper_revision_evidence m
             JOIN public.native_trading_offer h ON h.id=m.offer_id AND h.canonical_game_id=m.game
             WHERE m.run_id=%s AND m.closed_at IS NULL AND m.corroboration IS NULL
               AND h.active AND h.published_at>m.observed_at AND h.book->>'reason' IS NULL
               AND (h.book->>'received_at')::timestamptz>m.observed_at
               AND (h.book->>'received_at')::timestamptz<=h.published_at
-              AND h.book#>'{levels,0}'=m.original#>'{book,levels,0}'
-              AND h.book->'contract'=m.original#>'{book,contract}'
+              AND h.book#>'{levels,0}'=m.evidence#>'{book,levels,0}'
+              AND h.book->'contract'=m.evidence#>'{book,contract}'
             ORDER BY m.id LIMIT 24)
             UPDATE public.market_opportunity_revision m
             SET corroboration=jsonb_build_object('exchange_only',true,'observed_at',c.published_at,
