@@ -308,3 +308,174 @@ def test_replay_releases_worker_state_after_stop_and_always_removes_volumes(tmp_
     assert [args[0] for args in calls] == ["logs", "stop", "run", "down"]
     assert calls[2][:5] == ("run", "--rm", "--no-deps", "-T", "replay_provider")
     assert calls[-1] == ("down", "--volumes", "--remove-orphans")
+
+
+sarif = load("image_sarif")
+
+
+def hit(severity="HIGH", version="1.0"):
+    return dict(
+        VulnerabilityID="CVE-2026-12345",
+        Severity=severity,
+        PkgName="example",
+        InstalledVersion=version,
+        FixedVersion="1.3",
+        Description="private evidence",
+    )
+
+
+def test_alerts_group_versions_and_roles_but_preserve_separate_database_work():
+    rows = [(r, hit()) for r in (*ROLES, "base-dependencies", "postgres")]
+    rows.append(("web", hit("CRITICAL", "1.1")))
+    first = sarif.sarif(rows)
+    assert first == sarif.sarif(reversed(rows))
+    assert "private evidence" not in json.dumps(first)
+    (run,) = first["runs"]
+    assert run["automationDetails"]["id"] == sarif.CATEGORY
+    assert len(run["tool"]["driver"]["rules"]) == 2
+    db, app = run["results"]
+    assert (
+        db["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        == "deploy/compose.yml"
+    )
+    assert (
+        app["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        == "Dockerfile"
+    )
+    assert db["level"] == "warning" and app["level"] == "error"
+    assert "archive, base-dependencies, collector, web" in app["message"]["text"]
+    assert "1.3" in app["message"]["text"]
+    updated = sarif.sarif([("collector", hit(version="1.2"))])["runs"][0]["results"][0]
+    assert updated["partialFingerprints"] == app["partialFingerprints"]
+    assert db["partialFingerprints"] != app["partialFingerprints"]
+    assert sarif.sarif([])["runs"][0]["results"] == []
+
+
+@pytest.mark.parametrize(
+    "fault", ["partial", "unavailable", "count", "sha", "platform", "inventory", "none"]
+)
+def test_only_complete_evidence_can_replace_security_results(
+    tmp_path, monkeypatch, fault
+):
+    metrics = dict(
+        sha=SHA,
+        platform=advisories.PLATFORM,
+        scanner=advisories.SCANNER,
+        status="clear",
+        images=[],
+    )
+
+    def validate(data, target, platform):
+        from collections import Counter
+
+        target["packages"] = {"debian": 1}
+        return Counter()
+
+    monkeypatch.setattr(sarif.scan, "validate_report", validate)
+    for name in sarif.TARGETS:
+        metrics["images"].append(
+            dict(target=name, status="clear", packages={"debian": 1}, severities={})
+        )
+        (tmp_path / (name + ".json")).write_text('{"Results": []}')
+    last = metrics["images"][-1]
+    if fault == "none":
+        assert list(sarif.findings(tmp_path, metrics, SHA)) == []
+        return
+    if fault == "partial":
+        metrics["images"].pop()
+    elif fault == "unavailable":
+        last["status"] = "unavailable"
+    elif fault == "count":
+        last["severities"] = {"HIGH": 1}
+    elif fault == "inventory":
+        last["packages"] = {"debian": 2}
+    else:
+        metrics[fault] = "different"
+    with pytest.raises(ValueError):
+        list(sarif.findings(tmp_path, metrics, SHA))
+
+
+@pytest.mark.parametrize("status", ["complete", "failed", "pending", "stale"])
+def test_publisher_requires_current_main_and_server_confirmation(monkeypatch, status):
+    import base64
+    import gzip
+
+    report_data = sarif.sarif([("web", hit())])
+    posts = []
+
+    def api(path, body=None):
+        if path.startswith("git/"):
+            return {"object": {"sha": SHA if status != "stale" else "b" * 40}}
+        if body:
+            posts.append(body)
+            return {"id": "123"}
+        assert path == "code-scanning/sarifs/123"
+        return {"processing_status": status}
+
+    monkeypatch.setattr(sarif, "api", api)
+    monkeypatch.setattr(sarif.time, "sleep", lambda _: None)
+    monkeypatch.setenv("GITHUB_REPOSITORY", sarif.REPO)
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/1/merge")
+    with pytest.raises(ValueError):
+        sarif.publish(report_data, SHA)
+    assert not posts
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    if status == "complete":
+        sarif.publish(report_data, SHA)
+        (body,) = posts
+        assert body["commit_sha"] == SHA and body["ref"] == "refs/heads/main"
+        assert (
+            json.loads(gzip.decompress(base64.b64decode(body["sarif"]))) == report_data
+        )
+    else:
+        with pytest.raises(
+            {"stale": ValueError, "failed": RuntimeError, "pending": TimeoutError}[
+                status
+            ]
+        ):
+            sarif.publish(report_data, SHA)
+        assert len(posts) == (0 if status == "stale" else 1)
+
+
+@pytest.mark.parametrize("case", ["valid", "invalid", "duplicate"])
+def test_refresh_uses_input_tags_once_then_only_digests(monkeypatch, case):
+    images = [dict(target=r, inputs="a" * 64) for r in ROLES]
+    refs = []
+
+    def run(*args, env):
+        refs.append(args[4])
+        if case == "invalid":
+            return "latest"
+        return "sha256:" + ("a" if case == "duplicate" else str(len(refs))) * 64
+
+    monkeypatch.setattr(advisories, "run", run)
+    if case == "valid":
+        advisories.resolve_published(images, {})
+        for role, ref, image in zip(ROLES, refs, images, strict=True):
+            assert ref.endswith(role + "-inputs-" + "a" * 64)
+            assert advisories.PIN.fullmatch(image["digest"])
+    else:
+        with pytest.raises(ValueError):
+            advisories.resolve_published(images, {})
+
+
+def test_only_trusted_main_jobs_publish_and_public_artifacts_keep_counts_only():
+    release = (
+        (ROOT / ".github/workflows/ci.yml").read_text().split("\n  advisory:", 1)[1]
+    )
+    preview, refresh = (
+        (ROOT / ".github/workflows/image-security.yml")
+        .read_text()
+        .split("\n  refresh:", 1)
+    )
+    assert "pull_request_target" not in preview
+    assert "security-events" not in preview and "--publish" not in preview
+    assert "--local" in preview and "github.token" not in preview
+    assert "--published-inputs" in refresh and "secrets." not in refresh
+    for job in (release, refresh):
+        assert "github.ref == 'refs/heads/main'" in job
+        assert "security-events: write" in job and "continue-on-error" not in job
+        assert "image_sarif.py --publish" in job
+        assert [
+            s.strip() for s in job.splitlines() if s.strip().startswith("path:")
+        ] == ["path: test-results/image-advisories/metrics.json"]

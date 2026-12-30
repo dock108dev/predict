@@ -1,0 +1,82 @@
+name: Image security
+
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - deploy/compose.yml
+      - deploy/image-inputs.py
+      - pyproject.toml
+      - uv.lock
+      - scripts/ci/image_advisories.py
+      - scripts/ci/image_sarif.py
+      - .github/workflows/image-security.yml
+      - .github/workflows/ci.yml
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Check candidate image inventories
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build candidate images without publishing
+        run: |
+          set -euo pipefail
+          python3 deploy/image-inputs.py > "$RUNNER_TEMP/inputs"
+          while read -r role inputs; do
+            docker build --platform linux/amd64 --target "$role" \
+              --label "dev.dock108.predict.role=$role" \
+              --label "dev.dock108.predict.inputs=$inputs" \
+              -t "predict-preview:$role" .
+          done < "$RUNNER_TEMP/inputs"
+      - name: Verify all six targets and summarize high and critical findings
+        env:
+          PREDICT_WEB_IMAGE: predict-preview:web
+          PREDICT_COLLECTOR_IMAGE: predict-preview:collector
+          PREDICT_ARCHIVE_IMAGE: predict-preview:archive
+        run: |
+          python3 scripts/ci/image_advisories.py --local
+          python3 scripts/ci/image_sarif.py
+
+  refresh:
+    name: Refresh published image alerts
+    if: >-
+      github.repository == 'dock108dev/predict' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve published main inputs and scan with current advisory data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/image_advisories.py --published-inputs
+      - name: Publish complete high and critical results to code scanning
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/image_sarif.py --publish
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: refreshed-image-metrics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/image-advisories/metrics.json
+          if-no-files-found: error
+          retention-days: 14
