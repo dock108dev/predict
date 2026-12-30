@@ -1128,7 +1128,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
 
             if deliveries:
                 from .market_delivery import exchange as deliver
+                delivery_started = monotonic() if timing is not None else None
                 deliver(db, markets, at, deliveries, cached, mode, exchange)
+                if delivery_started is not None:
+                    timing["market_delivery_ms"] = round((monotonic() - delivery_started) * 1000, 3)
             if not markets:
                 guarded_capture(db, capture, study_updates, at)
         result = dict(state="ready", published=count, references=refs, reference_main_lines=reference_main_lines,
