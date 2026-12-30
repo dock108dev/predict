@@ -22,7 +22,7 @@ from app.storage.store import connect, stamp
 from . import availability_kalshi, availability_poly, availability_sgo
 from .bulk_checkpoint import owned_thread
 from .dashboard_pmus import DOCUMENT_BYTES
-from .market_capacity import ordinary_forecast
+from .market_capacity import listing_time_left, ordinary_forecast
 from .native_experiment_depth import PMUS_CHECKPOINT_REQUEST_INTERVAL, SOURCE_WINDOW_SECONDS, ReadWaiter, budget_fits, request_endpoint
 from .pmus_dispatch import TURN_SECONDS
 from .shutdown import cancel_and_join
@@ -308,7 +308,7 @@ def _peer_timeout(first, peer, pending):
     until = min(pending.expires, *(min(r.job['deadline'], r.job['committed_at'] + WINDOW)
                                   for r in (first, peer)))
     remaining = (until - now).total_seconds()
-    if remaining < WINDOW.total_seconds() / 2:
+    if not listing_time_left(remaining):
         return 0
     budget = native.ordinary_budget
     if not budget or not _ordinary_reserve(budget['usage'].get(first.job['venue']), budget,

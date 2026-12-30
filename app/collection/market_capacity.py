@@ -1,45 +1,65 @@
 """Admission forecasts for Markets-driven experiments, never spending authority."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from math import ceil
+
+from app.storage.availability import WINDOW
 
 from .pmus_dispatch import BOOK_INTERVAL
 
 
-def group_blocker(originals, seconds, capacity=None):
-    """Check ideal pairing and the current venue estimates before enrolling.
+def listing_time_left(remaining):
+    return remaining >= WINDOW.total_seconds() / 2
 
-    A PMUS listing can cover two distinct slugs in the same typed event.
-    A shared listing always follows both books. Other delays and dynamic
-    provider limits are checked again by the readers at dispatch.
+
+def _listing_key(book):
+    terms = book['contract']
+    return book['event_id'], terms['league'], terms['family'], terms['starts_at']
+
+
+def _pmus_starts(books, seconds, delay, interval, service):
+    """Mirror _claim_listing_peer and _verify_pair in venue claim order."""
+    starts = cursor = 0
+    while cursor < len(books):
+        head = books[cursor]
+        cursor += 1
+        remaining = seconds - (delay + starts * interval + service)
+        starts += 2
+        if cursor < len(books):
+            peer = books[cursor]
+            if head['route'] != peer['route'] and _listing_key(head) == _listing_key(peer):
+                # Even when the second book cannot start ahead of the listing,
+                # the reader has claimed this peer and serves it separately.
+                starts += 1 if listing_time_left(remaining) else 2
+                cursor += 1
+    return starts
+
+
+def group_blocker(originals, seconds, capacity=None):
+    """Forecast a comparison already ordered by purchase range then revision id.
+
+    The scheduler excludes venues with outstanding claims or execution.
+    Other delays and dynamic limits are checked again at dispatch.
     """
     if seconds <= 0:
         return 'deadline_expired'
-    listings = defaultdict(Counter)
-    starts = Counter()
+    queues = defaultdict(list)
     for original in originals:
         book = original['book']
-        if book['venue'] == 'polymarket_us':
-            terms = book['contract']
-            key = book['event_id'], terms['league'], terms['family'], terms['starts_at']
-            listings[key][book['route']] += 1
-        else:
-            starts[book['venue']] += 2
-    for slugs in listings.values():
-        books = sum(slugs.values())
-        # A repeated slug cannot pair with itself.
-        starts['polymarket_us'] += books + max((books + 1) // 2, max(slugs.values()))
-    for venue, count in starts.items():
+        queues[book['venue']].append(book)
+    for venue, books in queues.items():
         forecast = (capacity or {}).get(venue, {})
         if forecast.get('blocked'):
             return forecast['blocked']
-        if forecast.get('requests', count) < count:
-            return 'provider_budget'
         delay = forecast.get('delay', 0)
-        if delay >= seconds:
-            return 'local_cooldown'
         service = forecast.get('service', 0)
         interval = max(service, BOOK_INTERVAL if venue == 'polymarket_us' else 0)
+        count = (_pmus_starts(books, seconds, delay, interval, service)
+                 if venue == 'polymarket_us' else 2 * len(books))
+        if forecast.get('requests', count) < count:
+            return 'provider_budget'
+        if delay >= seconds:
+            return 'local_cooldown'
         if delay + (count - 1) * interval + service >= seconds:
             return 'verification_capacity'
     return None

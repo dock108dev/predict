@@ -24,8 +24,9 @@ def test_physical_minimum_accounts_for_repeated_slugs_and_typed_listings():
     offers = [dict(book=dict(venue='polymarket_us', route=str(i), event_id='game',
                              contract=dict(league='NBA', starts_at='start', family='spread')))
               for i in range(17)]
-    # Three pairs need nine starts. Repeated slugs require twelve.
+    # Only the first two pairs have time to share. Repeated slugs require twelve.
     assert group_blocker(offers[:6], 5) is None
+    assert group_blocker(offers[:6], 5, {'polymarket_us': dict(requests=9)}) == 'provider_budget'
     assert group_blocker(offers[:1] * 6, 5) == 'verification_capacity'
     assert group_blocker(offers[:7], 5) == 'verification_capacity'
     for i, o in enumerate(offers):
@@ -38,6 +39,27 @@ def test_physical_minimum_accounts_for_repeated_slugs_and_typed_listings():
     assert group_blocker(kalshi, 5, {'kalshi': dict(service=.2)}) == 'verification_capacity'
     assert group_blocker(kalshi, 5, {'kalshi': dict(requests=33)}) == 'provider_budget'
     assert group_blocker(offers[:1] + kalshi, 5, {'kalshi': dict(delay=6)}) == 'local_cooldown'
+
+
+def test_listing_capacity_only_credits_adjacent_claims_with_time_to_share():
+    def offer(route, event='game', **terms):
+        contract = dict(league='NBA', starts_at='start', family='spread') | terms
+        return dict(book=dict(venue='polymarket_us', route=route, event_id=event, contract=contract))
+
+    def forecast(books, requests, **capacity):
+        return group_blocker(books, 5, {'polymarket_us': dict(requests=requests, **capacity)})
+
+    a, b = offer('a'), offer('b')
+    assert forecast([a, a, b, b], 6) == 'provider_budget'
+    assert forecast([a, a, b, b], 7) is None
+    assert forecast([a, b, a, b], 6) is None
+    assert forecast([a, dict(book=dict(venue='kalshi')), b], 3) is None
+    assert forecast([a, b], 3, delay=2.375, service=.125) is None
+    assert forecast([a, b], 3, delay=2.376, service=.125) == 'provider_budget'
+    for change in (dict(event='other'), dict(league='WNBA'), dict(family='total'), dict(starts_at='later')):
+        alternating = [offer(str(i), **(change if i % 2 else {})) for i in range(6)]
+        assert group_blocker(alternating, 5) == 'verification_capacity'
+        assert group_blocker(alternating[::2]+alternating[1::2], 5) is None
 
 
 def test_hourly_forecast_excludes_study_bytes_and_releases_on_rollover():
@@ -254,6 +276,41 @@ def test_early_slate_costs_only_in_supplementary_simulation(tmp_path):
     assert (same['objects'], separate['objects']) == (5,16)
     empty = slate(tmp_path/'empty', policy='surplus', fault='empty')
     assert empty['objects'] == empty['paired'] > 0 and empty['conclusive'] == 0
+    assert empty['returned_events'] == 0
     lost = slate(tmp_path/'lost', policy='surplus', fault='uncertain')
     assert lost['held'] == 1 and lost['paired'] == lost['objects'] == 0
+    assert lost['returned_events'] is None
     assert lost['reasons']['sgo_account_reservation_pending'] == 15
+
+
+def test_mixed_listing_order_preserves_the_next_complete_game(tmp_path):
+    from scripts.replay_paper_capacity import matched
+
+    normal = matched(tmp_path/'normal', 'normal')
+    assert normal['complete_games'] == normal['objects'] == 2
+    assert normal['paired'] == normal['conclusive'] == 4
+    assert normal['exchange_gets'] == 6
+    busy = matched(tmp_path/'busy', 'busy')
+    assert busy['by_game']['0']['deferred_ms']['verification_capacity'] == 0
+    assert busy['by_game']['0']['exchange_gets'] == 0
+    assert busy['by_game']['1']['conclusive'] == 6
+    assert busy['complete_games'] == busy['objects'] == busy['paid_requests'] == 1
+    assert busy['purchase_paired'] == [6, 12] and busy['exchange_gets'] == 10
+    assert busy['oldest_unserved_ms'] == 5000
+
+
+@pytest.mark.parametrize('scenario,conclusive', [('burst', 2), ('empty', 1)])
+def test_rate_burst_keeps_weak_work_pending_and_counts_empty_pages(tmp_path, scenario, conclusive):
+    from scripts.replay_paper_capacity import matched
+
+    result = matched(tmp_path/scenario, scenario)
+    assert result['purchase_paired'] == [2, 2]
+    assert result['paid_requests'] == result['objects'] == result['paired'] == 2
+    assert result['returned_events'] == (1 if scenario == 'empty' else 2)
+    assert result['conclusive'] == conclusive
+    assert result['by_game']['3']['wait_ms'] == 0
+    assert result['exchange_gets'] == 4
+    for event in ('1', '2'):
+        game = result['by_game'][event]
+        assert game['reason'] == 'sgo_purchase_headroom' and 'wait_ms' not in game
+        assert game['exchange_gets'] == game['paired'] == 0

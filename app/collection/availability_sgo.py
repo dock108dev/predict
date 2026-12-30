@@ -100,14 +100,14 @@ def _markets_room(worker, at, objects, evidence):
 
 
 def defer_weak(service):
-    """Reuse the last local rate refusal for at most one result window.
+    """Reuse the latest local rate observation for at most one result window.
 
     This is only an admission hint. It never authorizes a read, survives
     restart, or delays a purchase-range comparison. An account rebind,
     clock reversal or rate rollover immediately invalidates the snapshot.
     """
     worker = getattr(service, 'workers', {}).get('sportsgameodds')
-    sample = getattr(worker, 'availability_rate_refusal', None)
+    sample = getattr(worker, 'availability_rate_hint', None)
     if not sample:
         return False
     window, checked, rate, requests = sample
@@ -116,7 +116,7 @@ def defer_weak(service):
             and not weak_turn_available(rate, requests, now, WINDOW.total_seconds()))
 
 
-def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evidence=None):
+def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evidence=None, on_dispatch=None):
     """Apply study-only ceilings inside the shared slot, before reservation."""
     ledger, window = worker.ledger, worker.window_id
     objects, requests = _protected(worker)
@@ -128,10 +128,15 @@ def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evide
         requests += _markets_room(worker, at, objects, evidence)
         if rate['available'] < 1 + requests:
             raise Blocked('sgo_request_headroom')
-        worker.availability_rate_refusal = None
+        worker.availability_rate_hint = None
         if weak_only and not weak_turn_available(rate, requests, at, WINDOW.total_seconds()):
-            worker.availability_rate_refusal = (window, at, rate.copy(), requests)
+            worker.availability_rate_hint = (window, at, rate.copy(), requests)
             raise Blocked('sgo_purchase_headroom')
+        if on_dispatch is not None and rate['used']:
+            # Predict just our own rate slot, valid only up to the oldest
+            # rollover. Publish the final preflight sample only on dispatch.
+            after = dict(rate, used=rate['used'] + 1, available=rate['available'] - 1)
+            on_dispatch['rate_hint'] = (window, at, after, requests)
         return objects, requests
     cycle = ledger.rolling_objects(window, since=at - timedelta(minutes=15), lane=LANE)
     # An extra turn recovered from contention leaves the last study credit
@@ -326,14 +331,17 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
     params = worker.params(event_ids=[event_id], include_alternates=True)
     params['bookmakerID'] = ','.join(BEST_BOOKS)
     protected = _protected(worker)
+    on_dispatch = {}
 
     def remaining():
         return (deadline - worker.now()).total_seconds()
 
     async def eligible(_):
         nonlocal protected
+        on_dispatch.clear()
         _check_worker(worker, league, start, deadline, evidence=evidence)
         allowance = _admit(worker, worker.now(), markets=markets, weak_only=weak_only, evidence=evidence,
+                           on_dispatch=on_dispatch,
                            recovered=('initial_reader_gate' in evidence or 'before_scheduled_turn' in evidence))
         if allowance:
             # Apply projected turn demand to stricter provider intervals
@@ -366,6 +374,8 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
 
     def progress(stage, attempt, at, status=None):
         if stage == 'attempt':
+            if markets:
+                worker.availability_rate_hint = on_dispatch.get('rate_hint')
             # Once dispatched, the charge is unknown until ledger settlement.
             evidence.update(request_id=attempt, requested_at=at, credits=None)
         else:
