@@ -3,8 +3,11 @@ FROM python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a9
 WORKDIR /predict
 # Keep both stages on the same signed Alpine package revisions. A
 # superseded revision requires a reviewed refresh, never a floating upgrade.
-RUN apk add --no-cache --upgrade \
-        busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ssl_client=1.38.0-r13 sqlite-libs=3.54.1-r1 \
+RUN apk fetch --no-cache --output /tmp \
+        busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ssl_client=1.38.0-r13 sqlite-libs=3.54.1-r2 \
+    && sha256sum /tmp/*.apk \
+    && apk add --no-network --no-cache /tmp/*.apk \
+    && rm /tmp/*.apk \
     && rm -rf /usr/local/lib/python3.14/ensurepip /usr/local/lib/python3.14/site-packages/pip \
         /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
         /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14
