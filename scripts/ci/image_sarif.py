@@ -26,8 +26,7 @@ def location(group):
     path, pattern = {
         "postgres": ("deploy/compose.yml", r"\s+image: postgres:"),
         "uv": ("Dockerfile", r"FROM .* AS uv$"),
-        "dependencies": ("Dockerfile", r"FROM .* AS dependencies$"),
-        "runtime": ("Dockerfile", r"FROM .* AS runtime$"),
+        "python": ("Dockerfile", r"FROM .* AS base$"),
     }[group]
     (line,) = (
         i
@@ -85,11 +84,6 @@ def sarif(rows):
         key = family + "/" + advisory
         level = max((v["Severity"] for _, v in items), key=BANDS.get)
         targets = sorted({name for name, _ in items})
-        group = family
-        if family == "python":
-            group = (
-                "runtime" if set(targets).intersection(scan.ROLES) else "dependencies"
-            )
         packages = defaultdict(set)
         for target, v in items:
             version = v["InstalledVersion"]
@@ -122,7 +116,7 @@ def sarif(rows):
                 "ruleId": key,
                 "level": "error" if level == "CRITICAL" else "warning",
                 "message": {"text": f"Trivy {level}. " + "; ".join(lines)},
-                "locations": [location(group)],
+                "locations": [location(family)],
                 "partialFingerprints": {
                     "primaryLocationLineHash": hashlib.sha256(key.encode()).hexdigest()[
                         :16

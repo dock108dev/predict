@@ -517,8 +517,16 @@ Scan or reporting errors fail the advisory job. Deployment runs independently,
 so check the host receipt before considering any rerun. Use **Image security**
 on current main to recover reporting without repeating a deployment.
 A clear result requires usable inventory and agreement with the exported config,
-platform and applicable role labels. The scanner also compares the Debian and
+platform and applicable role labels. The scanner also compares the Debian, Alpine and
 application inventories with isolated read-only queries against the same images.
+
+The two Python stages inherit one pinned base. Refresh its signed package
+revisions together with the digest when needed. If Alpine retires an exact
+revision, a fresh build fails until the lock is refreshed. Retain the previous
+published images for rollback. Compare the raw base with the final images.
+The raw input can carry advisories for packages patched or removed before
+the locked wheel install. Run the signed-in replay to exercise password
+verification and paged archive reads on the target C library.
 
 ### GitHub code scanning
 

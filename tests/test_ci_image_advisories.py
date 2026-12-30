@@ -41,6 +41,16 @@ def targets(release, dockerfile=None):
     )
 
 
+def test_builder_and_runtime_must_inherit_the_same_patched_stage():
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    for stage in ("runtime", "dependencies"):
+        with pytest.raises(ValueError, match="changed build stages"):
+            targets(
+                manifest(),
+                dockerfile.replace("FROM base AS " + stage, "FROM uv AS " + stage),
+            )
+
+
 def test_target_roles_cannot_share_one_digest():
     release = manifest()
     release["images"][1]["digest"] = release["images"][0]["digest"]
@@ -75,10 +85,13 @@ def report():
         },
         "Results": [
             {
-                "Type": "debian",
+                "Type": "alpine",
                 "Class": "os-pkgs",
-                "Target": "Debian",
-                "Packages": [{"Name": "libc6", "Version": "2.36", "ID": "libc6@2.36"}],
+                "Target": "Alpine",
+                "Packages": [
+                    {"Name": n, "Version": "1", "ID": n + "@1"}
+                    for n in ("busybox", "musl", "sqlite-libs")
+                ],
             },
             {
                 "Type": "python-pkg",
@@ -119,7 +132,7 @@ def test_scan_reports_actual_coverage(tmp_path, monkeypatch, case):
     data = report()
     if case == "findings":
         data["Results"][0]["Vulnerabilities"] = [
-            dict(Severity="HIGH", PkgName="libc6", VulnerabilityID="fixture")
+            dict(Severity="HIGH", PkgName="musl", VulnerabilityID="fixture")
         ]
     elif case == "missing":
         data["Results"] = [{}]
@@ -148,8 +161,13 @@ def test_scan_reports_actual_coverage(tmp_path, monkeypatch, case):
                 json.dumps({"Version": 2, "UpdatedAt": "2026-12-20T19:07:01Z"})
             )
             (db / "trivy.db").write_bytes(b"database")
-        elif "/usr/bin/dpkg-query" in args:
-            return "libc6@2.36" + ("\napt@2.6" if case == "missing-os-package" else "")
+        elif "/sbin/apk" in args:
+            assert "--network" in args and "none" in args and "--read-only" in args
+            assert args[args.index("--from") + 1] == "installed"
+            names = ["busybox", "musl", "sqlite-libs"]
+            if case == "missing-os-package":
+                names.append("extra")
+            return json.dumps([dict(name=n, version="1") for n in names])
         elif "/predict/.venv/bin/python" in args:
             return "psycopg@3.3.6" + (
                 "\nhttpx@0.28" if case == "missing-venv-package" else ""

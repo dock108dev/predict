@@ -59,15 +59,16 @@ def external_images(dockerfile, compose):
             raise ValueError("Unsupported or duplicate Dockerfile stage")
         stages[match[2]] = match[1]
     if (
-        set(stages) != {"uv", "dependencies", "runtime", *ROLES}
-        or stages["runtime"] != stages["dependencies"]
+        set(stages) != {"uv", "base", "dependencies", "runtime", *ROLES}
+        or stages["runtime"] != "base"
+        or stages["dependencies"] != "base"
         or any(stages[role] != "runtime" for role in ROLES)
     ):
         raise ValueError("Review changed build stages and scan profiles")
     (db,) = re.findall(r"^\s+image:\s+(postgres:\S+)$", compose, re.MULTILINE)
     bases = {
         "base-uv": stages["uv"],
-        "base-dependencies": stages["dependencies"],
+        "base-dependencies": stages["base"],
         "postgres": db,
     }
     if not all(PIN.fullmatch(ref) for ref in bases.values()):
@@ -135,15 +136,15 @@ def validate_report(report, target, platform):
         }:
             raise ValueError("Missing builder binaries")
     else:
-        if "libc6" not in coverage.get("debian", set()):
-            raise ValueError("Missing Debian inventory")
         if label == "postgres":
             helper = coverage.get("gobinary", set())
             if (
-                "postgresql-16" not in coverage["debian"]
+                not {"libc6", "postgresql-16"} <= coverage.get("debian", set())
                 or "github.com/tianon/gosu" not in helper
             ):
                 raise ValueError("Missing PostgreSQL or entrypoint inventory")
+        elif not {"musl", "busybox", "sqlite-libs"} <= coverage.get("alpine", set()):
+            raise ValueError("Missing Alpine inventory")
         elif not coverage.get("python-pkg"):
             raise ValueError("Missing Python inventory")
         if label in ROLES and not any(
@@ -181,20 +182,41 @@ def verify_installed(results, target, platform, env):
         "10001:10001",
         "--entrypoint",
     )
-    installed = run(
-        *sandbox,
-        "/usr/bin/dpkg-query",
-        target["digest"],
-        "-W",
-        "-f",
-        "${Package}@${Version}\\n",
-        env=env,
-    )
-    os_packages = {
-        p["ID"] for r in results if r["Type"] == "debian" for p in r["Packages"]
-    }
-    if set(installed.splitlines()) != os_packages:
-        raise ValueError("Incomplete Debian inventory")
+    if target["target"] == "postgres":
+        kind = "debian"
+        installed = set(
+            run(
+                *sandbox,
+                "/usr/bin/dpkg-query",
+                target["digest"],
+                "-W",
+                "-f",
+                "${Package}@${Version}\\n",
+                env=env,
+            ).splitlines()
+        )
+    else:
+        kind = "alpine"
+        packages = json.loads(
+            run(
+                *sandbox,
+                "/sbin/apk",
+                target["digest"],
+                "query",
+                "--from",
+                "installed",
+                "--format",
+                "json",
+                "--fields",
+                "name,version",
+                "*",
+                env=env,
+            )
+        )
+        installed = {p["name"] + "@" + p["version"] for p in packages}
+    os_packages = {p["ID"] for r in results if r["Type"] == kind for p in r["Packages"]}
+    if not installed or installed != os_packages:
+        raise ValueError(f"Incomplete {kind} inventory")
     if target["target"] in ROLES:
         distributions = run(
             *sandbox,

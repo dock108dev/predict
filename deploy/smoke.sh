@@ -123,6 +123,29 @@ for _ in {1..25}; do
 done
 ledger_write_access web denied
 ledger_write_access collector allowed
+# Exercise libc-dependent behavior inside the actual runtime, including
+# wrong-password rejection and resuming a directory across multiple pages.
+compose exec -T web python - <<'PYTHON'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from app.dashboard.owner_session import bcrypt_matches
+from app.storage.odds_archive_discovery import read_page
+
+stored = Path("/run/predict-owner-auth/predict-auth").read_bytes().split()[1]
+assert bcrypt_matches(b"predict-compose-fixture", stored)
+assert not bcrypt_matches(b"incorrect", stored)
+with TemporaryDirectory() as directory:
+    names = [f"receipt-{i}-é" for i in range(120)]
+    for name in names:
+        (Path(directory) / name).touch()
+    offset, identity, seen = 0, None, []
+    for count in range(len(names) + 2):
+        page, offset, identity, end = read_page(directory, offset, identity)
+        seen.extend(page)
+        if end:
+            break
+    assert end and count > 1 and sorted(seen) == sorted(names)
+PYTHON
 first=$(request -fsS "$web/api/admin/status" | jq -er 'select(.dispatch_enabled == false and .data_runtime.healthy) | .runtime_id')
 [[ "$before" == "$first" ]]
 [[ $(request -s -o /dev/null -w '%{http_code}' "$web/") == 200 ]]

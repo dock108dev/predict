@@ -5,6 +5,7 @@ import errno
 import os
 import struct
 import sys
+import sysconfig
 
 
 PAGE_BYTES = 1024
@@ -12,16 +13,19 @@ PAGES_PER_TURN = 8
 _DARWIN_HEADER = struct.Struct('=QQHHB')
 _LINUX_HEADER = struct.Struct('=QqHB')
 _LIBC = ctypes.CDLL(None, use_errno=True)
+_MUSL = (sysconfig.get_config_var('HOST_GNU_TYPE') or '').endswith('-linux-musl')
 if sys.platform == 'darwin':
     _READ = _LIBC.__getdirentries64
     _READ.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_int64))
 elif sys.platform == 'linux':
-    _READ = _LIBC.getdents64
+    # musl aliases getdents64 to getdents, which returns int. Both use
+    # the Linux 64-bit record layout and the same directory cookies.
+    _READ = _LIBC.getdents if _MUSL else _LIBC.getdents64
     _READ.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
 else:
     _READ = None
 if _READ is not None:
-    _READ.restype = ctypes.c_ssize_t
+    _READ.restype = ctypes.c_int if _MUSL else ctypes.c_ssize_t
 
 
 def _directory_names(data):
