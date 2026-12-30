@@ -100,6 +100,13 @@ keep their policy. Run settings describe startup. Use each revision's
 
 ## Investigate and reconcile
 
+Each Offers row separates the latest matching **Markets** price and local
+validation from the independent result. **Local only** means the saved
+inputs passed reconstruction with no independent sends recorded. **Both
+sent** can still lack a verdict. A conclusive rejection may have no usable
+checked EV. Open **Coverage, decisions and API usage** for denominators,
+unknown charges and comparison costs. Open run faults span the whole run.
+
 Filter Offers by UTC dates and the recorded terms. A revision must match
 the selected numeric and category filters together. Counts, peak EV,
 purchase-range gaps, the latest outcome or retained purchase and **Filtered
@@ -127,6 +134,13 @@ timely exchange confirmation. In `incidents.csv`, `response_at` and
 Silence, an intentional hold or Stop cannot prove recovery. Admission history keeps
 one clock per blocker per revision, so repeated identical refusals can be
 underrepresented. Incidents are run-scoped.
+
+Diagnostics estimates how many more fills the **decision pool** might
+support from retained history across runs. Delivery counts inside that
+pool. Larger comparisons, unresolved work, delivery or host constraints
+can refuse a new comparison earlier. The estimate needs at least ten fills
+and a day between the earliest and latest attempts. See the
+[acceptance evidence](paper-acceptance.md) for measured limits.
 
 **Filtered CSV** follows the current filters across pages. **Full ZIP**
 ignores display filters. Both reject a stale cutoff. Refresh and retry if
