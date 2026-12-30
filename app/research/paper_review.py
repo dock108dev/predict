@@ -101,13 +101,16 @@ def incidents(changes, window=None):
     eligible = defaultdict(set)
 
     for r in changes:
-        def record(stage, source, clock, cause=None, success=False, requests=()):
+        def record(stage, source, clock, cause=None, success=False, requests=(), checked_book=None):
             broad = (stage,source,r.get('league'),r['family'])
             # A result or missing exact pair needs a narrower recovery
             # witness than a transport outage affecting a whole feed.
-            exact = (r['game'], r.get('line'), r.get('side'), r.get('book'))
+            book = checked_book if stage=='sportsbook' and success else r.get('book')
+            exact = (r['game'], r.get('line'), r.get('side'), book)
             specific = r['game'] if stage == 'grading' else exact
-            scope = (*broad, specific if stage == 'grading' or 'pair' in (cause or '') else None)
+            narrow = stage=='grading' or 'pair' in (cause or '') or (cause or '').startswith(
+                ('reference_', 'classification_', 'main_anchor_', 'occurrence_'))
+            scope = (*broad, specific if narrow else None)
             for detail in (specific, None):
                 eligible[(*broad,detail)].add(r['opportunity_id'])
             if not clock:
@@ -145,7 +148,8 @@ def incidents(changes, window=None):
             if sports or m.get('sportsbook_reason'):
                 record('sportsbook','sportsgameodds',m.get('sportsbook_persisted_at') or saved,
                        m.get('sportsbook_reason') or sports, sports=='confirmed' and m.get('sportsbook_timely') is True,
-                       [m.get('sportsbook_request_id')] if m.get('sportsbook_requested_at') else ())
+                       [m.get('sportsbook_request_id')] if m.get('sportsbook_requested_at') else (),
+                       checked_book=m.get('checked_reference_book'))
             if m['conclusive'] or not (problem or m.get('sportsbook_reason')) or m.get('reason') == 'stale':
                 record('combined',venue,saved,m.get('reason') or m['explanation'],m['conclusive'])
             if m['selected'] and m['paper_status'] in ('filled','unfilled','abstained'):

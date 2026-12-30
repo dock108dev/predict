@@ -859,13 +859,13 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   const request=new URLSearchParams(params);
   const opportunityKeys=['outcome','cut','gap','game',...opportunityFilters];
   const selectIntervals=run=>{
-    request.set('run',run);
+    if (run) request.set('run',run);
     request.set('opportunities','1');
     request.set('compact','1');
     for (const key of opportunityKeys) if (query.get(key)) request.set(key,query.get(key));
   };
-  if (requested==='positive') {
-    if (params.run) selectIntervals(params.run);
+  if (requested==='positive'||(!requested&&query.has('paper')&&params.run&&request.size===1)) {
+    if (params.run||query.has('paper')) selectIntervals(params.run);
   } else if (sort) request.set('sort',sort);
   if (!requested&&query.has('paper')&&!request.size) request.set('compact','1');
   let data=await readJSON(api+'?'+request,{signal});
@@ -876,7 +876,7 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   const diagnostic=data.paper&&diagnostics.some(([key])=>key===requested);
   const local=data.measurements&&(requested==='rules'||localSections(data).some(items=>items.some(([key])=>key===requested)));
   const panel=landing?'landing':local||diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
-  if (panel==='positive'&&!params.run&&(Object.keys(params).length||opportunityKeys.some(key=>query.has(key)))) {
+  if (panel==='positive'&&!params.run&&!request.has('opportunities')&&(Object.keys(params).length||opportunityKeys.some(key=>query.has(key)))) {
     // Resolve unqualified bookmarks once, then bind interval filters to that run.
     selectIntervals(data.run.id);
     data=await readJSON(api+'?'+request,{signal});

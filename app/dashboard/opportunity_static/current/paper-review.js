@@ -158,6 +158,7 @@ export function settingsPanel(data,{api,block,navigate,when,choose}) {
   return block('Future triggers · Version '+r.rule_id,
     note('Applies prospectively to Paper Trading. Apply when delivery and checks are idle. Saving never starts the reviewer or changes a saved decision. Filters on other pages only change the display.'),
     note('Full games only. Fees included. Full legal quantity, two complete trusted pairs on the exact line, both independent checks and separate execution remain required. One fill per game.'),
+    note('Main first takes the highest verified EV among mains. Otherwise choose the nearest alternate per market, then fair probability closest to 50%. Ties favor higher EV, then offer ID.'),
     form,prior);
 }
 

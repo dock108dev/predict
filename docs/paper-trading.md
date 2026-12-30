@@ -68,8 +68,10 @@ roles are enabled. A main opens at T−60 minutes and an alternate at T−30.
 Both close exclusively at T−5. The largest full legal quantity under $10
 all-in must meet exact effective American odds from −300 through +300 and
 at least 3.00% after-fee EV rounded half up. For example, 2.995% passes.
-Highest qualified main wins, then the nearest qualifying alternate in
-each market competes on EV. Highest EV across eligible lines is optional.
+The highest-EV qualified main wins. Otherwise take the nearest qualifying
+alternate to the main in each market, then choose the one with fair
+probability closest to 50%. Ties favor higher EV, then stable offer ID.
+Highest EV across all eligible lines is optional.
 
 Limit sports, leagues, venues, markets and roles independently. Empty sport
 or league lists mean all, subject to the other selection. Choose 0.01–100%
@@ -130,6 +132,24 @@ to join `incidents.csv`. Review `rules.csv` in version order. Source receipts
 and exact values remain inspectable after the temporary working heads
 rotate. An uncertain charge remains unknown. Account-wide outstanding
 reservations outside the run require separate operator reconciliation.
+
+For a coordinated offline copy of the SportsGameOdds account ledger, use
+
+```sh
+.venv/bin/python -m scripts.reconcile_market_opportunities snapshot.zip inputs.json --ledger ledger.sqlite
+```
+
+The ZIP's `reservation_keys.csv` enumerates possible local pull IDs. The
+guarded collector binds exactly one anchor to an actual reservation in
+the existing ledger. This key never goes to the provider. Members added
+before dispatch can share a page. An anchor can also become ineligible
+before dispatch. A key alone proves neither reservation nor dispatch.
+Only the matching account trace establishes a reservation. The offline
+join reports recorded charges, unresolved exposure, missing request links
+and reservations without a saved SQL receipt, including interruptions.
+It does not change any ledger or upgrade verification coverage. A ledger
+copied at another time can have different settlements or missing traces.
+Keep unmatched entries unresolved and retain the copy privately.
 
 ## Upgrade and rollback
 

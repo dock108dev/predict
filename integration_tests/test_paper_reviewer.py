@@ -65,6 +65,9 @@ class PaperReviewer(LatestBoardFixture):
                 for kind, item in [('start',packet), ('rules',update)]]
             audit = evaluate(BytesIO(blob),dict(run_id=rid,cut=cut,transitions=transitions))
             assert not audit['missing'] and not audit['unsupported']
+            from datetime import timezone
+            transitions[0]['observed_at'] = packet['accepted_at'].astimezone(timezone.utc).isoformat()
+            assert audit==evaluate(BytesIO(blob),dict(run_id=rid,cut=cut,transitions=transitions))
             source = dict(run_id=rid,cut=cut,transitions=transitions[:1])
             assert evaluate(BytesIO(blob),source)['unsupported']
             for patch in (dict(observed_at='wrong'),dict(venue='wrong')):

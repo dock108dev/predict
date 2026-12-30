@@ -322,7 +322,7 @@ def _check_event(page, event_id, league, start):
         raise Blocked('sgo_event_unavailable')
 
 
-async def _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only):
+async def _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only, pull_id=None):
     params = worker.params(event_ids=[event_id], include_alternates=True)
     params['bookmakerID'] = ','.join(BEST_BOOKS)
     protected = _protected(worker)
@@ -382,6 +382,8 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
         protect_capacity=lambda: protected, plan_ordinary=True, expected_reset_day=worker.expected_reset_day,
         request_deadline=lambda: deadline, receipt_retainer=retain)
     collector.observe_progress = progress
+    if pull_id:
+        collector.pull_id = pull_id
     try:
         page = await collector.fetch(params, worker.key, lane=LANE)
     except ValueError:
@@ -399,7 +401,7 @@ async def _read(worker, event_id, league, start, deadline, allowed, evidence, fr
 
 
 async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watch=None, freeze=None,
-                markets=False, weak_only=False):
+                markets=False, weak_only=False, pull_id=None):
     """Return JSON-safe transport evidence and a parsed Page or None."""
     evidence = dict(status='unverified', reason=None, event_id=event_id, request_id=None,
                     requested_at=None, received_at=None, receipt_sha256=None, credits=0)
@@ -418,7 +420,7 @@ async def fetch(service, *, event_id, league, starts_at, deadline, allowed, watc
             loop = asyncio.get_running_loop()
             entered = loop.time()
             try:
-                page = await _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only)
+                page = await _read(worker, event_id, league, start, deadline, allowed, evidence, freeze, markets, weak_only, pull_id)
                 if not hasattr(worker, 'verification_turn_seconds'):
                     worker.verification_turn_seconds = deque(maxlen=TRACE_LIMIT)
             finally:

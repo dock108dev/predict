@@ -300,7 +300,7 @@ _OFFER_INDEX = """SELECT id,episode,venue,offer_id,market_revision_id,rule_id,pa
     verification,exchange_disposition,exchange_reason,exchange_sent_at,exchange_timely,
     exchange_persisted_at,attempts,execution_attempts,execution_reason,paper,
     sportsbook_status,sportsbook_reason,sportsbook_requested_at,sportsbook_timely,
-    sportsbook_persisted_at,sportsbook_request_id,sportsbook_credits
+    sportsbook_persisted_at,sportsbook_request_id,sportsbook_credits,checked_reference_book
     FROM (""" + _ROWS + ") AS members ORDER BY id::bigint DESC"
 
 

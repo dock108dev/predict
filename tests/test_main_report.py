@@ -446,6 +446,14 @@ def test_incident_scope_counts_shared_request_and_requires_comparable_recovery()
     unrelated = dict(recovered, game='elsewhere', id='elsewhere')
     assert incidents([missing,unrelated])[0]['state']=='new'
     assert incidents([missing,recovered])[0]['state']=='recovered'
+    for cause in ('reference_line_missing','reference_exact_pair_unavailable'):
+        failed_line = dict(revision('no_quote',1,cause),book='fanduel')
+        def later(book,game='game'):
+            return dict(recovered,game=game,book='fanduel',
+                        attempts=[dict(recovered['attempts'][0],checked_reference_book=book)])
+        assert incidents([failed_line,later('fanduel','another')])[0]['state']=='new'
+        assert incidents([failed_line,later('draftkings')])[0]['state']=='new'
+        assert incidents([failed_line,later('fanduel')])[0]['state']=='recovered'
     attempt = recovered['attempts'][0]
     attempt.update(selected=True,paper_status='unfilled',paper_finished_at=attempt['persisted_at'],
                    execution_reason='below_minimum_quantity')

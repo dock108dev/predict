@@ -501,10 +501,15 @@ async def verify_event(db, native, service, group, watch=None):
             proof.update(reason=reason)
             page = None
         else:
+            # The account ledger persists the anchor at reservation, even
+            # if this worker dies before any leg can be saved in PostgreSQL.
+            binding = {}
+            if 'rule_id' in latest['original'].get('markets', {}):
+                binding['pull_id'] = checks.reviewer_pull_id(latest['run_id'], latest['id'])
             proof, page = await availability_sgo.fetch(
                 service, event_id=event['sgo_event_id'], league=latest['original']['row']['league'],
                 starts_at=event['sgo_start'], deadline=deadline, allowed=allowed, watch=watch, freeze=freeze,
-                markets=bool(latest['original'].get('markets')),
+                markets=bool(latest['original'].get('markets')), **binding,
                 weak_only=not any(job['original'].get('markets', {}).get('purchase_range') for job in group))
         for job in group:
             started = native.now()

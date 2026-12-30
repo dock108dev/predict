@@ -405,6 +405,12 @@ def archive_tables(archive, db, report, csv_value):
           "execution_modeled_stake_usd", "execution_modeled_expected_profit_usd", "grade_state",
           "grade_result_head_id", "grade_pnl_usd"), fills)
     if run["settings"]["version"] == "markets-2":
+        from app.storage.availability_checks import reviewer_pull_id
+        # Only an actual account trace can establish which member anchored
+        # the reservation. Never count possible anchors as paid requests.
+        write("reservation_keys.csv", ("run_id","observation_id","possible_pull_id"),
+              (dict(run_id=run["id"],observation_id=mid,possible_pull_id=reviewer_pull_id(run["id"],mid))
+               for ids in groups.values() for mid in ids))
         write("rules.csv", ("id", "prior_id", "effective_at", "rules"),ledger["versions"])
         write("incidents.csv", ("id","stage","source","scope","cause","state","first_at","last_at",
               "success_at","intervals","games","requests","eligible","prior","recent"),ledger["incidents"])

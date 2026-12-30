@@ -116,7 +116,8 @@ def mount(app):
             if (len(query)!=len(set(query)) or set(query)-paper_review.FILTERS-{'run','opportunities','page','cut','export','compact'}
                     or query.get('compact') not in (None,'1')
                     or query.get('export') not in (None,'1') or 'export' in query and 'cut' not in query
-                    or query['opportunities'] != '1' or query.get('gap') not in (None, 'range') or not query.get('run')
+                    or query['opportunities'] != '1' or query.get('gap') not in (None, 'range')
+                    or not query.get('run') and ('compact' not in query or 'export' in query)
                     or not 0 < len(query.get('game','*')) <= 512
                     or query.get('venue') not in (None, *availability.VENUES)
                     or len(query.get('search','')) > 200 or len(query.get('outcome','')) > 60
@@ -133,7 +134,7 @@ def mount(app):
                                    filters, lane=study_reads)
                 return web.Response(text=value, content_type='text/csv', headers={**HEADERS,
                     'Content-Disposition':'attachment; filename="predict-opportunities.csv"'})
-            value = await work(availability_report.read, run_id=study_run(query['run']),
+            value = await work(availability_report.read, run_id=study_run(query.get('run')),
                 page=int(query.get('page','1')), lane=study_reads,
                 opportunity_filters=filters, offers_only='compact' in query)
             if 'cut' in query and query['cut'] != value.get('market_opportunities',{}).get('cut'):
