@@ -12,6 +12,7 @@ import re
 from secrets import token_urlsafe
 import sqlite3
 import stat
+import sysconfig
 from threading import Lock
 from time import time
 
@@ -33,9 +34,10 @@ CRYPT_LOCK = Lock()
 
 @lru_cache(maxsize=1)
 def crypt():
-    # The Debian runtime supplies libxcrypt and the existing Caddy password
-    # file uses bcrypt. crypt's result uses shared storage.
-    function = ctypes.CDLL("libcrypt.so.1").crypt
+    # musl exports crypt directly. Debian supplies it through libxcrypt.
+    # Both implementations return shared storage protected by CRYPT_LOCK.
+    musl = (sysconfig.get_config_var("HOST_GNU_TYPE") or "").endswith("-linux-musl")
+    function = ctypes.CDLL(None if musl else "libcrypt.so.1").crypt
     function.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
     function.restype = ctypes.c_char_p
     return function

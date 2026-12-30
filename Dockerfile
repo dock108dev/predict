@@ -1,20 +1,23 @@
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
-FROM python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS dependencies
+FROM python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193 AS base
 WORKDIR /predict
+# Keep both stages on the same signed Alpine package revisions. A
+# superseded revision requires a reviewed refresh, never a floating upgrade.
+RUN apk add --no-cache --upgrade \
+        busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ssl_client=1.38.0-r13 sqlite-libs=3.54.1-r1 \
+    && rm -rf /usr/local/lib/python3.14/ensurepip /usr/local/lib/python3.14/site-packages/pip \
+        /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
+        /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14
+
+FROM base AS dependencies
 ENV UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --extra stream --no-install-project
+RUN uv sync --locked --no-dev --extra stream --no-install-project --no-build
 
-FROM python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS runtime
-WORKDIR /predict
+FROM base AS runtime
 ENV PATH=/predict/.venv/bin:$PATH PYTHONPATH=/predict PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-# The locked environment is assembled by uv. Keep package installers and
-# their bundled copies of build dependencies out of the runtime filesystem.
-RUN rm -rf /usr/local/lib/python3.14/ensurepip /usr/local/lib/python3.14/site-packages/pip \
-        /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
-        /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14 \
-    && mkdir -p /predict/.local && chown 10001:10001 /predict/.local
+RUN mkdir -p /predict/.local && chown 10001:10001 /predict/.local
 COPY --from=dependencies /predict/.venv .venv
 COPY app app
 COPY deploy/check-health.py deploy/check-health.py
@@ -30,7 +33,7 @@ CMD ["python", "-m", "app.storage.odds_archive_export"]
 
 FROM runtime AS web
 USER root
-RUN install -d -o 10001 -g 10001 -m 0700 /predict/prepared
+RUN mkdir -m 0700 /predict/prepared && chown 10001:10001 /predict/prepared
 USER 10001:10001
 COPY deploy/compose.yml deploy/predict.Caddyfile deploy/release.sh deploy/managed-config.py deploy/image-cleanup.py deploy/managed/
 COPY deploy/offsite/ deploy/offsite/
