@@ -149,7 +149,7 @@ function counts(data,{url}) {
   item('Range gaps',c.purchase_range-c.range_covered,{...target,gap:'range'},c.purchase_range);
   item('Purchases',c.filled,{...target,outcome:'filled'});
   const open=data.reviewer?.incidents?.filter(i=>i.state!=='recovered').length;
-  item('Open faults',open,{run:data.run.id,panel:'incidents'});
+  item('Open run faults',open,{run:data.run.id,panel:'incidents'});
   strip.lastChild.title='Unresolved incidents across this entire run, ignoring display filters';
   return strip;
 }
@@ -180,6 +180,24 @@ function filters(ledger,run,choose,navigate) {
   return form;
 }
 
+function evidenceCell(value,detail) {
+  const cell=node('span',value);
+  if (detail) cell.append(node('small',detail));
+  return cell;
+}
+
+// A stored price or two dispatch timestamps alone cannot establish a verdict.
+function independentCheck(a,local) {
+  if (a?.conclusive) return evidenceCell(a.checked_modeled_net_ev==null?'EV unavailable':'Checked '+ev(a.checked_modeled_net_ev),
+    a.qualified?'Independently verified':'Independent rejection');
+  if (a?.both) return evidenceCell('Both sent',a.outcome==='pending'?'Awaiting verdict':'No verdict');
+  if (a?.exchange_sent_at||a?.sent_at) return evidenceCell('Exchange only','Partial check recorded');
+  if (a?.sportsbook_requested_at) return evidenceCell('Sportsbook only','Partial check recorded');
+  if (a?.outcome==='pending') return evidenceCell('Pending','No sends recorded');
+  if (local==='consistent') return evidenceCell('Local only','No sends recorded');
+  return evidenceCell('No sends recorded');
+}
+
 function timeline(item,ledger,tools) {
   const {title,when,terms}=tools;
   const panel=node('details',undefined,'market-interval');
@@ -203,7 +221,12 @@ function timeline(item,ledger,tools) {
   if (purchase&&last!==purchase) status.append(node('small','Purchased on revision #'+purchase.id+' · Prices shown are latest'));
   if (ids) status.append(node('small','Showing matching revisions only'));
   if (item.range_gap_reason) status.append(node('small','Purchase-range gap · #'+item.range_gap_revision_id));
-  summary.append(name,node('span','Markets '+ev(last.markets.ev)),node('span',latest?.both?'Checked '+ev(latest.checked_modeled_net_ev):latest?'Partial or unsent':item.attempt_count?'Latest unchecked':'No check'),status);
+  if (!purchase&&item.verified&&!latest?.conclusive) status.append(node('small','Earlier conclusive check'));
+  else if (!purchase&&item.covered&&!latest?.both) status.append(node('small','Both requests sent earlier'));
+  const local=last.markets.local;
+  const validation=last.markets.rule_id==null?null:
+    local==='consistent'?'Local check passed':local==='contradiction'?'Local conflict':'Local check unknown';
+  summary.append(name,evidenceCell('Markets '+ev(last.markets.ev),validation),independentCheck(latest,local),status);
   panel.dataset.interval=item.opportunity_id;
   panel.append(summary);
   panel.ontoggle=()=>{
@@ -278,8 +301,29 @@ function timeline(item,ledger,tools) {
   return panel;
 }
 
+function coverage(ledger,reviewer,settings,{block,measures}) {
+  const c=ledger.counts;
+  const range=['In purchase range',c.purchase_range];
+  const decisions=[['Economic skip',c.skipped],['Qualified',c.qualified],['Selected',c.selected]];
+  const section=reviewer?node('details'):block('Positive opportunities');
+  if (reviewer) section.append(node('summary','Coverage, decisions and API usage'));
+  const metricRows=Object.entries(metricLabels).map(([key,label])=>{
+    const {numerator:n,denominator:d}=ledger.metrics[key];
+    return [label,d===null?'No independent census':count(n)+' / '+count(d),d?pct(n/d):'Unavailable'];
+  });
+  section.append(measures(reviewer?[range,...decisions]:[
+    ['Recorded',c.opportunities],range,['Both requests sent',c.covered],['Conclusive check',c.verified],...decisions,['Filled',c.filled]]),
+    note('Distinct opportunities in this selection. Milestones can overlap across revisions.'+(reviewer?' Rows show the latest matching prices. Range gaps count missing paired requests in purchase range. Open run faults ignore display filters.':'')),
+    table(['Measure','Count','Rate'],metricRows),
+    note('Coverage counts opportunities with both requests sent, including late or inconclusive checks. Purchase range requires both sends on a provisionally eligible revision. Conclusiveness uses all two-leg attempts. Execution compares fills with selected attempts.'),
+    note('Revisions '+count(c.revisions)+' · Member attempts '+count(c.attempts)+' · Comparisons '+count(c.groups)+' · Sportsbook requests '+count(c.sportsbook_requests)+' · Known credits '+count(c.known_credits)+' · Unknown charges '+count(c.unknown_charges)));
+  if (reviewer) section.append(note('Discovery scope · Kalshi and Polymarket US pregame offers at the $25 net target. Alternate limit ±'+
+    settings.alternate_odds_limit+' posted. Fee-disabled observations are local only. Novig uses a separate sizing model and has no automated checks here. Custom sizing does not create another opportunity.'));
+  return section;
+}
+
 export function opportunities(data,tools) {
-  const {api,block,choose,measures,navigate,url}=tools;
+  const {block,choose,navigate,url}=tools;
   const ledger=data.market_opportunities;
   const run=data.run.id;
   if (!ledger||data.cut_changed) return [block('Results changed',node('p','Refresh to view a consistent set of opportunities and grades.'),
@@ -307,23 +351,11 @@ export function opportunities(data,tools) {
     'No positives recorded in this selection. Coverage is incomplete. The total is unknown.':
     'No positive offers recorded in this selection. Complete discovery requires an independent census.'));
   else content.push(block(reviewer?'Positive opportunities · Page '+ledger.page:'Opportunity history',...ledger.rows.map(item=>timeline(item,ledger,tools))));
-  const metricRows=Object.entries(metricLabels).map(([key,label])=>{
-    const {numerator:n,denominator:d}=ledger.metrics[key];
-    return [label,d===null?'No independent census':count(n)+' / '+count(d),d?pct(n/d):'Unavailable'];
-  });
-  content.push(block('Positive opportunities',measures([
-    ['Recorded',c.opportunities],['In purchase range',c.purchase_range],['Both requests sent',c.covered],['Conclusive check',c.verified],['Economic skip',c.skipped],['Qualified',c.qualified],
-    ['Selected',c.selected],['Filled',c.filled]]),
-    note('Distinct opportunities in this selection. Milestones can overlap across revisions.'+(reviewer?' Range gaps count missing paired requests in purchase range. Open faults count unresolved incidents across all offers.':'')),
-    table(['Measure','Count','Rate'],metricRows),
-    note('Coverage counts opportunities with both requests sent. Purchase range requires both sends on a provisionally eligible revision. Conclusiveness uses all two-leg attempts. Late and inconclusive checks still count as sends. Execution compares fills with selected attempts.'),
-    note(count(c.revisions)+' revisions · '+count(c.attempts)+' member attempts · '+count(c.groups)+' comparisons · '+count(c.sportsbook_requests)+' sportsbook requests · '+count(c.known_credits)+' known credits · '+count(c.unknown_charges)+' unknown charges')));
-  if (reviewer) content.push(note('Discovery scope · Kalshi and Polymarket US pregame offers at the $25 net target. Alternate limit ±'+
-    data.settings.alternate_odds_limit+' posted. Fee-disabled observations are local only. Novig uses a separate sizing model and has no automated checks here. Custom sizing does not create another opportunity.'));
+  content.push(coverage(ledger,reviewer,data.settings,tools));
   if (ledger.splits.length) {
     const split=node('details');
     split.append(node('summary','Verification by exchange and game'),
-      table(['Exchange or game','Checked / all','Checked / purchase range'],ledger.splits.map(s=>[
+      table(['Exchange or game','Both sent / all','Both sent / purchase range'],ledger.splits.map(s=>[
         link(s.dimension==='game'?s.label:tools.title(s.label),url({...target,[s.dimension]:s.key})),count(s.covered)+' / '+count(s.opportunities),
         s.purchase_range?count(s.range_covered)+' / '+count(s.purchase_range):'Unavailable'])));
     content.push(split);
