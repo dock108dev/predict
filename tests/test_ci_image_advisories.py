@@ -556,3 +556,36 @@ def test_mirror_outage_cannot_change_pinned_database(case, monkeypatch):
         assert attempts == [(mirror, "/scan/cache")]
         return
     assert attempts == [(mirror, "/scan/cache"), (fallback, "/scan/upstream-cache")]
+
+
+@pytest.mark.parametrize("result", ["match", "changed", "malformed", "offline"])
+def test_vendor_watch_checks_both_tags_without_changing_pins(result, capsys):
+    watch = load("image_updates")
+    pins = targets(manifest())
+    seen = []
+
+    def inspect(*args):
+        assert args[:4] == ("docker", "buildx", "imagetools", "inspect")
+        tag = args[4]
+        seen.append(tag)
+        if len(seen) == 1:
+            if result == "offline":
+                raise subprocess.CalledProcessError(1, args)
+            if result == "malformed":
+                return "bad\n::notice::invalid"
+            if result == "changed":
+                return DB
+        return next(
+            pin.split("@")[1] for pin in pins.values() if pin.startswith(tag + "@")
+        )
+
+    summary, failed = watch.check(pins, inspect)
+    output = capsys.readouterr().out
+    assert seen == [pins[k].split("@")[0] for k in ("postgres", "base-dependencies")]
+    assert pins == targets(manifest())
+    assert failed == (result in {"malformed", "offline"})
+    assert ("::error::" in output) == failed
+    assert ("::warning::" in output) == (result == "changed")
+    assert (DB in summary) == (result == "changed")
+    assert "::notice::" not in output + summary
+    assert "#234" in summary and "#235" in summary

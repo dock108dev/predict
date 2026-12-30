@@ -551,6 +551,13 @@ and waits for GitHub to confirm processing. Full Trivy reports stay on the
 runner. Track fixes in the security alert and verify against a fresh scan
 and installed receipts before resolving the corresponding operational issue.
 
+The daily and manual **Image security** workflow also runs **Check vendor
+image digests**. It compares the exact PostgreSQL and Python tags with
+their pinned digests. A warning and job summary show any new candidate.
+Lookup failures fail that job independently of the Security upload. No
+image is pulled, selected for release or approved by this check. Run
+`python3 scripts/ci/image_updates.py` locally to see the same comparison.
+
 For a private comparison use a clean set of build inputs from the checked commit.
 Run this Bash block from the repository root with Docker and the development
 environment available. Choose one advisory database digest for both builds.
