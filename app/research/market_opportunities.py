@@ -58,13 +58,16 @@ def _page_evidence(db, run_id, rows):
     source = ("(SELECT id,run_id,evidence AS original FROM public.paper_revision_evidence) e"
               if db.execute("SELECT to_regclass('public.paper_rule') IS NOT NULL AS ok").fetchone()['ok']
               else "public.market_opportunity_revision")
-    for record in db.execute("""SELECT id, original->'markets' AS markets,
-        original#>'{row,liquidity}' AS terms, original#>>'{row,period}' AS period,
-        original#>>'{row,revision}' AS revision, original#>>'{book,received_at}' AS received_at,
-        original#>>'{book,source_at}' AS source_at, original#>>'{book,levels,0,quantity}' AS quantity,
-        original#>>'{book,levels,0,price}' AS price, original->'reference' AS reference,
-        original#>>'{classification,role}' AS role
-        FROM """ + source + " WHERE run_id=%s AND id=ANY(%s)", (run_id, list(wanted))):
+    # Expand the view's reconstructed detection once per visible revision.
+    # Selecting each path from the view directly can rebuild it ten times.
+    for record in db.execute("""SELECT id, a.markets, a.row->'liquidity' AS terms,
+        a.row->>'period' AS period, a.row->>'revision' AS revision,
+        a.book->>'received_at' AS received_at, a.book->>'source_at' AS source_at,
+        a.book#>>'{levels,0,quantity}' AS quantity, a.book#>>'{levels,0,price}' AS price,
+        a.reference, a.classification->>'role' AS role
+        FROM """ + source + """ LEFT JOIN LATERAL jsonb_to_record(original)
+            a(markets jsonb,"row" jsonb,book jsonb,reference jsonb,classification jsonb) ON true
+        WHERE run_id=%s AND id=ANY(%s)""", (run_id, list(wanted))):
         wanted[record.pop("id")].update(record)
 
 
