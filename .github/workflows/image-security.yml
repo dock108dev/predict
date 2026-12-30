@@ -10,6 +10,7 @@ on:
       - Dockerfile
       - .dockerignore
       - deploy/compose.yml
+      - deploy/fast-release.py
       - deploy/image-inputs.py
       - pyproject.toml
       - uv.lock
