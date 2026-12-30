@@ -571,7 +571,10 @@ class AvailabilityWorker:
                                 from app.storage.main_measurements import retain_close
                                 await owned_thread(retain_close, db)
                             from app.storage import market_opportunities
-                            active = await owned_thread(market_opportunities.maintain, db, capacity_snapshot(self.native))
+                            capacity = capacity_snapshot(self.native)
+                            if availability_sgo.defer_weak(self.service):
+                                capacity['sportsgameodds'] = dict(defer_weak=True)
+                            active = await owned_thread(market_opportunities.maintain, db, capacity)
                             await owned_thread(main_sampler.sample, db, sampled,
                                                connector=self.connector, maintain=jobs.maintain, pool=pool)
                             await asyncio.sleep(.2 if active else 1)

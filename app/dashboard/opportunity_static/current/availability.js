@@ -5,7 +5,8 @@ import {paperBreakdowns,paperFacts,paperHeadline,paperLabel,paperResults,paperRu
 
 import {timezone} from './desk-preferences.js';
 import {comparison,gameDecisions,samplingReport,verification,mainPolicy,mainRules,riskReport} from './main-first.js';
-import {marketRules,opportunities} from './market-opportunities.js';
+import {diagnosticsPanel,markets,reviewing,reviewTerms,settingsPanel} from './paper-review.js';
+import {marketRules,opportunities,opportunityFilters} from './market-opportunities.js';
 import {watchPaper} from './paper-live.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
@@ -47,7 +48,7 @@ const labels={contender:'Comparison candidate',main_first:'Main-first comparison
   sgo_protected_checkpoint_headroom:'Capacity reserved for scheduled checks',
   sgo_transport_failed:'Sportsbook request failed',sgo_invalid_response:'Invalid sportsbook response',
   sgo_out_of_scope:'Outside collection settings',operational_object_budget:'Collection credit budget reached',
-  edge_below_threshold:'EV below 3%',market_unavailable:'Market unavailable',inconclusive:'Inconclusive',
+  edge_below_threshold:'EV below the trigger',market_unavailable:'Market unavailable',inconclusive:'Inconclusive',
   late:'Late',interrupted:'Interrupted',stopped:'Stopped',pending:'Queued',checking:'Checking',
   sportsbook_moved:'Sportsbook moved',price_improved:'Price improved',source_paused:'Source paused',
   reference_interrupted:'Sportsbook interrupted',worker_offline:'Verifier offline',worker_interrupted:'Verifier interrupted',
@@ -78,19 +79,23 @@ const verdict=value=>value==null?'Unknown':value?'Yes':'No';
 const clock=new Intl.DateTimeFormat('en-US',{timeZone:timezone(),month:'short',day:'numeric',year:'numeric',
   hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 const when=value=>value?clock.format(new Date(value)):missing;
+const preciseClock=new Intl.DateTimeFormat('en-US',{timeZone:timezone(),month:'short',day:'numeric',year:'numeric',
+  hour:'numeric',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,timeZoneName:'short'});
+const preciseTime=value=>value?preciseClock.format(new Date(value)):missing;
 const url=params=>'/experiments?'+new URLSearchParams({view:'availability',...params});
 const tabs=[['results','Results'],['observations','Observations'],['breakdowns','Breakdowns'],['coverage','Coverage'],['rules','Rules']];
 const paperTabs=[['active','Active trades'],['settled','Settled trades'],['performance','Performance'],
   ['observations','Opportunities'],['results','Diagnostics'],['rules','Rules']];
 const workspaceTabs=markets=>[['decisions','Decisions'],[markets?'positive':'observations','Checks'],
   ['active','Trades'],['performance','Results'],['results','Diagnostics']];
-const sectionsFor=data=>data.measurements?workspaceTabs(data.settings.version==='markets-1'):data.paper?paperTabs:tabs;
+const reviewerTabs=[['positive','Offers'],['decisions','Decisions'],['active','Trades'],['incidents','Diagnostics'],['settings','Settings'],['performance','Results']];
+const sectionsFor=data=>reviewing(data.settings)?reviewerTabs:data.measurements?workspaceTabs(markets(data.settings)):data.paper?paperTabs:tabs;
 const localSections=data=>{
   const {active,settled}=data.paper.portfolio;
   return [
-    data.settings.version==='markets-1'?[['positive','Opportunities'],['observations','Check history']]:[],
+    markets(data.settings)?[['positive','Opportunities'],['observations','Check history']]:[],
     [['active','Active · '+count(active.count)],['settled','Settled · '+count(settled.count)]],
-    [['sampling','Discovery'],...diagnostics],
+    [...(reviewing(data.settings)?[['incidents','Incidents']]:[]),['sampling','Discovery'],...diagnostics],
   ];
 };
 const diagnostics=[['results','Execution'],['breakdowns','Breakdowns'],['coverage','Coverage']];
@@ -144,19 +149,21 @@ function choose(name,items,current) {
   return {label,select};
 }
 
-function controls(data,navigate,setStatus,beforeCommand) {
+function controls(data,navigate,setStatus,beforeCommand,landing) {
+  const reviewer=reviewing(data.settings);
+  const home=landing?{view:'availability',paper:'1'}:{view:'availability'};
   const header=node('header',undefined,'experiment-header');
   const heading=node('div');
   const run=data.run, active=run&&!run.stopped_at;
   const state=active?'Running':run?'Stopped':'Off';
   const period=run ? ' · Started '+when(run.started_at)+(run.stopped_at?' – '+when(run.stopped_at):'') : ' · Fresh quotes only';
-  heading.append(node('strong',state+(data.settings.version==='markets-1'?' · Markets':data.measurements?' · Main-first':data.paper?' · $25 net win':'')));
+  heading.append(node('strong',state+(reviewer?' · Paper only':markets(data.settings)?' · Markets':data.measurements?' · Main-first':data.paper?' · $25 net win':'')));
   if (data.measurements) {
     heading.append(node('span',(run.id===data.current?.id?' · Run ':' · Historical ')+run.id.slice(0,8),'run-id'),
       node('small',period.slice(3),'experiment-note'));
     header.classList.add('paper-controls');
   } else if (data.runs.length<2 || run?.stopped_at) heading.append(node('span',period,'experiment-note'));
-  if (!data.paper) heading.append(node('small','Read '+when(data.as_of),'study-read'));
+  if (!data.paper&&!landing) heading.append(node('small','Read '+when(data.as_of),'study-read'));
   const bar=node('div',undefined,'workspace-links');
   let uncertain=false,exportFailed=false;
   if (run?.id===data.current?.id) {
@@ -168,8 +175,8 @@ function controls(data,navigate,setStatus,beforeCommand) {
       setStatus(active?'Stopping the run…':'Starting a new run…');
       try {
         await readJSON(api,{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({action:command,expected_run:run?.id??null})});
-        if (bar.isConnected) navigate({view:'availability'});
+          body:JSON.stringify({action:command,expected_run:run?.id??null,...(command==='start_reviewer'?{rule_id:data.reviewer.rule_id}:{})})});
+        if (bar.isConnected) navigate(home);
       } catch(error) {
         if (bar.isConnected) {
           setStatus('Could not confirm the change. Refresh to check the current run. '+error.message);
@@ -179,8 +186,11 @@ function controls(data,navigate,setStatus,beforeCommand) {
       }
     };
     if (active) {
-      bar.append(action(data.paper?'Stop paper experiment':'Stop study',()=>change('stop'),'study-stop'));
+      bar.append(action(reviewer?'Stop Paper Trading':data.paper?'Stop paper experiment':'Stop study',()=>change('stop'),'study-stop'));
       if (!data.measurements) bar.append(action('Review main-first',()=>reviewPaper(null,mainRules)));
+    } else if (reviewer||landing) {
+      if (data.reviewer?.rules)
+        bar.append(action('Review start',()=>reviewPaper(()=>change('start_reviewer'),reviewTerms(data.reviewer),'reviewer'),'control-primary'));
     } else bar.append(action('Review Markets experiment',()=>reviewPaper(()=>change('start_markets'),marketRules,'Markets'),'control-primary'),
       action('Review main-first',()=>reviewPaper(()=>change('start_main'),mainRules)),
       action('Review paper trading · $25 net win',()=>reviewPaper(()=>change('start_paper'))),
@@ -189,13 +199,14 @@ function controls(data,navigate,setStatus,beforeCommand) {
     bar.append(link('Current study',url({}),'research-button'));
   }
   const refresh=action('Refresh',()=>{
-    if (uncertain) return navigate({view:'availability'});
+    if (uncertain) return navigate(home);
     const params=new URLSearchParams(location.search);
     params.delete('through');
-    params.delete('page');
+    if (!reviewer) params.delete('page');
     params.delete('cut');
-    if (data.measurements) params.set('run',run.id);
-    navigate({view:'availability',...Object.fromEntries(params)});
+    if (data.measurements&&!landing) params.set('run',run.id);
+    if (reviewer) rememberStudy(header.closest('.availability-study'),refresh);
+    navigate({view:'availability',...Object.fromEntries(params)},reviewer);
   });
   bar.append(refresh);
   if (data.measurements) {
@@ -206,7 +217,7 @@ function controls(data,navigate,setStatus,beforeCommand) {
     }
     const rules=link('Rules',url({run:run.id,panel:'rules'}),'research-button');
     const cut=data.market_opportunities?.cut;
-    bar.append(rules);
+    if (!reviewer) bar.append(rules);
     if (new URLSearchParams(location.search).get('panel')==='rules') rules.setAttribute('aria-current','page');
     if (!data.cut_changed) {
       const zip=link('Full ZIP',api+'?'+new URLSearchParams({run:run.id,snapshot:1,...(cut?{cut}:{})}),'research-button');
@@ -243,9 +254,13 @@ function controls(data,navigate,setStatus,beforeCommand) {
   }
   header.append(heading,bar);
   if (data.runs.length>1) {
-    const selector=choose('Study run',data.runs.map(r=>[r.id,(r.settings.version==='markets-1'?'Markets · ':r.settings.paper_policy===mainPolicy?'Main-first · ':r.settings.paper_policy?'Paper · $25 · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
+    const selector=choose('Study run',data.runs.map(r=>[r.id,(reviewing(r.settings)?'Reviewer · ':markets(r.settings)?'Markets · ':r.settings.paper_policy===mainPolicy?'Main-first · ':r.settings.paper_policy?'Paper · $25 · ':'Study · ')+when(r.started_at)+(r.stopped_at?' · Stopped':' · Running')]),run.id);
     selector.select.onchange=()=>navigate({view:'availability',run:selector.select.value});
-    header.append(selector.label);
+    if (reviewer||landing) {
+      const history=node('details',undefined,'review-history');
+      history.append(node('summary','Run history'),selector.label);
+      header.append(history);
+    } else header.append(selector.label);
   }
   return header;
 }
@@ -306,7 +321,7 @@ function results(data,scope) {
     const metrics=[['observations','Observations'],['first',data.measurements?'Decision records':'First full-size picks'],['unique_429','Distinct direct refusals (HTTP 429)'],
       ['http_429','Checks refused directly'],['cooldown','Checks blocked by a pause'],['unknown_origin','Pauses with unknown origin'],
       ['unknown_rate_limit','Rate limit with unknown cause'],['affected_first',data.measurements?'Decision records refused or paused':'First picks refused or paused'],
-      ['local_budget','Local budget stops'],['capacity','No scheduling capacity'],...(data.settings.version==='markets-1'?
+      ['local_budget','Local budget stops'],['capacity','No scheduling capacity'],...(markets(data.settings)?
         [['verification_deadline','Verification deadline passed'],['verification_stale','Stale exchange evidence at verification'],
          ['execution_deadline','Execution deadline passed'],['execution_stale','Stale execution book']]:
         [['deadline','Deadline passed'],['stale','Stale data']]),
@@ -515,19 +530,22 @@ async function inspect(button,row) {
   const evidenceLabels=[...new Set([row.disposition,row.reason,...(row.flags||[])].filter(Boolean))];
   const combined=row.verification==='combined';
   dialog.append(heading,node('h3',row.game),node('p',[title(row.venue),title(row.family),selection(row)].join(' · ')),
-    node('strong',(row.paper_status?'Verification · ':'Overall · ')+evidenceLabels.map(key=>title(key==='sportsbook_late'&&row.sportsbook_delay||key)).join(' · ')),
+    node('strong',(row.paper_status?'Verification · ':'Overall · ')+evidenceLabels.map(key=>
+      key==='edge_below_threshold'&&!row.paper_rules?'EV below 3%':title(key==='sportsbook_late'&&row.sportsbook_delay||key)).join(' · ')),
     combined?pairs(checks(row)):node('p','Earlier check · Exchange + stored odds. Sportsbook prices were not independently rechecked.'),
     ...paperFacts(row,{block,title,when,latency}),
     ...(row.main_decision?[comparison(row.main_decision,{title,when},{[row.id]:row.sportsbook_delay})]:[]),
     ...requestExplanation(row,'verification'),
     ...requestExplanation(row,'execution'),
-    pairs(Object.fromEntries(Object.entries(conditions).map(([key,label])=>[row.main_classification&&key==='sufficient_depth'?'Full $10 model supported':label,verdict(row[key])]))),
+    pairs(Object.fromEntries(Object.entries(conditions).map(([key,label])=>[row.main_classification?({sufficient_depth:row.paper_rules?'Full risk model supported':'Full $10 model supported',edge_survives:'EV meets trigger'}[key]||label):label,verdict(row[key])]))),
     terms(row),node('p','Rechecked exchange prices at original fair odds '+odds(row.original_fair_probability)+' · '+evPercent(row.original_fair_ev,row.original_fair_ev_pct)+' EV'),
-    node('p',combined?'The 3.00% threshold uses EV rounded to two percentage decimals, with halves rounded up.':'This earlier check applied the 3% threshold before rounding.','experiment-note'),
+    node('p',combined?'The saved threshold uses EV rounded to two percentage decimals, with halves rounded up.':'This earlier check applied the 3% threshold before rounding.','experiment-note'),
     node('p','Original required size is modeled at the posted ask. Rechecked size uses observed eligible levels. Monetary amounts are rounded for display.','experiment-note'),
     block('Timing',pairs(Object.fromEntries(Object.entries(timingNames).filter(([key])=>combined||row[key]!=null)
       .map(([key,label])=>[label,latency(row[key])])))));
   if (row.main_classification) heading.after(verification(row,{title,when}));
+  if (row.paper_rules) heading.after(node('p','Rule '+row.rule_id+' · '+money(row.paper_rules.risk_cents/100)+' all-in risk · '+
+    pct(row.paper_rules.minimum_ev_bps/10000)+' minimum EV'));
   if (combined) dialog.append(block('SportsGameOdds request',pairs({
     'Event':row.sportsbook_event_id,'Requested':when(row.sportsbook_requested_at),'Received':when(row.sportsbook_received_at),
     ...(row.sportsbook_http_status?{'Response':'HTTP '+row.sportsbook_http_status}:{}),
@@ -838,7 +856,7 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
     for (const key of Object.keys(params)) if (!['run','search','venue','page'].includes(key)) delete params[key];
   }
   const request=new URLSearchParams(params);
-  const opportunityKeys=['outcome','cut','gap','game'];
+  const opportunityKeys=['outcome','cut','gap','game',...opportunityFilters];
   const selectIntervals=run=>{
     request.set('run',run);
     request.set('opportunities','1');
@@ -850,10 +868,11 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   let data=await readJSON(api+'?'+request,{signal});
   if (signal.aborted) return;
   if (params.run&&params.run!==data.run?.id) throw Error('The selected study changed.');
+  const landing=query.has('paper')&&!reviewing(data.settings)&&!query.has('run');
   const sections=sectionsFor(data);
   const diagnostic=data.paper&&diagnostics.some(([key])=>key===requested);
   const local=data.measurements&&(requested==='rules'||localSections(data).some(items=>items.some(([key])=>key===requested)));
-  const panel=local||diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
+  const panel=landing?'landing':local||diagnostic||sections.some(([key])=>key===requested)?requested:sections[0][0];
   if (panel==='positive'&&!params.run&&(Object.keys(params).length||opportunityKeys.some(key=>query.has(key)))) {
     // Resolve unqualified bookmarks once, then bind interval filters to that run.
     selectIntervals(data.run.id);
@@ -866,7 +885,7 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
   if (signal.aborted) return;
   setStatus();
   if (data.run) params.run=data.run.id;
-  if (data.measurements&&!query.has('run')) {
+  if (data.measurements&&!landing&&!query.has('run')) {
     const target=new URL(location.href);
     target.searchParams.set('view','availability');
     target.searchParams.set('run',params.run);
@@ -885,8 +904,9 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
     return pane;
   };
   const pane=paint(data);
-  heading.textContent=data.settings.version==='markets-1'?'Markets paper trading':data.measurements?'Main-first paper trading':data.paper?'Verified paper trading':'Availability · 3% net EV';
+  heading.textContent=landing||reviewing(data.settings)?'Paper Trading':markets(data.settings)?'Markets paper trading':data.measurements?'Main-first paper trading':data.paper?'Verified paper trading':'Availability · 3% net EV';
   root.replaceChildren(pane);
+  if (landing||reviewing(data.settings)) document.title='Paper Trading · Predict';
   if (data.measurements) {
     const game=query.get('focus_game');
     restoreStudy(pane,history.state?.study||(game&&panel==='decisions'?{
@@ -900,18 +920,35 @@ export async function showAvailability(root,query,{heading,signal,navigationSign
 }
 
 function availabilityPane(data,params,active,sort,navigate,setStatus,navigationSignal,beforeCommand) {
+  if (active==='landing') {
+    const pane=node('section',undefined,'availability-study decision-run review-workspace');
+    const busy=data.run&&!data.run.stopped_at;
+    const read=node('p','Read '+when(data.as_of)+' · Paper simulation only.','experiment-note');
+    const links=node('div',undefined,'workspace-links');
+    links.append(link('Open previous studies',url({}),'research-button'),link('Earlier campaigns','/experiments?view=results','research-button'));
+    const status=block('Reviewer off',node('p',!data.reviewer?.rules?'Reviewer settings unavailable. Check the database upgrade before starting.':busy?
+      'Another study is running. Its controls and records are unchanged. Stop it before starting the reviewer.':
+      'No reviewer history here. Review your settings before starting. Starting can use sportsbook credits.'),
+      links);
+    const settings=node('details');
+    settings.open=new URLSearchParams(location.search).get('panel')==='settings';
+    settings.append(node('summary','Trigger settings'),settingsPanel(data,{api,block,navigate,when,choose}));
+    pane.append(controls(data,navigate,setStatus,beforeCommand,true),read,status,settings);
+    return pane;
+  }
+  const reviewer=reviewing(data.settings);
   const pinned=params.through;
   if (!data.paper) delete params.through;
   const sections=sectionsFor(data);
   const diagnostic=data.paper&&diagnostics.some(([key])=>key===active);
   const sub=data.measurements?localSections(data).find(group=>group.some(([key])=>active===key)):null;
-  const selected=diagnostic||active==='sampling'?'results':sub?.[0][0]||active;
+  const selected=diagnostic||active==='sampling'?(reviewer?'incidents':'results'):sub?.[0][0]||active;
   const nav=node('nav',undefined,'experiment-nav');
   nav.setAttribute('aria-label',data.paper?'Paper portfolio':'Availability study');
   for (const [key,label] of sections) {
     const target=key==='decisions'||key==='positive'||active==='positive'?{run:data.run.id,panel:key}:{...params,panel:key};
     if (key==='positive'&&data.market_opportunities&&!data.cut_changed) target.cut=data.market_opportunities.cut;
-    if (sort&&['active','settled'].includes(key)) target.sort=sort;
+    if (sort&&active!=='positive'&&['active','settled'].includes(key)) target.sort=sort;
     const tab=link(label,url(target));
     if (key===selected) tab.setAttribute('aria-current','page');
     nav.append(tab);
@@ -951,9 +988,9 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     if (active==='positive') stamp.append(' · Snapshot '+(data.market_opportunities?.cut?.slice(0,8)||missing));
     body.append(stamp);
   }
-  if (diagnostic||sub) {
+  if ((diagnostic||sub)&&!(reviewer&&active==='positive')) {
     const links=node('nav',undefined,'workspace-sections');
-    links.setAttribute('aria-label',selected==='results'?'Diagnostics':selected==='active'?'Trades':'Checks');
+    links.setAttribute('aria-label',['results','incidents'].includes(selected)?'Diagnostics':selected==='active'?'Trades':'Checks');
     for (const [key,label] of sub||diagnostics) {
       const options=key==='positive'||key==='sampling'||active==='positive'?{run:data.run.id}:{...params};
       if (sort&&['active','settled'].includes(key)) options.sort=sort;
@@ -965,8 +1002,10 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     if (active==='results') body.append(paperHeadline(data.paper,quantity,pinned,!!data.measurements));
   }
   switch (active) {
+    case 'settings': body.append(settingsPanel(data,{api,block,navigate,when,choose})); break;
+    case 'incidents': body.append(diagnosticsPanel(data,{block,title,url,when:preciseTime})); break;
     case 'sampling': body.append(...samplingReport(data,{block,when})); break;
-    case 'positive': body.append(...opportunities(data,{api,url,block,when,title,choose,measures,navigate,terms,inspect})); break;
+    case 'positive': body.append(...opportunities(data,{api,url,block,when:reviewer?preciseTime:when,title,choose,measures,navigate,terms,inspect})); break;
     case 'decisions': body.append(...gameDecisions(data,{api,url,block,when,title,choose,inspect,signal:navigationSignal})); break;
     case 'active':
     case 'settled':
@@ -980,7 +1019,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
     case 'observations': body.append(...observations(data,params,navigate,navigationSignal)); break;
     case 'breakdowns': body.append(...breakdowns(data)); break;
     case 'coverage': body.append(...coverage(data)); break;
-    case 'rules': body.append(...rules(data.settings)); break;
+    case 'rules': body.append(...(reviewer?[settingsPanel(data,{api,block,navigate,when,choose})]:rules(data.settings))); break;
   }
   const layout=node('div',undefined,'experiment-study');
   layout.append(nav,body);
@@ -989,6 +1028,7 @@ function availabilityPane(data,params,active,sort,navigate,setStatus,navigationS
   if (data.paper) {
     pane.classList.add('paper-portfolio');
     if (data.measurements) pane.classList.add('decision-run');
+    if (reviewer) pane.classList.add('review-workspace');
     if (pinned||['active','settled','performance'].includes(active)) pane.dataset.paperRestore='';
     const note=node('p','Paper simulation · No real orders · Read ','experiment-note');
     const read=node('span',when(data.as_of));

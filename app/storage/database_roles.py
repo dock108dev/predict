@@ -132,6 +132,12 @@ def _grant_policy(db):
         grant_updates(db, 'public', 'market_opportunity_revision', ('status', 'closed_at', 'close_reason'), COLLECTOR)
         grant(db, 'USAGE', 'public', ('market_opportunity_revision_id_seq', 'market_grade_history_id_seq'),
               COLLECTOR, kind='SEQUENCE')
+    if db.execute("SELECT to_regclass('public.paper_rule') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT', 'public', ('paper_rule',), WEB)
+        grant(db, 'USAGE', 'public', ('paper_rule_id_seq',), WEB, kind='SEQUENCE')
+        grant_updates(db, 'public', 'availability_run', ('current_rule_id',), WEB)
+        grant_updates(db, 'public', 'market_opportunity_revision', ('corroboration','admission_faults'), COLLECTOR)
+        grant(db, 'INSERT', 'public', ('paper_game_claim',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.market_delivery') IS NOT NULL AS present").fetchone()['present']:
         for role in (WEB, COLLECTOR):
             grant(db, 'INSERT', 'public', ('market_delivery', 'market_delivery_gap'), role)

@@ -37,12 +37,13 @@ def _windows(db):
     return db.execute("""SELECT pg_total_relation_size('public.main_paper_window') AS n""").fetchone()['n']
 
 
-def _charge(db):
+def _decision_cost(db):
     # A terminal interrupted check can still receive a late response. Keep
     # the allowance for that leg. A confirmed comparison without its execution
     # still needs its full allowance until this cohort has made its choice.
     usage = db.execute("""WITH committed AS (
-        SELECT o.run_id,o.episode,o.disposition,o.persisted_at,
+        SELECT o.run_id,o.episode,o.disposition,o.persisted_at,p.status='filled' AS filled,
+            o.detected_at,
             p.status='filled' AND g.closing_frames IS NULL AS closing_due,
             pg_column_size(o.original)+coalesce(pg_column_size(o.result),0)
             +coalesce(pg_column_size(p.execution),0)+coalesce(pg_column_size(p.grade),0) AS bytes,
@@ -57,6 +58,8 @@ def _charge(db):
         WHERE r.settings->>'paper_policy'=%s
     ) SELECT coalesce(sum(bytes+4096),0) AS retained,
         count(*) FILTER(WHERE closing_due) AS closes,
+        count(*) FILTER(WHERE filled) AS fills,
+        min(detected_at) AS first_attempt, max(detected_at) AS last_attempt,
         count(*) FILTER(WHERE persisted_at IS NULL OR late) AS checks,
         count(*) FILTER(WHERE persisted_at IS NULL OR unfinished
             OR (disposition='confirmed' AND NOT chosen)) AS executions
@@ -74,10 +77,54 @@ def _charge(db):
         + pg_total_relation_size('public.market_grade_history')
         + pg_total_relation_size('public.market_delivery_cursor')
         + pg_total_relation_size('public.market_delivery_gap')
-        + pg_total_relation_size('public.market_delivery')
-        + pg_total_relation_size('public.market_delivery_timer') AS bytes""").fetchone()['bytes']
-    return (history + growth['dedicated'] + max(growth['shared'], int(usage['retained']))
-            + usage['closes'] * 3 * CLOSE_LIMIT + usage['checks'] * 3 * RESULT_LIMIT + usage['executions'] * 2 * EXECUTION_LIMIT)
+        + coalesce(pg_total_relation_size(to_regclass('public.paper_game_claim')),0)
+        + coalesce(pg_total_relation_size(to_regclass('public.paper_rule')),0) AS bytes,
+        pg_total_relation_size('public.market_delivery')
+        + pg_total_relation_size('public.market_delivery_timer') AS delivery""").fetchone()
+    retained = history['bytes'] + growth['dedicated'] + max(growth['shared'], int(usage['retained']))
+    holds = (usage['closes'] * 3 * CLOSE_LIMIT + usage['checks'] * 3 * RESULT_LIMIT
+             + usage['executions'] * 2 * EXECUTION_LIMIT)
+    return dict(charged=retained + history['delivery'] + holds, retained=retained, reservations=holds,
+                delivery=history['delivery'], fills=usage['fills'], first=usage['first_attempt'],
+                last=usage['last_attempt'])
+
+
+def _charge(db):
+    return _decision_cost(db)['charged']
+
+
+def _pool(used, limit, margin=0):
+    return dict(used_bytes=used, limit_bytes=limit, margin_bytes=margin,
+                remaining_bytes=max(0, limit - used - margin))
+
+
+def reviewer_storage(db):
+    """Shared across all runs. Report the same charge used by admission.
+
+    The delivery sublimit is nested in decisions. Its last packet allowance
+    and the optional window writer's minimum headroom are unavailable to the
+    next append. Forecast scenarios never grant permission to write.
+    """
+    from .market_delivery import DELIVERY_LIMIT, PACKET_LIMIT
+
+    cost = _decision_cost(db)
+    oldest = db.execute("""SELECT min(accepted_at) AS since FROM public.market_delivery""").fetchone()['since']
+    decision = _pool(cost['charged'], BUDGET - WINDOW_POOL)
+    windows = _pool(_windows(db), WINDOW_POOL, 64 * KIB)
+    delivery = _pool(cost['delivery'], DELIVERY_LIMIT, PACKET_LIMIT)
+    pools = dict(decision=decision, windows=windows, delivery=delivery)
+    limiting = min(pools, key=lambda k: pools[k]['remaining_bytes'] / max(1, pools[k]['limit_bytes']))
+    # Mix across runs, including failed attempts and revisions without fills.
+    # Avoid extrapolating a single burst. Compare historical bytes per fill
+    # with a double-cost slate and a full pending close for every new fill.
+    estimate = per_fill = None
+    if cost['fills'] >= 10 and cost['last'] - cost['first'] >= timedelta(days=1):
+        per_fill = max(1, cost['retained'] // cost['fills'])
+        free = decision['remaining_bytes']
+        estimate = [free // (2 * per_fill + 3 * CLOSE_LIMIT), free // per_fill]
+    return dict(**pools, limiting_pool=limiting, oldest_pending=oldest.isoformat() if oldest else None,
+                reservations=cost['reservations'], fills=cost['fills'], retained_bytes=cost['retained'],
+                retained_bytes_per_fill=per_fill, forecast_fills=estimate)
 
 
 def _runway(db, size, *, optional):
@@ -541,9 +588,11 @@ def report(db, run, *, game=None):
     counts = next(iter(by_version.values()), {})
     summary = {key: counts.get(key, 0) if len(by_version) <= 1 else None for key in fields}
     sampled = sum(g['sampled_purchase'] for g in games.values())
+    capacity = reviewer_storage(db)
+    used = capacity['decision']['used_bytes'] + capacity['windows']['used_bytes']
     return dict(games=list(games.values()), observed=len(games), sampled=sampled, skip_reasons=list(SKIP_REASONS),
                 measurement_versions=sorted(by_version), by_version=by_version,
-                outside=len(games)-sampled, budget_bytes=BUDGET, used_bytes=_charge(db)+_windows(db),
+                outside=len(games)-sampled, budget_bytes=BUDGET, used_bytes=used, storage=capacity,
                 **summary)
 
 

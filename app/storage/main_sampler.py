@@ -7,7 +7,7 @@ from fractions import Fraction as F
 import psycopg
 
 from app.collection.native_trading_identity import expected, link, source_game
-from app.comparison import fee_mode, main_first, main_risk
+from app.comparison import fee_mode, main_first, main_risk, paper_rules
 from app.comparison.native_evidence import native_book
 from app.comparison.source_clock import exchange_expiry
 from app.comparison.pregame_valuation import decimal_display
@@ -37,7 +37,7 @@ def retry_key(original, policy=ORIGINAL_RETRY):
     # price limit cannot contribute to this order or certify its size.
     lower_bound = depth.get('availability_is_lower_bound')
     economic_skip = original.get('markets') and depth.get('reason') in (
-        'edge_below_threshold', main_risk.ODDS_REASON)
+        'edge_below_threshold', main_risk.ODDS_REASON, main_risk.LIQUIDITY_REASON)
     if (depth.get('full_size_supported') is not True or type(lower_bound) is not bool
             or (lower_bound and original['book'].get('complete') is not False)
             or depth.get('price_limit_policy') != 'posted_ask' or (depth.get('reason') and not economic_skip)
@@ -53,7 +53,8 @@ def retry_key(original, policy=ORIGINAL_RETRY):
         # a subsequent complete book, even if both show the same size.
         terms['availability_is_lower_bound'] = True
     else:
-        terms['quantity'] = str(min(available, required))
+        threshold = original.get('markets', {}).get('rules', {}).get('minimum_quantity', 0)
+        terms['quantity'] = str(min(available, max(required, threshold)))
     return hashed([policy, original['fee_mode']['revision'], *identity])
 
 
@@ -79,6 +80,8 @@ def can_execute(db, original, at, *, anchors=None):
                    ('status','sgo_event_id','sgo_start','roles','native_start'))
             or not current_game(db, original, at, anchors)):
         return 'occurrence_changed'
+    if rules := original.get('markets', {}).get('rules'):
+        return paper_rules.screen(original, rules, at)
     return main_first.window(min(stamp(old['sgo_start']), stamp(old['native_start']))-at, row['line_role'])
 
 

@@ -463,3 +463,61 @@ def test_receipt_recovery_upgrade_from_166(db, tmp_path, monkeypatch, already_gr
                         dict(receipt_id='old-batch', book_expires_at=None)]
         receipt_audit.prune(collector, now + timedelta(minutes=21))
         assert web.execute('SELECT receipt_id FROM receipt_audit_native').fetchall() == [{'receipt_id': 'old-batch'}]
+
+
+def test_reviewer_upgrade_and_worker_fences(db, tmp_path, monkeypatch):
+    """An active historical run survives 172. Old admissions cannot enter the reviewer."""
+    from app.research import availability_report
+    from app.research.workspace import SelectionError
+    from app.storage import availability, market_opportunities, paper_configuration
+    from app.comparison.paper_rules import DEFAULTS
+    from tests.main_first_fixture import publish
+
+    db.execute('DROP SCHEMA pregame_monitor, pregame_live, pregame_combined, retained, public CASCADE')
+    db.execute('CREATE SCHEMA public AUTHORIZATION pg_database_owner')
+    prior = tmp_path / 'migrations'
+    prior.mkdir()
+    for path in Path(store.__file__).with_name('migrations').glob('*.sql'):
+        if path.name <= '171_market_delivery.sql':
+            (prior / path.name).symlink_to(path)
+    with monkeypatch.context() as revision:
+        revision.setattr(store, '__file__', str(tmp_path / 'store.py'))
+        store.Store(db).migrate()
+        roles.enable(db)
+    publish(db, alternate=False, minutes=120)
+    with (connection(db, roles.WEB) as web, connection(db, roles.COLLECTOR) as worker,
+          connection(db, roles.MIGRATOR) as migrator):
+        with pytest.raises(SelectionError):
+            availability.control(web,'start_reviewer',None)
+        prior = availability.control(web,'start_markets',None)['run_id']
+        market_opportunities.maintain(worker)
+        with web.transaction():
+            before = availability_report.read(web,run_id=prior)
+            assert 'reviewer' not in before
+        with pytest.raises(RuntimeError):
+            with migrator.transaction():
+                roles.migrate(migrator)
+                raise RuntimeError("interrupt")
+        assert not paper_configuration.installed(web)
+        roles.migrate(migrator)
+        assert str(availability.active_run(worker)['id']) == prior
+        with web.transaction():
+            after = availability_report.read(web,run_id=prior)
+            assert after['settings'] == before['settings'] and after['run']==before['run']
+        availability.control(web,'stop',prior)
+        edit = paper_configuration.change(web,'apply_rules',prior,'0',dict(DEFAULTS,main_minutes=130))
+        rid = availability.control(web,'start_reviewer',prior,edit['rule_id'])['run_id']
+        market_opportunities.maintain(worker)
+        assert worker.execute("SELECT count(*) n FROM availability_observation WHERE run_id=%s",(rid,)).fetchone()['n']==1
+        with pytest.raises(psycopg.errors.CheckViolation,match="incompatible reviewer"):
+            worker.execute("""INSERT INTO availability_observation
+                (run_id,selection_id,episode,venue,revision,original,change_reason,detected_at,deadline)
+                SELECT run_id,selection_id,gen_random_uuid(),venue,revision,original-'markets',change_reason,
+                detected_at,deadline FROM availability_observation WHERE run_id=%s""",(rid,))
+        for actor in (web,worker):
+            with pytest.raises(InsufficientPrivilege):
+                actor.execute("UPDATE paper_rule SET rules='{}'")
+            with pytest.raises(InsufficientPrivilege):
+                actor.execute("DELETE FROM paper_game_claim")
+        availability.control(web,'stop',rid)
+        assert not availability.active_run(worker)

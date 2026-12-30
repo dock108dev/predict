@@ -102,10 +102,12 @@ def _priced(row, prefix):
     return 0 < p < 1 and p * quantity - stake == F(row[prefix + "modeled_expected_profit_usd"])
 
 
-def _replay_choice(candidates):
+def _replay_choice(candidates, *, priority='main_first'):
     """Rebuild priorities independently from the CSV, after checking economic terms."""
     passed = (c for c in candidates if not c.get("reason"))
     ordered = sorted(passed, key=lambda c: (-F(c["ev"]), c["id"]))
+    if priority == "highest_ev" and ordered:
+        return ordered[0], "highest_ev"
     nearest = {}
     for c in ordered:
         if c["role"] == "main":
@@ -127,6 +129,10 @@ def _decision(attempt, cohort, *, markets=False):
     decision = json.loads(attempt["main_decision"])
     if decision["reason"] == "decision_capacity" and attempt["paper_status"] == "abstained":
         return decision
+    rules = main_risk.frozen_rules(attempt)
+    if any(r.get("rule_id") != attempt.get("rule_id") or main_risk.frozen_rules(r) != rules for r in cohort):
+        raise ValueError("mixed paper rules")
+    priority = rules["priority"] if rules else "main_first"
     candidates = decision["candidates"]
     saved = {str(c["observation_id"]): c for c in candidates}
     if len(saved) != len(candidates) or set(saved) != {r["id"] for r in cohort}:
@@ -164,10 +170,10 @@ def _decision(attempt, cohort, *, markets=False):
                                and row.get("sportsbook_status") == "confirmed"
                                and row.get("sportsbook_timely") == "True")
 
-    winner, reason = _replay_choice(candidates)
+    winner, reason = _replay_choice(candidates, priority=priority)
     if any(
         row["disposition"] not in ("confirmed", "price_moved", "insufficient_depth", "edge_below_threshold")
-        and not (winner and winner["role"] == "main" and known_alternate(row))
+        and not (priority == "main_first" and winner and winner["role"] == "main" and known_alternate(row))
         for row in cohort
     ):
         winner, reason = None, "comparison_incomplete"
@@ -190,7 +196,7 @@ def _decision(attempt, cohort, *, markets=False):
 
 
 def _market_origin(row):
-    # The positive Markets test and provisional $10 purchase test have
+    # The positive Markets test and provisional purchase test have
     # different sizes. Only verification and execution need qualified terms.
     try:
         return bool(row["opportunity_id"] and int(row["market_revision_id"]) > 0
@@ -451,7 +457,10 @@ def evaluate(rows, meta, prior=None):
     start, end = validate(rows, meta)
     policy = meta["run"]["settings"]["paper_policy"]
     if policy == main_first.POLICY:
-        markets = meta["run"]["settings"].get("version") == "markets-1"
+        version = meta["run"]["settings"].get("version")
+        markets = version in ("markets-1", "markets-2")
+        if version == "markets-2" and any(not row.get("rule_id") or not main_risk.frozen_rules(row) for row in rows):
+            raise ValueError("missing reviewer policy")
         counts, attempts, decisions = main_coverage(rows, markets=markets)
         if markets:
             ledger = meta["market_opportunities"]

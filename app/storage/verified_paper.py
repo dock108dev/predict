@@ -3,6 +3,7 @@ from fractions import Fraction
 
 from app.comparison import main_first, main_risk
 from app.comparison.source_clock import exchange_expiry
+from . import paper_game
 from .store import encoded, hashed
 
 POLICY = 'first-full-v1'
@@ -152,7 +153,8 @@ def decision_book(job):
         return None
     if original.get('paper_policy') == main_first.POLICY:
         if (result.get('decision', {}).get('winner') != original['row']['id']
-                or not main_risk.valid_terms(result['liquidity'])):
+                or not main_risk.valid_terms(dict(result['liquidity'],
+                    paper_rules=original.get('markets', {}).get('rules')))):
             return None
     return exchange['book']
 
@@ -166,7 +168,11 @@ def finish(db, job, result, requests):
     with db.transaction():
         blocked = allowed(db, job, saving=True)
         main = job['original'].get('paper_policy') == main_first.POLICY
+        rules = job['original'].get('markets', {}).get('rules')
         if main:
+            if rules is not None and result.get('liquidity'):
+                # Standalone grade and closing-price readers receive the execution only.
+                result = dict(result, liquidity=dict(result['liquidity'], paper_rules=rules))
             from .main_measurements import EXECUTION_LIMIT
             if len(encoded(dict(result, requests=requests))) > EXECUTION_LIMIT:
                 from .availability_checks import compact_requests
@@ -195,9 +201,16 @@ def finish(db, job, result, requests):
             status, reason = 'filled', 'filled'
         elif not blocked and result['disposition'] in ('price_moved','insufficient_depth','edge_below_threshold'):
             status = 'unfilled'
-        db.execute("""WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS at, %s::timestamptz AS cutoff)
+
+        def persist(state, cause):
+            return db.execute("""WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS at, %s::timestamptz AS cutoff)
             UPDATE public.verified_paper_attempt SET execution=%s, finished_at=s.at,
                 status=CASE WHEN s.at>=s.cutoff THEN 'abstained' ELSE %s END,
                 reason=CASE WHEN s.at>=s.cutoff THEN 'execution_expired' ELSE %s END
-            FROM sample s WHERE observation_id=%s AND status='checking'""",
-            (cutoff, evidence, status, reason, job['id']))
+            FROM sample s WHERE observation_id=%s AND status='checking' RETURNING status""",
+                (cutoff, evidence, state, cause, job['id'])).fetchone()
+
+        if rules is not None and status == 'filled':
+            paper_game.try_fill(db, job, persist)
+        else:
+            persist(status, reason)

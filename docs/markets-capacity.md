@@ -1,5 +1,7 @@
 # Capacity for Markets-driven experiments
 
+See [Paper Trading capacity and storage](paper-capacity.md) for the ongoing reviewer, out-of-window replay, integrated timing and 1,000-purchase sensitivity.
+
 The `markets-1` run records a positive interval before allocating any
 verification work. A refusal leaves the opportunity visible. Preserve
 [collection controls](sportsgameodds-operations.md), the

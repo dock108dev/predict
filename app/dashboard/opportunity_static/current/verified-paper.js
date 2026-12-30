@@ -15,13 +15,13 @@ export function reviewPaper(start,policy,name='main-first') {
   const dialog=node('dialog',undefined,'study-detail');
   dialog.setAttribute('aria-labelledby','paper-start-title');
   const header=node('header',undefined,'experiment-header');
-  const heading=node('h2',policy?(start?'Start '+name+' paper trading?':'Main-first paper trading'):'Start verified paper trading?');
+  const heading=node('h2',policy?(start?name==='reviewer'?'Start Paper Trading?':'Start '+name+' paper trading?':'Main-first paper trading'):'Start verified paper trading?');
   heading.id='paper-start-title';
   header.append(heading);
   const buttons=node('div',undefined,'workspace-links');
   const cancel=node('button',start?'Cancel':'Close');
   cancel.onclick=()=>dialog.close();
-  const submit=node('button',policy?'Start '+name+' experiment':'Start paper experiment','control-primary');
+  const submit=node('button',name==='reviewer'?'Start Paper Trading':policy?'Start '+name+' experiment':'Start paper experiment','control-primary');
   submit.onclick=()=>{
     submit.disabled=true;
     dialog.close();
@@ -82,7 +82,7 @@ export function paperResults(data,{block,title,grid,quantity,inspect,attemptLink
     stage('Exchange price and size','exchange'),
     stage('Fresh sportsbook pairs','sportsbook'),
     stage('Both checks passed','both'),
-    stage('Verified at ≥3% EV / both passed','verified','both'),
+    stage(main?'Verified at saved EV trigger / both passed':'Verified at ≥3% EV / both passed','verified','both'),
     stage('Execution request / verified','execution_sent','verified'),
     stage('Fills / verified','verified_fills','verified'),
     stage('Fill rate','filled'),

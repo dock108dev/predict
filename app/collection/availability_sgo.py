@@ -99,6 +99,23 @@ def _markets_room(worker, at, objects, evidence):
     return max(0, turns - 1)
 
 
+def defer_weak(service):
+    """Reuse the last local rate refusal for at most one result window.
+
+    This is only an admission hint. It never authorizes a read, survives
+    restart, or delays a purchase-range comparison. An account rebind,
+    clock reversal or rate rollover immediately invalidates the snapshot.
+    """
+    worker = getattr(service, 'workers', {}).get('sportsgameodds')
+    sample = getattr(worker, 'availability_rate_refusal', None)
+    if not sample:
+        return False
+    window, checked, rate, requests = sample
+    now = worker.now()
+    return (worker.window_id == window and checked <= now < min(checked + WINDOW, rate['next_at'])
+            and not weak_turn_available(rate, requests, now, WINDOW.total_seconds()))
+
+
 def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evidence=None):
     """Apply study-only ceilings inside the shared slot, before reservation."""
     ledger, window = worker.ledger, worker.window_id
@@ -111,7 +128,9 @@ def _admit(worker, at, *, recovered=False, markets=False, weak_only=False, evide
         requests += _markets_room(worker, at, objects, evidence)
         if rate['available'] < 1 + requests:
             raise Blocked('sgo_request_headroom')
+        worker.availability_rate_refusal = None
         if weak_only and not weak_turn_available(rate, requests, at, WINDOW.total_seconds()):
+            worker.availability_rate_refusal = (window, at, rate.copy(), requests)
             raise Blocked('sgo_purchase_headroom')
         return objects, requests
     cycle = ledger.rolling_objects(window, since=at - timedelta(minutes=15), lane=LANE)

@@ -239,3 +239,48 @@ class MainMeasurements(LatestBoardFixture):
         with self.connect() as db:
             [matched] = measures.report(db, self.run)['games']
             assert source in matched['source_history']
+
+    async def test_storage_report_charges_the_same_pending_work_after_reconnect(self):
+        from app.storage import main_decisions, market_delivery
+        at = KICKOFF-timedelta(minutes=30)
+        original = dict(paper_policy='main-first-v1',opportunity='frozen',row=dict(
+            canonical_game_id='game',venue='kalshi',bet_id='under',revision='r1',
+            calculation_until=KICKOFF.isoformat(),kickoff=KICKOFF.isoformat(),game='New York at Boston'))
+        with self.connect() as db, db.transaction():
+            assert not main_decisions.enroll(db,self.run,'game',at,[original])
+        with self.connect() as db:
+            pools = measures.reviewer_storage(db)
+            assert pools['forecast_fills'] is None and pools['fills'] == 0
+            assert pools['reservations'] == 3*measures.RESULT_LIMIT + 2*measures.EXECUTION_LIMIT
+            assert pools['decision']['used_bytes'] == measures._charge(db)
+            assert pools['decision']['limit_bytes'] + pools['windows']['limit_bytes'] == measures.BUDGET
+            assert pools['decision']['used_bytes'] == (
+                pools['retained_bytes'] + pools['reservations'] + pools['delivery']['used_bytes'])
+            assert pools['delivery']['limit_bytes'] == market_delivery.DELIVERY_LIMIT
+            with patch.object(market_delivery, 'DELIVERY_LIMIT', pools['delivery']['used_bytes']):
+                pressure = measures.reviewer_storage(db)
+                assert pressure['limiting_pool'] == 'delivery'
+                assert pressure['delivery']['remaining_bytes'] == 0
+                self.assertRaises(market_delivery.DeliveryFault, market_delivery._capacity,db,0)
+            with patch.object(measures, 'BUDGET', measures.WINDOW_POOL):
+                pressure = measures.reviewer_storage(db)
+                assert pressure['limiting_pool'] == 'decision'
+                assert pressure['decision']['remaining_bytes'] == 0
+
+    async def test_reviewer_rate_deferral_keeps_weak_opportunity_without_blocking_purchase_range(self):
+        from app.storage import market_opportunities
+        from tests.main_first_fixture import publish
+        capacity = {'sportsgameodds': {'defer_weak': True}}
+        with self.connect() as db:
+            for price, count in (('.49',0),('.48',1)):
+                db.execute("""TRUNCATE availability_run, ev_experiment_game, native_trading_offer,
+                    native_trading_snapshot, current_event, sgo_quote_revision CASCADE""")
+                publish(db,price=price,alternate=False)
+                availability.control(db,'start_reviewer',None)
+                market_opportunities.maintain(db,capacity)
+                assert db.execute('SELECT count(*) n FROM availability_observation').fetchone()['n'] == count
+                if count == 0:
+                    assert db.execute('SELECT status FROM market_opportunity_revision').fetchone()['status'] == (
+                        'sgo_purchase_headroom')
+                    market_opportunities.maintain(db)
+                    assert db.execute('SELECT count(*) n FROM availability_observation').fetchone()['n'] == 1

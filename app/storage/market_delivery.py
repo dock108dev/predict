@@ -6,6 +6,7 @@ provide a merge order only for the rows visible to one repeatable read. They
 are never used as a high-water mark. Each lane has its own predecessor chain.
 """
 from collections import defaultdict
+from datetime import timedelta
 from hashlib import sha256
 import json
 import zlib
@@ -264,14 +265,14 @@ def pending(db, run_id, offer_id=None):
         (run_id, run_id)).fetchone())
 
 
-def _expiry(head):
+def _expiry(head, reviewer=False):
     # Stale execution quotes do not expire an accepted Markets observation.
     # Identity, market phase, terms and fee validity still constrain it.
     book = head['book']
     start = stamp(head['view']['kickoff'])
     if linked := head['game_link'].get('sgo_start'):
         start = min(start, stamp(linked))
-    limits = [(start - main_first.CLOSE, 'purchase_closed')]
+    limits = [(start, 'kickoff') if reviewer else (start - main_first.CLOSE, 'purchase_closed')]
     for key in ('lifecycle_valid_until', 'terms_valid_until', 'identity_valid_until',
                 'phase_valid_until', 'fee_valid_until'):
         if book.get(key):
@@ -283,13 +284,14 @@ def _observe(db, run, state, at, cause):
     from .market_opportunities import observe
 
     head, mode, rows = state['head'], state['mode'], state['rows']
-    start, (end, expired) = _expiry(head)
+    rules = run.get('rules')
+    start, (end, expired) = _expiry(head, bool(rules))
     link = head['game_link']
     event = link.get('sgo_event_id')
     reason = head.get('reason') or head['book'].get('reason')
     inputs = trading.reference_inputs(event, rows, at, kickoff=stamp(link['sgo_start'])
                                       if link.get('sgo_start') else None)
-    if not mode['enabled']:
+    if not mode['enabled'] and not rules:
         reason = 'fees_disabled'
     if not reason and (barrier := head.get('reference_barrier')):
         ref, _, _ = trading.reference(head['record'], link, inputs, at=at)
@@ -301,6 +303,17 @@ def _observe(db, run, state, at, cause):
     excluded = observe(db, run, head, inputs, at, mode, cause, reason=reason)
     if reason or at >= end:
         return None
+    if rules:
+        if not isinstance(excluded, dict):
+            return None
+        end = min(end, stamp(excluded['valid_until']))
+        state['end'] = end.isoformat()
+        due = [end]
+        for name in ('main_minutes','alternate_minutes','stop_minutes'):
+            boundary = start - timedelta(minutes=rules[name])
+            if at < boundary < end:
+                due.append(boundary)
+        return min(due)
     if excluded in ('main_not_open', 'alternate_not_open'):
         opening = start - main_first.OPEN[excluded.removesuffix('_not_open')]
         return opening if opening < end else None
@@ -315,7 +328,9 @@ def _save_timer(db, run_id, offer, state, due, origin, prior=None):
         return
     # Once no further opening is due only an ID and a close reason
     # are needed. Do not retain negative book history through cutoff.
-    _, (end, expired) = _expiry(state['head'])
+    _, (end, expired) = _expiry(state['head'], 'end' in state)
+    if 'end' in state and stamp(state['end']) < end:
+        end, expired = stamp(state['end']), 'valuation_expired'
     venue = state['head']['book']['venue']
     data, digest = _pack({'close': expired} if due == end else state)
     db.execute("""INSERT INTO public.market_delivery_timer

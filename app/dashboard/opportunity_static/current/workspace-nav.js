@@ -5,7 +5,7 @@ import {quoteLaneChanges, quoteLaneNames, quoteLaneReason, quoteLaneStage, quote
 export const workspaceNavigation = Object.freeze([
   {href:'/', label:'Markets'},
   {href:'/games', label:'Games'},
-  {href:'/experiments', label:'Experiments'},
+  {href:'/experiments', label:'Paper Trading'},
   {href:'/admin', label:'Admin'},
 ]);
 
@@ -28,7 +28,7 @@ export function dashboardHref() {
 function renderNavigation(nav) {
   nav.replaceChildren(...workspaceNavigation.map(({href, label}) => {
     const link = document.createElement('a');
-    link.href = href === '/' && location.pathname !== '/' ? dashboardHref() : href;
+    link.href = href === '/experiments' ? '/experiments?view=availability&paper=1' : href === '/' && location.pathname !== '/' ? dashboardHref() : href;
     link.textContent = label;
     const active = location.pathname === href ||
       (href === '/games' && location.pathname === '/data' && !new URLSearchParams(location.search).has('evidence')) ||

@@ -164,7 +164,8 @@ def audit(db, run, books, causes):
         result = reconcile(proof, [r for r in intervals if r['offer_id']==offer], records, selected)
         assert not result['missing'] and not result['unsupported'], result
         counts[f'{game}/{venue}'] = [list(r.values()) for r in result['metrics'].values()]
-    assert len(attempts) == 2 and sum(a['paper_status']=='filled' for a in attempts) == 1
+    assert len(attempts) == 2 and sum(a['paper_status']=='filled' for a in attempts) == 1, [
+        (a['venue'], a['disposition'], a['paper_status'], a['paper_reason']) for a in attempts]
     clocks = {}
     observed = {r['id']:stamp(r['observed_at']) for r in revisions}
     for a in attempts:
@@ -237,6 +238,10 @@ class MarketPublicationLoad(LatestBoardFixture):
                 # Saving an execution needs a nonblocking publication fence.
                 # Finish the unrelated write before claiming the winner.
                 await background
+                if os.getenv('PREDICT_MARKETS_REVIEWER') == '1':
+                    # A new alternate is a potential competitor until delivery
+                    # proves otherwise. Service it before the deliberate stall.
+                    assert market_opportunities.maintain(db)
                 job = verified_paper.claim(db,P)
                 assert job, db.execute("SELECT venue,disposition,result->>'reason' why FROM availability_observation").fetchall()
                 await worker._verify_one(db,native,job)
@@ -288,7 +293,8 @@ class MarketPublicationLoad(LatestBoardFixture):
             causes = defaultdict(list)
             try:
                 assert ready.wait(10)
-                run = availability.control(db, 'start_markets', None)['run_id'] if enabled else None
+                action = 'start_reviewer' if os.getenv('PREDICT_MARKETS_REVIEWER') == '1' else 'start_markets'
+                run = availability.control(db, action, None)['run_id'] if enabled else None
                 if run:
                     pending_causes(db, causes)
                     assert market_opportunities.maintain(db)

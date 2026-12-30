@@ -281,3 +281,54 @@ def test_expired_peer_is_not_an_economic_rejection(levels):
     image = evidence(frozen, levels, fee_valid_until=CHECK.isoformat())
     result = availability_result.assess(frozen, image, frozen['reference'], at=CHECK, trigger_at=CHECK)
     assert result['disposition'] == 'inconclusive' and result['reason'] == 'stale'
+
+
+def test_reviewer_defaults_limits_and_configured_economics():
+    from app.comparison import paper_rules
+
+    defaults = paper_rules.validate(paper_rules.DEFAULTS)
+    image = book('kalshi', ('.50', 20))
+    image['fee']['coefficient'] = '0'
+    rules = dict(defaults, risk_cents=500, minimum_quantity=20, minimum_ev_bps=100, min_odds=100, max_odds=100)
+    for change in (dict(risk_cents=True), dict(min_odds=-100), dict(risk_cents=1001),
+                   dict(stop_minutes=4), dict(main_minutes=29), dict(minimum_ev_bps=0),
+                   dict(sports=['basketball'], leagues=['NHL']), dict(roles=[]), dict(venues=['novig']),
+                   dict(markets=['moneyline'], roles=['alternate']), dict(real_orders=True)):
+        with pytest.raises(ValueError):
+            paper_rules.validate(dict(defaults, **change))
+
+    def evaluate(policy, probability='.504975'):
+        return main_risk.evaluate(image, at=AT, probability=probability, expected=None, rules=policy)
+
+    baseline = evaluate(defaults)
+    assert {k: baseline[k] for k in price(image, '.504975')} == price(image, '.504975')
+    assert not baseline['qualifies'] and not evaluate(rules, '.5049749')['qualifies']
+    configured = evaluate(rules)
+    assert configured['qualifies'] and F(configured['modeled_stake_usd']) == 5
+    assert evaluate(dict(rules, minimum_quantity=21))['reason'] == main_risk.LIQUIDITY_REASON
+    assert evaluate(dict(rules, max_odds=200, min_odds=101))['reason'] == main_risk.ODDS_REASON
+
+
+def test_reviewer_priority_and_unresolved_contender():
+    from app.comparison import paper_rules
+    from app.storage.main_decisions import comparison
+
+    main, a = contender(1, 'main', '.52')
+    alt, b = contender(2, 'alternate', '.5325')
+
+    def member(row, candidate):
+        original = dict(row=dict(row, id=row['offer_id']), classification=json.loads(row['main_classification']),
+                        cutoff=row['detected_at'], markets=dict(rule_id='1', rules=paper_rules.DEFAULTS))
+        return dict(id=row['id'], original=original, disposition='confirmed',
+                    result=dict(reference=dict(probability=candidate['probability']),
+                                liquidity=dict(modeled_net_ev=candidate['ev'])))
+
+    first, other = member(main, a), member(alt, b)
+    assert comparison([other, first])['winner'] == 'o1'
+    for item in first, other:
+        item['original']['markets']['rules'] = dict(paper_rules.DEFAULTS, priority='highest_ev')
+    assert comparison([first, other])['winner'] == 'o2'
+    other['disposition'] = 'inconclusive'
+    assert comparison([first, other])['reason'] == 'comparison_incomplete'
+    other['original']['markets']['rule_id'] = '2'
+    assert comparison([first, other])['reason'] == 'rule_changed'

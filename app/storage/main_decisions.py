@@ -4,7 +4,8 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
-from app.comparison import main_first
+from app.comparison import main_first, paper_rules
+from . import paper_game
 from app.comparison.source_clock import exchange_expiry
 from .store import encoded, hashed, stamp
 
@@ -41,7 +42,10 @@ def _known_alternate(member):
 
 def comparison(rows):
     candidates = [_candidate(o) for o in rows]
-    winner, reason = main_first.choose(candidates)
+    marker = rows[0]['original'].get('markets', {})
+    rules = marker.get('rules')
+    priority = rules['priority'] if rules else 'main_first'
+    winner, reason = main_first.choose(candidates, threshold=paper_rules.minimum_ev(rules), priority=priority)
     # Missing checks are not negative economic evidence. Only a known
     # alternate can never displace an independently confirmed main.
     for candidate, o in zip(candidates, rows, strict=True):
@@ -51,10 +55,13 @@ def comparison(rows):
         if o['original'].get('markets') and candidate['role'] == 'alternate':
             # An interrupted verifier may append its receipt after selection.
             candidate['alternate_confirmed'] = known
-        if winner and winner['role'] == 'main' and known:
+        if priority == 'main_first' and winner and winner['role'] == 'main' and known:
             continue
         winner, reason = None, 'comparison_incomplete'
         break
+    if any((o['original'].get('markets', {}).get('rule_id'), o['original'].get('markets', {}).get('rules'))
+           != (marker.get('rule_id'), rules) for o in rows):
+        winner, reason = None, 'rule_changed'
     return dict(candidates=candidates, winner=winner['id'] if winner else None, reason=reason,
                 unchanged_failures=rows[0]['original'].get('unchanged_failures', []),
                 cutoff=rows[0]['original']['cutoff'])
@@ -86,7 +93,9 @@ def resolve(db):
                 from .availability import WINDOW
                 # The first response can expire while another reader is still working.
                 # Only an alternate is unable to displace a verified main.
-                main = selected['original']['classification']['role'] == 'main'
+                rules = selected['original']['markets'].get('rules')
+                main = (selected['original']['classification']['role'] == 'main'
+                        and (not rules or rules['priority'] == 'main_first'))
                 until = selected['persisted_at'] + WINDOW
                 for peer in rows:
                     if main and peer['original']['classification']['role'] == 'alternate':
@@ -123,6 +132,8 @@ def enroll(db, run, game, at: datetime, originals, *, capacity=None):
     from app.collection.release_drain import admitting
     if not admitting(db):
         return 'release_drain'
+    if originals[0].get('markets', {}).get('rules') and paper_game.purchased(db, originals):
+        return 'already_filled'
     previous = db.execute("""SELECT o.id,o.episode,o.original->>'economic_key' economic_key,
             o.disposition,o.result#>>'{decision,winner}' AS winner,p.status,p.finished_at
         FROM public.availability_observation o

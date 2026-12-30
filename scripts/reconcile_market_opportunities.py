@@ -186,7 +186,7 @@ def check_range_gaps(manifest, intervals, revisions, attempts):
 def evaluate(snapshot, source):
     with ZipFile(snapshot) as archive:
         manifest = json.loads(archive.read('manifest.json'))
-        if (manifest['version'] != 'markets-1' or manifest['scope'] != 'full_run'
+        if (manifest['version'] not in ('markets-1','markets-2') or manifest['scope'] != 'full_run'
                 or manifest['frontier']['gap'] or manifest['frontier']['pending']
                 or source['run_id'] != manifest['run_id'] or source['cut'] != manifest['cut']):
             raise ValueError('incomplete or incompatible cut')

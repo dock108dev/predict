@@ -1,5 +1,6 @@
 """Positive Markets intervals. Delivery, admission and verification have distinct clocks."""
 from collections import defaultdict
+from datetime import timedelta
 from fractions import Fraction as F
 from uuid import uuid4
 
@@ -7,14 +8,14 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app.collection.native_trading_identity import expected
-from app.comparison import fee_mode, main_first, main_risk
+from app.comparison import fee_mode, main_first, main_risk, paper_rules
 from . import availability, main_decisions, main_measurements, main_sampler, native_trading, verified_paper
 from .native_trading_values import dashboard_price, projection
 from .store import hashed, stamp
 
 UNSENT = ('queued', 'comparison_pending')
 READY = (*UNSENT, 'provider_budget', 'provider_budget_unavailable', 'local_cooldown',
-         'verification_capacity', 'ordinary_collection_due')
+         'verification_capacity', 'ordinary_collection_due', 'sgo_purchase_headroom')
 CLOSE = """UPDATE public.market_opportunity_revision SET closed_at=%s,close_reason=%s,
     status=CASE WHEN status=ANY(%s) THEN %s ELSE status END """
 
@@ -36,17 +37,22 @@ def _alternate(row, ref):
 def _signals(run, head, inputs, at, mode, cause):
     """Use the exact posted Markets valuation even if the original action expired."""
     record, link, book = head['record'], head['game_link'], head['book']
-    if not mode['enabled'] or not head.get('active', True) or book.get('continuity_lost_at'):
+    rules = run.get('rules')
+    if (not mode['enabled'] and not rules) or not head.get('active', True) or book.get('continuity_lost_at'):
         return None, 'market_unavailable'
     ref, until, missing = native_trading.reference(record, link, inputs, at=at)
     if missing or not ref:
         return None, missing or 'reference_missing'
+    exclusion = None
     try:
         role = main_first.classify(record, ref, inputs, at)
     except ValueError as error:
-        return None, str(error)
+        if not rules:
+            return None, str(error)
+        exclusion = str(error)
+        role = dict(role='unknown', anchor=None, distance=None)
     start = min(stamp(link['native_start']), stamp(link['sgo_start']))
-    if reason := main_first.window(start-at, role['role']):
+    if not rules and (reason := main_first.window(start-at, role['role'])):
         return None, reason
     projected = projection(record, book, link, ref, until, None, at=at, fee_mode=mode)
     row = projected['row']
@@ -60,11 +66,13 @@ def _signals(run, head, inputs, at, mode, cause):
     if (row['family'] in ('spread', 'total') and _alternate(row, ref)
             and not dashboard_price(bound) <= price <= dashboard_price(-bound)):
         return None, 'alternate_outside_scope'
-    deadline = min(stamp(row['calculation_until']), start-main_first.CLOSE)
+    end = stamp(row['calculation_until'])
+    close = start - (timedelta(minutes=rules['stop_minutes']) if rules else main_first.CLOSE)
+    deadline = end if rules and at >= close else min(end, close)
     # This copy is for provisional sizing only. The actual book still has
     # its original validity and can never stand in for independent evidence.
     depth = main_risk.evaluate(dict(book, valid_until=deadline.isoformat()), at=at,
-                               expected=expected(record), probability=ref['probability'])
+                               expected=expected(record), probability=ref['probability'], rules=rules)
     row['revision'] = head['view']['revision']
     original = main_sampler.candidate(dict(head, view=row), role, ref, mode, depth, at, deadline)
     market = row['liquidity']
@@ -72,6 +80,13 @@ def _signals(run, head, inputs, at, mode, cause):
         fee=market['modeled_fee_usd'], cost=market['modeled_stake_usd'],
         effective_odds=market['effective_odds'], target_profit_usd=market['target_profit_usd'],
         purchase_range=depth['qualifies'], version=market['version'])
+    if rules:
+        from .paper_validation import local_check
+        local = local_check(original, at)
+        exclusion = exclusion or ('fees_disabled' if not mode['enabled'] else
+                      'local_' + local if local != 'consistent' else paper_rules.screen(original, rules, at))
+        original['markets'].update(local=local, exclusion=exclusion, rules=rules, rule_id=run['rule_id'],
+            valid_until=end.isoformat(), purchase_range=not exclusion and depth['qualifies'])
     return original, None
 
 
@@ -88,6 +103,9 @@ def _keys(original):
     material = [selection, role['role'], role['anchor'], ref['book'], sides, fee,
                 original['fee_mode']['revision'], book.get('quantity_increment'), book.get('quantity_minimum'),
                 book.get('price_bands'), book.get('complete'), original['markets']['ev']]
+    marker = original['markets']
+    if 'rule_id' in marker:
+        material.extend([marker['rule_id'], marker['exclusion']])
     terms = availability.terms(original)
     economic = hashed([material, terms])
     if row['liquidity'].get('full_size_supported'):
@@ -109,6 +127,7 @@ def observe(db, run, head, inputs, at, mode, cause, reason=None):
                    (at, reason, list(UNSENT), 'superseded', rid, offer))
         return reason
     key, economic, retry = _keys(original)
+    marker = original['markets'] if run.get('rules') else None
     current_rows = db.execute("""SELECT id,opportunity_id,economic_key,selection_key,offer_id
         FROM public.market_opportunity_revision WHERE run_id=%s AND closed_at IS NULL
         AND (selection_key=%s OR offer_id=%s)""", (rid,key,offer)).fetchall()
@@ -116,7 +135,17 @@ def observe(db, run, head, inputs, at, mode, cause, reason=None):
     for prior in current_rows:
         same = prior['selection_key'] == key
         if same and prior['economic_key'] == economic and prior['offer_id'] == offer:
-            return
+            if marker and cause.startswith(('exchange:', 'sportsbook:')):
+                # Retain at most one later, independently timestamped renewal.
+                # Timers and configuration snapshots are never new observations.
+                proof = dict(observed_at=at.isoformat(), received_at=original['book']['received_at'],
+                             reference_at=original['row']['reference_checked_at'], cause=cause)
+                db.execute('''UPDATE public.market_opportunity_revision SET corroboration=%s
+                    WHERE id=%s AND corroboration IS NULL AND observed_at < %s
+                    AND (observed_at < %s OR observed_at < %s)''',
+                    (Jsonb(proof), prior['id'],at,stamp(proof['received_at']),
+                     stamp(proof['reference_at']) if proof['reference_at'] else None))
+            return marker
         if same:
             interval = prior['opportunity_id']
         db.execute(CLOSE + 'WHERE id=%s',
@@ -127,8 +156,10 @@ def observe(db, run, head, inputs, at, mode, cause, reason=None):
     game = original['row']['canonical_game_id']
     db.execute("""INSERT INTO public.market_opportunity_revision
         (run_id,opportunity_id,game,offer_id,selection_key,cause,observed_at,economic_key,
-         purchase_range,original,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued')""",
-        (rid,interval,game,offer,key,cause,at,economic,original['markets']['purchase_range'],Jsonb(original)))
+         purchase_range,original,status) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (rid,interval,game,offer,key,cause,at,economic,original['markets']['purchase_range'],Jsonb(original),
+         original['markets'].get('exclusion') or 'queued'))
+    return marker
 
 
 def current(db, job, at, *, execution=False, mode=None):
@@ -137,6 +168,29 @@ def current(db, job, at, *, execution=False, mode=None):
 
     original = job['original']
     rid, marker = job['run_id'], original['markets']
+    if 'rule_id' in marker and not db.execute("""SELECT 1 FROM public.availability_run
+            WHERE id=%s AND coalesce(current_rule_id::text,'0')=%s""", (rid,marker['rule_id'])).fetchone():
+        return 'rule_changed'
+    if execution and 'rule_id' in marker:
+        # A new contender can arrive without touching a frozen peer.
+        game = original['row']['canonical_game_id']
+        if db.execute("""SELECT 1 FROM public.market_delivery d
+                WHERE d.run_id=%s AND (d.lane='authority' OR EXISTS (
+                    SELECT 1 FROM unnest(d.offers) AS f(offer) LEFT JOIN public.native_trading_offer h ON h.id=f.offer
+                    WHERE h.canonical_game_id=%s OR h.canonical_game_id IS NULL))
+                UNION ALL SELECT 1 FROM public.market_delivery_timer t
+                JOIN public.market_opportunity_revision m USING(run_id,offer_id)
+                WHERE t.run_id=%s AND m.game=%s AND m.closed_at IS NULL
+                  AND t.due_at<=clock_timestamp() LIMIT 1""", (rid,game,rid,game)).fetchone():
+            return 'revision_pending'
+        if db.execute("""SELECT 1 FROM public.market_opportunity_revision m
+                WHERE m.run_id=%s AND game=%s AND closed_at IS NULL
+                AND m.original#>>'{markets,exclusion}' IS NULL
+                AND NOT EXISTS (SELECT 1 FROM public.availability_observation o
+                    JOIN public.availability_observation w ON w.run_id=o.run_id AND w.episode=o.episode
+                    WHERE w.id=%s AND o.original#>>'{markets,revision_id}'=m.id::text) LIMIT 1""",
+                (rid, original['row']['canonical_game_id'], job['id'])).fetchone():
+            return 'comparison_changed'
     if market_delivery.blocked(db, rid):
         return 'delivery_gap'
     if not db.execute("""SELECT 1 FROM public.market_opportunity_revision
@@ -177,6 +231,10 @@ def _admit(db, run, game, at, capacity, controls, anchors):
     originals = []
     for row in rows:
         original = row['original']
+        if original['markets'].get('exclusion'):
+            continue
+        if run.get('rules') and original['markets'].get('rule_id') != run['rule_id']:
+            return 'rule_changed'
         original['markets']['revision_id'] = row['id']
         original['evaluated_at'] = original['cutoff'] = at.isoformat()
         if at >= stamp(original['row']['calculation_until']):
@@ -187,6 +245,9 @@ def _admit(db, run, game, at, capacity, controls, anchors):
         originals.append(original)
     if availability.interrupted_images(db, originals, at):
         return 'stream_interrupted'
+    if (run.get('rules') and (capacity or {}).get('sportsgameodds', {}).get('defer_weak')
+            and not any(o['markets']['purchase_range'] for o in originals)):
+        return 'sgo_purchase_headroom'
     opportunity = hashed(sorted(o['economic_key'] for o in originals))
     for original in originals:
         original['opportunity'] = opportunity
@@ -220,7 +281,8 @@ def _schedule(db, run, at, capacity):
           FROM public.availability_observation WHERE run_id=%s GROUP BY 1)
         SELECT m.game,array_agg(DISTINCT original#>>'{row,venue}') AS venues
         FROM public.market_opportunity_revision m LEFT JOIN turns USING(game)
-        WHERE run_id=%s AND closed_at IS NULL GROUP BY m.game,last_turn
+        WHERE run_id=%s AND closed_at IS NULL AND original#>>'{markets,exclusion}' IS NULL
+        GROUP BY m.game,last_turn
         HAVING bool_or(status=ANY(%s))
         ORDER BY bool_or(purchase_range) DESC,last_turn NULLS FIRST,min(m.id)""", (rid,rid,list(READY)))
     # One repeatable-read admission cut and one clock. Dispatch and save
@@ -233,7 +295,12 @@ def _schedule(db, run, at, capacity):
             controls = availability.health(db, at)
             anchors = native_trading.anchors(db, at)
         reason = _admit(db, run, row['game'], at, capacity, controls, anchors)
-        if reason:
+        if reason and run.get('rules') and reason in READY:
+            db.execute("""UPDATE public.market_opportunity_revision SET status=%s,
+                admission_faults=jsonb_build_object(%s::text,%s::timestamptz) || coalesce(admission_faults,'{}')
+                WHERE run_id=%s AND game=%s AND closed_at IS NULL AND status=ANY(%s) AND status<>%s""",
+                (reason,reason,at,rid,row['game'],list(READY),reason))
+        elif reason:
             db.execute("""UPDATE public.market_opportunity_revision SET status=%s
                 WHERE run_id=%s AND game=%s AND closed_at IS NULL AND status=ANY(%s) AND status<>%s""",
                 (reason,rid,row['game'],list(READY),reason))
@@ -246,6 +313,32 @@ def _schedule(db, run, at, capacity):
 def decision_space_full(db):
     # Delivery already checks the same shared SQL and disk runway.
     return main_measurements._charge(db) + main_measurements.WINDOW_POOL > main_measurements.BUDGET
+
+
+def _renewals(db, rid):
+    """Sample one later unchanged top level, without another publication packet.
+
+    Run only at a contiguous frontier. Never replace an original, extend
+    a deadline, reopen a comparison or treat this as a sportsbook receipt.
+    """
+    with db.transaction() as optional:
+        changed = db.execute("""WITH confirmations AS (
+            SELECT m.id,h.published_at,h.snapshot_id,h.book->>'received_at' AS received
+            FROM public.market_opportunity_revision m
+            JOIN public.native_trading_offer h ON h.id=m.offer_id AND h.canonical_game_id=m.game
+            WHERE m.run_id=%s AND m.closed_at IS NULL AND m.corroboration IS NULL
+              AND h.active AND h.published_at>m.observed_at AND h.book->>'reason' IS NULL
+              AND (h.book->>'received_at')::timestamptz>m.observed_at
+              AND (h.book->>'received_at')::timestamptz<=h.published_at
+              AND h.book#>'{levels,0}'=m.original#>'{book,levels,0}'
+              AND h.book->'contract'=m.original#>'{book,contract}'
+            ORDER BY m.id LIMIT 24)
+            UPDATE public.market_opportunity_revision m
+            SET corroboration=jsonb_build_object('exchange_only',true,'observed_at',c.published_at,
+                'received_at',c.received,'revision',c.snapshot_id)
+            FROM confirmations c WHERE m.id=c.id""",(rid,)).rowcount
+        if changed and decision_space_full(db):
+            raise psycopg.Rollback(optional)
 
 
 def _turn(db, run, capacity):
@@ -261,6 +354,8 @@ def _turn(db, run, capacity):
                        (at,'stopped',list(UNSENT),'stopped',run['id']))
         elif caught_up or market_delivery.blocked(db, run['id']):
             _schedule(db, run, db.execute('SELECT clock_timestamp() AS at').fetchone()['at'], capacity)
+            if caught_up and run.get('rules'):
+                _renewals(db,run['id'])
 
 
 def maintain(db, capacity=None):
@@ -269,15 +364,22 @@ def maintain(db, capacity=None):
         with db.transaction():
             db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
             rows = db.execute("""SELECT id,started_at,stopped_at,pressure,true AS markets,
+                    settings->>'version' AS policy, to_jsonb(r)->>'current_rule_id' AS rule_id,
                     settings->>'paper_policy' AS paper_policy,settings->>'retry_policy' AS retry_policy,
                     settings->'alternate_odds_limit' AS alternate_odds_limit
-                FROM public.availability_run r WHERE settings->>'version'='markets-1'
+                FROM public.availability_run r WHERE settings->>'version' IN ('markets-1','markets-2')
                   AND (stopped_at IS NULL OR EXISTS (SELECT 1 FROM public.market_delivery d WHERE d.run_id=r.id)
                     OR EXISTS (SELECT 1 FROM public.market_delivery_timer t WHERE t.run_id=r.id)
                     OR EXISTS (SELECT 1 FROM public.market_opportunity_revision m
                         WHERE m.run_id=r.id AND m.closed_at IS NULL))
                 ORDER BY started_at DESC FOR NO KEY UPDATE SKIP LOCKED""").fetchall()
             for run in rows:
+                if run['policy'] == 'markets-2':
+                    if run['rule_id']:
+                        run['rules'] = db.execute('SELECT rules FROM public.paper_rule WHERE id=%s',
+                                                  (run['rule_id'],)).fetchone()['rules']
+                    else:
+                        run.update(rule_id='0',rules=paper_rules.DEFAULTS)
                 _turn(db,run,capacity)
             return any(not run['stopped_at'] for run in rows)
     except psycopg.errors.SerializationFailure:

@@ -481,8 +481,9 @@ function showConfiguration(content,campaign) {
   }
 }
 
-function navigate(params) {
-  history.pushState(null,'',url(params));
+function navigate(params,restore=false) {
+  if (restore) history.replaceState(history.state,'',url(params));
+  else history.pushState(null,'',url(params));
   if (params.view==='availability') window.scrollTo({top:0,behavior:'instant'});
   void render();
 }
@@ -604,13 +605,21 @@ async function render() {
   } else {
     const active = views.some(([key]) => view === key) || ['revise','availability'].includes(view) ? view : 'results';
     root.replaceChildren();
-    setStatus('Loading experiment…');
+    const paper=active==='availability';
+    if (paper) heading.textContent='Paper Trading';
+    setStatus(paper?'Reading paper decisions…':'Loading experiment…');
     const request=new AbortController();
     stopLanding=()=>request.abort();
     try {
       await researchView(active,query,version,request.signal);
     } catch(error) {
       if (version===requestVersion) {
+        if (paper) {
+          setStatus('Paper Trading could not be loaded. '+error.message);
+          showReadRetry('Retry Paper Trading');
+          root.append(link('Clear display filters','/experiments?view=availability&paper=1','research-button'));
+          return;
+        }
         if (error.status===404) return unavailableCampaign();
         setStatus(error.name==='TimeoutError' ? 'The experiment took too long to load.' : 'The experiment could not be loaded.');
         showReadRetry('Retry experiment');

@@ -8,8 +8,9 @@ from aiohttp import web
 
 from app.collection.odds_http import BudgetStop
 from app.owned_work import joined_thread
+from app.research import market_opportunities, paper_review
 from app.research import availability_report, experiment_analytics, paper_diagnostics, verified_portfolio, verified_report, workspace
-from app.storage import availability
+from app.storage import availability, paper_configuration
 from app.research import novig_week_report, paper_campaigns, paper_capture_health, paper_ledger
 from app.storage.store import connect, encoded
 from . import paper_results_view
@@ -83,6 +84,16 @@ def mount(app):
         query = request.query
         if request.method == 'POST':
             body = await read_json(request)
+            if not query and isinstance(body, dict) and isinstance(body.get('rule_id'), str):
+                action = body.get('action')
+                if action == 'start_reviewer' and set(body) == {'action','expected_run','rule_id'}:
+                    return _response(await work(availability.control, action, study_run(body['expected_run']),
+                        body['rule_id'], read_only=False, lane=study_controls))
+                if (action in ('preview_rules','apply_rules') and
+                        set(body) == {'action','expected_run','rule_id','rules'}):
+                    return _response(await work(paper_configuration.change, action, study_run(body['expected_run']),
+                        body['rule_id'], body['rules'], read_only=action=='preview_rules',
+                        lane=study_reads if action=='preview_rules' else study_controls))
             if (query or not isinstance(body, dict) or set(body) != {'action','expected_run'}
                     or body['action'] not in ('start','stop','start_paper','start_main','start_markets')):
                 raise PublicRequestError('Choose Start or Stop for this study.')
@@ -102,7 +113,8 @@ def mount(app):
             return web.Response(body=result, content_type='application/zip', headers={**HEADERS,
                 'Content-Disposition':'attachment; filename="predict-paper.zip"'})
         if 'opportunities' in query:
-            if (set(query) - {'run','opportunities','venue','search','outcome','page','cut','gap','game'}
+            if (len(query)!=len(set(query)) or set(query)-paper_review.FILTERS-{'run','opportunities','page','cut','export'}
+                    or query.get('export') not in (None,'1') or 'export' in query and 'cut' not in query
                     or query['opportunities'] != '1' or query.get('gap') not in (None, 'range') or not query.get('run')
                     or not 0 < len(query.get('game','*')) <= 512
                     or query.get('venue') not in (None, *availability.VENUES)
@@ -110,9 +122,19 @@ def mount(app):
                     or not re.fullmatch(r'[1-9][0-9]{0,8}', query.get('page','1'))
                     or ('cut' in query and not workspace.HASH.fullmatch(query['cut']))):
                 raise PublicRequestError('Choose valid opportunity filters.')
+            filters = {key:query[key] for key in paper_review.FILTERS if key in query}
+            try:
+                paper_review.validate(filters)
+            except workspace.SelectionError as error:
+                raise PublicRequestError(str(error)) from None
+            if 'export' in query:
+                value = await work(market_opportunities.scoped_csv, study_run(query['run']), query['cut'],
+                                   filters, lane=study_reads)
+                return web.Response(text=value, content_type='text/csv', headers={**HEADERS,
+                    'Content-Disposition':'attachment; filename="predict-opportunities.csv"'})
             value = await work(availability_report.read, run_id=study_run(query['run']),
                 page=int(query.get('page','1')), lane=study_reads,
-                opportunity_filters={key:query[key] for key in ('venue','search','outcome','gap','game') if key in query})
+                opportunity_filters=filters)
             if 'cut' in query and query['cut'] != value.get('market_opportunities',{}).get('cut'):
                 value['cut_changed'] = True
             return _response(value)

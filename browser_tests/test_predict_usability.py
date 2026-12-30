@@ -501,7 +501,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         expect(reference_issue).to_be_hidden()
         expect(native_books).to_contain_text("1 market with a confirmed price")
 
-        page.get_by_role("link", name="Experiments", exact=True).click()
+        page.get_by_role("link", name="Paper Trading", exact=True).click()
         expect(banner).to_have_count(0)
         details = page.locator(".workspace-collection")
         message = "Provider per-hour object limit blocks collection"
