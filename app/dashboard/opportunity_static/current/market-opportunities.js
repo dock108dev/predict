@@ -80,7 +80,7 @@ function reviewFilters(ledger,run,{choose,navigate,url,api}) {
   for (const key of ['offer','incident','game']) if (active[key]) extra[key]=active[key];
   const chips=Object.entries(active).filter(([,v])=>v!=null&&v!=='');
   detail.append(node('summary','Filters & sort'+(chips.length?' · '+chips.length:'')),fields,
-    note('Display only. Dates include both endpoints. Terms must match one revision. Each offer retains its full history. EV sort uses peak EV. Applying filters never changes purchase settings.'),
+    note('Display only. Dates include both endpoints. Checks, counts and peak EV use matching revisions only. Expand an offer for its full history. Applying filters never changes purchase settings.'),
     node('button','Apply filters','control-primary'));
   controls.append(node('button','Search','control-primary'));
   const exportLink=link('Filtered CSV',api+'?'+new URLSearchParams({run,cut:ledger.cut,opportunities:1,export:1,...active}),'research-button');
@@ -184,21 +184,24 @@ function timeline(item,ledger,tools) {
   const {title,when,terms}=tools;
   const panel=node('details',undefined,'market-interval');
   const summary=node('summary');
-  const first=item.revisions[0],last=item.revisions.at(-1);
+  const ids=item.matching_revision_ids&&new Set(item.matching_revision_ids);
+  const matches=ids?item.revisions.filter(r=>ids.has(r.id)):item.revisions;
+  const first=item.revisions[0],last=matches.at(-1);
   const name=node('span');
   name.append(node('strong',item.name),node('small',title(item.venue)+' · '+title(item.family)+' · '+selection(item)));
   if (ledger.filters.sort==='ev') {
-    const peak=item.revisions.reduce((best,change)=>Math.max(best,number(change.markets.ev)),0);
+    const peak=matches.reduce((best,change)=>Math.max(best,number(change.markets.ev)),0);
     name.append(node('small','Peak EV '+ev(peak)));
   }
   const latest=last.attempts.at(-1);
-  const purchase=item.filled&&item.revisions.find(change=>change.attempts.some(a=>a.paper_status==='filled'));
+  const purchase=item.filled&&matches.find(change=>change.attempts.some(a=>a.paper_status==='filled'));
   if (last.markets.rule_id!=null) name.append(node('small',title(last.role)+' · Rule '+last.markets.rule_id));
   const status=node('span');
   const reason=item.outcome==='unselected'&&item.reason==='highest_main_ev'&&last.role==='alternate'?
     'A verified main took priority':mainLabel(item.reason,title);
   status.append(node('strong',outcomes[item.outcome]||title(item.outcome)),node('small',reason));
   if (purchase&&last!==purchase) status.append(node('small','Purchased on revision #'+purchase.id+' · Prices shown are latest'));
+  if (ids) status.append(node('small','Showing matching revisions only'));
   if (item.range_gap_reason) status.append(node('small','Purchase-range gap · #'+item.range_gap_revision_id));
   summary.append(name,node('span','Markets '+ev(last.markets.ev)),node('span',latest?.both?'Checked '+ev(latest.checked_modeled_net_ev):latest?'Partial or unsent':item.attempt_count?'Latest unchecked':'No check'),status);
   panel.dataset.interval=item.opportunity_id;
@@ -207,11 +210,12 @@ function timeline(item,ledger,tools) {
     if (!panel.open || panel.childElementCount>1) return;
     const body=node('div',undefined,'study-history');
     body.append(link('Open game timeline',tools.url({run:item.run_id,panel:'decisions',focus_game:item.game})));
-    body.append(note('First positive · '+when(first.observed_at)+' · '+count(item.revision_count)+(item.revision_count===1?' revision':' revisions')+' · '+
+    body.append(note('First positive · '+when(first.observed_at)+(ids?' · Matching the filters · ':' · ')+count(item.revision_count)+(item.revision_count===1?' revision':' revisions')+' · '+
       count(item.attempt_count)+(item.attempt_count===1?' verification attempt':' verification attempts')));
     for (const change of item.revisions) {
       const m=change.markets,r=change.reference;
-      body.append(node('h4','Markets #'+change.id+' · '+when(change.observed_at)+' · '+title(change.role)),
+      body.append(node('h4','Markets #'+change.id+' · '+when(change.observed_at)+' · '+title(change.role)+
+        (ids&&!ids.has(change.id)?' · Outside filters':'')),
         note('Posted '+odds(change.price)+' · After fees '+(m.effective_odds??'Unavailable')+' · Fair '+odds(r.probability)+' at '+venue(r.book)+' · Net EV '+ev(m.ev)),
         note('Depth '+amount(change.quantity)+' · $25 net target · '+amount(m.quantity)+' contracts · Fees '+money(m.fee)+' · Cost '+money(m.cost)),
         note('Provisional '+money((m.rules?.risk_cents??1000)/100)+' risk model · '+ev(change.terms.modeled_net_ev)+(change.purchase_range?' · In purchase range':' · Outside purchase range')),
@@ -333,7 +337,7 @@ export function opportunities(data,tools) {
       ledger.filters.gap?note('Expand each opportunity above for the revision and request evidence.'):
         link('Inspect purchase-range gaps',url(target),'research-button')));
   }
-  if (c.covered<c.opportunities) content.push(block('Missing one or both requests across all revisions',
+  if (c.covered<c.opportunities) content.push(block('Missing one or both requests across matching revisions',
     table(['Latest reason','Opportunities'],Object.entries(ledger.uncovered_reasons).sort((a,b)=>b[1]-a[1]).map(
       ([k,n])=>[mainLabel(k,tools.title),count(n)])),
     note('Expand the opportunity above for each request, its timing and any blocker.')));

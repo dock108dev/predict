@@ -109,17 +109,14 @@ def _keys(original):
     material = [selection, role['role'], role['anchor'], ref['book'], sides, fee,
                 original['fee_mode']['revision'], book.get('quantity_increment'), book.get('quantity_minimum'),
                 book.get('price_bands'), book.get('complete'), original['markets']['ev']]
+    # A settings edit always starts a revision. Only new order economics
+    # or first-time purchase eligibility can justify another comparison.
     marker = original['markets']
-    if 'rule_id' in marker:
-        material.extend([marker['rule_id'], marker['exclusion']])
+    evidence = material + [marker['rule_id'], marker['exclusion']] if 'rule_id' in marker else material
     terms = availability.terms(original)
-    economic = hashed([material, terms])
-    if row['liquidity'].get('full_size_supported'):
-        retry = main_sampler.retry_key(original, main_sampler.SURPLUS_RETRY)
-        retry = hashed([material, retry])
-    else:
-        retry = economic
-    return selection, economic, retry
+    retry_terms = (main_sampler.retry_key(original, main_sampler.SURPLUS_RETRY)
+                   if row['liquidity'].get('full_size_supported') else terms)
+    return selection, hashed([evidence, terms]), hashed([material, retry_terms])
 
 
 def observe(db, run, head, inputs, at, mode, cause, reason=None):

@@ -165,13 +165,22 @@ export function settingsPanel(data,{api,block,navigate,when,choose}) {
 export function diagnosticsPanel(data,{block,title,url,when}) {
   if (!data.reviewer?.incidents) return block('Incidents',note('Diagnostics unavailable.'));
   const {incidents,storage:s}=data.reviewer;
-  const section=block('Incidents',note('Full run · A quiet period cannot establish recovery. A single request can affect multiple opportunities.'));
+  const section=block('Incidents',note('Full run · A single request can affect multiple opportunities. Recovery requires a comparable success at the same stage. Silence, a provider response or an economic rejection alone cannot establish recovery.'));
+  const witness={admission:'Admission',exchange:'Timely price and depth confirmation',
+    sportsbook:'Timely sportsbook confirmation',combined:'Qualified comparison member',
+    execution:'Simulated fill',grading:'Resolved grade'};
   if (!incidents.length) section.append(note('No incidents attributed in the recorded evidence.'));
   for (const i of incidents) {
     const panel=node('details',undefined,'review-fault');
-    panel.append(node('summary',title(i.state)+' · '+title(i.cause)+' · '+count(i.intervals)+' affected'),
+    const partial=i.state!=='recovered'&&(i.response_at||i.economic_at);
+    panel.append(node('summary',title(i.state)+' · '+title(i.cause)+' · '+count(i.intervals)+' affected'+
+      (partial?' · Still open':'')),
       note(title(i.source)+' · '+title(i.stage)+' · '+title(i.scope)),
-      note('First '+when(i.first_at)+' · Last '+when(i.last_at)+' · Comparable success '+when(i.success_at)),
+      note('First failure '+when(i.first_at)+' · Last failure '+when(i.last_at)));
+    if (i.response_at) panel.append(note('Provider responded (HTTP 200) · '+when(i.response_at)));
+    if (i.economic_at) panel.append(note('Economic rejection · '+title(i.economic_reason)+' · '+when(i.economic_at)));
+    panel.append(note((witness[i.stage]||'Comparable success')+' · '+when(i.success_at)+
+      (i.state==='recurring'?' · Failed again since then':'')),
       note('Full run · '+count(i.games)+(i.games===1?' game · ':' games · ')+(i.requests==null?'Unavailable':count(i.requests))+' failed requests · '+
         (i.eligible?count(i.intervals)+' / '+count(i.eligible)+' ('+pct(i.intervals/i.eligible)+')':'Rate unavailable')+
         ' · First to last occurrence '+count(i.duration_seconds)+' s'),

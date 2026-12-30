@@ -44,12 +44,16 @@ trigger version or eligibility boundary can change the saved evidence.
 Repeat timestamps do not create new revisions. For a complete book, a
 quantity above both the required order and configured minimum need not
 change retry eligibility. A weak-only refusal can defer a comparison.
-An unchanged failed comparison cannot spend again just because the page
-refreshed. An improved comparison rechecks all potential winners.
+Every rule edit preserves a revision. Narrowing the leagues to NBA and
+restoring all leagues cannot spend again on the same failed NBA comparison.
+Admission checks prior order economics across this run. A new order or the
+first transition from weak to purchase range can justify a fresh comparison.
+Cycling back to a previously admitted qualifying state cannot. A changed
+comparison rechecks all potential winners.
 
 ### Read an example
 
-- At T−120 a main shows +1.8%. It enters Offers immediately. Local validation shares Markets pricing and reconciles side, line, reciprocal prices, de-vigged probability, timestamps, identity, quantity, fee, debit and exact EV. A contradiction or unknown blocks purchase. This cannot independently confirm a provider's inputs.
+- At T−120 a main shows +1.8%. It enters Offers immediately. Local validation shares Markets pricing and rebuilds the reciprocal pairs for the same event, side and strike from the saved inputs. It checks the distinct trusted books, each de-vigged probability, the lowest probability and tie-break, then reconciles timestamps, identity, quantity, fee, debit and exact EV. A contradiction or unknown blocks purchase. This cannot independently confirm a provider's inputs.
 - An identical later receipt can supply one corroborating observation. An exchange-only renewal establishes the same displayed price and size. It cannot establish that the reference survived. No renewal extends an execution clock.
 - At T−60 an unchanged main is screened again. An in-window weak line can receive fresh checks under existing capacity rules. If +1.8% improves to +4%, both requests must be sent again on a qualifying revision to count toward purchase-range coverage. An EV of +0.004% is positive even if a two-decimal rendering rounds to zero.
 - A **comparison** freezes the competing members for one game and rule. Each member **attempt** needs its own exchange evidence and an eligible post-admission SportsGameOdds request. Compatible members can share a fresh event page. Both checks must finish within five seconds and before earlier expiry. Keep valid individual legs even when the combined save is late.
@@ -97,24 +101,34 @@ keep their policy. Run settings describe startup. Use each revision's
 ## Investigate and reconcile
 
 Filter Offers by UTC dates and the recorded terms. A revision must match
-the selected numeric and category filters together. The result includes
-the entire matching interval. The outcome reflects its latest state or
-a retained purchase. An interval that was ever in range can show a gap
-even after a weaker update. Expand the matching revisions and check the
-send clocks. Times in the workspace use Eastern time unless specified.
+the selected numeric and category filters together. Counts, peak EV,
+purchase-range gaps, the latest outcome or retained purchase and **Filtered
+CSV** use only those matching revisions. Each interval counts once. Both
+requests must belong to the same attempt. If version 0 received both checks
+and version 1 received neither, filtering for version 1 shows that interval
+under Missing requests. Expand it to see the full history, including earlier
+checks marked Outside filters. Times use Eastern time unless specified.
 
 An **incident** groups attributable failures by stage, source, cause,
 league and market. Exact-pair recovery needs the corresponding game, line,
 side and book. Grading recovery needs that game. Compare distinct affected
 intervals with those reaching the same stage and scope. Failed request IDs
 are deduplicated separately. The two equal comparison periods run from
-Start through the last evidence clock or Stop. A later comparable success
-can mark recovery. A further failure reopens it. Silence, an intentional
-hold, a price change or Stop cannot prove recovery. Admission history keeps
+Start through the last evidence clock or Stop.
+
+Recovery requires a later admission, timely confirmation of the failed
+leg, qualified combined result, simulated fill or resolved grade at the
+corresponding stage. A further failure reopens the incident. After an
+exchange timeout, a successful HTTP response with a moved price shows
+connectivity and an economic rejection. The timeout stays open until a
+timely exchange confirmation. In `incidents.csv`, `response_at` and
+`economic_at` show partial evidence after the latest failure. Compare
+`success_at` with `last_at` to distinguish recovery from recurrence.
+Silence, an intentional hold or Stop cannot prove recovery. Admission history keeps
 one clock per blocker per revision, so repeated identical refusals can be
 underrepresented. Incidents are run-scoped.
 
-**Matching CSV** follows the current filters across pages. **Full ZIP**
+**Filtered CSV** follows the current filters across pages. **Full ZIP**
 ignores display filters. Both reject a stale cutoff. Refresh and retry if
 a receipt, grade, rule or delivery state changes. Snapshot tokens are local
 to the database and can change after restore. Keep the manifest and input

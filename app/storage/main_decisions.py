@@ -135,6 +135,7 @@ def enroll(db, run, game, at: datetime, originals, *, capacity=None):
     if originals[0].get('markets', {}).get('rules') and paper_game.purchased(db, originals):
         return 'already_filled'
     previous = db.execute("""SELECT o.id,o.episode,o.original->>'economic_key' economic_key,
+            o.original#>'{markets,purchase_range}' AS purchase_range,
             o.disposition,o.result#>>'{decision,winner}' AS winner,p.status,p.finished_at
         FROM public.availability_observation o
         LEFT JOIN public.verified_paper_attempt p ON p.observation_id=o.id
@@ -150,12 +151,14 @@ def enroll(db, run, game, at: datetime, originals, *, capacity=None):
             return 'comparison_pending'
         if not run.get('markets') and at < max(finished.values()) + main_first.COOLDOWN:
             return 'comparison_cooldown'
-        # A disappeared peer or a different ticker alone cannot reopen a
-        # game. Retest a previously successful but unselected peer against
-        # genuinely new terms, never an unchanged rejection or failed fill.
+        # The reviewer can check a previously weak offer once when it
+        # first qualifies (for example, the ask gains sufficient depth).
+        # Consult the whole run so cycling settings cannot reset that gate.
         current = {o['economic_key'] for o in originals}
         if not current.difference(o['economic_key'] for o in previous):
-            return 'comparison_unchanged'
+            qualified = {o['economic_key'] for o in originals if run.get('rules') and o['markets']['purchase_range']}
+            if not qualified.difference(o['economic_key'] for o in previous if o['purchase_range'] is True):
+                return 'comparison_unchanged'
         failures = {o['economic_key']: str(o['id']) for o in previous
                     if o['disposition'] != 'confirmed' or o['winner']}
         omitted = [failures[key] for key in sorted(current.intersection(failures))]

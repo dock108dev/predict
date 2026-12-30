@@ -1473,6 +1473,41 @@ class PaperReviewer(LatestBoardFixture):
                 await expect(
                     page.get_by_text("Future triggers · Version 1")
                 ).to_be_visible()
+                # Both lines received checks under version 0. The rule change
+                # retains the interval without reopening the purchased game.
+                with self.connect() as db:
+                    market_opportunities.maintain(db)
+                scope = home + "&panel=positive&rule_id=1&checked="
+                await page.goto(scope + "both")
+                await expect(
+                    page.get_by_text("No positive offers recorded", exact=False)
+                ).to_be_visible()
+                await page.goto(scope + "missing")
+                await expect(rows).to_have_count(2)
+                await expect(page.locator(".review-counts")).to_contain_text("0 / 2")
+                await expect(rows.first.locator("summary")).to_contain_text("Rule 1")
+                await expect(rows.first.locator("summary")).to_contain_text("No check")
+                await rows.first.locator("summary").press("Enter")
+                await expect(rows.first).to_contain_text("Outside filters")
+                await expect(rows.first).to_contain_text("Check #")
+                async with page.expect_download() as download:
+                    await page.get_by_role("link", name="Filtered CSV").click()
+                path = await (await download.value).path()
+                matches = list(csv.DictReader(StringIO(path.read_text())))
+                assert len(matches) == 2
+                for record in matches:
+                    assert (
+                        record["covered"]
+                        == record["verified"]
+                        == record["filled"]
+                        == "False"
+                    )
+                    assert (
+                        record["attempt_count"] == "0"
+                        and record["revision_count"] == "1"
+                    )
+                await page.get_by_role("link", name="Clear filters").click()
+                await expect(rows.get_by_text("Filled", exact=True)).to_have_count(1)
                 await page.get_by_role("button", name="Stop Paper Trading").click()
                 await expect(
                     page.get_by_role("button", name="Review start")

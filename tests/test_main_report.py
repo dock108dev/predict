@@ -273,6 +273,31 @@ def test_all_positive_coverage_includes_blocked_and_requires_both_sends_on_the_s
     )
     assert result["counts"]["groups"] == 1
 
+    # One interval, two versions. The first, weaker revision has the
+    # only two-leg verdict. The second never passed capacity admission.
+    changes = [
+        revision(1, rule_id="0", ev="1/50", book="a"),
+        revision(2, rule_id="1", ev="1/20", book="b", opportunity_id="1", purchase_range=True),
+    ]
+    for scope in ({"rule_id": "1"}, {"min_ev": "4"}, {"book": "b"}):
+        for status in ("both", "conclusive"):
+            assert not report.summarize(changes, checks[:1], [], filters=dict(scope, checked=status))["rows"]
+        missing = report.summarize(changes, checks[:1], [], filters=dict(scope, checked="missing"))
+        item, = missing["rows"]
+        assert item["matching_revision_ids"] == ["2"]
+        assert item["range_gap_revision_id"] == "2"
+        assert item["revisions"][0]["attempts"][0]["conclusive"]
+        assert missing["counts"]["revisions"] == 1
+        assert not any(missing["counts"][field] for field in
+                       ("covered", "verified", "attempts", "known_credits", "groups", "skipped"))
+        assert missing["metrics"]["verification_coverage"] == dict(numerator=0, denominator=1)
+        assert missing["uncovered_reasons"] == {"verification_capacity": 1}
+    scoped = report.summarize(changes, checks[:1], [], filters={"rule_id": "0", "checked": "both"})
+    assert scoped["rows"][0]["latest_revision_id"] == "1"
+    assert scoped["counts"]["known_credits"] == scoped["counts"]["verified"] == 1
+    assert scoped["counts"]["purchase_range"] == 0
+    assert not report.summarize(changes, checks[:1], [], filters={"rule_id": "0", "min_ev": "4"})["rows"]
+
 
 def test_independent_census_distinguishes_twenty_origins_from_one_actionable_check():
     import json

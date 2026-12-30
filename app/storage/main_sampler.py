@@ -53,8 +53,9 @@ def retry_key(original, policy=ORIGINAL_RETRY):
         # a subsequent complete book, even if both show the same size.
         terms['availability_is_lower_bound'] = True
     else:
-        threshold = original.get('markets', {}).get('rules', {}).get('minimum_quantity', 0)
-        terms['quantity'] = str(min(available, max(required, threshold)))
+        # The minimum-liquidity setting gates purchase eligibility at
+        # enrollment. It never changes how many contracts we would order.
+        terms['quantity'] = str(required)
     return hashed([policy, original['fee_mode']['revision'], *identity])
 
 

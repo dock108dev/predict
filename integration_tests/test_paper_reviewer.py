@@ -1,15 +1,36 @@
 """Real publication, isolated transports and an independent source census."""
 from datetime import timedelta
+from email.utils import format_datetime
 from fractions import Fraction as F
 from io import BytesIO
 
 from app.comparison.paper_rules import DEFAULTS
 from app.research import availability_report
 from app.research.workspace import SelectionError
-from app.storage import availability, market_opportunities, paper_configuration
+from app.storage import availability, availability_checks, market_opportunities, native_trading, paper_configuration
 from scripts.reconcile_market_opportunities import evaluate
 from tests.latest_board_fixture import LatestBoardFixture
-from tests.main_first_fixture import now, publish
+from tests.main_first_fixture import now, publish, response, transport, verify
+
+
+def update_offer(db, seq, price, quantity):
+    head = db.execute('SELECT book,record FROM native_trading_offer').fetchone()
+    at = now()
+    book = dict(head['book'], _record=head['record'], sequence=seq+200, received_at=at.isoformat(),
+                source_at=at.isoformat(), levels=[dict(price=price, quantity=quantity)],
+                receipts=[dict(status=200, received_at=at.isoformat(), date=format_datetime(at, usegmt=True))])
+    assert native_trading.publish(db, {0:book}, at=at)['published'] == 1
+    market_opportunities.maintain(db)
+
+
+async def fail_comparison(db):
+    # The independently fetched ask is .48, above the posted .47 limit.
+    async with transport(response) as native:
+        await verify(db, native)
+    last = db.execute("""SELECT o.disposition, o.result#>>'{sportsbook,credits}' AS credits, p.status
+        FROM availability_observation o JOIN verified_paper_attempt p ON p.observation_id=o.id
+        ORDER BY o.id DESC LIMIT 1""").fetchone()
+    assert last == dict(disposition='price_moved', credits='1', status='abstained'), last
 
 
 class PaperReviewer(LatestBoardFixture):
@@ -75,8 +96,7 @@ class PaperReviewer(LatestBoardFixture):
                 self.assertRaises(ValueError,evaluate,BytesIO(blob),source)
 
     async def test_repeat_corroboration_reentry_window_and_filters(self):
-        from email.utils import format_datetime
-        from app.storage import native_trading, market_delivery
+        from app.storage import market_delivery
         from app.research.market_opportunities import scoped_csv
         from app.storage.paper_validation import local_check
 
@@ -84,25 +104,15 @@ class PaperReviewer(LatestBoardFixture):
             kickoff = publish(db, minutes=120, alternate=False, price='.49', qty='1')
             rid = availability.control(db,'start_reviewer',None)['run_id']
             market_opportunities.maintain(db)
-            head = db.execute('SELECT book,record FROM native_trading_offer').fetchone()
-
-            def update(seq,price,quantity):
-                at = now()
-                book = dict(head['book'],_record=head['record'],sequence=seq+200,received_at=at.isoformat(),
-                            source_at=at.isoformat(),levels=[dict(price=price,quantity=quantity)],
-                            receipts=[dict(status=200,received_at=at.isoformat(),date=format_datetime(at,usegmt=True))])
-                assert native_trading.publish(db,{0:book},at=at)['published']==1
-                market_opportunities.maintain(db)
-
-            update(1,'.49','1')
+            update_offer(db,1,'.49','1')
             first, = db.execute('SELECT * FROM market_opportunity_revision').fetchall()
             assert first['corroboration'] and not first['purchase_range']
             assert first['original']['markets']['local']=='consistent'
             bad = first['original']
             bad['markets']['fee']='100'
             assert local_check(bad,first['observed_at'])=='contradiction'
-            update(2,'.50','1')
-            update(3,'.48','50')
+            update_offer(db,2,'.50','1')
+            update_offer(db,3,'.48','50')
             assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
             with db.transaction():
                 report = availability_report.read(db,run_id=rid,opportunity_filters={
@@ -125,6 +135,55 @@ class PaperReviewer(LatestBoardFixture):
                 assert closed['opportunity_id']==revised['opportunity_id']
                 assert market_delivery.drain(db,run,kickoff)
                 assert not db.execute('SELECT 1 FROM market_opportunity_revision WHERE closed_at IS NULL').fetchall()
+
+    async def test_rule_revisions_cannot_reopen_unchanged_comparison(self):
+        with self.connect() as db:
+            publish(db, alternate=False, price='.47')
+            rid = availability.control(db, 'start_reviewer', None, '0')['run_id']
+            market_opportunities.maintain(db)
+            await fail_comparison(db)
+
+        with self.connect() as db:
+            versions = ['0']
+            for draft in (dict(DEFAULTS, leagues=['NBA']), DEFAULTS, dict(DEFAULTS, minimum_quantity=30),
+                          dict(DEFAULTS, minimum_quantity=60), DEFAULTS):
+                versions.append(paper_configuration.change(db, 'apply_rules', rid, versions[-1], draft)['rule_id'])
+                market_opportunities.maintain(db)
+                assert not availability_checks.claim_event(db)
+            rows = db.execute("""SELECT selection_key, economic_key, status, evidence->>'economic_key' AS retry,
+                evidence#>>'{markets,rule_id}' AS version FROM paper_revision_evidence ORDER BY id""").fetchall()
+            assert [r['version'] for r in rows] == versions
+            assert len({r['economic_key'] for r in rows}) == len(versions)
+            assert len({r['selection_key'] for r in rows}) == len({r['retry'] for r in rows}) == 1
+            assert all(r['status'] == 'comparison_unchanged' for r in rows[1:])
+            assert db.execute('SELECT count(*) AS n FROM availability_observation').fetchone()['n'] == 1
+            # A genuinely better price can reopen the comparison. A scope
+            # edit on an unchanged partial book must respect the same gate.
+            update_offer(db, 1, '.46', '50')
+            await fail_comparison(db)
+            update_offer(db, 2, '.46', '1')
+            await fail_comparison(db)
+            paper_configuration.change(db, 'apply_rules', rid, versions[-1], dict(DEFAULTS, leagues=['NBA']))
+            market_opportunities.maintain(db)
+            assert not availability_checks.claim_event(db)
+            assert db.execute('SELECT count(*) AS n FROM availability_observation').fetchone()['n'] == 3
+
+    async def test_first_eligible_liquidity_retries_once(self):
+        with self.connect() as db:
+            publish(db, alternate=False, price='.47', qty='50')
+            draft = dict(DEFAULTS, minimum_quantity=55)
+            version = paper_configuration.change(db, 'apply_rules', None, '0', draft)['rule_id']
+            rid = availability.control(db, 'start_reviewer', None, version)['run_id']
+            market_opportunities.maintain(db)
+            await fail_comparison(db)
+            update_offer(db, 1, '.47', '55')
+            await fail_comparison(db)
+            update_offer(db, 2, '.47', '50')
+            update_offer(db, 3, '.47', '60')
+            assert not availability_checks.claim_event(db)
+            attempts = db.execute("""SELECT original#>'{markets,purchase_range}' AS eligible
+                FROM availability_observation ORDER BY id""").fetchall()
+            assert [a['eligible'] for a in attempts] == [False, True]
 
     async def test_exact_tiny_positive_and_uncertain_peer(self):
         from unittest.mock import patch

@@ -179,7 +179,6 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
     """Count each level independently before joining one-to-many evidence."""
     from .availability_report import _selection_text
     filters = filters or {}
-    members = defaultdict(list)
     groups = {}
     requests = {}
     revisions_by_id = {}
@@ -196,7 +195,6 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
         if not revision:
             raise SelectionError("A verification attempt is missing its Markets revision.")
         revision["attempts"].append(member)
-        members[revision["opportunity_id"]].append(member)
         member["grades"] = history[member["id"]]
         if member["main_decision"]:
             groups[member["episode"]] = member["main_decision"]
@@ -209,9 +207,16 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
                 member.update(outcome="comparison_pending", explanation="comparison_pending")
     faults = paper_review.incidents(revisions_by_id.values(),window)
     summaries = []
-    for key, changes in intervals.items():
+    checked = []
+    peaks = {}
+    for key, history_rows in intervals.items():
+        # Match evidence before reducing to one opportunity. Only the expanded
+        # timeline and its comparison links can draw on out-of-scope revisions.
+        changes = [r for r in history_rows if paper_review.matches_revision(r, filters)] if filters else history_rows
+        if not changes:
+            continue
         first, last = changes[0], changes[-1]
-        checks = members[key]
+        checks = [m for r in changes for m in r["attempts"]]
         outcome, reason = _outcome(last, checks)
         interval = {k: first[k] for k in ("run_id", "opportunity_id", "game", "offer_id", "selection_key",
                     "observed_at", "venue", "name", "family", "side", "line", "selection_label")}
@@ -225,7 +230,7 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
                         qualified=any(m["qualified"] for m in checks), selected=any(m["selected"] for m in checks),
                         filled=outcome == "filled", skipped=any(m["outcome"] == "economic_skip" for m in checks))
         _range_gap(interval, changes)
-        if not paper_review.matches(interval,changes,filters):
+        if not paper_review.matches_summary(interval, filters):
             continue
         if filters.get("gap") and not interval["range_gap_reason"]:
             continue
@@ -239,14 +244,18 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
         if search and search not in _selection_text(interval).casefold() and not any(search in str(interval[k]).casefold() for k in
                               ("name", "selection_label", "family", "line", "side", "reason", "opportunity_id")):
             continue
+        if len(changes) != len(history_rows):
+            interval["matching_revision_ids"] = [r["id"] for r in changes]
+        if filters.get("sort") == "ev":
+            peaks[key] = max(F(r["ev"]) for r in changes)
+        checked.extend(checks)
         summaries.append(interval)
     if filters.get("sort") == "ev":
-        summaries.sort(key=lambda s: max(F(r["ev"]) for r in intervals[s["opportunity_id"]]), reverse=True)
+        summaries.sort(key=lambda s: peaks[s["opportunity_id"]], reverse=True)
     elif filters.get("sort") == "oldest":
         summaries.sort(key=lambda s: int(s["origin_revision_id"]))
     else:
         summaries.sort(key=lambda s: int(s["latest_revision_id"]), reverse=True)
-    checked = [a for s in summaries for a in members[s["opportunity_id"]]]
     for member in checked:
         if member["sportsbook_requested_at"] and member["sportsbook_request_id"]:
             request = member["sportsbook_request_id"]
@@ -297,9 +306,10 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
     decisions = {}
     for item in rows:
         item["revisions"] = intervals[item["opportunity_id"]]
-        for m in members[item["opportunity_id"]]:
-            if m["episode"] in groups:
-                decisions[m["episode"]] = groups[m["episode"]]
+        for revision in item["revisions"]:
+            for m in revision["attempts"]:
+                if m["episode"] in groups:
+                    decisions[m["episode"]] = groups[m["episode"]]
     return dict(counts=counts, incidents=faults, outcomes=outcomes, metrics=metrics, rows=rows, decisions=decisions, results=totals, splits=splits,
                 range_uncovered_reasons=Counter(s["range_gap_reason"] for s in summaries if s["range_gap_reason"]),
                 uncovered_reasons=Counter(s["reason"] for s in summaries if not s["covered"]),
@@ -413,7 +423,8 @@ def archive_tables(archive, db, report, csv_value):
                for ids in groups.values() for mid in ids))
         write("rules.csv", ("id", "prior_id", "effective_at", "rules"),ledger["versions"])
         write("incidents.csv", ("id","stage","source","scope","cause","state","first_at","last_at",
-              "success_at","intervals","games","requests","eligible","prior","recent"),ledger["incidents"])
+              "success_at","response_at","economic_at","economic_reason",
+              "intervals","games","requests","eligible","prior","recent"),ledger["incidents"])
         write("incident_members.csv", ("incident_id","revision_id","opportunity_id"),
               (dict(incident_id=key,revision_id=r["id"],opportunity_id=item["opportunity_id"])
                for item in rows for r in item["revisions"] for key in set(r.get("incident_ids",()))))
