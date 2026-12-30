@@ -21,7 +21,7 @@ def check(images, inspect):
                 "inspect",
                 tag,
                 "--format",
-                "{{.Manifest.Digest}}",
+                scan.DIGEST_FORMAT,
             )
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", latest):
                 raise ValueError("Invalid digest")

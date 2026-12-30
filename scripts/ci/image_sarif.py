@@ -19,7 +19,8 @@ TOOL = "Predict Trivy"
 CATEGORY = "predict-images/"
 # GitHub needs numeric security bands. These encode Trivy labels, not CVSS.
 BANDS = {"HIGH": "7.0", "CRITICAL": "9.5"}
-TARGETS = (*scan.ROLES, "base-uv", "base-dependencies", "postgres")
+SUPPLIERS = ("base-uv", "base-dependencies", "postgres")
+TARGETS = (*scan.ROLES, *SUPPLIERS)
 
 
 def location(group):
@@ -50,7 +51,11 @@ def findings(directory, metrics, sha):
         or [t["target"] for t in metrics["images"]] != list(TARGETS)
     ):
         raise ValueError("Incomplete or mismatched advisory evidence")
-    for original in metrics["images"]:
+    yield from verified_rows(directory, metrics["images"])
+
+
+def verified_rows(directory, images):
+    for original in images:
         target = original.copy()
         name = target["target"]
         data = json.loads((directory / (name + ".json")).read_text())
@@ -143,6 +148,52 @@ def sarif(rows):
     }
 
 
+def pin_summary(directory, metrics, rows):
+    """Compare alert identities, even when the totals happen to match."""
+    previous = metrics["baseline"]
+
+    def pins(images):
+        return [(t["target"], t["digest"]) for t in images]
+
+    if not metrics["local"] or pins(previous) != pins(
+        scan.changed_inputs(metrics["base_sha"], metrics["images"])
+    ):
+        raise ValueError("Mismatched baseline pins")
+
+    def alerts(entries):
+        levels = defaultdict(dict)
+        for name, item in entries:
+            advisory = item["VulnerabilityID"]
+            level = item["Severity"]
+            if levels[name].get(advisory) != "CRITICAL":
+                levels[name][advisory] = level
+        return levels
+
+    old = alerts(verified_rows(directory / "baseline", previous))
+    new = alerts(rows)
+    changed = {t["target"] for t in previous}
+    lines = ["## Supplier inputs (high and critical)", ""]
+    for name in SUPPLIERS:
+        after = new[name]
+        critical = sum(level == "CRITICAL" for level in after.values())
+        detail = "Pin unchanged"
+        if name in changed:
+            before = old[name]
+            shared = before.keys() & after.keys()
+            escalated = sum(
+                before[k] == "HIGH" and after[k] == "CRITICAL" for k in shared
+            )
+            detail = (
+                f"{len(after.keys() - before.keys())} new, "
+                f"{len(before.keys() - after.keys())} no longer reported, "
+                f"{len(shared)} retained ({escalated} raised to critical)"
+            )
+        lines.append(
+            f"- {name}: {critical} critical, {len(after) - critical} high. {detail}."
+        )
+    return "\n".join(lines)
+
+
 def api(path, body=None):
     args = ["gh", "api", f"repos/{REPO}/{path}"]
     if body is not None:
@@ -189,7 +240,14 @@ def main():
     args = parser.parse_args()
     sha = os.environ["GITHUB_SHA"]
     metrics = json.loads((args.directory / "metrics.json").read_text())
-    report = sarif(findings(args.directory, metrics, sha))
+    rows = list(findings(args.directory, metrics, sha))
+    report = sarif(rows)
+    if "base_sha" in metrics:
+        summary = pin_summary(args.directory, metrics, rows)
+        print(summary)
+        if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with Path(path).open("a") as stream:
+                stream.write(f"\n{summary}\n")
     counts = Counter(r["level"] for r in report["runs"][0]["results"])
     print(
         f"Grouped image findings: {counts['error']} critical, {counts['warning']} high."

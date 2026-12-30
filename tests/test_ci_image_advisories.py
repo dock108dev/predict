@@ -488,7 +488,11 @@ def test_only_trusted_main_jobs_publish_and_public_artifacts_keep_counts_only():
     )
     assert "pull_request_target" not in preview
     assert "security-events" not in preview and "--publish" not in preview
-    assert "--local" in preview and "github.token" not in preview
+    assert (
+        '--local --compare-base "$BASE_SHA"' in preview
+        and "github.token" not in preview
+    )
+    assert "github.event.pull_request.base.sha" in preview and "HEAD^1" in preview
     assert "--published-inputs" in refresh and "secrets." not in refresh
     for job in (release, refresh):
         assert "github.ref == 'refs/heads/main'" in job
@@ -566,6 +570,9 @@ def test_vendor_watch_checks_both_tags_without_changing_pins(result, capsys):
 
     def inspect(*args):
         assert args[:4] == ("docker", "buildx", "imagetools", "inspect")
+        # Buildx 0.31 expands the bare field into a multi-line report.
+        if args[-1] == "{{.Manifest.Digest}}":
+            return "Name: fixture\nDigest: " + DB
         tag = args[4]
         seen.append(tag)
         if len(seen) == 1:
@@ -589,3 +596,81 @@ def test_vendor_watch_checks_both_tags_without_changing_pins(result, capsys):
     assert (DB in summary) == (result == "changed")
     assert "::notice::" not in output + summary
     assert "#234" in summary and "#235" in summary
+
+
+def test_comparison_only_rescans_changed_immutable_inputs(monkeypatch):
+    current = targets(manifest())
+    base = current["postgres"]
+    files = {
+        SHA + ":Dockerfile": (ROOT / "Dockerfile").read_text(),
+        SHA + ":deploy/compose.yml": (ROOT / "deploy/compose.yml").read_text(),
+    }
+
+    def show(*args):
+        assert args[:2] == ("git", "show")
+        return files[args[2]]
+
+    monkeypatch.setattr(advisories, "run", show)
+    images = [dict(target=k, digest=v) for k, v in current.items()]
+    assert advisories.changed_inputs(SHA, images) == []
+    images[-1]["digest"] = base.split("@")[0] + "@" + DB
+    assert advisories.changed_inputs(SHA, images) == [
+        dict(target="postgres", digest=base, status="unavailable")
+    ]
+    with pytest.raises(ValueError):
+        advisories.changed_inputs("main", images)
+    files[SHA + ":deploy/compose.yml"] = files[SHA + ":deploy/compose.yml"].replace(
+        base, "postgres:latest"
+    )
+    with pytest.raises(ValueError):
+        advisories.changed_inputs(SHA, images)
+
+
+def test_preview_compares_advisory_ids_privately_even_at_equal_totals(
+    monkeypatch, tmp_path
+):
+    previous = dict(target="postgres", digest=DB)
+    monkeypatch.setattr(sarif.scan, "changed_inputs", lambda *_: [previous.copy()])
+    metrics = dict(local=True, base_sha=SHA, images=[], baseline=[previous.copy()])
+
+    def row(identifier, level="HIGH"):
+        return "postgres", dict(hit(level), VulnerabilityID=identifier)
+
+    def baseline(directory, images):
+        assert directory == tmp_path / "baseline"
+        return [row("old"), row("retained-id")]
+
+    monkeypatch.setattr(sarif, "verified_rows", baseline)
+    rows = [
+        row("new-id"),
+        row("retained-id", "CRITICAL"),
+        row("retained-id"),
+        ("web", hit()),
+    ]
+    text = sarif.pin_summary(tmp_path, metrics, rows)
+    assert "postgres: 1 critical, 1 high" in text
+    assert "1 new, 1 no longer reported, 1 retained (1 raised to critical)" in text
+    assert "base-dependencies: 0 critical, 0 high. Pin unchanged" in text
+    assert all(
+        word not in text for word in ("retained-id", "new-id", "example", "private")
+    )
+    for bad in ([], [dict(previous, digest=IMAGE)]):
+        with pytest.raises(ValueError, match="baseline"):
+            sarif.pin_summary(tmp_path, dict(metrics, baseline=bad), rows)
+
+
+def test_incomplete_baseline_fails_preview_without_changing_candidate(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(advisories, "run", lambda *_: SHA)
+    candidate = dict(target="postgres", digest=IMAGE, status="clear")
+    prior = dict(target="postgres", digest=DB, status="unavailable")
+    monkeypatch.setattr(advisories, "checked_images", lambda *_: [candidate])
+    monkeypatch.setattr(advisories, "changed_inputs", lambda *_: [prior])
+    monkeypatch.setattr(advisories, "scan", lambda *_: None)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert advisories.main(local=True, compare_base=SHA, output=tmp_path) == 1
+    result = json.loads((tmp_path / "metrics.json").read_text())
+    assert result["status"] == "unavailable"
+    assert result["images"] == [candidate]
+    assert result["baseline"] == [prior]
