@@ -222,6 +222,30 @@ def run(*args, env=None, stdin=None):
     ).stdout.strip()
 
 
+def resolve_published(images, env):
+    """Resolve main's input tags once. Scan only immutable references."""
+    for image in images:
+        role = image["target"]
+        if role not in ROLES:
+            continue
+        tag = RELEASE_REPOSITORY[:-1] + ":" + role + "-inputs-" + image["inputs"]
+        digest = run(
+            "docker",
+            "buildx",
+            "imagetools",
+            "inspect",
+            tag,
+            "--format",
+            "{{.Manifest.Digest}}",
+            env=env,
+        )
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+            raise ValueError("Unresolved image input tag")
+        image["digest"] = RELEASE_REPOSITORY + digest
+    if len({i["digest"] for i in images if i["target"] in ROLES}) != len(ROLES):
+        raise ValueError("Expected a distinct published digest per role")
+
+
 def scan(output, record):
     db_digest = os.environ.get("TRIVY_DB_DIGEST") or run(
         "docker",
@@ -255,6 +279,8 @@ def scan(output, record):
                 stdin=token,
                 env=env,
             )
+        if record.get("published_inputs"):
+            resolve_published(record["images"], env)
         platform = record["platform"]
         trivy = (
             "docker",
@@ -366,14 +392,18 @@ def scan(output, record):
                 tar.unlink(missing_ok=True)
 
 
-def checked_images(revision, local):
+def checked_images(revision, local, published_inputs=False):
     dockerfile = Path("Dockerfile").read_text()
     compose = Path("deploy/compose.yml").read_text()
     inputs = dict(
         line.split()
         for line in run(sys.executable, "deploy/image-inputs.py").splitlines()
     )
-    if local:
+    if published_inputs:
+        if local or "RELEASE_MANIFEST" in os.environ:
+            raise ValueError("Cannot mix scheduled, local and release scans")
+        selected = dict.fromkeys(ROLES) | external_images(dockerfile, compose)
+    elif local:
         # Resolve mutable local names once. Never accept local references in CI's
         # published-manifest path.
         roles = {
@@ -409,7 +439,9 @@ def checked_images(revision, local):
     return images
 
 
-def main(*, local=False, output=Path("test-results/image-advisories")):
+def main(
+    *, local=False, published_inputs=False, output=Path("test-results/image-advisories")
+):
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     if any(output.iterdir()):
         print("Use a fresh directory for image advisory evidence.", file=sys.stderr)
@@ -424,7 +456,9 @@ def main(*, local=False, output=Path("test-results/image-advisories")):
     )
     try:
         record["sha"] = run("git", "rev-parse", "HEAD")
-        record["images"] = checked_images(record["sha"], local)
+        if published_inputs:
+            record["published_inputs"] = True
+        record["images"] = checked_images(record["sha"], local, published_inputs)
         scan(output, record)
         statuses = {image["status"] for image in record["images"]}
         record["status"] = next(
@@ -447,7 +481,13 @@ def main(*, local=False, output=Path("test-results/image-advisories")):
             f"- {image['target']}: {image['status']} {image.get('severities', {})}"
             for image in record["images"]
         )
-        scope = "Local" if local else "Exact release"
+        scope = (
+            "Local"
+            if local
+            else "Published inputs"
+            if published_inputs
+            else "Exact release"
+        )
         message = f"{scope} image advisories: {record['status']}\n{summary}"
         if path := os.environ.get("GITHUB_STEP_SUMMARY"):
             with Path(path).open("a") as stream:
@@ -462,7 +502,9 @@ def main(*, local=False, output=Path("test-results/image-advisories")):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--published-inputs", action="store_true")
+    source.add_argument(
         "--local", action="store_true", help="Use the three local PREDICT_*_IMAGE tags"
     )
     parser.add_argument(

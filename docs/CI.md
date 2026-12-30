@@ -13,6 +13,7 @@ multiple users, onboarding, marketing or an enterprise release process.
 | Local `affected.py` | Index, worktree and untracked paths plus optional merge base | Selected local behavior. `--plan` only previews commands. |
 | [Full validation](../.github/workflows/full-validation.yml) on PRs to main | GitHub test merge with both parents verified | Source, discovery, security, package, clients, offline, Chromium, system replay and four PostgreSQL shards. `CI readiness` binds successful execution to the PR and tested tree. |
 | [CI](../.github/workflows/ci.yml) on main push | Identical PR tree or fresh combined validation | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
+| [Image security](../.github/workflows/image-security.yml) | PRs touching image inputs or reporting, daily and manual main refresh | PRs preview candidate counts. Main refreshes high and critical alerts on published inputs without a deployment. |
 | [Checked staging](../.github/workflows/staging.yml) | Staging push, every changed path since main and a compatible installed ancestor | Full plus focused release checks and clean role archives. A separate trusted launcher requires CodeQL and verifies the host before any replacement. |
 | Manual Full validation | Dispatched SHA and run attempt | Standard suites with optional single-commit measurement. Cannot substitute for a PR run. |
 | Manual CI on main | Current main against a confirmed installed ancestor | Defaults to validation only. Choose publication, ordinary deployment or guarded maintenance explicitly. |
@@ -512,9 +513,35 @@ the three prepared role digests, both external stages and the Compose database
 on Linux AMD64. The public artifact contains only `metrics.json` with identities,
 coverage, aggregate severities and status. Keep the six full reports private.
 An unavailable target makes the overall scan unavailable. Findings are advisory.
+Scan or reporting errors fail the advisory job. Deployment runs independently,
+so check the host receipt before considering any rerun. Use **Image security**
+on current main to recover reporting without repeating a deployment.
 A clear result requires usable inventory and agreement with the exported config,
 platform and applicable role labels. The scanner also compares the Debian and
 application inventories with isolated read-only queries against the same images.
+
+### GitHub code scanning
+
+Open [Security → Code scanning](https://github.com/dock108dev/predict/security/code-scanning)
+and select **Predict Trivy**. Each high or critical advisory gets one result
+per independently updated image family. An alert lists the affected packages,
+versions, targets and any scanner-supplied fixes. Check whether a target is
+build-only before judging runtime risk. The numeric bands encode Trivy labels
+for GitHub and do not estimate exploitability. CodeQL runs separately.
+
+The release job scans its exact manifest. A separate daily refresh at 07:23 UTC
+resolves current main's published input tags to digests and checks role labels
+before reporting. This refresh describes what main builds from published inputs.
+Use the host receipt to identify what runs after a rollback or failed handoff.
+Missing images, incomplete inventories, mismatched revisions and failed SARIF
+processing require investigation. Never submit an empty fallback to clear alerts.
+
+PRs changing the listed image or scanner files build locally on a read-only
+runner token. They print counts only. Only trusted main scans can replace
+the shared analysis. The reporter checks the live main tip before upload
+and waits for GitHub to confirm processing. Full Trivy reports stay on the
+runner. Track fixes in the security alert and verify against a fresh scan
+and installed receipts before resolving the corresponding operational issue.
 
 For a private comparison use a clean set of build inputs from the checked commit.
 Run this Bash block from the repository root with Docker and the development
