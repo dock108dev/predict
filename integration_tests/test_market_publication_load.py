@@ -106,6 +106,7 @@ def burst(writer, books, tick, price, at):
         # commit once. Projection contains matching and snapshot writes.
         start = (stamp(timing['writer_started_at'])-at).total_seconds()*1000
         traces.append(dict(venue=venue, tick=tick, offset=offset, size=len(batch),
+                           generation_reads=timing['generation_reads'],
                            queue_ms=round(start-retry_ms, 3), retry_ms=round(retry_ms, 3), retry_lock_ms=retry_lock_ms,
                            cpu_ms=round(1000*(thread_time()-cpu), 3), receipt_ms=round(elapsed, 3),
                            **{k:v for k,v in timing.items() if k.endswith('_ms')}))
@@ -353,6 +354,10 @@ class MarketPublicationLoad(LatestBoardFixture):
                 assert not market_delivery.pending(db,run) and not market_delivery.blocked(db,run)
                 result.update(audit(db,run,books,causes), drained_bytes=retained(db)-before)
         assert len(samples) == 6*count
+        # Both venues start with heads for the first game. The second and
+        # third waves need the new reference generation but no extra lookups.
+        assert sum(t['generation_reads'] for t in traces if t['tick'] == 1) == 2 * (count - 1)
+        assert all(t['generation_reads'] == 0 for t in traces if t['tick'] > 1)
         if registered:
             assert all(not t['retry_ms'] for t in traces)
         times = [entry[0] for entry in samples]
