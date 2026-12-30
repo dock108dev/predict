@@ -16,6 +16,7 @@ from datetime import datetime
 
 SCANNER = "ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 DATABASE = "mirror.gcr.io/aquasec/trivy-db"
+UPSTREAM_DATABASE = "ghcr.io/aquasecurity/trivy-db"
 PLATFORM = "linux/amd64"
 PIN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}")
 RELEASE_REPOSITORY = "ghcr.io/dock108dev/predict@"
@@ -246,20 +247,74 @@ def resolve_published(images, env):
         raise ValueError("Expected a distinct published digest per role")
 
 
-def scan(output, record):
-    db_digest = os.environ.get("TRIVY_DB_DIGEST") or run(
+def database_ref(repo, env, digest=None):
+    db_digest = digest or run(
         "docker",
         "buildx",
         "imagetools",
         "inspect",
-        DATABASE + ":2",
+        repo + ":2",
         "--format",
         "{{.Manifest.Digest}}",
-        env={key: value for key, value in os.environ.items() if key != "GH_TOKEN"},
+        env=env,
     )
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", db_digest):
         raise ValueError("Could not verify the advisory database digest")
-    record["database"] = DATABASE + "@" + db_digest
+    return repo + "@" + db_digest
+
+
+def database_layer(ref, env):
+    manifest = json.loads(
+        run("docker", "buildx", "imagetools", "inspect", ref, "--raw", env=env)
+    )
+    (layer,) = manifest["layers"]
+    if (
+        manifest["schemaVersion"] != 2
+        or layer["mediaType"] != "application/vnd.aquasec.trivy.db.layer.v1.tar+gzip"
+        or not re.fullmatch(r"sha256:[a-f0-9]{64}", layer["digest"])
+        or type(layer["size"]) is not int
+        or layer["size"] <= 0
+    ):
+        raise ValueError("Invalid Trivy database layer")
+    return layer["digest"], layer["size"]
+
+
+def download_database(trivy, record, env, public_env):
+    def fetch(ref, cache):
+        run(
+            *trivy,
+            SCANNER,
+            "--cache-dir",
+            "/scan/" + cache,
+            "image",
+            "--db-repository",
+            ref,
+            "--download-db-only",
+            "--skip-version-check",
+            env=env,
+        )
+        return cache
+
+    try:
+        return fetch(record["database"], "cache")
+    except subprocess.CalledProcessError:
+        # The mirror can publish a manifest before serving its blob. Registry
+        # timestamps can change the manifest digest even for identical data.
+        expected = database_layer(record["database"], public_env)
+        upstream = database_ref(UPSTREAM_DATABASE, public_env)
+        if database_layer(upstream, public_env) != expected:
+            raise ValueError("Upstream does not match the pinned database layer")
+        record["database_fallback"] = upstream
+        record["database_layer"] = expected[0]
+        print("::warning::Retrying the identical database layer from Aqua Security.")
+        return fetch(upstream, "upstream-cache")
+
+
+def scan(output, record):
+    public_env = {key: value for key, value in os.environ.items() if key != "GH_TOKEN"}
+    record["database"] = database_ref(
+        DATABASE, public_env, os.environ.get("TRIVY_DB_DIGEST")
+    )
     with tempfile.TemporaryDirectory(prefix="predict-image-advisories-") as directory:
         work = Path(directory)
         config = work / "config"
@@ -297,19 +352,8 @@ def scan(output, record):
             "--mount",
             f"type=bind,source={scan_files},target=/scan",
         )
-        run(
-            *trivy,
-            SCANNER,
-            "--cache-dir",
-            "/scan/cache",
-            "image",
-            "--db-repository",
-            record["database"],
-            "--download-db-only",
-            "--skip-version-check",
-            env=env,
-        )
-        db = scan_files / "cache/db"
+        cache = download_database(trivy, record, env, public_env)
+        db = scan_files / cache / "db"
         record["database_metadata"] = json.loads((db / "metadata.json").read_text())
         metadata = record["database_metadata"]
         if (
@@ -354,7 +398,7 @@ def scan(output, record):
                     "none",
                     SCANNER,
                     "--cache-dir",
-                    "/scan/cache",
+                    "/scan/" + cache,
                     "image",
                     "--input",
                     "/scan/image.tar",

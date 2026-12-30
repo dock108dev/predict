@@ -578,6 +578,14 @@ private output directory and set `TRIVY_DB_DIGEST` from the retained metrics.
 Confirm the database timestamp, extracted checksum and scanner pin match before
 comparing results. If the database is no longer available, rescan both sets.
 
+If the pinned mirror download fails, the scanner checks Aqua Security's
+registry once. Both pinned manifests must name the same single Trivy database
+layer with identical digest, media type and byte count. The second download
+uses a fresh cache. Metrics retain the requested mirror pin in `database`,
+the alternate pin in `database_fallback`, the matched `database_layer`
+and the extracted checksum. A mismatch or a second failure leaves coverage
+unavailable. Retry only the failed scan job when the registry recovers.
+
 For a PostgreSQL pin change, load both pinned AMD64 database images, set
 `PREDICT_PREVIOUS_WEB_IMAGE` and `PREDICT_WEB_IMAGE` to the old and candidate
 web tags, then run the wrapper from the checkout with project dependencies

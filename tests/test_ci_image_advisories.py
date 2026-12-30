@@ -479,3 +479,62 @@ def test_only_trusted_main_jobs_publish_and_public_artifacts_keep_counts_only():
         assert [
             s.strip() for s in job.splitlines() if s.strip().startswith("path:")
         ] == ["path: test-results/image-advisories/metrics.json"]
+
+
+@pytest.mark.parametrize(
+    "case", ["match", "digest", "size", "media", "multiple", "both-failed"]
+)
+def test_mirror_outage_cannot_change_pinned_database(case, monkeypatch):
+    mirror = advisories.DATABASE + "@" + DB
+    fallback = advisories.UPSTREAM_DATABASE + "@" + IMAGE
+    layer = dict(
+        digest="sha256:" + "b" * 64,
+        size=1234,
+        mediaType="application/vnd.aquasec.trivy.db.layer.v1.tar+gzip",
+    )
+    attempts = []
+
+    def run(*args, env):
+        if "--download-db-only" in args:
+            ref = args[args.index("--db-repository") + 1]
+            attempts.append((ref, args[args.index("--cache-dir") + 1]))
+            if ref == mirror or case == "both-failed":
+                raise subprocess.CalledProcessError(1, "download")
+            return ""
+        assert env == {"PUBLIC": "1"}
+        if "--format" in args:
+            assert args[4] == advisories.UPSTREAM_DATABASE + ":2"
+            return IMAGE
+        assert args[4] in (mirror, fallback)
+        layers = [layer.copy()]
+        if args[4] == fallback:
+            if case == "multiple":
+                layers.append(layer)
+            elif case == "digest":
+                layers[0]["digest"] = DB
+            elif case == "size":
+                layers[0]["size"] += 1
+            elif case == "media":
+                layers[0]["mediaType"] = "other"
+        return json.dumps(dict(schemaVersion=2, layers=layers))
+
+    monkeypatch.setattr(advisories, "run", run)
+    record = {"database": mirror}
+
+    def fetch():
+        return advisories.download_database(("docker",), record, {}, {"PUBLIC": "1"})
+
+    if case == "match":
+        assert fetch() == "upstream-cache"
+        assert record == dict(
+            database=mirror, database_fallback=fallback, database_layer=layer["digest"]
+        )
+    elif case == "both-failed":
+        with pytest.raises(subprocess.CalledProcessError):
+            fetch()
+    else:
+        with pytest.raises(ValueError):
+            fetch()
+        assert attempts == [(mirror, "/scan/cache")]
+        return
+    assert attempts == [(mirror, "/scan/cache"), (fallback, "/scan/upstream-cache")]
