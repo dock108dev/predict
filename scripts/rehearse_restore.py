@@ -167,10 +167,11 @@ def database(run, pin, socket, *, data=None):
         "run", "-d", *ISOLATED, "--shm-size", "256m",
         "-e", "POSTGRES_PASSWORD", "-e", f"POSTGRES_USER={BOOTSTRAP}",
         "-e", "POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8",
-        "-v", socket + ":/var/run/postgresql",
+        "-v", socket + (":/var/run/postgresql" if data is None else ":/run/predict-postgres"),
         "-v", (data + ":" if data else "") + "/var/lib/postgresql/data",
         pin, "postgres", "-c", "listen_addresses=", "-c", "port=55432",
-        *(("-c", "predict.restore_sandbox=" + socket) if data is None else ()),
+        "-c", ("predict.restore_sandbox=" + socket if data is None else
+               "unix_socket_directories=/var/run/postgresql,/run/predict-postgres"),
         postgres_password=secrets.token_hex(32),
     )
     require(DIGEST.fullmatch(db), "Unexpected Docker container ID")
@@ -237,6 +238,10 @@ def ready(run, db):
                 stderr=subprocess.DEVNULL,
             )
         except subprocess.CalledProcessError:
+            require(
+                run("inspect", "--format", "{{.State.Running}}", db) == "true",
+                "Disposable PostgreSQL exited before readiness",
+            )
             time.sleep(1)
             continue
         require(

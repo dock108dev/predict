@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -147,6 +148,35 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(remove_db, ("rm", "-fv", db))
         self.assertEqual(remove_socket, ("volume", "rm", socket))
 
+    def test_shared_socket_is_prepared_once_by_the_previous_image(self):
+        socket = "a" * 64
+        previous = restore.postgres_pin()
+        run = Mock(side_effect=[socket, "", ""])
+        with images.shared_socket(run, previous) as mount:
+            self.assertEqual(mount, socket)
+        create, prepare, remove = [c.args for c in run.call_args_list]
+        self.assertEqual(create, ("volume", "create"))
+        self.assertIn(previous, prepare)
+        self.assertIn(socket + ":/run/predict-postgres", prepare)
+        self.assertIn("chmod 0755", prepare[-1])
+        self.assertEqual(prepare[prepare.index("--network") + 1], "none")
+        self.assertEqual(remove, ("volume", "rm", socket))
+
+    def test_exited_database_fails_immediately_without_readiness_retries(self):
+        run = Mock(side_effect=[subprocess.CalledProcessError(1, "exec"), "false"])
+        with self.assertRaisesRegex(ValueError, "exited before readiness"):
+            restore.ready(run, "c" * 64)
+        self.assertEqual(run.call_count, 2)
+
+    def test_private_readiness_cannot_mask_missing_application_socket(self):
+        socket, data, db = "a" * 64, "b" * 64, "c" * 64
+        run = Mock(side_effect=[db, "", "160016", OSError("shared socket missing"), ""])
+        with self.assertRaisesRegex(OSError, "shared socket missing"):
+            with images.server(run, restore.postgres_pin(), socket, data):
+                self.fail("Private readiness was insufficient")
+        self.assertIn("/run/predict-postgres/.s.PGSQL.55432", run.call_args_list[-2].args)
+        self.assertEqual(run.call_args_list[-1].args, ("rm", "-fv", db))
+
     def test_image_reopen_cannot_impersonate_a_fresh_restore(self):
         socket, data, db = "a" * 64, "b" * 64, "c" * 64
         pin = restore.postgres_pin()
@@ -161,6 +191,9 @@ class RestoreTests(unittest.TestCase):
                 self.fail("Wrong server reached application verification")
         start = run.call_args_list[0].args
         self.assertIn(data + ":/var/lib/postgresql/data", start)
+        self.assertIn(socket + ":/run/predict-postgres", start)
+        self.assertNotIn(socket + ":/var/run/postgresql", start)
+        self.assertIn("unix_socket_directories=/var/run/postgresql,/run/predict-postgres", start)
         self.assertNotIn("predict.restore_sandbox=" + socket, start)
         self.assertEqual(run.call_args_list[-1].args, ("rm", "-fv", db))
         self.assertFalse(any(c.args[:2] == ("volume", "rm") for c in run.call_args_list))

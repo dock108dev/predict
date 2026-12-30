@@ -592,7 +592,9 @@ web tags, then run the wrapper from the checkout with project dependencies
 installed (it prefers `.venv/bin/python`). Invoke
 `bash deploy/rehearse-db-image.sh "$previous_postgres_pin"` with its full
 `postgres:16-bookworm@sha256:…` reference. This disposable same-major check
-requires compatible application schemas. It rehearses reopening the original
+requires compatible application schemas. The disposable application socket keeps the
+previous image's ownership across the change. Both the private and shared
+socket must work before the rehearsal can pass. It rehearses reopening the original
 volume with later writes intact and restoring the earlier dump separately.
 Also exercise the [installed guard](hetzner.md#bootstrap-the-v2-release-guard)
 against the previous handler before rollout.

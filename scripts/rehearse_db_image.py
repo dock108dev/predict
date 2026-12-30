@@ -22,9 +22,24 @@ def web_id(run, image, pin):
 
 
 @contextmanager
+def shared_socket(run, previous):
+    # Model the service mount, which the entrypoint does not prepare. Only
+    # initialize a fresh disposable volume, once, under the previous identity.
+    with pg.volume(run) as socket:
+        run(
+            "run", "--rm", *pg.ISOLATED, "--entrypoint", "sh",
+            "-v", socket + ":/run/predict-postgres", previous, "-ec",
+            "chown postgres:postgres /run/predict-postgres && chmod 0755 /run/predict-postgres",
+        )
+        yield socket
+
+
+@contextmanager
 def server(run, pin, socket, data):
     with pg.database(run, pin, socket, data=data) as db:
         pg.ready(run, db)
+        # A private connection alone cannot verify the application mount.
+        run("exec", db, "test", "-S", "/run/predict-postgres/.s.PGSQL.55432")
         run(
             "exec", db, "sh", "-ec",
             'test "$(stat -c %u /proc/1)" = "$(id -u postgres)" && test "$(uname -m)" = x86_64',
@@ -62,7 +77,7 @@ def rehearse(previous):
     old_web = web_id(run, os.environ["PREDICT_PREVIOUS_WEB_IMAGE"], previous)
     new_web = web_id(run, os.environ["PREDICT_WEB_IMAGE"], candidate)
     print(f"Previous web {old_web}\nCandidate web {new_web}")
-    with pg.volume(run) as socket, pg.volume(run) as data, TemporaryFile() as dump:
+    with shared_socket(run, previous) as socket, pg.volume(run) as data, TemporaryFile() as dump:
         old = partial(pg.app, run, socket, old_web)
         new = partial(pg.app, run, socket, new_web)
         with server(run, previous, socket, data) as (db, original):
