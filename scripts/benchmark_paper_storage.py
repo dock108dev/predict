@@ -177,17 +177,23 @@ def export(db, run):
     )
 
 
-def backup(owner, db):
+def backup(owner, db, *, revisions=4000, fills=1000, grades=2000):
     """Utility commands inherit only the disposable postgresql lane's connection."""
     assert db.info.host == os.environ["PGHOST"] == os.environ["DA_TEST_PGSOCKET"]
     assert db.info.host.startswith("/tmp/predict-pg-")
 
     def fingerprints(conn):
-        return conn.execute("""SELECT id,md5(evidence::text) AS checksum FROM paper_revision_evidence
-            ORDER BY id""").fetchall()
+        return conn.execute("""SELECT 'revision' AS kind,id,md5(evidence::text) AS checksum FROM paper_revision_evidence
+            UNION ALL SELECT 'attempt',id,md5(to_jsonb(o)::text) FROM availability_observation o
+            UNION ALL SELECT 'execution',observation_id,md5(to_jsonb(p)::text) FROM verified_paper_attempt p
+            UNION ALL SELECT 'grade',id,md5(to_jsonb(g)::text) FROM market_grade_history g
+            UNION ALL SELECT 'claim',observation_id,md5(occurrence) FROM paper_game_claim
+            UNION ALL SELECT 'game',0,md5(to_jsonb(g)::text) FROM main_paper_game g
+            ORDER BY 1,2,3""").fetchall()
 
     before = fingerprints(db)
-    assert len(before) == 4000 and all(row["checksum"] for row in before)
+    assert sum(row["kind"] == "revision" for row in before) == revisions
+    assert all(row["checksum"] for row in before)
     dest = "sizing_" + uuid4().hex
     data = subprocess.check_output(["pg_dump", "-Fc", owner.name], timeout=120)
     db.execute(
@@ -201,12 +207,12 @@ def backup(owner, db):
     )
     with owner.connect(dest) as restored:
         assert fingerprints(restored) == before
-        assert sample(restored)["fills"] == 1000
+        assert sample(restored)["fills"] == fills
         assert (
             restored.execute(
                 "SELECT count(*) AS n FROM market_grade_history"
             ).fetchone()["n"]
-            == 2000
+            == grades
         )
         return dict(
             backup_bytes=len(data),
