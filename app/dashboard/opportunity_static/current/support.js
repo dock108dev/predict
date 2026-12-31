@@ -86,7 +86,7 @@ function deliveryEvidence(block, delivery, stopped) {
         facts({'Source':step.source, 'Lane':step.lane, 'Packet':step.packet, 'Predecessor':step.predecessor,
           'Member (from 0)':step.ordinal, 'Timer origin':step.timer_origin}));
     } else block.append(node('p', 'Failure step unavailable. Only the original reason was recorded.'));
-    block.append(node('p', 'Retained evidence · ' + gap.packets + ' packets · ' + gap.timers + ' timers'),
+    block.append(node('p', 'Retained packets · ' + gap.packets + ' · Timers · ' + gap.timers),
       node('p', 'Last committed positions · These IDs do not count missed offers.'));
     for (const lane of delivery.lanes) block.append(node('p', label(lane.lane) +
       ' · Published ' + lane.published + ' · Consumed ' + lane.consumed));
@@ -108,7 +108,10 @@ function showPeriod(data) {
   }
   if (data.rules) block.append(recordedDetails('Saved rules and effective dates', data.rules));
   if (delivery) deliveryEvidence(block, delivery, p.stopped_at);
-  for (const gap of data.gaps) block.append(gapSummary(gap));
+  for (const gap of data.gaps) {
+    if (delivery?.gap && gap.reason === 'delivery_halted' && gap.missed == null) continue;
+    block.append(gapSummary(gap));
+  }
   if (cut) block.append(node('p', 'Snapshot · ' + cut));
   const download = new URLSearchParams(data.paper ? {run:p.id, snapshot:'1', ...(cut ? {cut} : {})} :
     {run:p.id, export:'1'});

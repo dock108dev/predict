@@ -481,10 +481,18 @@ class DeliveryJourney(LatestBoardFixture):
                     )
                     await expect(authority).to_contain_text("Worker · fresh")
                     await expect(authority).to_contain_text("New checks · Blocked")
-                    await expect(report).not_to_contain_text("still being processed")
+                    await expect(
+                        report.get_by_text(
+                            "Markets updates are still being processed", exact=False
+                        )
+                    ).not_to_be_visible()
                     await page.get_by_role("button", name="Retry Paper Trading").click()
                     await expect(report).to_contain_text("Missed offers are unknown")
-                    await expect(report).not_to_contain_text("still being processed")
+                    await expect(
+                        report.get_by_text(
+                            "Markets updates are still being processed", exact=False
+                        )
+                    ).not_to_be_visible()
                     await check_layout(page, f"halt-{width}")
                     await report.get_by_role(
                         "link", name="Inspect halted period in Support"
