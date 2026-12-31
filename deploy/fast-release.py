@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from threading import Lock
 
 
 REPOSITORY = "ghcr.io/dock108dev/predict"
@@ -89,6 +90,27 @@ def registry_failure(details, reference):
     return "unknown"
 
 
+def build_failure(details):
+    """Identify a failed BuildKit step without exporting commands or log text."""
+    message = details.lower()
+    if "no space left on device" in message:
+        return "disk_full"
+    if "failed to compute cache key" in message or "failed to calculate checksum" in message:
+        return "build_context"
+    if "failed to resolve source metadata" in message:
+        return "base_image"
+    if "unable to select packages" in message or "breaks: world[" in message:
+        return "alpine_resolution"
+    # Earlier successful steps can also appear in the log. Match the failing
+    # command in BuildKit's final summary, not any mention of a package.
+    failure = message.rpartition("failed to solve:")[2]
+    if "packages.sh" in failure or "apk add" in failure:
+        return "alpine_packages"
+    if "uv sync" in failure:
+        return "python_dependencies"
+    return "unknown"
+
+
 def check_role_digests(images):
     if len({image["digest"] for image in images}) != len(ROLES):
         raise ValueError("Each checked role requires a distinct image digest")
@@ -119,6 +141,7 @@ class Release:
         self.schema_maintenance = self.mode == "maintenance"
         self.phases = {}
         self.previous_cache = {}
+        self.package_lock = Lock()
         self.registry_events = {role: [] for role in ROLES}
         self.result = dict(
             schema=1,
@@ -162,7 +185,7 @@ class Release:
                 timeout=timeout,
                 text=True,
             )
-        if name == "focused-checks" and process.stdout:
+        if (name == "focused-checks" or name.endswith("-build")) and process.stdout:
             with log.open("a") as output:
                 output.write(process.stdout)
         if check and process.returncode:
@@ -177,7 +200,14 @@ class Release:
             self.result["registry_login"] = registry_failure(details, "")
             raise RuntimeError("Registry login failed: " + self.result["registry_login"])
         if name.endswith(("-identity", "-restore-cache", "-build")):
-            raise RuntimeError(name + " failed: " + registry_failure(details, ""))
+            role, operation = name.split("-", 1)
+            outcome = (
+                build_failure(details) if operation == "build" else registry_failure(details, "")
+            )
+            self.registry_events[role].append(
+                dict(stage=operation, operation="docker", result=outcome)
+            )
+            raise RuntimeError(name + " failed: " + outcome)
         if name == "server-release" and not self.schema_maintenance and returncode == 1:
             lines = output.splitlines()
             if (
@@ -326,6 +356,21 @@ class Release:
         self.registry_events[role].append(dict(stage="verified", digest=digest))
         return digest
 
+    def prepare_packages(self):
+        # Parallel misses share one acquisition, including its failure. No
+        # Docker context may be read while another worker changes the files.
+        with self.package_lock:
+            if "alpine_packages" not in self.result:
+                self.result["alpine_packages"] = "failed"
+                process = self.run(
+                    ["sh", "deploy/alpine/packages.sh"], name="alpine-packages", check=False
+                )
+                self.result["alpine_packages"] = {
+                    0: "verified", 2: "download_failed", 3: "checksum_failed",
+                }.get(process.returncode, "failed")
+            if self.result["alpine_packages"] != "verified":
+                raise RuntimeError("Locked Alpine packages unavailable")
+
     def build(self, role, fingerprint):
         if not FINGERPRINT.fullmatch(fingerprint):
             raise ValueError("Invalid role input fingerprint")
@@ -335,10 +380,12 @@ class Release:
         if not hit:
             if self.lookup(role, "cache", cache):
                 self.previous_cache[role] = self.cache_identity(role, cache)
+            self.prepare_packages()
             self.run(
                 [
                     "docker",
                     "build",
+                    "--progress=plain",
                     "--target",
                     role,
                     "--build-arg",
@@ -802,6 +849,15 @@ class Release:
                     summary.write("Release failed before server handoff. Check the candidate, prepared manifest and failed step.\n\n")
                 if stage := self.result.get("failed_stage"):
                     summary.write(f"Failed stage `{stage}`.\n\n")
+                if self.result.get("alpine_packages") not in (None, "verified"):
+                    summary.write(f"Locked Alpine packages failed (`{self.result['alpine_packages']}`). "
+                                  "Check the archive cache and signed revisions in docs/CI.md. "
+                                  "No images published.\n\n")
+                for role, events in self.registry_events.items():
+                    for event in events:
+                        if event.get("operation") == "docker":
+                            summary.write(f"Failed `{role}` `{event['stage']}` (`{event['result']}`). "
+                                          "Check the read-only image preview before retrying.\n\n")
                 if self.result.get("publication") == "partial_or_unconfirmed":
                     summary.write("Publication incomplete. Inspect per-role registry results. No manifest issued.\n\n")
                 summary.write("| Stage | Seconds |\n| --- | ---: |\n")

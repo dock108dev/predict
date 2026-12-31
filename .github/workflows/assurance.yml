@@ -30,6 +30,7 @@ jobs:
           browser: 'true'
       - name: Install Chromium
         run: python -m playwright install --with-deps chromium
+      - uses: ./.github/actions/alpine
       - name: Build local candidate roles
         run: |
           docker build --target web -t predict-rehearsal-web .

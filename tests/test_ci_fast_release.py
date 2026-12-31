@@ -71,6 +71,7 @@ def release(tmp_path, monkeypatch):
             else:
                 assert (
                     command[:2] in (["docker", "login"], ["bash", "deploy/smoke.sh"])
+                    or command == ["sh", "deploy/alpine/packages.sh"]
                     or command[0] == "ssh"
                 )
                 value = ""
@@ -1213,3 +1214,100 @@ def test_disabled_deployment_is_reported_separately_from_publication(
     with pytest.raises(ValueError, match="checked release"):
         release.handoff(release.result)
     assert not release.requests
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [(0, "verified"), (2, "download_failed"), (3, "checksum_failed")],
+)
+def test_parallel_misses_share_one_package_result(release, registry, result, expected):
+    calls = []
+    run = release.run
+
+    def prepare(command, **kwargs):
+        if command == ["sh", "deploy/alpine/packages.sh"]:
+            calls.append(kwargs["name"])
+            return SimpleNamespace(returncode=result)
+        return run(command, **kwargs)
+
+    release.run = prepare
+    if result:
+        with pytest.raises(RuntimeError, match="Locked Alpine packages"):
+            release.execute()
+        assert not registry.remote and not release.requests
+        assert not any(name.endswith("-build") for name in registry.calls)
+    else:
+        release.execute()
+        assert len(registry.remote) == 6
+    assert release.result["alpine_packages"] == expected
+    assert calls == ["alpine-packages"]
+
+
+def test_verified_role_hits_need_no_alpine_access(release, registry):
+    for role in module["ROLES"]:
+        registry.remote[f"{REPOSITORY}:{role}-inputs-{'b' * 64}"] = registry.identity(
+            role
+        )
+    release.execute()
+    assert release.result["status"] == "PASS"
+    assert "alpine_packages" not in release.result
+    assert ["sh", "deploy/alpine/packages.sh"] not in release.commands
+
+
+def test_build_failure_reports_only_role_and_category(
+    release, registry, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    run = release.run
+
+    def docker(command, **kwargs):
+        if kwargs["name"] == "web-build":
+            assert "--progress=plain" in command
+            return module["Release"].run(release, command, **kwargs)
+        return run(command, **kwargs)
+
+    def fail(command, *, stderr, **kwargs):
+        stderr.write(b"secret-stderr\n")
+        return SimpleNamespace(
+            returncode=1,
+            stdout="secret-stdout ERROR: failed to solve: process /bin/sh -c uv sync failed",
+        )
+
+    release.run = docker
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(RuntimeError, match="python_dependencies"):
+        release.execute()
+    release.report()
+    record = Path("test-results/release/metrics.json").read_text()
+    assert json.loads(record)["registry"]["web"][-1] == dict(
+        stage="build", operation="docker", result="python_dependencies"
+    )
+    assert "Failed `web` `build` (`python_dependencies`)" in summary.read_text()
+    assert "secret-" not in record + summary.read_text() + capsys.readouterr().out
+    assert not registry.remote and not release.requests
+
+
+@pytest.mark.parametrize(
+    ("details", "expected"),
+    [
+        (
+            "ERROR: unable to select packages: breaks: world[sqlite-libs=3.54.1-r1]",
+            "alpine_resolution",
+        ),
+        (
+            "ERROR: failed to solve: process sh /alpine/packages.sh --install",
+            "alpine_packages",
+        ),
+        (
+            "RUN apk add\nERROR: failed to solve: failed to resolve source metadata",
+            "base_image",
+        ),
+        ("RUN uv sync\nERROR: failed to solve: unknown", "unknown"),
+        ("failed to compute cache key", "build_context"),
+        ("no space left on device", "disk_full"),
+    ],
+)
+def test_build_failure_classification(details, expected):
+    assert module["build_failure"](details) == expected

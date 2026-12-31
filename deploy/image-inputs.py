@@ -11,6 +11,8 @@ BUILD_FILES = {
     b"pyproject.toml",
     b"uv.lock",
     b"deploy/image-inputs.py",
+    b"deploy/alpine/packages.sh",
+    b"deploy/alpine/SHA256SUMS",
     b"deploy/check-health.py",
 }
 WEB_FILES = {

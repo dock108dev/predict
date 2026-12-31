@@ -36,6 +36,8 @@ SHA = "a" * 40
         ("app/dashboard/snapshot_api.py", set(ROLES)),
         ("app/storage/migrations/093_shared.sql", set(ROLES)),
         ("uv.lock", set(ROLES)),
+        ("deploy/alpine/SHA256SUMS", set(ROLES)),
+        ("deploy/alpine/packages.sh", set(ROLES)),
         ("docs/hetzner.md", set()),
     ],
 )
@@ -1655,3 +1657,44 @@ def test_automatic_drained_replacement(release_host, fault):
         if fault not in ("no-owner", "drain"):
             assert any("release_drain cancel" in c for c in commands)
     assert not permit.exists()
+
+
+def test_locked_packages_survive_retirement_and_reject_corruption(tmp_path):
+    script = tmp_path / "packages.sh"
+    shutil.copyfile(ROOT / "deploy/alpine/packages.sh", script)
+    (tmp_path / "SHA256SUMS").write_text(
+        f"{sha256(b'approved').hexdigest()}  signed.apk\n"
+    )
+    packages = tmp_path / "packages"
+    packages.mkdir()
+    (packages / "extra.apk").write_bytes(b"other")
+    for name, body in {
+        "wget": 'echo fetch >> ../calls\ntest -f ../available || exit 1\nprintf approved > "$6"',
+        "apk": 'echo "$@" >> ../calls',
+    }.items():
+        tool = tmp_path / name
+        tool.write_text("#!/bin/sh\n" + body + "\n")
+        tool.chmod(0o755)
+
+    def run():
+        return subprocess.run(
+            ["sh", script, "--install"],
+            env={"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        ).returncode
+
+    available = tmp_path / "available"
+    available.touch()
+    assert run() == 0
+    available.unlink()
+    assert run() == 0
+    (packages / "signed.apk").write_bytes(b"changed")
+    assert run() == 3
+    (packages / "signed.apk").unlink()
+    assert run() == 2
+    install = "add --no-network --no-cache ./signed.apk"
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "fetch",
+        install,
+        install,
+        "fetch",
+    ]
