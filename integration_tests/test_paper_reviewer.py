@@ -372,3 +372,91 @@ class PaperControls(LatestBoardFixture):
             assert not verified_paper.claim(db, 'kalshi')
             assert db.execute('SELECT * FROM verified_paper_attempt').fetchall() == [first]
             assert not db.execute('SELECT 1 FROM paper_game_claim').fetchall()
+
+
+class DeliveryRecovery(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            db.execute("""TRUNCATE availability_run, paper_rule, ev_experiment_game, native_trading_offer,
+                native_trading_snapshot, current_event, sgo_quote_revision, data_runtime, current_row_state CASCADE""")
+
+    def queue(self, db, size):
+        from psycopg.types.json import Jsonb
+        from app.storage import market_delivery
+
+        checked = now()
+        publish(db, alternate=False, at=checked)
+        lane = dict(state='unavailable')
+        status = dict(worker_health=dict(quote_lanes=dict(sportsgameodds=lane, kalshi_rest=dict(state='receiving'))))
+        db.execute("""INSERT INTO data_runtime
+            (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,status,fingerprint)
+            VALUES ('paper',1,now(),now(),'running','{}','{}',true,%s,'fixture')""", (Jsonb(status),))
+        rid = paper_control.command(db, 'enable', None, '0')['run_id']
+        for _ in range(15):
+            market_delivery.revalue(db, now(), 'sportsbook')
+        lane.update(state='receiving', interrupted_through=(checked-timedelta(seconds=1)).isoformat())
+        db.execute('UPDATE data_runtime SET status=%s', (Jsonb(status),))
+        for _ in range(size-16):
+            market_delivery.revalue(db, now(), 'sportsbook')
+        packets = db.execute('SELECT id,predecessor FROM market_delivery ORDER BY id').fetchall()
+        assert len(packets) == size
+        for end in (8, 16):
+            assert market_opportunities.maintain(db)
+            assert self.positions(db, rid) == (packets[end-1]['id'], packets[-1]['id'])
+            assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+        return rid, packets
+
+    def positions(self, db, rid):
+        return tuple(r['position'] for r in db.execute("""SELECT position FROM market_delivery_cursor
+            WHERE run_id=%s AND lane='shared' ORDER BY endpoint""", (rid,)))
+
+    async def fill(self, db, rid):
+        from app.collection import availability_worker
+        from app.storage import verified_paper
+
+        async with transport(response) as native:
+            await verify(db, native)
+            job = verified_paper.claim(db, 'kalshi')
+            assert job
+            await availability_worker._verify_one(db, native, job)
+        assert market_opportunities.maintain(db)
+        assert not availability_checks.claim_event(db)
+        assert not verified_paper.claim(db, 'kalshi')
+        observation, = db.execute("""SELECT run_id,result#>>'{sportsbook,credits}' AS credits
+            FROM availability_observation""").fetchall()
+        assert observation == dict(run_id=rid, credits='1')
+        trade, = db.execute('SELECT status FROM verified_paper_attempt').fetchall()
+        assert trade['status'] == 'filled'
+
+    async def test_interruption_restart_drains_in_order_and_fills_once(self):
+        with self.connect() as db:
+            rid, packets = self.queue(db, 259)
+        with self.connect() as db:
+            for end in range(24, 267, 8):
+                assert market_opportunities.maintain(db)
+                assert not db.execute('SELECT * FROM market_delivery_gap').fetchall(), self.positions(db, rid)
+                assert self.positions(db, rid) == (packets[min(end,259)-1]['id'], packets[-1]['id'])
+                if end < 259:
+                    assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+            await self.fill(db, rid)
+
+    async def test_rejected_event_at_exact_check_excludes_both_venues(self):
+        from app.storage import current_row_state
+        from integration_tests.test_main_contention import add_poly
+
+        with self.connect() as db:
+            checked = now()
+            kickoff = publish(db, at=checked, alternate=False)
+            add_poly(db, kickoff)
+            current_row_state.source_status(db.execute, 'sportsgameodds', dict(state='available'), checked)
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
+            event = dict(event_id='game', league='NBA', received_at=checked.isoformat(), starts_at=kickoff.isoformat())
+            with db.transaction():
+                assert current_row_state.reject_reference(db, event, 'fixture')
+            assert market_opportunities.maintain(db)
+            assert not db.execute('SELECT * FROM market_delivery_gap').fetchall()
+            consumed, published = self.positions(db, rid)
+            assert consumed == published
+            assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+            assert not availability_checks.claim_event(db)
+            assert db.execute('SELECT count(*) n FROM market_opportunity_revision WHERE closed_at IS NOT NULL').fetchone()['n'] == 2
