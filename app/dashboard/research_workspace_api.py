@@ -273,7 +273,7 @@ def mount(app):
             value = await work(automation.change_control, body['action'], read_only=False)
         except (OSError, ValueError) as exc:
             message = str(exc) if str(exc).startswith(('The ', 'Novig Paper is stopped')) else (
-                'Check the server-side Novig Paper connection before activation.')
+                'Stop unconfirmed. Check Novig Paper status before trying again.')
             raise PublicRequestError(message) from None
         return _response(dict(paper_automation=value))
 

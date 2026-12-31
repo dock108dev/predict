@@ -42,6 +42,7 @@ async function status() {
     const s = await readJSON('/api/paper-trading/state');
     const owner = s.legacy ? 'Legacy ' + s.legacy + ' active' : s.enabled ? 'Enabled' : 'Current Paper Trading off';
     current.textContent = [owner, 'Collection ' + s.collection, 'Worker ' + s.worker].join(' · ');
+    if (s.enabled) current.append(' · New checks ' + (s.can_proceed ? 'ready' : 'unconfirmed'));
     current.append(node('br'), 'Checked ' + utc(s.as_of));
     if (s.worker_at) current.append(node('br'), 'Worker update ' + utc(s.worker_at));
     for (const warning of s.blockers) current.append(node('br'), warning);

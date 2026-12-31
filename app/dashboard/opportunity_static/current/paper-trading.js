@@ -163,7 +163,9 @@ function navigate(target) {
 }
 function tabs() {
   nav.replaceChildren(...panels.map(key=>{
-    const tab=link(title(key),url({panel:key}));
+    const shared=['trades','results'];
+    const filters=shared.includes(key)&&shared.includes(panel)?scope:{};
+    const tab=link(title(key),url({...filters,panel:key}));
     if (key===panel) tab.setAttribute('aria-current','page');
     return tab;
   }));
@@ -222,7 +224,7 @@ async function change(state,actionName,schedule) {
   if (actionName==='enable') payload.rule_id=state.rule_id;
   let error;
   try {
-    await readJSON(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    await readJSON(endpoint,{signal:AbortSignal.timeout(15000),method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   } catch (e) { error=e; }
   saving=false;
   await refresh(true,error?'Command unconfirmed. '+error.message+' Check current status.':'');
@@ -382,7 +384,12 @@ window.addEventListener('pageshow',event=>{if (event.persisted) void refresh();}
 document.addEventListener('visibilitychange',()=>{
   if (!document.hidden&&!saving) {
     if (panel!=='settings') void refresh();
-    else void readJSON(stateApi).then(value=>{if (!saving) status(latest=value);}).catch(()=>status(latest,true));
+    else {
+      const id=++reading;
+      void readJSON(stateApi,{signal:AbortSignal.timeout(12000)}).then(value=>{
+        if (id===reading) status(latest=value);
+      }).catch(()=>{if (id===reading) status(latest,true);});
+    }
   }
 });
 document.querySelector('#refresh').onclick=()=>refresh(true);

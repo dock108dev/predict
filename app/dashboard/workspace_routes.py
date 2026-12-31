@@ -219,7 +219,7 @@ def compatibility_middleware():
                     raise PublicRequestError('Unknown replay dataset')
             target = destination(request)
             if target == 'retired':
-                return web.Response(status=410, content_type='text/html', headers=HEADERS, text='''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Predict · Retired page</title><link rel="stylesheet" href="/view/current/pregame.css"><script type="module" src="/view/current/workspace-nav.js"></script></head><body><header class="masthead"><a class="brand" href="/">Predict</a><nav aria-label="Main" data-workspace-nav></nav></header><main class="board-wrap"><h1>This page is retired</h1><p><a href="/">Open Dashboard</a> or <a href="/data">open Data</a>.</p></main></body></html>''')
+                return web.Response(status=410, content_type='text/html', headers=HEADERS, text='''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Predict · Retired page</title><link rel="stylesheet" href="/view/current/pregame.css"><script type="module" src="/view/current/workspace-nav.js"></script></head><body><header class="masthead"><a class="brand" href="/">Predict</a><nav aria-label="Main" data-workspace-nav></nav></header><main class="board-wrap"><h1>This page is retired</h1><p><a href="/">Open Dashboard</a>, <a href="/paper-trading">Paper Trading</a> or <a href="/data">open Data</a>.</p></main></body></html>''')
             if target:
                 raise web.HTTPFound(target)
         return await handler(request)

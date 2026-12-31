@@ -42,7 +42,6 @@ testpaths = ["tests", "browser_tests", "integration_tests"]
 "app.dashboard" = [
     "opportunity_static/current/pregame-explanation.js",
     "opportunity_static/current/pregame-ranking.js",
-    "opportunity_static/current/research-ledger.js",
     "opportunity_static/current/pregame-math.js",
     "opportunity_static/current/pregame.js",
     "opportunity_static/current/pregame-arbs.js",

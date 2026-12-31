@@ -92,7 +92,9 @@ class NovigWeekReportBrowser(WaveFixture):
                 executable_path=os.getenv("PREDICT_CI_CHROMIUM")
             )
             page = await browser.new_page()
-            url = str(server.make_url(f"/experiments?view=novig-week&campaign={week['id']}"))
+            url = str(
+                server.make_url(f"/experiments?view=novig-week&campaign={week['id']}")
+            )
             with (
                 patch.dict(
                     os.environ,
@@ -114,10 +116,16 @@ class NovigWeekReportBrowser(WaveFixture):
                 for width in (390, 1360):
                     await page.set_viewport_size({"width": width, "height": 844})
                     await page.goto(url)
-                    await expect(page.get_by_role("heading", name="Support")).to_be_visible()
+                    await expect(
+                        page.get_by_role("heading", name="Support")
+                    ).to_be_visible()
                     await expect(page.locator("#evidence")).to_contain_text(week["id"])
-                    audit = await page.get_by_role("link", name="Saved price audit").get_attribute("href")
-                    saved = await page.request.get(str(server.make_url(audit + "/screenshot")))
+                    audit = await page.get_by_role(
+                        "link", name="Saved price audit"
+                    ).get_attribute("href")
+                    saved = await page.request.get(
+                        str(server.make_url(audit + "/screenshot"))
+                    )
                     self.assertEqual(await saved.body(), PNG)
                     href = await page.get_by_role(
                         "link", name="Export Novig week evidence"
@@ -143,7 +151,9 @@ class NovigWeekReportBrowser(WaveFixture):
                     (capture,) = report["evidence"]["direct_captures"].values()
                     self.assertEqual(capture["prices"], observation["prices"])
                 clock = stamp(week["expires_at"])
-                ended = await (await page.request.get(str(server.make_url(href)))).json()
+                ended = await (
+                    await page.request.get(str(server.make_url(href)))
+                ).json()
                 assert ended["state"] == "final"
                 assert ended["campaign_id"] == week["id"]
                 clock = None
@@ -156,12 +166,16 @@ class NovigWeekReportBrowser(WaveFixture):
                 with self.connect() as db:
                     assert paper_campaigns.novig_week_status(db)["id"] == week["id"]
                     paper_campaigns.retire(db, week["id"], {"cutoff_at": None})
-                retained = await (await page.request.get(str(server.make_url(href)))).json()
+                retained = await (
+                    await page.request.get(str(server.make_url(href)))
+                ).json()
                 assert retained["campaign_id"] == week["id"]
                 assert retained["state"] == "stopped"
                 assert retained["signed_paper"]["waiting"] == 0
                 assert retained["signed_paper"]["skipped"] == 1
-                assert retained["variants"]["win_25"]["financial"]["pending_trades"] == 1
+                assert (
+                    retained["variants"]["win_25"]["financial"]["pending_trades"] == 1
+                )
                 assert retained["drift"]["reference"]["unique_direct_captures"] == 1
                 for width in (390, 1360):
                     await page.set_viewport_size({"width": width, "height": 844})
@@ -259,19 +273,25 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                 )
                 for width in (390, 1280):
                     await page.set_viewport_size({"width": width, "height": 844})
-                    await expect(page.get_by_role("heading", name="Support")).to_be_visible()
+                    await expect(
+                        page.get_by_role("heading", name="Support")
+                    ).to_be_visible()
                     await expect(page.locator("#evidence")).to_contain_text(campaign)
                     await page.get_by_role("link", name="Ticket ·").click()
                     audit = page.get_by_role("link", name="Saved price audit")
                     href = await audit.get_attribute("href")
-                    saved = await (await page.request.get(str(server.make_url(href)))).json()
+                    saved = await (
+                        await page.request.get(str(server.make_url(href)))
+                    ).json()
                     original = saved["audit"]
                     assert original["campaign_id"] == campaign
                     assert original["ticket_id"] == row["ticket_id"]
                     assert original["decision_quote"] == row["payload"]
                     assert original["simulated_submission"] == submission
                     assert original["simulated_submission"]["status"] == "qualifies"
-                    assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    assert await page.evaluate(
+                        "document.documentElement.scrollWidth <= innerWidth"
+                    )
                     await page.reload()
             await browser.close()
 
@@ -312,36 +332,74 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                     ("/novig-week", {}),
                     ("/novig-week/restart", {"campaign": campaign}),
                     ("/execution/paper/control", {"action": "activate"}),
-                    (f"/campaigns/{campaign}/convert-to-live", {"action": "activate_live"}),
+                    (
+                        f"/campaigns/{campaign}/convert-to-live",
+                        {"action": "activate_live"},
+                    ),
                     (f"/campaigns/{campaign}/convert-to-live", {"action": "save"}),
                 ):
                     refused = await context.request.post(
-                        str(server.make_url(BASE + endpoint)), data=body, headers=owner_origin
+                        str(server.make_url(BASE + endpoint)),
+                        data=body,
+                        headers=owner_origin,
                     )
-                    assert refused.status in (400, 404, 405, 410, 422), await refused.text()
+                    assert refused.status in (400, 404, 405, 410, 422), (
+                        await refused.text()
+                    )
                 direct = await context.request.get(str(server.make_url(convert)))
                 assert direct.status in (404, 405, 410)
                 await context.close()
                 for width in (390, 1360):
-                    page = await browser.new_page(viewport={"width": width, "height": 844})
-                    stale = await page.goto(str(server.make_url(f"/experiments?campaign={campaign}&view=convert-to-live")))
+                    page = await browser.new_page(
+                        viewport={"width": width, "height": 844}
+                    )
+                    stale = await page.goto(
+                        str(
+                            server.make_url(
+                                f"/experiments?campaign={campaign}&view=convert-to-live"
+                            )
+                        )
+                    )
                     assert stale.status == 410
-                    await expect(page.get_by_role("heading", name="This page is retired")).to_be_visible()
-                    await page.goto(str(server.make_url("/admin?section=operations#execution")))
+                    await expect(
+                        page.get_by_role("heading", name="This page is retired")
+                    ).to_be_visible()
+                    await page.goto(
+                        str(server.make_url("/admin?section=operations#execution"))
+                    )
                     settings = page.locator("#execution")
-                    await expect(settings.get_by_text("Disarmed", exact=True)).to_be_visible()
-                    await expect(settings.get_by_role("button", name="Activate Paper orders")).to_have_count(0)
-                    await settings.get_by_role("link", name="Disarmed", exact=False).click()
-                    await expect(page.get_by_role("heading", name="Support")).to_be_visible()
+                    await expect(
+                        settings.get_by_text("Disarmed", exact=True)
+                    ).to_be_visible()
+                    await expect(
+                        settings.get_by_role("button", name="Activate Paper orders")
+                    ).to_have_count(0)
+                    await settings.get_by_role(
+                        "link", name="Disarmed", exact=False
+                    ).click()
+                    await expect(
+                        page.get_by_role("heading", name="Support")
+                    ).to_be_visible()
                     await expect(page.locator("#evidence")).to_contain_text(campaign)
-                    assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    assert await page.evaluate(
+                        "document.documentElement.scrollWidth <= innerWidth"
+                    )
                     await page.close()
                 with self.connect() as db:
                     assert execution_framework.settings(db) == prior
-                    assert not db.execute("SELECT 1 FROM execution_order_intent").fetchone()
-                    assert not db.execute("SELECT 1 FROM novig_paper_activation").fetchone()
+                    assert not db.execute(
+                        "SELECT 1 FROM execution_order_intent"
+                    ).fetchone()
+                    assert not db.execute(
+                        "SELECT 1 FROM novig_paper_activation"
+                    ).fetchone()
                     assert not db.execute("SELECT 1 FROM availability_run").fetchone()
-                    assert db.execute("SELECT count(*) n FROM paper_campaign").fetchone()["n"] == 3
+                    assert (
+                        db.execute("SELECT count(*) n FROM paper_campaign").fetchone()[
+                            "n"
+                        ]
+                        == 3
+                    )
             await browser.close()
 
 
@@ -429,7 +487,9 @@ class NovigPaperAutomationBrowser(WaveFixture):
                 )
                 tab = await context.new_page()
                 await tab.goto(str(server.make_url("/settings")))
-                await expect(tab.get_by_role("button", name="Activate Paper orders")).to_have_count(0)
+                await expect(
+                    tab.get_by_role("button", name="Activate Paper orders")
+                ).to_have_count(0)
                 await expect(
                     tab.get_by_role("button", name="Stop Paper orders")
                 ).to_be_visible()

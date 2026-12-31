@@ -293,6 +293,8 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status,422)
                 for path in ("/experiments?view=create","/experiments?view=schedule","/research?view=compare"):
                     self.assertEqual((await client.get(path)).status,410)
+                duplicate = await client.get("/experiments?campaign=first&campaign=second",allow_redirects=False)
+                self.assertEqual(duplicate.status,422)
                 for name in ("experiment-workspace.js","availability.js","experiment-workspace.css","novig-experiment.js",
                              "research-campaigns.js","paper.js","verified-paper.js","experiment-analysis.js"):
                     self.assertEqual((await client.get("/view/current/"+name)).status,404)

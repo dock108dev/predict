@@ -1,7 +1,6 @@
 // All amounts, rankings and comparable populations come from the same frozen report.
 import {count,link,node,pct,stack,table,money} from './workspace-ui.js';
 import {fairOdds,number,readable,selection,venue} from './workspace-format.js';
-import {closingReport} from './sportsbook-close.js';
 import {comparison as decisionComparison} from './main-first.js';
 import {performanceFigure} from './paper-chart.js';
 
@@ -33,7 +32,7 @@ function figures(values) {
   return list;
 }
 
-function path(row,{when,title,support},close) {
+function path(row,{when,title,support}) {
   const panel=node('div',undefined,'portfolio-details');
   const steps=node('ol',undefined,'portfolio-path');
   const step=(name,time,...values)=>{
@@ -75,7 +74,7 @@ function measure(label,value) {
   return part;
 }
 
-function trade(row,settled,tools,close) {
+function trade(row,settled,tools) {
   const item=node('details',undefined,'study-pick portfolio-trade');
   item.dataset.trade=row.id;
   const summary=node('summary');
@@ -101,7 +100,7 @@ function trade(row,settled,tools,close) {
   if (row.missing_terms) heading.append(node('small','Missing execution evidence','study-warning'));
   item.append(summary);
   item.ontoggle=()=>{
-    if (item.open&&item.childElementCount===1) item.append(path(row,tools,close));
+    if (item.open&&item.childElementCount===1) item.append(path(row,tools));
   };
   return item;
 }
@@ -173,7 +172,7 @@ export function tradeList(data,panel,scope,sort,tools) {
       data.paper.run_filled?'No active trades.':'No simulated purchases yet.';
     rows.append(node('h3',empty));
   } else {
-    rows.append(...list.rows.map(row=>trade(row,settled,tools,data.closing?.trades[row.id])));
+    rows.append(...list.rows.map(row=>trade(row,settled,tools)));
   }
   const parts=[head,toolsBar(data,scope,panel,sort,tools),rows];
 
@@ -192,12 +191,11 @@ function comparison(name,groups,title,href) {
 }
 
 export function performanceReport(data,signal,{url,title,choose},scope) {
-  const portfolio=data.paper.portfolio, closing=data.closing;
+  const portfolio=data.paper.portfolio;
   const {performance:p,active,settled}=portfolio;
   const head=node('div');
-  const benchmark=closing?[closingReport(closing)]:[];
   head.append(node('h3',count(p.count)+' of '+count(active.count+settled.count)+(active.count+settled.count===1?' trade':' trades')+' compared'),coverage(portfolio));
-  if (!p.count) return [head,node('strong','No matching wins or losses yet.'),...benchmark];
+  if (!p.count) return [head,node('strong','No matching wins or losses yet.')];
   head.append(figures([['Graded stake',money(p.staked_usd)],['Expected profit',profit(p.expected_usd)],
     ['Actual profit',profit(p.pnl_usd)],['Difference',profit(p.difference_usd)],['Win rate',pct(p.win_rate)]]),
     note(count(p.games)+(p.games===1?' game':' games')+(p.max_per_game>1?' · Peak of '+count(p.max_per_game)+' trades in one game · Shared risk within games':'')),
@@ -227,5 +225,5 @@ export function performanceReport(data,signal,{url,title,choose},scope) {
     note('Entry EV uses the exact execution ratio before rounding. Each band includes its lower bound.'),note(data.measurements?
       'Minutes from fill to the earlier recorded start. Each band includes its upper bound only. Missing times are unknown.':
       'Hours from fill to scheduled start. Each band includes its lower bound.'));
-  return [head,chart.figure,values,group.label,breakdown,methods,...benchmark];
+  return [head,chart.figure,values,group.label,breakdown,methods];
 }
