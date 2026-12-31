@@ -18,6 +18,7 @@ on:
       - uv.lock
       - scripts/ci/image_advisories.py
       - scripts/ci/image_sarif.py
+      - scripts/ci/image_review.py
       - .github/workflows/image-security.yml
       - .github/workflows/ci.yml
 

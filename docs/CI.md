@@ -4,7 +4,7 @@ Predict has one owner and one active working copy. Automated releases come from 
 data, calculations and the personal server. It does not qualify a public launch,
 multiple users, onboarding, marketing or an enterprise release process.
 
-[Workflow graph and decisions](engineering/actions-modernization.md) · [Execution parity](engineering/actions-parity.md) · [Timing study](engineering/actions-performance.md) · [Governance options](engineering/actions-security.md)
+[Workflow graph and decisions](engineering/actions-modernization.md) · [Execution parity](engineering/actions-parity.md) · [Timing study](engineering/actions-performance.md) · [Governance checks](engineering/actions-security.md)
 
 ## Check authority
 
@@ -13,18 +13,19 @@ multiple users, onboarding, marketing or an enterprise release process.
 | Local `affected.py` | Index, worktree and untracked paths plus optional merge base | Selected local behavior. `--plan` only previews commands. |
 | [Full validation](../.github/workflows/full-validation.yml) on PRs to main | GitHub test merge with both parents verified | Source, discovery, security, package, clients, offline, Chromium, system replay and four PostgreSQL shards. `CI readiness` binds successful execution to the PR and tested tree. |
 | [CI](../.github/workflows/ci.yml) on main push | Identical PR tree or fresh combined validation | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
-| [Image security](../.github/workflows/image-security.yml) | PRs touching image inputs or reporting, daily and manual main refresh | PRs preview candidate counts. Main refreshes high and critical alerts on published inputs without a deployment. |
+| [Image security](../.github/workflows/image-security.yml) | PRs touching image inputs or reporting, daily and manual main refresh | PRs compare changed supplier pins and show candidate runtime matches. Main refreshes high and critical alerts on published inputs without a deployment. |
 | [Checked staging](../.github/workflows/staging.yml) | Staging push, every changed path since main and a compatible installed ancestor | Full plus focused release checks and clean role archives. A separate trusted launcher requires CodeQL and verifies the host before any replacement. |
 | Manual Full validation | Dispatched SHA and run attempt | Standard suites with optional single-commit measurement. Cannot substitute for a PR run. |
 | Manual CI on main | Current main against a confirmed installed ancestor | Defaults to validation only. Choose publication, ordinary deployment or guarded maintenance explicitly. |
 | [Optional diagnostics](../.github/workflows/assurance.yml) manual dispatch | Dispatched SHA | Select health, audits, PostgreSQL, Compose, benchmarks or all. The [storage workflow](../.github/workflows/storage.yml) is reusable only. |
 
-On December 26, 2026 UTC the [main ruleset](https://github.com/dock108dev/predict/rules/27599510)
+On December 31, 2026 UTC the [main ruleset](https://github.com/dock108dev/predict/rules/27599510)
 required one approving review, dismissed stale approvals and required
 `CI readiness` at merge. Check `gh api repos/dock108dev/predict/rules/branches/main`
 for current rules. Release qualification is enforced in the workflow.
 The current PR workflow requests read-only permissions and no deployment credentials.
-The production environment still needs a separate main-only policy decision.
+The `hetzner` production environment allowed only branch `main`.
+[Recheck both policies](engineering/actions-security.md) before relying on them.
 
 ## Checked staging
 
@@ -516,6 +517,19 @@ An unavailable target makes the overall scan unavailable. Findings are advisory.
 Scan or reporting errors fail the advisory job. Deployment runs independently,
 so check the host receipt before considering any rerun. Use **Image security**
 on current main to recover reporting without repeating a deployment.
+Use Trivy schema 2 data published within the last 24 hours, allowing up to
+five minutes ahead for clock skew. Both limits are inclusive in UTC.
+[Trivy DB](https://github.com/aquasecurity/trivy-db) normally publishes
+every six hours. Four intervals allow for publication and mirror delays.
+The scanner checks `UpdatedAt` before and after scanning. The reporter
+rechecks it before publication. Neither download time nor a digest override
+extends that window. Missing or implausible dates, empty data or a changed
+report checksum invalidate current evidence. Check UTC and registry health,
+then retry the preview or use **Image security → Run workflow → main**.
+Check the latest Security analysis if upload confirmation was lost. An
+unconfirmed response cannot tell you whether GitHub processed the request.
+The refresh scans current published inputs. It cannot attest an earlier release.
+
 A clear result requires usable inventory and agreement with the exported config,
 platform and applicable role labels. The scanner also compares the Debian, Alpine and
 application inventories with isolated read-only queries against the same images.
@@ -570,21 +584,29 @@ Use the host receipt to identify what runs after a rollback or failed handoff.
 Missing images, incomplete inventories, mismatched revisions and failed SARIF
 processing require investigation. Never submit an empty fallback to clear alerts.
 
-PRs changing the listed image or scanner files build locally on a read-only
-runner token. The preview checks the merge commit's first parent against the
-PR base and rescans each changed supplier's previous pin alongside the
-candidate with the same Trivy database. The summary counts distinct high and
-critical advisory IDs per input, including new, retained and removed IDs
-and increases to critical. One ID can affect multiple packages. An ID can
-drop out of these bands without a vendor fix. Review the private inventories
-before approving a replacement. A missing baseline fails the comparison.
+On a PR, the read-only preview verifies the merge commit’s first parent and
+scans each changed supplier’s old pin with the same database as the candidate.
+It compares target, advisory, package, installed version, severity and listed
+fix before grouping. A missing required baseline fails the preview. There is
+no second build of the three application roles or rescan of unchanged pins.
+Their matches describe the candidate only. No conclusion about a change in
+installed exposure or private decisions follows. PRs outside the image paths
+do not run this preview.
 
-The PR base describes the repository. Check the installed digest separately
-before using it as a baseline for [database maintenance](hetzner.md#database-image-maintenance). Only trusted main scans can replace
-the shared analysis. The reporter checks the live main tip before upload
-and waits for GitHub to confirm processing. Full Trivy reports stay on the
-runner. Track fixes in the security alert and verify against a fresh scan
-and installed receipts before resolving the corresponding operational issue.
+Only trusted main jobs publish. They check the main tip and ask GitHub for
+the last **Predict Trivy** main analysis using the existing token. A complete
+prior result lets the summary flag changes in high and critical matches,
+including supplier findings reaching a role. The databases may differ.
+Changes describe scanner observations, including new disclosures. The
+first run, older message formats, inaccessible or incomplete results mean
+**comparison unavailable**. Check Security privately in that case. This
+optional read cannot suppress the complete upload. Verify GitHub confirms
+processing. The next successful comparison against the same rows adds no
+warning. Overlapping runs may compare with the same predecessor.
+
+To disable action reporting, append `--inventory-only` to the reporter in
+the preview and both trusted jobs via a reviewed PR. Keep `--publish` on the
+trusted jobs. This preserves validation, alert identities and release controls.
 
 The daily and manual **Image security** workflow also runs **Check vendor
 image digests**. It compares the exact PostgreSQL and Python tags with
@@ -633,6 +655,17 @@ private output directory and set `TRIVY_DB_DIGEST` from the retained metrics.
 Confirm the database timestamp, extracted checksum and scanner pin match before
 comparing results. If the database is no longer available, rescan both sets.
 
+To reproduce old results, run **both** scans with the same explicit
+`TRIVY_DB_DIGEST` and `--historical`. This permits old publication dates only.
+Use the current scanner and reporter from trusted code. Historical results
+are labeled, never published and cannot qualify a release. Compare complete
+directories with the following command. Both must use the same scanner,
+database digest, extracted checksum, metadata and historical mode.
+
+```bash
+GITHUB_SHA="$rev" .venv/bin/python scripts/ci/image_sarif.py --directory "$evidence/scan" --previous "$prior_scan"
+```
+
 If the pinned mirror download fails, the scanner checks Aqua Security's
 registry once. Both pinned manifests must name the same single Trivy database
 layer with identical digest, media type and byte count. The second download
@@ -654,13 +687,52 @@ volume with later writes intact and restoring the earlier dump separately.
 Also exercise the [installed guard](hetzner.md#bootstrap-the-v2-release-guard)
 against the previous handler before rollout.
 
-The release engineer refreshes pins and compares the inventories on each
-dependency or image change. The security owner reviews new advisories and
-keeps private dispositions by package, installed version, advisory and role,
-including evidence of applicability, mitigation, owner and next review trigger.
-Revisit on upstream fixes, exposure changes or coverage loss. Review builder
-findings separately. Escalate urgent applicable risk privately to Mike, who
-decides sequencing, governance, production authorization, merge and closure.
+### Private image review
+
+The security reviewer checks Security and the private queue on each refresh,
+before release, by each expiry and on changed controls, vendor notices or
+[CISA KEV](https://github.com/cisagov/kev-data) updates. Schedule deadlines
+in the existing private record. Actions has no access to these decisions or
+live exploitation data. Absence from KEV does not establish safety. Escalate urgent
+applicable risk to the owner immediately.
+
+1. Match the six inventories to the release and installed receipts. Check web,
+   collector and archive separately. The Python input may change during build,
+   uv is build-only and PostgreSQL is a separate runtime. Verify vulnerable
+   code, reachable inputs and controls. Record evidence behind exclusions
+   following [OpenVEX principles](https://github.com/openvex/spec/blob/main/OPENVEX-SPEC.md).
+2. Compare available fixes and mitigations with supported vendor guidance.
+   With no patch, investigate controls and record the next action. For an
+   update, rehearse qualification and rollback, rescan and reconcile installed
+   versions after authorization. Disappearance from a severity band or a
+   changed digest alone cannot establish remediation.
+3. For a local review, export the relevant existing records to a private
+   JSON object outside the checkout. Use a trusted checkout and fresh private
+   scan without `--compare-base`. Never give this file to PR code, Actions,
+   logs or artifacts. No decisions are inferred from issue closure or pins.
+   Only the owner can explicitly accept risk within a defined scope and term.
+
+```bash
+GITHUB_SHA="$rev" .venv/bin/python scripts/ci/image_sarif.py --directory "$evidence/scan" --review "$private_review"
+```
+
+Use a `decisions` array. Each entry requires the following fields.
+
+| Fields | Content |
+| --- | --- |
+| `target`, `id`, `package`, `version`, `severity`, `fix` | Exact target name and Trivy vulnerability ID, package, installed version, severity and fixed version. Use an empty string for no listed fix. One decision per match. |
+| `owner`, `rationale`, `triggers`, `expires` | Accountable person, evidence and next action, conditions for rechecking, and an exclusive timestamp with zone such as `2027-01-01T00:00:00Z`. |
+| `status` | `investigating` or `open` retains follow-up without repeating a prompt. `monitor` tracks an assessed item. `not_affected` requires a justified exclusion. Use `accepted` only for recorded owner approval. |
+
+Optional top-level `signals` maps advisory IDs to current evidence. Supply
+`exploited` (boolean), `mitigation` (vendor reference) or `exposure` (control
+or usage revision) when known. Record the reviewed signal object on the
+decision as `signals` only after reassessment. Update the current exposure signal or remove a decision when
+image identity or controls change beyond its scope. The reporter cannot evaluate free-text triggers.
+Changed signals, expired or invalid decisions and missing high or critical
+decisions need review. Recheck lower bands in the private inventory too.
+Keep unresolved actions open until verified. An optional `--previous` adds
+the paired scan comparison. No review input means unknown disposition.
 
 ## Optional extended checks
 
