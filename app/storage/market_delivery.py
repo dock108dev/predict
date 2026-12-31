@@ -12,12 +12,14 @@ import json
 import zlib
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from app.collection import current_storage_policy as storage
 from app.collection.odds_http import BudgetStop
 from app.comparison import fee_mode, main_first
 from app.comparison.pregame_reference import target
 from . import availability, native_trading as trading
+from .native_trading_values import _reference_checked_at
 from .store import stamp
 
 BATCH = 24
@@ -27,6 +29,9 @@ PACKET_LIMIT = 4 * storage.MIB
 # locks. Leave space for an in-flight peer batch and its fault marker.
 DELIVERY_LIMIT = 32 * storage.MIB
 LANES = (*availability.VENUES, 'shared', 'authority')
+SOURCES = ('start', 'exchange', 'sportsbook', 'fee', 'rules', 'reference_rejected', 'paused')
+FAULTS = ('delivery_damaged', 'delivery_missing_predecessor', 'delivery_cursor_missing',
+          'delivery_record_capacity', 'delivery_capacity', 'decision_capacity')
 
 
 class DeliveryFault(Exception):
@@ -85,9 +90,40 @@ def _append(db, run_id, at, source, lane, members, references, mode):
         raise DeliveryFault('delivery_cursor_missing')
 
 
-def _gap(db, run_id, at, reason):
-    db.execute("""INSERT INTO public.market_delivery_gap VALUES(%s,%s,%s)
-        ON CONFLICT DO NOTHING""", (run_id, at, reason))
+def _context(step):
+    """Persist only controlled stages and position IDs. Never copy a witness or offer key."""
+    detail = dict(operation=step['operation'], stage=step['stage'], rolled_back=True)
+    if step.get('lane') in LANES:
+        detail['lane'] = step['lane']
+    if step.get('source') in SOURCES:
+        detail['source'] = step['source']
+    for key in ('packet', 'predecessor', 'ordinal'):
+        if key in step:
+            detail[key] = step[key]
+    origin = step.get('timer_origin')
+    if origin and len(origin) <= 64 and origin.count(':') == 2:
+        # A timer may predate this build. Never echo an arbitrary saved string.
+        source, packet, ordinal = origin.split(':')
+        if source in SOURCES and packet.isdecimal() and ordinal.isdecimal() and origin.isascii():
+            detail.update(timer_origin=origin, source=source)
+    return detail
+
+
+def _gap(db, run_id, at, error, step):
+    reason = 'delivery_' + type(error).__name__
+    if isinstance(error, DeliveryFault) and error.args and error.args[0] in FAULTS:
+        reason = error.args[0]
+    if reason.endswith('_capacity') or isinstance(error, BudgetStop):
+        step['stage'] = 'budget'
+    try:
+        # A failed diagnostic (including a pre-173 database) must leave the
+        # original class-only insert possible in the publisher's transaction.
+        with db.transaction():
+            db.execute("""INSERT INTO public.market_delivery_gap(run_id,observed_at,reason,context)
+                VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING""", (run_id, at, reason, Jsonb(_context(step))))
+    except Exception:  # Optional diagnostics only. The mandatory insert below must succeed.
+        db.execute("""INSERT INTO public.market_delivery_gap(run_id,observed_at,reason)
+            VALUES(%s,%s,%s) ON CONFLICT DO NOTHING""", (run_id, at, reason))
 
 
 def blocked(db, run_id):
@@ -95,7 +131,7 @@ def blocked(db, run_id):
                            (run_id,)).fetchone())
 
 
-def _capture(db, run, at, operation, *args):
+def _capture(db, run, at, operation, *, source, lane, **inputs):
     if not run or not run.get('markets'):
         return
     if blocked(db, run['id']):
@@ -104,12 +140,10 @@ def _capture(db, run, at, operation, *args):
     # Preserve the last contiguous prefix. An unknown interval fails closed.
     try:
         with db.transaction():
-            operation(db, run['id'], max(stamp(at), run['started_at']), *args)
-    except DeliveryFault as error:
-        _gap(db, run['id'], at, str(error))
-    except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError,
+            operation(db, run['id'], max(stamp(at), run['started_at']), source=source, lane=lane, **inputs)
+    except (DeliveryFault, ArithmeticError, AttributeError, IndexError, KeyError, TypeError,
             ValueError, OSError, BudgetStop, psycopg.Error) as error:
-        _gap(db, run['id'], at, 'delivery_' + type(error).__name__)
+        _gap(db, run['id'], at, error, dict(operation='capture', stage='publish', source=source, lane=lane))
 
 
 def controls(db, at, snapshot):
@@ -121,8 +155,8 @@ def controls(db, at, snapshot):
         held.update(availability.VENUES)
     venues = sorted(held.intersection(availability.VENUES))
     if venues:
-        _capture(db, availability.active_run(db), at, _append, 'paused', 'authority', [],
-                 dict(venues=venues), None)
+        _capture(db, availability.active_run(db), at, _append, source='paused', lane='authority',
+                 members=[], references=dict(venues=venues), mode=None)
 
 
 def _reasons(db, members, at):
@@ -191,10 +225,11 @@ def exchange(db, run, at, payloads, cache, mode, lane):
         heads.append(dict(view=view, active=p['book'].get('reason') not in trading.WITHDRAWALS,
                           book=p['book'], record=p['record'], game_link=p['game_link']))
     rows = {event: values[1] for (event, _), values in cache.items() if event}
-    _capture(db, run, at, _batch, heads, rows, mode, 'exchange', lane or 'shared')
+    _capture(db, run, at, _batch, source='exchange', lane=lane or 'shared',
+             heads=heads, rows=rows, mode=mode)
 
 
-def _snapshot(db, run_id, at, source, events):
+def _snapshot(db, run_id, at, source, events, lane='shared'):
     # SGO has already accepted a complete page under the publication fence.
     # Include every market in the affected game. A new main line can change
     # classification at another strike, even if the latter price did not move.
@@ -224,11 +259,11 @@ def _snapshot(db, run_id, at, source, events):
                     head['reason'] = 'occurrence_changed'
                 if event not in cache:
                     cache[event] = trading.read_event(db, event, bookmakers=trading.math.BEST_BOOKS, dashboard=True)
-            _batch(db, run_id, at, heads, cache, mode, source, 'shared')
+            _batch(db, run_id, at, heads, cache, mode, source, lane)
 
 
 def revalue(db, at, source, events=None):
-    _capture(db, availability.active_run(db), at, _snapshot, source, events)
+    _capture(db, availability.active_run(db), at, _snapshot, source=source, lane='shared', events=events)
 
 
 def start(db, run_id, at):
@@ -280,9 +315,10 @@ def _expiry(head, reviewer=False):
     return start, min(limits)
 
 
-def _observe(db, run, state, at, cause):
+def _observe(db, run, state, at, cause, step):
     from .market_opportunities import observe
 
+    step['stage'] = 'valuation'
     head, mode, rows = state['head'], state['mode'], state['rows']
     rules = run.get('rules')
     start, (end, expired) = _expiry(head, bool(rules))
@@ -294,12 +330,14 @@ def _observe(db, run, state, at, cause):
     if not mode['enabled'] and not rules:
         reason = 'fees_disabled'
     if not reason and (barrier := head.get('reference_barrier')):
+        step['stage'] = 'reference_cutoff'
         ref, _, _ = trading.reference(head['record'], link, inputs, at=at)
-        checked = trading._reference_checked_at(ref) if ref else None
+        checked = _reference_checked_at(ref) if ref else None
         if not checked or stamp(checked) <= stamp(barrier):
             reason = 'reference_interrupted'
     if at >= end:
         reason = expired
+    step['stage'] = 'record_observation'
     excluded = observe(db, run, head, inputs, at, mode, cause, reason=reason)
     if reason or at >= end:
         return None
@@ -345,33 +383,42 @@ def _save_timer(db, run_id, offer, state, due, origin, prior=None):
         (run_id, offer, venue, due, origin, data, digest))
 
 
-def _advance(db, run, timer, until, *, inclusive):
+def _advance(db, run, timer, until, step, *, inclusive):
     due = timer['due_at']
     if due > until or (not inclusive and due == until):
         return
+    previous = step.copy()
+    step.clear()
+    step.update(operation='timer', stage='decode', timer_origin=timer['origin'])
     state = _unpack(timer)
     while due and (due < until or (inclusive and due == until)):
         cause = f"{timer['origin']}:boundary:{due.isoformat()}"
+        step['stage'] = 'boundary'
         if 'close' in state:
             from .market_opportunities import observe
             observe(db, run, dict(view=dict(id=timer['offer_id'])), None, due,
                     None, cause, reason=state['close'])
             due = None
         else:
-            due = _observe(db, run, state, due, cause)
+            due = _observe(db, run, state, due, cause, step)
     if inclusive:
+        step['stage'] = 'save_timer'
         _save_timer(db, run['id'], timer['offer_id'], state, due, timer['origin'], timer)
+    step.clear()
+    step.update(previous)
 
 
-def _apply(db, run, packet):
+def _apply(db, run, packet, step):
+    step['stage'] = 'decode'
     witness = _unpack(packet)
     members, rows = witness['heads'], witness['references']
+    step['stage'] = 'apply'
     if packet['lane'] == 'authority':
         from .market_opportunities import observe
         venues = rows['venues']
         for t in db.execute("""SELECT * FROM public.market_delivery_timer
                 WHERE run_id=%s AND venue=ANY(%s) ORDER BY offer_id""", (run['id'], venues)):
-            _advance(db, run, t, packet['accepted_at'], inclusive=False)
+            _advance(db, run, t, packet['accepted_at'], step, inclusive=False)
             observe(db, run, dict(view=dict(id=t['offer_id'])), None, packet['accepted_at'],
                     None, f"paused:{packet['id']}", reason='source_paused')
         db.execute("DELETE FROM public.market_delivery_timer WHERE run_id=%s AND venue=ANY(%s)",
@@ -384,19 +431,21 @@ def _apply(db, run, packet):
     latest = {}
     at = packet['accepted_at']
     for ordinal, head in enumerate(members):
+        step.update(stage='member', ordinal=ordinal)
         offer = head['view']['id']
         if offer not in latest and offer in timers:
-            _advance(db, run, timers[offer], at, inclusive=False)
+            _advance(db, run, timers[offer], at, step, inclusive=False)
         event = head['game_link'].get('sgo_event_id')
         state = dict(head=head, rows=_matching_rows(rows.get(event, []), [head]), mode=witness['mode'])
         origin = f"{packet['source']}:{packet['id']}:{ordinal}"
-        due = _observe(db, run, state, at, origin)
-        latest[offer] = state, due, origin
-    for offer, (state, due, origin) in latest.items():
+        due = _observe(db, run, state, at, origin, step)
+        latest[offer] = state, due, origin, ordinal
+    for offer, (state, due, origin, ordinal) in latest.items():
+        step.update(stage='save_timer', ordinal=ordinal)
         _save_timer(db, run['id'], offer, state, due, origin, timers.get(offer))
 
 
-def _read(db, run, at):
+def _read(db, run, at, step):
     run_id = run['id']
     # One run has a single game-comparison consumer. It must never overtake a
     # locked predecessor. Skip the whole cut if another worker owns it.
@@ -413,18 +462,30 @@ def _read(db, run, at):
         WHERE run_id=%s ORDER BY id LIMIT %s""", (run_id, TURN)).fetchall()
     for packet in packets:
         lane = packet['lane']
+        step.clear()
+        step.update(operation='packet', stage='predecessor', packet=packet['id'], lane=lane,
+                    source=packet['source'], predecessor=packet['predecessor'])
         if positions.get(lane) != packet['predecessor']:
             raise DeliveryFault('delivery_missing_predecessor')
-        _apply(db, run, packet)
+        step['stage'] = 'apply'
+        _apply(db, run, packet, step)
         positions[lane] = packet['id']
+    step.clear()
+    step.update(operation='consumer', stage='acknowledge')
     if packets:
         db.execute("DELETE FROM public.market_delivery WHERE id=ANY(%s)", ([p['id'] for p in packets],))
         for lane in {p['lane'] for p in packets}:
             db.execute("""UPDATE public.market_delivery_cursor SET position=%s
                 WHERE run_id=%s AND lane=%s AND endpoint='consumed'""", (positions[lane], run_id, lane))
-    if positions != dict(frontier(db, run_id)):
+    published = dict(frontier(db, run_id))
+    if positions != published:
         if len(packets) < TURN:
+            step['stage'] = 'predecessor'
+            missing = [lane for lane in LANES if positions.get(lane) != published.get(lane)]
+            if len(missing) == 1:
+                step['lane'] = missing[0]
             raise DeliveryFault('delivery_missing_predecessor')
+        step['stage'] = 'budget'
         _check_budget(db)
         return False
     if gap := db.execute("SELECT * FROM public.market_delivery_gap WHERE run_id=%s", (run_id,)).fetchone():
@@ -433,19 +494,22 @@ def _read(db, run, at):
     stopped = run.get('stopped_at')
     if stopped:
         at = min(at, stopped)
+    step['stage'] = 'timers'
     timers = db.execute("""SELECT * FROM public.market_delivery_timer
         WHERE run_id=%s AND (due_at<%s OR (due_at=%s AND %s)) ORDER BY due_at,offer_id LIMIT %s""",
         (run_id, at, at, not (gap or stopped), TURN * BATCH)).fetchall()
     for timer in timers:
-        _advance(db, run, timer, at, inclusive=not (gap or stopped))
+        _advance(db, run, timer, at, step, inclusive=not (gap or stopped))
         if gap or stopped:
             db.execute('DELETE FROM public.market_delivery_timer WHERE run_id=%s AND offer_id=%s',
                        (run_id, timer['offer_id']))
     if timers or packets:
+        step['stage'] = 'budget'
         _check_budget(db)
     if len(timers) == TURN * BATCH:
         return False
     if stopped or gap:
+        step['stage'] = 'timers'
         db.execute("DELETE FROM public.market_delivery_timer WHERE run_id=%s", (run_id,))
     return not gap
 
@@ -464,15 +528,17 @@ def drain(db, run, at):
     if db.execute("""SELECT 1 FROM public.availability_gap WHERE run_id=%s
             AND reason='delivery_halted' AND ended_at IS NULL""", (run['id'],)).fetchone():
         return False
+    # Keep only the current operation outside the SQL savepoint. Successful
+    # nested timers restore their caller. A rollback leaves the failing step.
+    step = dict(operation='consumer', stage='read')
     try:
         with db.transaction():
-            return _read(db, run, stamp(at))
+            return _read(db, run, stamp(at), step)
     except (DeliveryFault, ArithmeticError, AttributeError, IndexError, KeyError, TypeError,
             ValueError, OSError, BudgetStop, zlib.error, psycopg.DataError,
             psycopg.IntegrityError, psycopg.errors.DiskFull) as error:
         # Keep unacknowledged evidence for explicit recovery. A bad packet
         # must not repeatedly exhaust resources or let later checks through.
-        reason = str(error) if isinstance(error, DeliveryFault) else 'delivery_' + type(error).__name__
-        _gap(db, run['id'], at, reason)
+        _gap(db, run['id'], at, error, step)
         availability.gap(db, run, 'all', 'delivery_halted')
         return False

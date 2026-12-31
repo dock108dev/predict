@@ -51,6 +51,24 @@ revision, scheduling, comparison and conversion pages are retired.
    trace**, **T−10 trail** and **Credit reservations** for original receipts
    and unresolved charges. Keep unresolved work protected through recovery.
 
+### Delivery evidence
+
+A halt blocks new checks across both exchanges. The period shows the first
+recorded failure in UTC. A stopped period retains its interruption even when
+a later period is healthy. Stop ends coverage without proving recovery.
+Published and consumed IDs identify committed positions within each lane.
+Retained packet and timer counts describe outstanding evidence. Neither the
+counts nor a difference between IDs measures missed offers.
+
+A capture can fail before it receives a packet ID. A consumer failure can
+roll back earlier packets and members in the same turn. Read the failed
+stage, source, lane, packet, predecessor, zero-based member or timer origin
+where available. Older records may only identify a class. A missing field
+cannot establish the failing input. The JSON and ZIP manifest retain the
+original counter as `recorded_missed` for operational gaps. Unmeasured
+losses appear as `missed: null`. Preserve the original files and use the
+[owner recovery procedure](markets-experiment.md#a-period-with-a-recorded-delivery-halt).
+
 **Export this selection** saves the displayed page as JSON. The digest covers
 the selection and evidence except the read clock and digest itself. A changed
 selection requires another read before download. **Export full period**

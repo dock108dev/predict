@@ -177,6 +177,13 @@ def run_depth_collector(database, stage_path, task, mode, events):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class ExperimentDepthSQL(LatestBoardFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # A wall-clock campaign can overlap a fixed prospective boundary.
+        # Keep the real commit and competing writer in the admission test.
+        with self.connect() as db:
+            db.execute('TRUNCATE paper_campaign, ev_experiment_game CASCADE')
+
     def declare(self, db, *, event_id, at=None):
         at = at or experiment.utc()
         start = at + timedelta(minutes=10, seconds=20)

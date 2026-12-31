@@ -91,10 +91,18 @@ def _frontier(db, run_id, at):
         coalesce(max(position) FILTER (WHERE endpoint='published'),0) AS published,
         coalesce(max(position) FILTER (WHERE endpoint='consumed'),0) AS consumed
         FROM public.market_delivery_cursor WHERE run_id=%s GROUP BY lane ORDER BY lane""", (run_id,)).fetchall()
-    gap = db.execute("""SELECT observed_at,reason FROM public.market_delivery_gap
+    gap = db.execute("""SELECT observed_at,reason,to_jsonb(g)->'context' AS context
+        FROM public.market_delivery_gap g
         WHERE run_id=%s""", (run_id,)).fetchone()
     if gap:
         gap["observed_at"] = gap["observed_at"].isoformat()
+        gap.update(run_id=str(run_id), missed=None)
+        # Count retained rows only on failure. Lane positions share an identity
+        # sequence and say nothing about the number of missing opportunities.
+        gap.update(db.execute("""SELECT
+            (SELECT count(*) FROM public.market_delivery WHERE run_id=%s) AS packets,
+            (SELECT count(*) FROM public.market_delivery_timer WHERE run_id=%s) AS timers""",
+            (run_id, run_id)).fetchone())
     due = db.execute("""SELECT EXISTS (SELECT 1 FROM public.market_delivery_timer
         WHERE run_id=%s AND due_at<=%s) AS due""", (run_id, at)).fetchone()["due"]
     return dict(lanes=lanes, gap=gap, pending=due or any(r["published"] != r["consumed"] for r in lanes))

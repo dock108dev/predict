@@ -849,6 +849,19 @@ def _export(records, filters, *, paper=False, origins=None, scope=None):
         raise
 
 
+def gap_evidence(gap):
+    """Keep the stored counter alongside the meaning of known uncounted gaps."""
+    reason = gap["reason"]
+    gap["recorded_missed"] = gap["missed"]
+    if not gap["missed"] and (reason.startswith(("delivery_", "capture_", "sampling_", "measurement_"))
+            or reason in ("decision_capacity", "storage_pressure", "worker_offline", "source_paused", "reference_interrupted",
+                          "fees_disabled", "rest_interrupted", "stream_interrupted")):
+        gap["missed"] = None
+    gap["started_at"] = gap["started_at"].isoformat()
+    if gap["ended_at"]:
+        gap["ended_at"] = gap["ended_at"].isoformat()
+
+
 def read(
     db,
     *,
@@ -893,10 +906,7 @@ def read(
         (run_id,),
     ).fetchall()
     for gap in gaps:
-        gap["started_at"] = gap["started_at"].isoformat()
-        gap["ended_at"] = (
-            gap["ended_at"].isoformat() if gap["ended_at"] else run["stopped_at"]
-        )
+        gap_evidence(gap)
     overdue = bool(
         run
         and not run["stopped_at"]

@@ -19,7 +19,7 @@ const lookup = (title, selection) => link(title, '/admin?' + new URLSearchParams
 // Only the filter query can vary. Keep the link's destination fixed.
 const returnFilters = back?.startsWith('/paper-trading?')
   ? new URLSearchParams(back.slice('/paper-trading?'.length)) : null;
-const returnTo = returnFilters ? '/paper-trading?' + returnFilters : null;
+const returnTo = returnFilters ? '/paper-trading?' + returnFilters : back === '/paper-trading' ? back : null;
 if (returnTo) {
   byId('return').href = returnTo;
   byId('return').textContent = 'Return to Paper Trading';
@@ -47,7 +47,7 @@ async function status() {
     const owner = s.legacy ? 'Legacy ' + s.legacy + ' active' : s.enabled ? 'Enabled' :
       s.schedules.length ? 'Earlier schedule active' : 'Current Paper Trading off';
     current.textContent = [owner, 'Collection ' + s.collection, 'Worker ' + s.worker].join(' · ');
-    if (s.enabled) current.append(' · New checks ' + (s.can_proceed ? 'ready' : 'unconfirmed'));
+    if (s.enabled) current.append(' · New checks ' + (s.halted_at ? 'blocked' : s.can_proceed ? 'ready' : 'unconfirmed'));
     current.append(node('br'), 'Checked ' + utc(s.as_of));
     if (s.worker_at) current.append(node('br'), 'Worker update ' + utc(s.worker_at));
     for (const warning of s.blockers) current.append(node('br'), warning);
@@ -69,6 +69,34 @@ function article(title, ...content) {
   return box;
 }
 
+function gapSummary(gap) {
+  const loss = gap.missed == null ? 'Missed offers unknown' : gap.missed + ' missed';
+  return node('p', [gap.venue, label(gap.reason), utc(gap.started_at),
+    gap.ended_at ? utc(gap.ended_at) : 'No recovery recorded', loss].join(' · '));
+}
+
+function deliveryEvidence(block, delivery, stopped) {
+  const gap = delivery.gap;
+  if (gap) {
+    block.append(node('h3', stopped ? 'Delivery halted in this stopped period' : 'Delivery halted · New checks blocked'),
+      node('p', utc(gap.observed_at) + ' · ' + gap.reason + ' · Missed offers unknown'));
+    const step = gap.context;
+    if (step) {
+      block.append(node('p', 'Rolled back · ' + label(step.operation) + ' · ' + label(step.stage)),
+        facts({'Source':step.source, 'Lane':step.lane, 'Packet':step.packet, 'Predecessor':step.predecessor,
+          'Member (from 0)':step.ordinal, 'Timer origin':step.timer_origin}));
+    } else block.append(node('p', 'Failure step unavailable. Only the original reason was recorded.'));
+    block.append(node('p', 'Retained packets · ' + gap.packets + ' · Timers · ' + gap.timers),
+      node('p', 'Last committed positions · These IDs do not count missed offers.'));
+    for (const lane of delivery.lanes) block.append(node('p', label(lane.lane) +
+      ' · Published ' + lane.published + ' · Consumed ' + lane.consumed));
+    block.append(node('p', stopped ? 'Stop ended this period. No recovery of missing evidence is proven.' :
+      'Restart cannot restore delivery. Preserve a backup. Only the owner can Stop this period in Paper Trading.'),
+      node('p', 'Reconcile outstanding checks, reservations and purchases. Check capacity and source holds before a separate Enable. Never replay old requests.'));
+  } else block.append(node('p', 'Delivery · ' + (delivery.pending ? 'Pending' : 'No recorded backlog')));
+  block.append(recordedDetails('Delivery positions and gaps', delivery));
+}
+
 function showPeriod(data) {
   const {period:p, cut, delivery} = data;
   const block = article('Original policy · ' + p.settings.version,
@@ -79,12 +107,11 @@ function showPeriod(data) {
     return;
   }
   if (data.rules) block.append(recordedDetails('Saved rules and effective dates', data.rules));
-  if (delivery) {
-    block.append(node('p', 'Delivery · ' + (delivery.gap ? label(delivery.gap.reason) :
-      delivery.pending ? 'Pending' : 'No recorded backlog')), recordedDetails('Delivery positions and gaps', delivery));
+  if (delivery) deliveryEvidence(block, delivery, p.stopped_at);
+  for (const gap of data.gaps) {
+    if (delivery?.gap && gap.reason === 'delivery_halted' && gap.missed == null) continue;
+    block.append(gapSummary(gap));
   }
-  for (const gap of data.gaps) block.append(node('p', [gap.venue, label(gap.reason), utc(gap.started_at),
-    gap.ended_at ? utc(gap.ended_at) : 'No recovery recorded', gap.missed + ' missed'].join(' · ')));
   if (cut) block.append(node('p', 'Snapshot · ' + cut));
   const download = new URLSearchParams(data.paper ? {run:p.id, snapshot:'1', ...(cut ? {cut} : {})} :
     {run:p.id, export:'1'});
@@ -203,8 +230,10 @@ async function lookupEvidence() {
     if (data.periods) {
       output.append(node('h2', 'Coverage · ' + data.selection.start + ' through ' + data.selection.end + ' UTC'));
       if (!data.periods.length) output.append(node('p', 'No reviewer coverage recorded in this range.'));
-      for (const g of data.gaps) output.append(node('p', [g.venue, label(g.reason), utc(g.started_at),
-        g.ended_at ? utc(g.ended_at) : 'No recovery recorded', g.missed == null ? '' : g.missed + ' missed'].filter(Boolean).join(' · ')));
+      for (const g of data.gaps) {
+        output.append(gapSummary(g));
+        if (g.delivery) output.append(lookup(g.stopped_at ? 'Inspect stopped period' : 'Inspect delivery halt', {run:g.run_id}));
+      }
       for (const p of data.periods) output.append(lookup('Inspect delivery, incidents and recovery · ' +
         utc(p.started_at) + ' – ' + (p.stopped_at ? utc(p.stopped_at) : 'No stop recorded'), {run:p.id}));
     }

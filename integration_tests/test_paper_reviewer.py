@@ -372,3 +372,323 @@ class PaperControls(LatestBoardFixture):
             assert not verified_paper.claim(db, 'kalshi')
             assert db.execute('SELECT * FROM verified_paper_attempt').fetchall() == [first]
             assert not db.execute('SELECT 1 FROM paper_game_claim').fetchall()
+
+
+class DeliveryRecovery(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            db.execute("""TRUNCATE availability_run, paper_rule, ev_experiment_game, native_trading_offer,
+                native_trading_snapshot, current_event, sgo_quote_revision, data_runtime, current_row_state CASCADE""")
+
+    def queue(self, db, size, *, alternate=False):
+        from psycopg.types.json import Jsonb
+        from app.storage import market_delivery
+
+        checked = now()
+        publish(db, alternate=alternate, at=checked)
+        lane = dict(state='unavailable')
+        status = dict(worker_health=dict(quote_lanes=dict(sportsgameodds=lane, kalshi_rest=dict(state='receiving'))))
+        db.execute("""INSERT INTO data_runtime
+            (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,status,fingerprint)
+            VALUES ('paper',1,now(),now(),'running','{}','{}',true,%s,'fixture')""", (Jsonb(status),))
+        rid = paper_control.command(db, 'enable', None, '0')['run_id']
+        for _ in range(15):
+            market_delivery.revalue(db, now(), 'sportsbook')
+        lane.update(state='receiving', interrupted_through=(checked-timedelta(seconds=1)).isoformat())
+        db.execute('UPDATE data_runtime SET status=%s', (Jsonb(status),))
+        for index in range(size-16):
+            if index % 16 == 0:
+                db.execute('UPDATE data_runtime SET heartbeat_at=clock_timestamp()')
+            market_delivery.revalue(db, now(), 'sportsbook')
+        packets = db.execute('SELECT id,predecessor FROM market_delivery ORDER BY id').fetchall()
+        assert len(packets) == size
+        for end in (8, 16):
+            assert market_opportunities.maintain(db)
+            assert self.positions(db, rid) == (packets[end-1]['id'], packets[-1]['id'])
+            assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+        return rid, packets
+
+    def positions(self, db, rid):
+        return tuple(r['position'] for r in db.execute("""SELECT position FROM market_delivery_cursor
+            WHERE run_id=%s AND lane='shared' ORDER BY endpoint""", (rid,)))
+
+    async def fill(self, db, rid):
+        from app.collection import availability_worker
+        from app.storage import verified_paper
+
+        async with transport(response) as native:
+            await verify(db, native)
+            job = verified_paper.claim(db, 'kalshi')
+            assert job
+            await availability_worker._verify_one(db, native, job)
+        assert market_opportunities.maintain(db)
+        assert not availability_checks.claim_event(db)
+        assert not verified_paper.claim(db, 'kalshi')
+        observation, = db.execute("""SELECT run_id::text,result#>>'{sportsbook,credits}' AS credits
+            FROM availability_observation""").fetchall()
+        assert observation == dict(run_id=rid, credits='1')
+        trade, = db.execute('SELECT status,reason FROM verified_paper_attempt').fetchall()
+        assert trade['status'] == 'filled', trade
+
+    async def test_interruption_restart_drains_in_order_and_fills_once(self):
+        with self.connect() as db:
+            rid, packets = self.queue(db, 259)
+        with self.connect() as db:
+            for end in range(24, len(packets)+8, 8):
+                db.execute('UPDATE data_runtime SET heartbeat_at=clock_timestamp()')
+                assert market_opportunities.maintain(db)
+                assert not db.execute('SELECT * FROM market_delivery_gap').fetchall(), self.positions(db, rid)
+                assert self.positions(db, rid) == (packets[min(end, len(packets))-1]['id'], packets[-1]['id'])
+                if end < len(packets):
+                    assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+            await self.fill(db, rid)
+
+    async def test_rejected_event_at_exact_check_excludes_both_venues(self):
+        from app.storage import current_row_state
+        from integration_tests.test_main_contention import add_poly
+
+        with self.connect() as db:
+            checked = now()
+            kickoff = publish(db, at=checked, alternate=False)
+            add_poly(db, kickoff)
+            current_row_state.source_status(db.execute, 'sportsgameodds', dict(state='available'), checked)
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
+            event = dict(event_id='game', league='NBA', received_at=checked.isoformat(), starts_at=kickoff.isoformat())
+            with db.transaction():
+                assert current_row_state.reject_reference(db, event, 'fixture')
+            assert market_opportunities.maintain(db)
+            assert not db.execute('SELECT * FROM market_delivery_gap').fetchall()
+            consumed, published = self.positions(db, rid)
+            assert consumed == published
+            assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+            assert not availability_checks.claim_event(db)
+            closed = db.execute('SELECT count(*) n FROM market_opportunity_revision WHERE closed_at IS NOT NULL')
+            assert closed.fetchone()['n'] == 2
+
+    async def test_later_event_barrier_supersedes_global_before_admission(self):
+        from app.storage import current_row_state, market_delivery
+
+        with self.connect() as db:
+            rid, _ = self.queue(db, 17)
+            at = now()
+            current_row_state.source_status(db.execute, 'sportsgameodds', dict(state='available'), at)
+            event = dict(event_id='game', league='NBA', received_at=at.isoformat(),
+                         starts_at=(at+timedelta(minutes=25)).isoformat())
+            with db.transaction():
+                assert current_row_state.reject_reference(db, event, 'fixture')
+            packet = db.execute("SELECT * FROM market_delivery WHERE source='reference_rejected'").fetchone()
+            head, = market_delivery._unpack(packet)['heads']
+            assert head['reference_barrier'] == at.isoformat()
+            market_delivery.revalue(db, now(), 'sportsbook')
+            assert market_opportunities.maintain(db)
+            assert not market_delivery.blocked(db, rid) and not market_delivery.pending(db, rid)
+            assert not availability_checks.claim_event(db)
+            assert not db.execute('SELECT 1 FROM market_opportunity_revision WHERE closed_at IS NULL').fetchone()
+
+    async def test_legacy_cutoff_uses_earliest_required_side_and_receipt_fallback(self):
+        from unittest.mock import DEFAULT, patch
+        from app.storage import current_row_state, market_delivery
+        from tests.availability_fixture import legacy_control
+
+        with self.connect() as db:
+            at = now()
+            start = publish(db, at=at, alternate=False)
+            current_row_state.source_status(db.execute, 'sportsgameodds', dict(state='available'), at)
+            event = dict(event_id='other', league='NBA', starts_at=start.isoformat(), received_at=at.isoformat())
+            with db.transaction():
+                assert current_row_state.reject_reference(db, event, 'fixture')
+            rid = legacy_control(db, 'start_markets', None)['run_id']
+            packet = db.execute('SELECT * FROM market_delivery').fetchone()
+            state = market_delivery._unpack(packet)
+            head, = state['heads']
+            assert 'reference_barrier' not in head
+            later = (at+timedelta(microseconds=1)).isoformat()
+            earlier = (at-timedelta(microseconds=1)).isoformat()
+            for clock, allowed in ((earlier, False), (at.isoformat(), False), (None, False), (later, True)):
+                with db.transaction(force_rollback=True):
+                    head['reference_barrier'] = at.isoformat()
+                    data, digest = market_delivery._pack(state)
+                    db.execute('UPDATE market_delivery SET witness=%s,digest=%s', (data, digest))
+                    # Only vary the cutoff lookup. The valuation still sees the real reciprocal pair.
+                    evidence = dict(required_input_prices=[dict(checked_at=later), dict(received_at=clock)],
+                                    prices=[dict(checked_at=later)])
+                    with patch.object(native_trading, 'reference', wraps=native_trading.reference,
+                                      side_effect=[(evidence, None, None), DEFAULT]):
+                        assert market_delivery.drain(db, availability.active_run(db), now())
+                    assert not market_delivery.blocked(db, rid)
+                    assert bool(db.execute('SELECT 1 FROM market_opportunity_revision').fetchone()) == allowed
+
+    async def test_pre_fix_halt_requires_targeted_stop_then_separate_enable(self):
+        from unittest.mock import patch
+        from app.storage import main_measurements, market_delivery, verified_paper
+        from app.dashboard import paper_support
+
+        def retained(db):
+            return [db.execute(f'SELECT * FROM {table} WHERE run_id=%s ORDER BY 1,2,3', (rid,)).fetchall()
+                    for table in ('market_delivery', 'market_delivery_timer', 'market_delivery_cursor',
+                                  'market_delivery_gap', 'availability_gap')]
+
+        with self.connect() as db:
+            rid, _ = self.queue(db, 19)
+            # Reproduce the old lookup with only the pre-173 fields recorded.
+            with patch.object(market_delivery, '_context', side_effect=ValueError()), patch.object(
+                    market_delivery, '_reference_checked_at',
+                    lambda ref: getattr(native_trading, '_reference_checked_at')(ref)):
+                assert market_opportunities.maintain(db)
+            original = retained(db)
+            assert len(original[0]) == 3
+            assert original[3][0]['reason'] == 'delivery_AttributeError'
+            assert original[4][0]['reason'] == 'delivery_halted'
+        with self.connect() as db:
+            for _ in range(3):
+                assert market_opportunities.maintain(db)
+                market_delivery.revalue(db, now(), 'sportsbook')
+            assert retained(db) == original
+            assert not availability_checks.claim_event(db) and not verified_paper.claim(db, 'kalshi')
+            assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
+            db.execute('UPDATE availability_run SET worker_at=now()')
+            state = paper_control.read(db)
+            assert state['enabled'] and state['worker'] == 'fresh' and state['halted_at'] and not state['can_proceed']
+            paper_control.command(db, 'stop', rid)
+            assert not availability.active_run(db)
+            assert main_measurements.reviewer_storage(db)['reservations'] == 0
+            for guard in (patch.object(market_delivery, 'DELIVERY_LIMIT', 1),
+                          patch.object(main_measurements, 'BUDGET', main_measurements.WINDOW_POOL)):
+                with guard, self.assertRaises(SelectionError):
+                    paper_control.command(db, 'enable', rid, '0')
+                assert not availability.active_run(db)
+                assert retained(db) == original
+            # A held start cannot re-admit a saved offer. Only a fresh publication after release can.
+            db.execute("""UPDATE data_runtime SET paused_sources='["kalshi"]'""")
+            new = paper_control.command(db, 'enable', rid, '0')['run_id']
+            self.assertRaises(SelectionError, paper_control.command, db, 'stop', rid)
+            assert market_opportunities.maintain(db)
+            assert not availability_checks.claim_event(db)
+            assert paper_control.read(db)['health']['kalshi_rest'] == 'paused'
+            db.execute("UPDATE data_runtime SET paused_sources='[]',heartbeat_at=now()")
+            update_offer(db, 1, '.48', '51')
+            assert db.execute('SELECT 1 FROM availability_observation').fetchone(), db.execute(
+                'SELECT status FROM market_opportunity_revision').fetchall()
+            await self.fill(db, new)
+        with self.connect() as db:
+            before = main_measurements.reviewer_storage(db)
+            for _ in range(6):
+                assert market_opportunities.maintain(db)
+            after = main_measurements.reviewer_storage(db)
+            assert after['delivery'] == before['delivery'] and after['decision'] == before['decision']
+            assert 0 < after['delivery']['used_bytes'] <= after['decision']['used_bytes']
+            assert after['delivery']['remaining_bytes'] and after['decision']['remaining_bytes']
+            assert retained(db) == original
+            with db.transaction():
+                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                saved = paper_support.read(db, dict(run=rid))
+                assert saved['period']['stopped_at']
+                assert saved['delivery']['pending'] and saved['delivery']['gap']['context'] is None
+                assert saved['gaps'][0]['missed'] is None and saved['gaps'][0]['recorded_missed'] == 0
+                assert not paper_support.read(db, dict(run=new))['delivery']['gap']
+            assert not availability_checks.claim_event(db) and not verified_paper.claim(db, 'kalshi')
+
+    async def test_rolled_back_member_survives_in_period_and_export(self):
+        import json
+        from unittest.mock import patch
+        from zipfile import ZipFile
+        from app.storage import market_delivery
+        from app.dashboard import paper_support
+
+        with self.connect() as db:
+            rid, _ = self.queue(db, 17, alternate=True)
+            market_delivery.revalue(db, now(), 'sportsbook')
+            packets = db.execute('SELECT * FROM market_delivery ORDER BY id').fetchall()
+            failed = packets[-1]
+            assert len(failed['offers']) == 2
+            calls = sum(len(p['offers']) for p in packets)
+            with patch.object(market_delivery, '_reference_checked_at',
+                              side_effect=[now().isoformat()]*(calls-1)+[AttributeError('private input')]):
+                assert market_opportunities.maintain(db)
+            assert db.execute('SELECT * FROM market_delivery ORDER BY id').fetchall() == packets
+            assert not db.execute('SELECT 1 FROM market_opportunity_revision').fetchone()
+            assert self.positions(db, rid)[0] == packets[0]['predecessor']
+            market_delivery._gap(db, rid, now(), ValueError(), dict(operation='capture', stage='publish'))
+        with self.connect() as db, db.transaction():
+            db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            support = paper_support.read(db, dict(run=rid))
+            gap = support['delivery']['gap']
+            assert gap['context'] == dict(operation='packet', stage='reference_cutoff', rolled_back=True,
+                source='sportsbook', lane='shared', packet=failed['id'], predecessor=failed['predecessor'], ordinal=1)
+            assert gap['reason'] == 'delivery_AttributeError' and len(json.dumps(gap['context'])) <= 512
+            assert 'private input' not in json.dumps(support)
+            with ZipFile(BytesIO(availability_report.snapshot(db, rid, cut=support['cut']))) as archive:
+                manifest = json.loads(archive.read('manifest.json'))
+                assert manifest['frontier'] == support['delivery']
+                assert manifest['gaps'] == support['gaps']
+
+    async def test_timer_failure_retains_origin_and_charge(self):
+        from app.storage import main_measurements, market_delivery
+
+        with self.connect() as db:
+            kickoff = publish(db, alternate=False, minutes=120)
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
+            assert market_opportunities.maintain(db)
+            timer = db.execute("UPDATE market_delivery_timer SET witness='x' RETURNING *").fetchone()
+            assert timer
+            with db.transaction():
+                assert not market_delivery.drain(db, availability.active_run(db), kickoff)
+            gap = db.execute('SELECT * FROM market_delivery_gap').fetchone()
+            assert gap['reason'] == 'delivery_damaged'
+            assert gap['context'] == dict(operation='timer', stage='decode', source='start',
+                                          timer_origin=timer['origin'], rolled_back=True)
+            paper_control.command(db, 'stop', rid)
+        with self.connect() as db:
+            before = main_measurements.reviewer_storage(db)
+            for _ in range(4):
+                assert not market_opportunities.maintain(db)
+            assert db.execute('SELECT * FROM market_delivery_timer').fetchone() == timer
+            assert before['delivery'] == main_measurements.reviewer_storage(db)['delivery']
+
+    async def test_capture_failure_blocks_pending_claim_without_rolling_back_markets(self):
+        from unittest.mock import patch
+        from app.storage import availability_jobs, main_measurements, market_delivery, verified_paper
+
+        with self.connect() as db:
+            publish(db, alternate=False)
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
+            assert market_opportunities.maintain(db)
+            claim, = availability_checks.claim_event(db)
+            assert main_measurements.reviewer_storage(db)['reservations'] > 0
+            old = db.execute('SELECT snapshot_id FROM native_trading_offer').fetchone()
+            # Exercise a failed optional write inside the actual publication transaction.
+            with db.transaction(force_rollback=True), patch.object(market_delivery, '_append',
+                    side_effect=AttributeError('private')), patch.object(market_delivery, '_context',
+                    return_value={'bad': 'x'*600}):
+                at = now()
+                head = db.execute('SELECT book,record FROM native_trading_offer').fetchone()
+                book = dict(head['book'], _record=head['record'], sequence=201, received_at=at.isoformat(),
+                            source_at=at.isoformat(), levels=[dict(price='.45', quantity='50')],
+                            receipts=[dict(status=200, received_at=at.isoformat(), date=format_datetime(at, usegmt=True))])
+                assert native_trading.publish(db, {0:book}, at=at)['published'] == 1
+                assert db.execute('SELECT snapshot_id FROM native_trading_offer').fetchone() != old
+                assert db.execute('SELECT reason,context FROM market_delivery_gap').fetchone() == dict(
+                    reason='delivery_AttributeError', context=None)
+            with patch.object(market_delivery, '_append', side_effect=AttributeError('private')):
+                update_offer(db, 1, '.45', '50')
+            assert db.execute('SELECT snapshot_id FROM native_trading_offer').fetchone() != old
+            gap = db.execute('SELECT * FROM market_delivery_gap').fetchone()
+            assert gap['context']['operation'] == 'capture' and gap['context']['source'] == 'exchange'
+            assert gap['context']['rolled_back'] and 'packet' not in gap['context']
+            assert availability_jobs.allowed(db, claim, sportsbook=True) == 'delivery_gap'
+            paper_control.command(db, 'stop', rid)
+        with self.connect() as db:
+            verified_paper.maintain(db)
+            assert not availability_checks.claim_event(db) and not availability_jobs.claim(db, 'kalshi')
+            assert not verified_paper.claim(db, 'kalshi')
+            assert availability_jobs.allowed(db, claim, sportsbook=True) == 'stopped'
+            # Stop leaves room for a late result. Reconcile each unsent leg
+            # without dispatch. Repeated completion cannot reopen the decision.
+            assert main_measurements.reviewer_storage(db)['reservations'] == 3 * main_measurements.RESULT_LIMIT
+            for _ in range(2):
+                availability_checks.save(db, claim, 'sportsbook', dict(status='unverified', reason='stopped'))
+                availability_checks.save(db, claim, 'exchange', dict(disposition='stopped', requests=[]))
+            assert main_measurements.reviewer_storage(db)['reservations'] == 0
+            assert db.execute('SELECT disposition,sent_at FROM availability_observation').fetchone() == dict(
+                disposition='stopped', sent_at=None)
+            assert db.execute('SELECT * FROM market_delivery_gap').fetchone() == gap

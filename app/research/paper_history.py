@@ -61,19 +61,19 @@ def coverage(db, start, stop):
             row["stopped_at"] = row["stopped_at"].isoformat()
     ids = [row["id"] for row in runs]
     gaps = _bounded(db, """SELECT g.run_id::text,g.venue,g.reason,g.started_at,
-            coalesce(g.ended_at,r.stopped_at) AS ended_at,g.missed
+            g.ended_at,g.missed
         FROM public.availability_gap g JOIN public.availability_run r ON r.id=g.run_id
         WHERE g.run_id=ANY(%s::uuid[]) AND g.started_at<%s
           AND coalesce(g.ended_at,r.stopped_at,transaction_timestamp())>%s
         ORDER BY g.started_at,g.run_id,g.venue,g.reason""", (ids, stop, start))
     for gap in gaps:
-        gap["started_at"] = gap["started_at"].isoformat()
-        if gap["ended_at"]:
-            gap["ended_at"] = gap["ended_at"].isoformat()
+        observations.gap_evidence(gap)
     delivery = _bounded(db, """SELECT run_id::text,observed_at,reason FROM public.market_delivery_gap
         WHERE run_id=ANY(%s::uuid[]) AND observed_at<%s ORDER BY observed_at,run_id""", (ids, stop))
+    stopped = {row["id"]: row["stopped_at"] for row in runs}
     for row in delivery:
         gaps.append(dict(run_id=row["run_id"], venue="all", reason=row["reason"],
+                         delivery=True, stopped_at=stopped[row["run_id"]],
                          started_at=row["observed_at"].isoformat(), ended_at=None, missed=None))
     return runs, gaps
 
