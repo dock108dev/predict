@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from pr_sql import pr_plan
+from pr_sql import pr_plan, preview, release_plan
 from pr_validation import pr_identity
 from reporting import behavior_table, run_reference, safe, step_status
 from required_evidence import evaluate as evaluate_evidence
@@ -64,7 +64,22 @@ def evaluate(needs, *, supplemental=False):
 
 def main():
     event = os.environ.get("GITHUB_EVENT_NAME")
-    selection = pr_plan() if event == "pull_request" else None
+    base = os.environ.get("RELEASE_BASE")
+    selection = None
+    comparison_error = None
+    try:
+        if base:
+            selected = release_plan(base)
+            selection = preview(base, selected)
+        elif event == "pull_request":
+            selection = pr_plan()
+        elif (
+            os.getenv("CI_COMBINED") == "true"
+            and os.getenv("GITHUB_REF") == "refs/heads/main"
+        ):
+            comparison_error = "Missing installed release comparison"
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError):
+        comparison_error = "Cannot establish the tested comparison and supplemental SQL"
     supplemental = bool(selection and selection["supplemental_sql"])
     try:
         needs = json.loads(os.environ.get("NEEDS_JSON", "{}"))
@@ -81,8 +96,21 @@ def main():
         event=event,
         pr_selection=selection,
     )
+    if comparison_error:
+        evidence_errors.append(comparison_error)
     errors.extend(evidence_errors)
     passed = passed and not evidence_errors
+    if passed and base:
+        from staging_checks import obligations, verify_full_ownership
+
+        try:
+            required, _ = obligations(selected, base, os.environ["GITHUB_SHA"])
+            verify_full_ownership(
+                Path("test-results/signals-inputs/current"), evidence, required
+            )
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
+            errors.append("Release selection is outside the verified Full collection")
+            passed = False
     staging = None
     if (
         passed
@@ -139,6 +167,7 @@ def main():
             else "NOT RUN"
             for name in REQUIRED
         },
+        release_base=base,
         supplemental_sql=sql_status,
         measurement=step_status(needs, "measurement", "result"),
         check_status=statuses,
@@ -171,7 +200,7 @@ def main():
         f"Event {safe(value['event'])}, "
         f"ref `{safe(value['ref'])}`, attempt {safe(value['run_attempt'])}. {run_reference()}.\n"
     )
-    text += f"\nSupplemental PR SQL · {sql_status} (required when the merge selects extra targets).\n"
+    text += f"\nSupplemental PR SQL · {sql_status} (required when the comparison selects extra targets).\n"
     text += f"\nCombined application coverage · {value['measurement']} (required when requested).\n"
     text += "\n### Why these tests ran\n\n"
     text += (

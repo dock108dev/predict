@@ -19,12 +19,16 @@ FROM base AS runtime
 ENV PATH=/predict/.venv/bin:$PATH PYTHONPATH=/predict PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 RUN mkdir -p /predict/.local && chown 10001:10001 /predict/.local
 COPY --from=dependencies /predict/.venv .venv
-COPY app app
+# Keep role-local inputs out of the shared layer and the other two images.
+COPY --exclude=dashboard/opportunity_static --exclude=dashboard/opportunity_board.py \
+     --exclude=dashboard/paper_support.py --exclude=collection/ordinary_worker.py \
+     --exclude=storage/ordinary_owner.py app/ app/
 COPY deploy/check-health.py deploy/check-health.py
-COPY scripts/live_coverage_census.py scripts/pipeline_storage_report.py scripts/sgo_runtime_census.sql scripts/
 USER 10001:10001
 
 FROM runtime AS collector
+COPY app/collection/ordinary_worker.py app/collection/
+COPY app/storage/ordinary_owner.py app/storage/
 ENV PREDICT_COLLECTOR_SUPERVISED=1
 CMD ["python", "-m", "app.collection.data_runtime", "--current-config", "/predict/.local/predict-current-config.json"]
 
@@ -32,6 +36,9 @@ FROM runtime AS archive
 CMD ["python", "-m", "app.storage.odds_archive_export"]
 
 FROM runtime AS web
+COPY app/dashboard/opportunity_static/ app/dashboard/opportunity_static/
+COPY app/dashboard/opportunity_board.py app/dashboard/paper_support.py app/dashboard/
+COPY scripts/live_coverage_census.py scripts/pipeline_storage_report.py scripts/sgo_runtime_census.sql scripts/
 USER root
 RUN mkdir -m 0700 /predict/prepared && chown 10001:10001 /predict/prepared
 USER 10001:10001

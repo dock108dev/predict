@@ -3,6 +3,10 @@ name: Full validation
 on:
   workflow_call:
     inputs:
+      release_base:
+        description: Verified installation or broad for main qualification
+        type: string
+        default: ''
       combined:
         description: Match retained jobs under the CI caller on push and manual recovery
         required: true
@@ -21,6 +25,7 @@ on:
         default: false
 
 env:
+  RELEASE_BASE: ${{ inputs.release_base }}
   CI_COMBINED: ${{ inputs.combined || false }}
   PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
   CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -146,7 +151,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ inputs.release_base && '0' || '2' }}
       - uses: ./.github/actions/setup
         id: setup
         with:
@@ -160,7 +165,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           python -m ruff check app tests scripts/ci browser_tests
-          python -m ruff format --check scripts/ci browser_tests tests/test_ci_*.py tests/ci_support.py
+          python -m ruff format --check scripts/ci browser_tests tests/test_ci_*.py tests/ci_support.py tests/ci_host.py
       - name: Measure Python duplication and complexity
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         continue-on-error: true
@@ -198,7 +203,7 @@ jobs:
           exit "$result"
       - name: Preview affected local commands on the PR test merge
         id: affected
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || inputs.release_base != ''
         run: python scripts/ci/pr_sql.py --plan
       - name: Audit locked dependencies
         id: audit
@@ -230,14 +235,14 @@ jobs:
   supplemental:
     name: Supplemental PR SQL
     needs: quality
-    if: github.event_name == 'pull_request' && needs.quality.outputs.sql_preview != ''
+    if: needs.quality.outputs.sql_preview != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ inputs.release_base && '0' || '2' }}
       - uses: ./.github/actions/setup
         id: setup
         with:
@@ -335,7 +340,7 @@ jobs:
         with:
           persist-credentials: false
           # Staging verifies the union of touched paths, including reversions.
-          fetch-depth: ${{ github.ref == 'refs/heads/staging' && '0' || '2' }}
+          fetch-depth: ${{ (inputs.release_base || github.ref == 'refs/heads/staging') && '0' || '2' }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'

@@ -34,12 +34,11 @@ prepare_managed() {
     grep -Fxq "DATABASE_TRANSITION_VERSION=$DATABASE_TRANSITION_VERSION" "$staging/release.sh" || return 1
     compose config --format json > "$staging/previous-compose.json" || return 1
     compose_file="$staging/compose.yml" compose config --format json > "$staging/candidate-compose.json" || return 1
-    python3 -I "$staging/managed-config.py" validate-compose "$staging/candidate-compose.json" \
-        "$staging/previous-compose.json" "$release_root" --database-transition --collector-drain > "$staging/db-images" || return 1
-    read -r previous_db candidate_db compose_scope < "$staging/db-images" || return 1
+    python3 -I "$staging/managed-config.py" prepare "$CADDY_DIRECTORY/Caddyfile" "$staging/candidate-compose.json" \
+        "$staging/previous-compose.json" "$release_root" > "$staging/db-images" || return 1
+    read -r previous_db candidate_db compose_scope profile < "$staging/db-images" || return 1
     [[ -n $previous_db && -n $candidate_db && ( $compose_scope == web || $compose_scope == shared ) ]] || return 1
-    python3 -I "$staging/managed-config.py" stage-caddy "$CADDY_DIRECTORY/Caddyfile" \
-        "$staging/predict.Caddyfile" "$staging/Caddyfile" || return 1
+    [[ $profile == legacy || $profile == split ]] || return 1
     caddy validate --config "$staging/Caddyfile" --adapter caddyfile || return 1
 }
 
@@ -67,8 +66,8 @@ publish_migration_backup() {
     local partial backup
     partial=$(mktemp backups/.before-migration.partial.XXXXXXXX) || return 1
     backup="backups/before-migration.${partial##*.}.dump"
-    if ! compose exec -T db pg_dump -h /run/predict-postgres -U prediction_arb -p 55432 -Fc -Z1 -d prediction_arb > "$partial" ||
-        [[ ! -s $partial ]] || ! compose exec -T db pg_restore --file=/dev/null < "$partial"; then
+    if ! compose exec -T db timeout 180 pg_dump --lock-wait-timeout=5s -h /run/predict-postgres -U prediction_arb -p 55432 -Fc -Z1 -d prediction_arb > "$partial" ||
+        [[ ! -s $partial ]] || ! compose exec -T db timeout 180 pg_restore --file=/dev/null < "$partial"; then
         rm -f -- "$partial"
         return 1
     fi
@@ -192,23 +191,28 @@ write_images() {
     mv "$file.tmp" "$file"
 }
 
-migration_count() {
-    compose run --rm --no-deps -T web python -c '
-from hashlib import sha256
-from pathlib import Path
-from app.storage.store import connect
+recovery_capacity() {
+    local size free database_free
+    size=$(compose exec -T db psql -XAtq -h /run/predict-postgres -p 55432 -U prediction_arb -d prediction_arb \
+        -c "SELECT pg_database_size(current_database())") || return 1
+    free=$(df -Pk backups | awk 'END { print $4 }') || return 1
+    database_free=$(compose exec -T db df -Pk /var/lib/postgresql/data | awk 'END { print $4 }') || return 1
+    [[ $size =~ ^[1-9][0-9]*$ && $free =~ ^[0-9]+$ && $database_free =~ ^[0-9]+$ ]] &&
+        (( free * 1024 > 2 * size && database_free * 1024 > 2 * size ))
+}
 
-files = {p.name: sha256(p.read_bytes()).hexdigest()
-         for p in Path("app/storage/migrations").glob("*.sql")}
-with connect() as db:
-    exists = db.execute("SELECT to_regclass(%s) AS ledger", ("public.schema_migration",)).fetchone()["ledger"]
-    rows = db.execute("SELECT version, sha256 FROM public.schema_migration ORDER BY version").fetchall() if exists else []
-if not files or list(sorted(files))[:len(rows)] != [row["version"] for row in rows] or any(
-    files[row["version"]] != row["sha256"] for row in rows
-):
-    raise SystemExit("Applied migrations do not match the release")
-print(len(files) - len(rows))
-'
+safe_to_resume() {
+    [[ -n $checked ]] || return 0
+    collector_idle || return 1
+    if (( drained )); then
+        [[ -f collection-enabled && $(collector_state) == "$runtime|$controls|stopped|"* ]] || return 1
+    else
+        [[ ! -f collection-enabled ]] || return 1
+    fi
+}
+
+migration_count() {
+    compose run --rm --no-deps -T web python -m app.storage migration-status
 }
 
 migrate_database() {
@@ -256,7 +260,9 @@ SELECT NOT EXISTS (SELECT FROM public.availability_observation o JOIN public.ava
     WHERE r.stopped_at IS NULL AND o.disposition IN ('pending','checking'))
 AND NOT EXISTS (SELECT FROM public.verified_paper_attempt p JOIN public.availability_run r ON r.id=p.run_id
     WHERE r.stopped_at IS NULL AND p.status IN ('waiting','checking'))
-AND NOT EXISTS (SELECT FROM public.data_runtime_command WHERE state='pending');
+AND NOT EXISTS (SELECT FROM public.data_runtime_command WHERE state='pending')
+AND NOT EXISTS (SELECT FROM public.execution_configuration WHERE state <> 'disarmed')
+AND NOT EXISTS (SELECT FROM public.execution_order_intent WHERE state IN ('queued','open','partially_filled','needs_reconciliation'));
 ") || return 1
     [[ $idle == t ]]
 }
@@ -302,6 +308,10 @@ collector_authorized() {
     cmp -s "$staging/compose.yml" compose.yml &&
         cmp -s "$staging/predict.Caddyfile" "$CADDY_DIRECTORY/predict.Caddyfile" &&
         cmp -s "$staging/release.sh" release.sh || return 1
+    drain_capable
+}
+
+drain_capable() {
     local protocol snapshot phase
     protocol=$(drain_command probe) && [[ $protocol == predict-drain-v1 ]] || {
         echo 'Collector lacks drain support. Install the first capable image in a one-time maintenance window.' >&2
@@ -322,7 +332,6 @@ prepare_collector_stop() {
     local result snapshot image=${previous[1]}
     if [[ $1 == rollback ]]; then image=${images[1]}; fi
     if [[ $1 == rollout ]]; then
-        gap_start=$SECONDS
         echo 'PREDICT_COLLECTOR_DRAIN_STARTED'
     fi
     result=$(drain_command drain "$runtime") && [[ $result == ready ]] || return 1
@@ -339,6 +348,7 @@ prepare_collector_stop() {
 
 stop_drained_collector() {
     local id=${incumbent%% *} snapshot
+    gap_start=$SECONDS
     docker stop --timeout 120 "$id" >/dev/null &&
         [[ $(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id") == 'exited 0' ]] &&
         snapshot=$(collector_state) && [[ $snapshot == "$runtime|$controls|stopped|"* ]] &&
@@ -410,6 +420,12 @@ rollback() (
 recover_database() (
     local previous_pending
     if (( db_attempted )); then
+        # Never tear down a replacement that may already own new work.
+        if (( drained )); then
+            local running
+            running=$(compose ps --status running --quiet collector) || return 1
+            [[ -z $running ]] || return 1
+        fi
         compose stop web collector archive || return 1
     fi
     images=("${previous[@]}")
@@ -424,6 +440,7 @@ recover_database() (
         return 1
     fi
     if (( split_roles )); then verify_socket_roles || return 1; fi
+    safe_to_resume || return 1
     if (( ${#prior_roles[@]} )); then
         compose up -d --no-deps --wait --wait-timeout 180 "${prior_roles[@]}" || return 1
     fi
@@ -456,7 +473,7 @@ failed_release() {
         done
     done
     echo "$reason" >&2
-    if (( pending == 0 && ${#restore[@]} > 0 )) && rollback "${restore[@]}"; then
+    if (( ! drained && pending == 0 && ${#restore[@]} > 0 )) && rollback "${restore[@]}"; then
         echo 'Restored the previous images and host Compose for the affected services.' >&2
     else
         echo 'Inspect the affected services and any retained migration backup before recovery.' >&2
@@ -465,7 +482,8 @@ failed_release() {
 }
 
 release() {
-    local header registry_user registry_token candidate_sha freshness index extra label pending
+    local header=${1:-} checked='' expected='' target='' drained=0
+    local registry_user registry_token candidate_sha freshness index extra label pending planned
     local host_changed=0 web_changed=0 compose_scope='' incumbent='' archive_was_running='' collector_was_running='' registry_config staging
     local archive_settings archive_changed=0 archive_rollout=0 unhealthy_service='unknown' fast_release=0
     local split_roles=0 profile roles_settings roles_changed=0 replace_collector=0
@@ -479,8 +497,17 @@ release() {
     [[ ! -f archive.env ]] || compose_env=archive.env
     [[ ! -f postgres-roles.env ]] || roles_env=postgres-roles.env
 
-    IFS= read -r -t 10 header || return 1
-    if [[ $header == predict-images-fast-v2 ]]; then
+    if [[ -z $header ]]; then IFS= read -r -t 10 header || return 1; fi
+    if [[ $header =~ ^predict-checked-v1\ (deploy|upgrade|maintenance)\ ([a-f0-9]{64})\ ([a-f0-9]{64})$ ]]; then
+        checked=${BASH_REMATCH[1]}
+        expected=${BASH_REMATCH[2]}
+        target=${BASH_REMATCH[3]}
+        [[ $checked != deploy ]] || fast_release=1
+        python3 -I release_state.py check "$expected" || return 1
+    elif [[ -e installed-release.json ]]; then
+        echo 'Use the checked delivery protocol with a fresh host observation.' >&2
+        return 1
+    elif [[ $header == predict-images-fast-v2 ]]; then
         fast_release=1
     elif [[ $header != predict-images-v2 ]]; then
         echo 'Release requires the checked SHA and exact role digests (protocol v2).' >&2
@@ -534,7 +561,6 @@ release() {
         echo 'Managed host configuration validation failed; no services or installed configuration changed.' >&2
         return 1
     fi
-    profile=$(python3 -I "$staging/managed-config.py" database-profile "$staging/candidate-compose.json" "$release_root") || return 1
     [[ $profile != split ]] || split_roles=1
     # Compare expanded service definitions only against the last applied file.
     # A web-only edit must not stop a writer or let Compose recreate PostgreSQL.
@@ -556,16 +582,32 @@ release() {
         verify_database "$previous_db" || return 1
         docker pull "$candidate_db" || return 1
     fi
-    if (( fast_release )); then
+    if [[ -n $checked ]]; then
+        # Check the image contents before taking a writer down. The candidate
+        # has no mounts, credentials or network during this inspection.
+        planned=$(docker run --rm --network none --read-only --cap-drop ALL --entrypoint python "${images[0]}" -c '
+from pathlib import Path
+from hashlib import sha256
+for p in sorted(Path("app/storage/migrations").glob("*.sql")):
+    print(p.name, sha256(p.read_bytes()).hexdigest())
+' | python3 -I release_state.py candidate "$target") || return 1
+        if [[ $checked != maintenance ]] && (( db_changed || host_changed || roles_changed || archive_changed )); then
+            echo 'Shared host or database changes require a maintenance decision.' >&2
+            return 1
+        fi
+    fi
+    if (( fast_release )) || [[ -n $checked ]]; then
         if ! pending=$(migration_count) || [[ ! $pending =~ ^[0-9]+$ ]]; then
             echo 'Fast release could not verify the existing schema; current services unchanged.' >&2
             return 1
         fi
-        if (( pending > 0 )); then
+        [[ -z $checked || $pending == "$planned" ]] || return 1
+        if (( fast_release && pending > 0 )); then
             echo 'Schema maintenance required; current services unchanged. Use the full maintenance release for backup and migration.' >&2
             return 1
         fi
     fi
+    if [[ -n $checked ]]; then python3 -I release_state.py check "$expected" || return 1; fi
     freshness=0
     require_current_main || freshness=$?
     if (( freshness == 2 )); then return 0; fi
@@ -592,8 +634,38 @@ release() {
             return 1
         fi
     fi
+    if [[ $checked == deploy ]] && needs_rollout 0; then
+        collector_idle || { echo 'Writer activity blocks web replacement.' >&2; return 1; }
+    fi
+    if [[ $checked == maintenance ]] && (( ! pending && ! db_changed && ! host_changed && ! roles_changed )); then
+        echo 'No disruptive maintenance required. Dispatch ordinary deploy instead.' >&2
+        return 1
+    fi
+    if [[ $checked == upgrade ]]; then
+        if (( pending == 0 )) || ! python3 -I release_state.py authorize "$target"; then
+            echo 'Automatic migration requires a current host permit.' >&2
+            return 1
+        fi
+    fi
+    if [[ -n $checked && $checked != deploy ]]; then
+        # Maintenance authorizes a class of work, never bypasses admission.
+        # After the last safe point finish or reconcile, even if main advances.
+        if (( pending || db_changed )); then recovery_capacity || return 1; fi
+        if [[ -f collection-enabled ]]; then
+            [[ ! -e collector-replacement.once && ! -L collector-replacement.once ]] || return 1
+            incumbent=$(collector_identity) && verify_health collector || return 1
+            drain_capable || return 1
+            prepare_collector_stop rollout || return 1
+            stop_drained_collector || return 1
+            drained=1
+            incumbent=''
+        else
+            collector_idle && require_current_main || return 1
+        fi
+    fi
     if (( db_changed )); then
         host_changed=1
+        if (( drained )); then prior_roles+=(collector); fi
         for role in "${roles[@]}"; do
             running=$(compose ps --status running --quiet "$role") || return 1
             [[ -n $running ]] || continue
@@ -630,6 +702,10 @@ release() {
         return 1
     fi
 
+    if [[ -n $checked && $pending != "$planned" ]]; then
+        echo 'Ledger changed after admission. Reconcile writers and schema before retrying.' >&2
+        return 1
+    fi
     if (( fast_release && pending > 0 )); then
         echo 'Schema changed during fast release. Refusing automatic maintenance.' >&2
         if (( db_changed )); then
@@ -662,6 +738,14 @@ release() {
             return 1
         fi
     fi
+    if [[ -n $checked ]] && (( pending > 0 )); then
+        if [[ $(migration_count) != "$planned" ]] || ! safe_to_resume || { [[ $checked == upgrade ]] &&
+            { ! python3 -I release_state.py authorize "$target" || ! require_current_main; }; }; then
+            echo 'Maintenance inputs changed. No migration attempted.' >&2
+            if (( db_changed )); then recover_database; else resume_previous; fi
+            return 1
+        fi
+    fi
     if (( pending > 0 )) && ! migrate_database; then
         if (( db_changed )); then
             database_failure 'Migration failed during database replacement.'
@@ -671,6 +755,11 @@ release() {
         return 1
     fi
 
+    if [[ -n $checked ]] && (( pending > 0 )); then
+        [[ $(migration_count) == 0 ]] || return 1
+        if (( split_roles )); then verify_socket_roles || return 1; fi
+    fi
+    if [[ -n $checked ]] && (( drained || pending > 0 )); then safe_to_resume || return 1; fi
     if needs_rollout 0; then services+=(web); fi
     if (( ! fast_release )) && [[ -f collection-enabled ]] && needs_rollout 1; then services+=(collector); fi
     if [[ ${#services[@]} -gt 0 ]] && ! compose up -d --no-deps --wait --wait-timeout 180 "${services[@]}"; then
@@ -679,6 +768,7 @@ release() {
         return 1
     fi
 
+    if (( drained )); then verify_replacement "${images[1]}" || return 1; fi
     if [[ -f archive.env ]] && needs_rollout 2; then
         archive_rollout=1
         if ! compose up -d --no-deps --wait --wait-timeout 180 archive; then
@@ -751,6 +841,9 @@ release() {
     mv applied-archive-env.tmp applied-archive-env
     printf '%s\n' "$roles_settings" > applied-postgres-roles-env.tmp
     mv applied-postgres-roles-env.tmp applied-postgres-roles-env
+    if [[ -n $checked ]]; then
+        python3 -I release_state.py record "$candidate_sha" "$target" || return 1
+    fi
     echo 'Verified images, managed host configuration and all configured service health.'
     printf 'PREDICT_RELEASE_DEPLOYED %s %s %s %s\n' "$candidate_sha" "${images[@]}"
     if ! queue_offsite_upload; then
@@ -774,6 +867,7 @@ resume_previous() (
         echo 'Previous roles were not restarted. Verify the applied schema and retained backup before recovery.' >&2
         return 1
     fi
+    safe_to_resume || return 1
     compose start web
     if [[ -f collection-enabled ]]; then compose start collector; fi
     [[ -z $archive_was_running ]] || compose start archive
@@ -784,13 +878,20 @@ run_release() (
     # Keep the host log outside the SSH pipe until the operation finishes.
     trap '' HUP
     trap 'cat ./last-release.log >&2 || true' EXIT
-    (release) >./last-release.log 2>&1
+    (release "$@") >./last-release.log 2>&1
 )
 
 run_locked_release() (
     exec 9>deploy.lock
     flock -x 9 || return 1
-    run_release
+    local header
+    IFS= read -r -t 10 header || return 1
+    [[ ! -e staging-channel/active.json ]] || { echo 'Staging evaluation in progress. Main handoff refused.' >&2; return 1; }
+    if [[ $header == predict-observe-v1 ]]; then
+        python3 -I release_state.py observe
+    else
+        run_release "$header"
+    fi
 )
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

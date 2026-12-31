@@ -11,6 +11,7 @@ from required_evidence import collected_nodes, validate_focused_junit
 CONTRACT_TESTS = (
     "tests/test_ci_affected.py",
     "tests/test_ci_discovery.py",
+    "tests/test_ci_delivery.py",
     "tests/test_ci_fast_checks.py",
     "tests/test_ci_required_evidence.py",
     "tests/test_ci_pr_validation.py",
@@ -31,6 +32,7 @@ def check_contracts(output):
             "browser_tests",
             *sorted(Path("tests").glob("test_ci_*.py")),
             "tests/ci_support.py",
+            "tests/ci_host.py",
         ],
         check=True,
     )

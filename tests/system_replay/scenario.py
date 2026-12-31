@@ -5,6 +5,7 @@ from datetime import datetime
 from fractions import Fraction
 from hashlib import sha256
 import json
+import os
 import re
 import sqlite3
 from time import monotonic
@@ -559,7 +560,7 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
         )
         await asyncio.to_thread(workload.seed, EVENT_ID)
         report["stage"] = "initial_browser"
-        async with async_playwright() as pw, await pw.chromium.launch() as browser:
+        async with async_playwright() as pw, await pw.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM")) as browser:
             state = await sign_in(browser, base)
             report["lifecycle"]["startup"]["signed_in_proxy"] = True
             report["viewport"] = dict(

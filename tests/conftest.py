@@ -35,10 +35,9 @@ def isolate_workflow_outputs(monkeypatch):
     for key in (
         "GITHUB_STEP_SUMMARY",
         "GITHUB_OUTPUT",
-        "RELEASE_SELECTION",
-        "RELEASE_BROWSER_VERIFIED_SHA",
-        "RELEASE_PORTABLE_VERIFIED_SHA",
-        "RELEASE_POSTGRES_VERIFIED_SHA",
-        "RELEASE_SYSTEM_REPLAY_VERIFIED_SHA",
+        "CI_COMBINED",
+        "RELEASE_BASE",
+        "RELEASE_FULL_RESULT",
+        "DELIVERY_PLAN",
     ):
         monkeypatch.delenv(key, raising=False)

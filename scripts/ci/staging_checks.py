@@ -119,8 +119,18 @@ def verify_coverage(selection, nodes, optional_skips):
             if node not in optional_skips:
                 pending[role].difference_update(overlap)
     if any(pending.values()):
-        raise ValueError(f"Missing required Full cases for staging: {pending}")
+        raise ValueError(f"Missing required Full cases for selection: {pending}")
     return sorted(expected)
+
+
+def verify_full_ownership(root, evidence, selection):
+    """Match a main or staging delta to Full's accepted default collection."""
+    policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
+    quality = root / evidence["ci-quality"]["artifact"] / "quality"
+    nodes = validate_collection(
+        ROOT, quality / "collected.txt", set(offline_modules().values()), policy
+    )
+    return verify_coverage(selection, nodes, policy["preflight_optional_skips"])
 
 
 def verified_selection(root, evidence, sha, attempt):
@@ -135,14 +145,7 @@ def verified_selection(root, evidence, sha, attempt):
     ):
         raise ValueError("Staging requires every offline part in the current attempt")
     selection, _ = comparison()
-    policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
-    quality = root / evidence["ci-quality"]["artifact"] / "quality"
-    nodes = validate_collection(
-        ROOT, quality / "collected.txt", set(offline_modules().values()), policy
-    )
-    selection["supplemental_nodes"] = verify_coverage(
-        selection, nodes, policy["preflight_optional_skips"]
-    )
+    selection["supplemental_nodes"] = verify_full_ownership(root, evidence, selection)
     sql = root / evidence["ci-browser"]["artifact"] / "workspace-sql"
     return dict(selection=selection, system_replay=system_replay_evidence(sql, sha))
 

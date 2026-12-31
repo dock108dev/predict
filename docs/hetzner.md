@@ -282,7 +282,7 @@ Dashboard after handoff. An incumbent without drain support needs the
 An authorized push or merge to `main` can deploy automatically. [CI](CI.md)
 checks the newest associated PR validation, including both parents and the
 tested tree. A missing PR association or verified older base requires fresh
-focused checks plus Full validation of the exact main revision. A failed or
+Full validation of the exact main revision with any additional SQL. A failed or
 ambiguous associated PR blocks automatic release. Manual Full and Diagnostics
 runs cannot supply that PR proof.
 
@@ -293,16 +293,14 @@ authorized mode from the table.
 
 | Mode | What runs | Production effect |
 | --- | --- | --- |
-| `validate-only` (default) | Focused preflight, disposable proxy and Full validation | No package write or SSH |
-| `publish-only` | Focused checks, proxy and verified image publication | Registry writes only |
-| `deploy` | Publication followed by ordinary handoff when enabled and migration history matches | Preserves the running collector or refuses rollout |
-| `maintenance` | Publication followed by guarded handoff when enabled | Can stop writers. Requires a separately approved disruptive window |
+| `validate-only` (default) | Full validation with broad supplemental SQL and disposable proxy | No package write or SSH |
+| `publish-only` | Same checks plus verified image publication | Registry writes only |
+| `deploy` | Read installation, qualify delta and deliver outstanding eligible changes | Locked update or verified no-op |
+| `maintenance` | Checked handoff for separately approved work | Can stop writers and replace the database within the protected transition |
 
-Every manual request checks current main before setup. Use the independent
-`-f broaden_validation=true` option after an out-of-band rollback. A broad
-comparison, including unavailable installed history, adds Full validation to
-the focused checks. An ambiguous SSH outcome still requires reconciliation
-before any new handoff.
+Every dispatch checks current main. Use a new run after resolving a hold or
+an expired proof. Never broaden an ordinary refusal into maintenance by
+retrying. See the [decision table](CI.md#installation-decision).
 
 Image builds overlap the proxy and remaining checks. Only after they pass
 and current main is rechecked can the publisher write role and cache tags.
@@ -313,31 +311,51 @@ registry history in the preparation artifact. Some writes may have committed.
 Only a fully verified manifest can reach the SSH job. A superseded or disabled
 handoff does not establish installation.
 
-For a push or manual `deploy`, CI [compares migrations](CI.md#pr-to-deployment)
-with the last confirmed installation before requesting SSH. New migrations
-leave the images published and the handoff skipped. Check the workflow
-summary for **Maintenance required**. A green run can leave the old revision
-installed. Missing evidence or edits to installed migrations block ordinary
-deployment and require reconciliation.
+### Automatic migration eligibility
 
-Normal releases use the fast image-manifest protocol. They check for pending
-migrations before rollout and again after database verification. A late
-change also blocks automatic migration. With collection enabled, an ordinary
-release may briefly interrupt collection for a [drained collector image
-update](#automatic-collector-image-updates). Other disruptive changes still
-require maintenance.
-Do not use the maintenance switch to bypass a continuity refusal. Maintenance
-can stop acquisition and requires an authorized disruptive window.
+Keep automatic migration off until separately authorized. Review the exact
+ordered SQL and corresponding grants, lock and runtime bounds, recovery
+space, writer compatibility, representative volume rehearsal and isolated
+restore. Restrict eligibility to bounded additive batches with no destructive
+rewrite, data movement, privilege expansion or database image transition.
+A constraint scan such as 173 needs measured headroom. Unreviewed changes
+stay held. A successful fixture rehearsal grants no host authority.
 
-For an authorized schema release, use
-`gh workflow run ci.yml --ref main -f mode=maintenance`. The host retains
-its pre-migration backup, applies the migration and verifies service health.
-Subsequent pushes use the normal fast path.
+A ledger digest is SHA-256 over each ordered filename, one space, the
+lowercase SHA-256 of its SQL bytes and a newline. The permit key is SHA-256
+of the prior and target ledger digests separated by one space and followed
+by a newline. Derive both from reviewed inputs and compare the prior digest
+with the locked observation. Set repository variable `PREDICT_MIGRATION_BATCH`
+to the key. Under the host lock an administrator can create a root-owned
+regular file `/srv/predict/automatic-migration` with mode 0600, containing
+the key, one space, the approved ten-digit Unix expiry and a newline.
+Use an expiry covering validation and backup. Revoke by removing the permit
+under lock and clearing the variable. A changed ledger invalidates the key.
+
+The host checks the prior installation, packaged history, approval and free
+space on both filesystems. It requires more than twice the database size
+free on each. It drains a configured collector, checks original control
+state and settled work, stops writers and publishes a synced custom dump
+only after a complete pg_restore decode. Check authorization again before
+the transactional migrator runs. Verify zero pending migrations, role
+access, configured services and owner progress before recording success.
+A decode check is separate from restoring a rehearsal database in isolation.
+
+After an interruption read the actual ledger and check ownership first.
+Resume the old application only on its matching schema and safe controls.
+After commit, repair forward with compatible code. Never replay a dump over
+later decisions or reset provider reservations. For recovery compare a
+separately restored cluster with all subsequent writes and reconcile retained
+history and charges before any authorized switch. A stale receipt requires
+administrator reconciliation under lock. Preserve it and the logs as evidence.
+
+### Handoff recovery
 
 Once SSH hands off a complete manifest, the host writes
 `/srv/predict/last-release.log` and retains the deploy lock through health
 verification and any rollback, including if SSH disconnects. Detailed logs
-stay private. The `personal-beta-<run>-<attempt>` artifact exposes only
+stay private. The `personal-beta-<run>-<attempt>` artifact contains
+the [delivery readback](CI.md#release-readback) and, on handoff,
 `release/metrics.json`. Match the SHA, run, attempt, mode and ordered role
 digests in the `receipt` field. An installed receipt can coexist with
 `maintenance_warnings`. Verify the next protected backup for `offsite_queue`,
@@ -399,33 +417,12 @@ image can replace it. Check for `RELEASE_PROTOCOL_VERSION=2`,
 `COLLECTOR_DRAIN_VERSION=1`.
 Compare the installed script hash with the checked revision.
 
-During a normal authorized handoff, the checked runner can upgrade the
-known pre-drain and pre-continuity v2 handlers. The earlier pre-database handler supports
-this upgrade only with the recorded PostgreSQL 16 image pair.
-The optional `predict-guard-v1` request identifies the revision, checked
-handler checksum and three role digests. The staged validator checks the
-Compose protections, installed and incoming script hashes, deployment
-paths, held lock, image pair and role references. It atomically installs
-only the handler. The old process must then exit without changing Compose,
-services or data.
-
-Only the exact guard receipt followed by that refusal allows the runner
-to proceed. It reports the handler hash in
-`installed_database_guard`, checks current main again and
-sends the original manifest once over a new connection. The replacement
-handler acquires the lock, checks main again and performs the ordinary
-backup, image, cluster and health checks. Verify the protected host log and
-the final deployment receipt. A guard receipt alone proves no rollout.
-An already upgraded handler uses the normal single handoff.
-
-Use the manual bootstrap below for a v1 installation, an unrecognized
-predecessor or an unverified guard transition. Check installed state first
-if transport was interrupted. Never retry an ambiguous service transition
-as a guard-only install.
-
-Prepare the checked candidate first and verify the SHA-256 of its
+The legacy v2 protocol is for pre-adoption recovery only. After adoption
+only a checked handoff with the observed installation identity can write.
+Never bootstrap across an active staging evaluation or unresolved handoff.
+Verify the SHA-256 of both `deploy/release_state.py` and
 `deploy/release.sh` against the same checked revision on the trusted checkout.
-Transport that script and `deploy/bootstrap-release.sh` through the authorized
+Transport both scripts and `deploy/bootstrap-release.sh` through the authorized
 root administration path. Keep the installed copies and the deployment root
 root-owned.
 
@@ -437,10 +434,24 @@ root-owned.
    syntax, and atomically replaces only the forced-command script. Verify
    both `RELEASE_PROTOCOL_VERSION=2` and `DATABASE_TRANSITION_VERSION=1` in
    `/srv/predict/release.sh`.
-3. Restore the restricted key and dispatch current `main` through **CI**
-   using `mode=deploy`. Use `mode=maintenance` for an authorized migration.
-   Check the host receipt against the manifest. An earlier failed v2 request
-   should have left the installed image references unchanged.
+3. With the key still paused, install the checked `release_state.py` in
+   `/srv/predict` as root. Verify its hash. Independently reconcile the
+   installed commit, immutable image digests and build inputs using the
+   original release checkout, historical receipts, running roles, applied
+   configuration and actual ordered schema. Reuse can leave older build
+   revisions. Do not guess the installed commit from a tag or green run.
+4. From that directory run
+   `flock -x deploy.lock python3 -I release_state.py adopt VERIFIED_INSTALLED_SHA`
+   once, then `flock -x deploy.lock python3 -I release_state.py observe`.
+   Adoption refuses an existing record. Preserve conflicting records for
+   investigation. Never delete one to clear a refusal.
+5. Restore the key only after verification. Start with validation, then
+   an approved ordinary deploy on current main. Check role and cluster
+   continuity, Stop, holds, paid work, signed-in reads and fresh eligible
+   observations. Repeat the comparison to verify a no-op. Keep automatic
+   migration disabled until an approved window. Disable further delivery
+   with `HETZNER_DEPLOY_ENABLED=false` and let active work finish before
+   any rollback. A guard update needs the same supervised reconciliation.
 
 Normal role rollback preserves the bootstrapped guard. If a manual host restore
 reinstates a v1 script, the freshness guard is absent. Pause the restricted key,

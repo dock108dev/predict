@@ -161,6 +161,7 @@ def test_never_substitute_older_or_unrelated_success(candidate, field, value):
 
 
 def test_early_merge_waits_and_direct_push_has_no_proof(candidate, monkeypatch):
+    candidate.responses["git/ref/heads/main"] = dict(object=dict(sha=SHA))
     candidate.run.update(status="in_progress", conclusion=None)
     monkeypatch.setattr(
         candidate.tool.time,
@@ -249,84 +250,6 @@ def test_pr_preserves_focused_sql_outside_the_four_shards():
     assert extra.supplemental_sql(extra.plan(ROOT, ["docs/CI.md"])["commands"]) == []
 
 
-def test_proof_only_workflow_never_decodes_an_absent_plan():
-    # Actions expands step env even on the skipped focused path. A merged PR
-    # with proof has no plan output, so any fromJSON there sees empty input.
-    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-    candidate, prepare = workflow.split("\n  prepare:", 1)
-    assert "fromJSON(" not in candidate
-    assert "RELEASE_PR_PROOF: ${{ needs.candidate.outputs.proof }}" in prepare
-    assert "RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}" in prepare
-    planner, rest = candidate.split("\n  focused:", 1)
-    focused, combined = rest.split("\n  combined:", 1)
-    assert "RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}" in focused
-    for lane in ("portable", "postgres", "browser", "system_replay"):
-        assert lane + ": ${{ steps.plan.outputs." + lane + " }}" in planner
-        output = f"needs.candidate.outputs.{lane}"
-        assert lane.upper() + "_PREFLIGHT: ${{ " + output + " }}" in focused
-        if lane in ("browser", "system_replay"):
-            assert "if: " + output + " == 'true'" in focused
-        receipt = "verified_sha" if lane == "postgres" else lane + "_verified_sha"
-        assert f"needs.focused.outputs.{receipt}" in prepare
-    # Neither execution waits for its sibling. Publication waits for both,
-    # with an explicit skip only on the proof or narrow selection paths.
-    for branch in (focused, combined):
-        assert "\n    needs: candidate\n" in branch
-    assert "needs: [candidate, focused, combined]" in prepare
-    assert (
-        "needs.candidate.outputs.proof == '' && needs.candidate.outputs.selection != '' && needs.focused.result == 'success'"
-        in prepare
-    )
-    assert (
-        "needs.candidate.outputs.proof != '' && needs.candidate.outputs.selection == '' && needs.focused.result == 'skipped'"
-        in prepare
-    )
-    assert (
-        "needs.candidate.outputs.combined == 'true' && needs.combined.result == 'success'"
-        in prepare
-    )
-    assert (
-        "needs.candidate.outputs.combined == '' && needs.combined.result == 'skipped'"
-        in prepare
-    )
-
-
-@pytest.mark.parametrize("broad", [False, True])
-def test_focused_plan_emits_exact_boolean_step_outputs(
-    broad, tmp_path, monkeypatch, capsys
-):
-    tool = load("fast_checks")
-    output = tmp_path / "github-output"
-    for key, value in dict(
-        GITHUB_SHA=SHA,
-        GITHUB_OUTPUT=str(output),
-        GITHUB_REPOSITORY=REPO,
-        GITHUB_RUN_ID="42",
-    ).items():
-        monkeypatch.setenv(key, value)
-    decision = dict(head=SHA, base=BASE, base_run=41, paths=["docs/CI.md"], broad=False)
-    if broad:
-        decision.update(
-            base=None,
-            base_run=None,
-            paths=[],
-            broad=True,
-            reason="forced broad comparison",
-        )
-    monkeypatch.setattr(tool, "checkout_sha", lambda: SHA)
-    monkeypatch.setattr(tool, "release_input", lambda *a, **kw: decision)
-    assert tool.main(["--ci-input"]) == 0
-    selection = json.loads(capsys.readouterr().out)
-    flags = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    assert flags == {
-        "portable": "true",
-        "browser": str(broad).lower(),
-        "postgres": str(broad).lower(),
-        "system_replay": str(broad).lower(),
-    }
-    assert all(json.loads(value) is selection[key] for key, value in flags.items())
-
-
 @pytest.mark.parametrize("unindexed", [False, True])
 def test_missing_proof_needs_fresh_combined_checks(
     candidate, monkeypatch, tmp_path, unindexed
@@ -354,7 +277,7 @@ def test_missing_proof_needs_fresh_combined_checks(
         candidate.responses[f"commits/{SHA}/pulls"] = []
         monkeypatch.setattr(candidate.tool.time, "sleep", lambda _: None)
     candidate.tool.main()
-    assert (tmp_path / "outputs").read_text().splitlines() == ["combined=true"]
+    assert not (tmp_path / "outputs").exists()
     assert "fresh" in (tmp_path / "summary").read_text()
     if unindexed:
         return
@@ -444,23 +367,4 @@ def test_standalone_manual_full_does_not_project_combined_jobs(monkeypatch):
             REPO, "10", "2", lambda *args, **kwargs: inventory
         )
         == inventory
-    )
-
-
-def test_ordinary_deployment_requires_schema_match_even_with_pr_proof():
-    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-    candidate, rest = workflow.split("\n  focused:", 1)
-    check = candidate.split("        id: schema\n", 1)[1].split("      - name:", 1)[0]
-    assert "steps.intent.outputs.mode == 'deploy'" in check
-    assert "proof" not in check and "steps.plan" not in check
-    assert "python3 scripts/ci/release_schema.py" in check
-    assert "schema: ${{ steps.schema.outputs.schema }}" in candidate
-    preparation, rest = rest.split("\n  personal:", 1)
-    personal, advisory = rest.split("\n  advisory:", 1)
-    assert "outputs.schema" not in preparation + advisory
-    assert "needs: [candidate, prepare]" in personal
-    condition = " ".join(personal.split("if: >-", 1)[1].split("runs-on:", 1)[0].split())
-    assert condition.endswith(
-        "&& ((needs.prepare.outputs.mode == 'deploy' && needs.candidate.outputs.schema == 'current') "
-        "|| needs.prepare.outputs.mode == 'maintenance')"
     )

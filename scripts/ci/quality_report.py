@@ -215,7 +215,10 @@ def render(
     )
     if expanded or audit:
         required["uv_audit"] = root / "quality/uv-audit.json"
-    pr = expanded and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    pr = expanded and (
+        os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+        or bool(os.environ.get("RELEASE_BASE"))
+    )
     targets = None
     if pr:
         required["affected"] = root / "quality/affected.json"
@@ -449,7 +452,7 @@ def render(
     if pr or supplemental:
         prefix = "ci-sql" if supplemental else "ci-quality"
         artifact = f"{prefix}-{os.environ.get('GITHUB_RUN_ID', 'local')}-{os.environ.get('GITHUB_RUN_ATTEMPT', 'local')}"
-        text += f"\nPR evidence in `{safe(artifact)}`. "
+        text += f"\nSelection evidence in `{safe(artifact)}`. "
         if targets:
             text += (
                 "Check `extra-sql/junit.xml`. "
@@ -457,7 +460,7 @@ def render(
                 else "See `quality/affected.json` and the separate Supplemental PR SQL job. "
             )
             if all(re.fullmatch(r"[a-zA-Z0-9_./:-]+", target) for target in targets):
-                text += "Reproduce from the tested merge with PostgreSQL 16 and a fresh report directory.\n\n"
+                text += "Reproduce from the tested commit with PostgreSQL 16 and a fresh report directory.\n\n"
                 text += (
                     "`python scripts/ci/postgres.py --report-dir test-results/repro-sql --tests "
                     + " ".join(targets)

@@ -1,11 +1,8 @@
 """Validate and atomically install the fixed Predict host configuration bundle."""
 
-import fcntl
-from hashlib import sha256
 from pathlib import Path
 import os
 import re
-import select
 import sqlite3
 from contextlib import closing
 import stat
@@ -16,17 +13,6 @@ from uuid import UUID
 
 
 FILES = ("compose.yml", "predict.Caddyfile", "release.sh", "managed-config.py", "image-cleanup.py")
-# Only known v2 predecessors can install a new guard through the locked runner.
-# Any other host can still use the owner-administered bootstrap.
-HOST_ROOT = Path("/srv/predict")
-OLD_HANDLER = "1f72059a6c406f52b7550df4817ad208969d9a76795cb8c48a3fae0e2275b6e5"
-PRE_CONTINUITY_HANDLER = "831885b6e7481a3965c11dd8db3c3e48bc270bc8b5d4d25d2af0a5ea164df232"
-DATABASE_HANDLER = "76ef65fe379c16cce0c1aba5f2ab11710fd3f403bef870cf09d1020289666657"
-PRE_DRAIN_HANDLER = "215637b7c02bbf0c0bfe7943395f06148e1144ea63687187fe857c4338336deb"
-DATABASE_CHANGE = (
-    "postgres:16-bookworm@sha256:a49f7438ba03589f9b1ca062f2da82e899b48ea1dc50d2449fa09a70be83ebca",
-    "postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa",
-)
 MAX_FILE_BYTES = 256 * 1024
 PAPER_MOUNT = "/run/predict-novig-paper"
 PAPER_KEY_ID = "NOVIG_PAPER_TRADING_KEY_ID"
@@ -145,12 +131,6 @@ def validate_paper_credentials(services, root):
             raise ValueError("Novig Paper credential files must use the private web permissions")
 
 
-class DatabaseGuardRequired(ValueError):
-    def __init__(self, images):
-        super().__init__("Install the checked database transition guard with bootstrap-release.sh first")
-        self.images = images
-
-
 def validate_compose(candidate, previous, root, *, database_transition=False):
     """A release may change code/configuration, never select a new owner store."""
     root = str(Path(root).resolve())
@@ -162,7 +142,7 @@ def validate_compose(candidate, previous, root, *, database_transition=False):
     if not all(re.fullmatch(r"postgres:16-bookworm@sha256:[0-9a-f]{64}", image)
                for image in db_images):
         raise ValueError("Expected pinned PostgreSQL 16 Bookworm images")
-    database_profile(candidate, root)
+    profile = database_profile(candidate, root)
     validate_paper_credentials(services, root)
     if services["db"].get("network_mode") != "none":
         raise ValueError("PostgreSQL must remain network isolated")
@@ -234,8 +214,8 @@ def validate_compose(candidate, previous, root, *, database_transition=False):
         if any(item.get("source") == "prepared" for item in services[role].get("volumes", [])):
             raise ValueError("Prepared views are private to the web role")
     if db_images[0] != db_images[1] and not database_transition:
-        raise DatabaseGuardRequired(db_images)
-    return db_images
+        raise ValueError("Database pin change requires the checked transition guard")
+    return (*db_images, profile) if database_transition else db_images
 
 
 def stage_caddy(main, site, destination):
@@ -270,48 +250,6 @@ def atomic_write(path, body, mode, owner=None):
         sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
-
-
-def install_database_guard(root, images, services, request, *, prior=OLD_HANDLER):
-    """The old v2 handler must exit before changing any service or Compose file."""
-    directory = Path(__file__).parent
-    root = Path(root)
-    if ((prior == OLD_HANDLER and images != DATABASE_CHANGE) or root != HOST_ROOT or Path.cwd() != root or
-            directory.parent != root or not directory.name.startswith(".release.")):
-        raise ValueError("Unexpected guard transition or staging directory")
-    roles = [services[role]["image"] for role in ("web", "collector", "archive")]
-    if not all(re.fullmatch(r"ghcr\.io/dock108dev/predict@sha256:[0-9a-f]{64}", ref) for ref in roles):
-        raise ValueError("Unexpected guard role image")
-    match = re.fullmatch(r"predict-guard-v1 ([0-9a-f]{40}) " + DATABASE_HANDLER + " " +
-                         re.escape(" ".join(roles)) + "\n", request)
-    if not match:
-        raise ValueError("Expected explicit checked guard request")
-    installed = root / "release.sh"
-    lock = root / "deploy.lock"
-    for path, kind in ((root, stat.S_ISDIR), (directory, stat.S_ISDIR),
-                       (installed, stat.S_ISREG), (lock, stat.S_ISREG)):
-        info = path.lstat()
-        if not kind(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise ValueError("Expected protected deployment paths")
-    # The forced command holds an exclusive flock on inherited descriptor 9.
-    # A separate open must conflict and the inherited description must own it.
-    if not os.path.samestat(lock.lstat(), os.fstat(9)):
-        raise ValueError("Missing deployment lock")
-    with lock.open("rb") as probe:
-        try:
-            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        else:
-            raise ValueError("Deployment lock is not held")
-    bundle(directory)
-    checked = (directory / "release.sh").read_bytes()
-    if sha256(installed.read_bytes()).hexdigest() != prior or sha256(checked).hexdigest() != DATABASE_HANDLER:
-        raise ValueError("Unexpected release handler, use bootstrap-release.sh")
-    atomic_write(installed, checked, 0o755)
-    if installed.read_bytes() != checked:
-        raise ValueError("Could not confirm installed release guard")
-    print("PREDICT_DATABASE_GUARD_INSTALLED", match[1], DATABASE_HANDLER, *roles, file=sys.stderr, flush=True)
 
 
 def install(directory, root, caddy_directory):
@@ -369,36 +307,17 @@ def main():
 
     action, *args = sys.argv[1:]
     if action == "validate-compose":
-        candidate, previous, root, *options = args
-        if options not in ([], ["--database-transition"], ["--database-transition", "--continuity"],
-                           ["--database-transition", "--collector-drain"]):
-            raise ValueError("Unexpected database transition options")
+        raise ValueError("Install the checked release guard with bootstrap-release.sh first")
+    if action == "prepare":
+        caddy, candidate, previous, root = args
         config = json.loads(Path(candidate).read_text())
         installed = json.loads(Path(previous).read_text())
-        # v2 consumes exactly three role lines. Only the checked runner adds
-        # the optional trailing guard request. Never wait on an idle caller.
-        request = os.read(0, 1024).decode() if select.select([0], [], [], 0)[0] else ""
-        try:
-            images = validate_compose(config, installed,
-                                      root, database_transition=bool(options))
-        except DatabaseGuardRequired as error:
-            if not request:
-                raise
-            install_database_guard(root, error.images, config["services"], request)
-            raise SystemExit(1)  # The old process cannot drive this transition.
-        if options == ["--database-transition", "--continuity"]:
-            install_database_guard(root, images, config["services"], request, prior=PRE_DRAIN_HANDLER)
-            raise SystemExit(1)
-        if options == ["--database-transition"]:
-            # The previous handler redirects stdout to its private pin file.
-            # Only its verified guard receipt on stderr can authorize a retry.
-            install_database_guard(root, images, config["services"], request, prior=PRE_CONTINUITY_HANDLER)
-            raise SystemExit(1)
-        if not options:
-            raise ValueError("Install the checked release guard with bootstrap-release.sh first")
+        previous_pin, candidate_pin, profile = validate_compose(config, installed, root, database_transition=True)
+        folder = Path(candidate).parent
+        stage_caddy(caddy, folder / "predict.Caddyfile", folder / "Caddyfile")
         for manifest in (config, installed):
             manifest["services"].pop("web")
-        print(*images, "web" if config == installed else "shared")
+        print(previous_pin, candidate_pin, "web" if config == installed else "shared", profile)
     elif action in ("check-collector-window", "consume-collector-window"):
         collector_window(action, *args)
     elif action == "verify-drain":
@@ -412,8 +331,6 @@ def main():
                 raise ValueError("Unsettled provider work blocks automatic replacement")
     elif action == "database-profile":
         print(database_profile(json.loads(Path(args[0]).read_text()), args[1]))
-    elif action == "stage-caddy":
-        stage_caddy(*args)
     elif action == "install":
         install(*args)
     elif action == "bundle":

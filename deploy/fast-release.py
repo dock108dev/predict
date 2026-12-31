@@ -14,12 +14,15 @@ import time
 from threading import Lock
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from deploy import release_state as host_state
+
 REPOSITORY = "ghcr.io/dock108dev/predict"
-ROLES = ("web", "collector", "archive")
+ROLES = host_state.ROLES
 PREPARATION_BUDGET_SECONDS = 110
 DIGEST = re.compile(re.escape(REPOSITORY) + r"@sha256:[a-f0-9]{64}")
-REVISION = re.compile(r"[a-f0-9]{40}")
-FINGERPRINT = re.compile(r"[a-f0-9]{64}")
+REVISION = re.compile(host_state.REVISION)
+FINGERPRINT = re.compile(host_state.HEX)
 MAINTENANCE_WARNINGS = {
     "Maintenance warning: could not queue the R2 upload; check the host timer.": "offsite_queue",
     "Maintenance warning: obsolete-image cleanup failed; the verified release remains installed.": "image_cleanup",
@@ -32,6 +35,9 @@ SCHEMA_MAINTENANCE_REQUIRED = (
 # Only early exits from release.sh, before any service change. A late
 # schema change, rollback, disconnect or conflicting response needs readback.
 FAST_REFUSALS = {
+    "Automatic migration requires a current host permit.": "migration_permit",
+    "Writer activity blocks web replacement.": "writer_busy",
+    "Shared host or database changes require a maintenance decision.": "host_configuration",
     "Staging evaluation in progress. Main handoff refused.": "staging_active",
     SCHEMA_MAINTENANCE_REQUIRED: "schema_pending",
     "Fast release could not verify the existing schema; current services unchanged.": "schema_unverified",
@@ -185,7 +191,7 @@ class Release:
                 timeout=timeout,
                 text=True,
             )
-        if (name == "focused-checks" or name.endswith("-build")) and process.stdout:
+        if name.endswith("-build") and process.stdout:
             with log.open("a") as output:
                 output.write(process.stdout)
         if check and process.returncode:
@@ -273,7 +279,7 @@ class Release:
         if (
             os.environ.get("GITHUB_EVENT_NAME") != "push"
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
-            or os.environ.get("RELEASE_SELECTION")
+            or os.environ.get("RELEASE_FULL_RESULT") not in (None, "", "skipped")
             or set(proof) != {"sha", "tree", "base", "head", "tested", "run", "attempt", "number"}
             or proof.get("sha") != self.sha
             or proof.get("tree") != tree
@@ -282,9 +288,6 @@ class Release:
         ):
             raise ValueError("Full validation proof differs from this main checkout")
         self.result["pr_validation"] = proof
-
-    def checks(self):
-        return self.run(["python", "scripts/ci/fast_checks.py"], name="focused-checks")
 
     def proxy(self):
         if not os.environ.get("CADDY_BIN"):
@@ -545,24 +548,10 @@ class Release:
         self.verify_checkout()
         if raw := os.environ.get("RELEASE_PR_PROOF"):
             self.check_pr_proof(json.loads(raw))
-        elif not os.environ.get("RELEASE_SELECTION"):
-            raise ValueError("Release requires PR proof or a focused selection")
+        elif os.environ.get("RELEASE_FULL_RESULT") != "success":
+            raise ValueError("Release requires PR proof or successful combined Full validation")
         else:
-            plan = json.loads(os.environ["RELEASE_SELECTION"])
-            if (
-                plan.get("head") != self.sha
-                or type(plan.get("broad")) is not bool
-                or not FINGERPRINT.fullmatch(plan.get("plan_id", ""))
-            ):
-                raise ValueError("Selection does not identify the checked release")
-            self.result["plan_id"] = plan["plan_id"]
-            # The focused runner independently regenerates the complete plan
-            # and checks its lane proofs before publication.
-            if (
-                (self.result["event"] == "push" or plan["broad"])
-                and os.environ.get("RELEASE_FULL_RESULT") != "success"
-            ):
-                raise ValueError("Missing combined Full validation on main")
+            self.result["full_sha"] = self.sha
         if not self.current():
             self.result.update(status="SKIPPED", reason="Main advanced before build")
             return
@@ -582,9 +571,6 @@ class Release:
         )
         inputs = self.inputs()
         with ThreadPoolExecutor(max_workers=5) as pool:
-            checks = None
-            if "pr_validation" not in self.result:
-                checks = pool.submit(self.phase, "checks", self.checks)
             proxy = pool.submit(self.phase, "proxy", self.proxy)
             images = self.phase(
                 "build",
@@ -592,8 +578,6 @@ class Release:
                     pool.map(lambda role: self.build(role, inputs[role]), ROLES)
                 ),
             )
-            if checks is not None:
-                checks.result()
             proxy.result()
             if not self.current():
                 self.result.update(status="SKIPPED", reason="Main advanced before publication")
@@ -622,10 +606,10 @@ class Release:
         self.verify_checkout()
         if "pr_validation" in prepared:
             self.check_pr_proof(prepared["pr_validation"])
-            if "plan_id" in prepared:
+            if "full_sha" in prepared:
                 raise ValueError("Ambiguous validation in checked manifest")
-        elif FINGERPRINT.fullmatch(prepared.get("plan_id", "")):
-            self.result["plan_id"] = prepared["plan_id"]
+        elif prepared.get("full_sha") == self.sha:
+            self.result["full_sha"] = self.sha
         else:
             raise ValueError("Missing validation in checked manifest")
         images = prepared.get("images", [])
@@ -670,93 +654,26 @@ class Release:
                 status="SKIPPED", reason="Main advanced before server handoff"
             )
             return
-        host = os.environ.pop("SSH_HOST")
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]+", host):
-            raise ValueError("Invalid deployment host")
-        key, known = self.directory / "key", self.directory / "known_hosts"
-        for path, value in (
-            (key, os.environ.pop("SSH_KEY")),
-            (known, os.environ.pop("SSH_KNOWN_HOSTS")),
+        plan = json.loads(os.environ.get("DELIVERY_PLAN") or "{}")
+        if (
+            plan.get("desired") != self.sha or plan.get("mode") != self.mode
+            or plan.get("action") not in ("deploy", "upgrade", "maintenance")
+            or (plan["action"] == "maintenance") != self.schema_maintenance
+            or plan.get("inputs") != inputs
+            or not FINGERPRINT.fullmatch(plan.get("expected", ""))
+            or not FINGERPRINT.fullmatch(plan.get("target", ""))
         ):
-            if not value.strip():
-                raise ValueError("Existing restricted SSH configuration is required")
-            path.write_text(value + "\n")
-            path.chmod(0o600)
-        manifest = "".join(i["digest"] + " " + i["inputs"] + "\n" for i in images)
-        protocol = (
-            "predict-images-v2" if self.schema_maintenance else "predict-images-fast-v2"
-        )
-        request = (
-            protocol
-            + "\n"
-            + self.sha
-            + "\n"
-            + os.environ["GITHUB_ACTOR"]
-            + "\n"
-            + os.environ["GH_TOKEN"]
-            + "\n"
-            + manifest
-        )
-        command = [
-            "ssh",
-            "-i",
-            str(key),
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "UserKnownHostsFile=" + str(known),
-            "-o",
-            "ConnectTimeout=10",
-            "predict-deploy@" + host,
-        ]
-        handler = sha256(
-            Path(__file__).with_name("release.sh").read_bytes()
-        ).hexdigest()
-        binding = " ".join([self.sha, handler, *(image["digest"] for image in images)])
-
-        def deploy():
-            response = self.run(
-                command,
-                name="server-release",
-                check=False,
-                stdin=request + f"predict-guard-v1 {binding}\n",
-            )
-            if response.returncode == 0:
-                return
-            # Only the known v2 refusal after a verified guard-only install
-            # can be retried. Never retry an ambiguous or partial deployment.
-            log = self.directory / "server-release.log"
-            lines = log.read_text(errors="replace").splitlines()
-            receipt = f"PREDICT_DATABASE_GUARD_INSTALLED {binding}"
-            refusal = "Managed host configuration validation failed; no services or installed configuration changed."
-            if (
-                response.returncode != 1
-                or lines[-2:] != [receipt, refusal]
-                or any(line.startswith("PREDICT_") or line in FAST_REFUSALS for line in lines[:-2])
-            ):
-                self.failed("server-release", response.returncode)
-            log.rename(self.directory / "server-guard.log")
-            self.result["installed_database_guard"] = handler
-            print(
-                "Verified database guard installation. Rechecking main before release.",
-                flush=True,
-            )
-            if not self.current():
-                self.result.update(
-                    status="SKIPPED", reason="Main advanced after guard installation"
-                )
-                return
-            self.run(command, name="server-release", stdin=request)
-
+            raise ValueError("Handoff differs from checked delivery plan")
+        command = host_state.ssh(self.directory)
+        header = "predict-checked-v1 {action} {expected} {target}".format(**plan)
+        request = "\n".join([
+            header, self.sha, os.environ["GITHUB_ACTOR"], os.environ["GH_TOKEN"],
+            *(i["digest"] + " " + i["inputs"] for i in images), "",
+        ])
         self.result["handoff_uncertain"] = True
-        self.phase("deploy", deploy)
-        if self.result["status"] == "SKIPPED":
-            self.result["handoff_uncertain"] = False
-            return
+        response = self.phase("deploy", lambda: self.run(command, name="server-release", stdin=request, check=False))
+        if response.returncode:
+            self.failed("server-release", response.returncode)
         log = (self.directory / "server-release.log").read_text(errors="replace").splitlines()
         receipts = [
             line for line in log
@@ -766,7 +683,7 @@ class Release:
             self.result.update(
                 status="SKIPPED",
                 handoff_uncertain=False,
-                host_unchanged="installed_database_guard" not in self.result,
+                host_unchanged=True,
                 reason="Main advanced after server handoff",
             )
             return
@@ -785,7 +702,10 @@ class Release:
             MAINTENANCE_WARNINGS.get(line, "other")
             for line in log if line.startswith("Maintenance warning:")
         }
-        if "PREDICT_COLLECTOR_DRAIN_STARTED" in log and "PREDICT_COLLECTOR_MAINTENANCE_STARTED" in log:
+        for line in log:
+            if elapsed := re.fullmatch(r"Verified new collector owner and retained controls after ([0-9]+) seconds\.", line):
+                self.result["collector_interruption_seconds"] = int(elapsed[1])
+        if "PREDICT_COLLECTOR_DRAIN_STARTED" in log:
             self.result["collector_drained_restart"] = True
         self.result.update(
             status="PASS", deployed=True, receipt=installed,
@@ -825,6 +745,12 @@ class Release:
                     summary.write("Handoff uncertain. Reconcile the host log, lock and running digests before retrying.\n\n")
                 elif self.result.get("refusal") == "staging_active":
                     summary.write("Staging owns the host. Main was refused before rollout. Follow the guarded promotion procedure in docs/hetzner.md after the study stops. Rerunning CI cannot switch the host.\n\n")
+                elif self.result.get("refusal") == "migration_permit":
+                    summary.write("Review the exact migration permit and expiration with the host owner.\n\n")
+                elif self.result.get("refusal") == "writer_busy":
+                    summary.write("Wait for the active writer or pending controls to settle before requesting deployment.\n\n")
+                elif self.result.get("refusal") == "host_configuration":
+                    summary.write("Review shared configuration with the owner before scheduling maintenance.\n\n")
                 elif self.result.get("maintenance_required"):
                     summary.write("Maintenance required. The host refused deployment before rollout because migrations are pending. Obtain separate approval for guarded backup and migration.\n\n")
                 elif self.result.get("refusal") == "schema_unverified":
@@ -841,10 +767,12 @@ class Release:
                     summary.write("Installed. Verify service health and source progress.\n\n")
                     if self.result.get("collector_drained_restart"):
                         summary.write("Collector drained and restarted. Check source clocks for the coverage gap.\n\n")
+                    if "collector_interruption_seconds" in self.result:
+                        summary.write(f"Collector stop to verified owner took {self.result['collector_interruption_seconds']} seconds.\n\n")
                     for warning in self.result["maintenance_warnings"]:
                         summary.write(f"**Maintenance warning** `{warning}`. Check the protected host log.\n\n")
-                elif self.result.get("failed_stage") in ("checks", "proxy"):
-                    summary.write("Validation failed. Check the focused tests and proxy results. No server handoff.\n\n")
+                elif self.result.get("failed_stage") == "proxy":
+                    summary.write("Validation failed. Check the proxy results. No server handoff.\n\n")
                 elif self.result["status"] == "FAIL":
                     summary.write("Release failed before server handoff. Check the candidate, prepared manifest and failed step.\n\n")
                 if stage := self.result.get("failed_stage"):
