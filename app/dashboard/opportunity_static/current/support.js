@@ -15,7 +15,10 @@ const facts = values => pairs(Object.fromEntries(Object.entries(values).map(([ke
 const lookup = (title, selection) => link(title, '/admin?' + new URLSearchParams({
   section:'support', ...selection, ...(returnTo ? {back:returnTo} : {}),
 }));
-const returnTo = /^\/paper-trading(?:\?|$)/.test(back || '') ? back : null;
+// Only the filter query can vary. Keep the link's destination fixed.
+const returnFilters = back?.startsWith('/paper-trading?')
+  ? new URLSearchParams(back.slice('/paper-trading?'.length)) : null;
+const returnTo = returnFilters ? '/paper-trading?' + returnFilters : null;
 if (returnTo) {
   byId('return').href = returnTo;
   byId('return').textContent = 'Return to Paper Trading';

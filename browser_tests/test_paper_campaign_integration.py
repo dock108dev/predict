@@ -204,6 +204,13 @@ class SupportIntegration(LatestBoardFixture):
                 entry = "/admin?" + urlencode(
                     dict(section="support", start=day, end=day, back=daily)
                 )
+                external = "/admin?" + urlencode(
+                    dict(section="support", back="https://example.invalid/")
+                )
+                await page.goto(str(server.make_url(external)))
+                await expect(page.locator("#return")).to_have_attribute(
+                    "href", "/paper-trading"
+                )
                 await page.goto(str(server.make_url(entry)))
                 await expect(
                     page.get_by_role("link", name="Inspect delivery, incidents")
