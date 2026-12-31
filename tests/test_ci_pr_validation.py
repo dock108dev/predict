@@ -445,3 +445,22 @@ def test_standalone_manual_full_does_not_project_combined_jobs(monkeypatch):
         )
         == inventory
     )
+
+
+def test_ordinary_deployment_requires_schema_match_even_with_pr_proof():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    candidate, rest = workflow.split("\n  focused:", 1)
+    check = candidate.split("        id: schema\n", 1)[1].split("      - name:", 1)[0]
+    assert "steps.intent.outputs.mode == 'deploy'" in check
+    assert "proof" not in check and "steps.plan" not in check
+    assert "python3 scripts/ci/release_schema.py" in check
+    assert "schema: ${{ steps.schema.outputs.schema }}" in candidate
+    preparation, rest = rest.split("\n  personal:", 1)
+    personal, advisory = rest.split("\n  advisory:", 1)
+    assert "outputs.schema" not in preparation + advisory
+    assert "needs: [candidate, prepare]" in personal
+    condition = " ".join(personal.split("if: >-", 1)[1].split("runs-on:", 1)[0].split())
+    assert condition.endswith(
+        "&& ((needs.prepare.outputs.mode == 'deploy' && needs.candidate.outputs.schema == 'current') "
+        "|| needs.prepare.outputs.mode == 'maintenance')"
+    )

@@ -689,9 +689,8 @@ def test_unrelated_documentation_skips_system_replay():
     ("steps", "safe"),
     [([], True), ([{"name": "Hand off exact checked digests"}], False)],
 )
-def test_split_publish_only_or_disabled_handoff_keeps_verified_base(
-    monkeypatch, steps, safe
-):
+@pytest.mark.parametrize("held_merge", [False, True])
+def test_skipped_handoff_keeps_verified_base(monkeypatch, steps, safe, held_merge):
     module = load("fast_checks")
     run = dict(id=99, run_attempt=1, head_sha="a" * 40, conclusion="success")
     jobs = [
@@ -700,6 +699,12 @@ def test_split_publish_only_or_disabled_handoff_keeps_verified_base(
         ("Personal beta checks and deploy", "skipped", steps),
         ("Exact release image advisories", "success", []),
     ]
+    if held_merge:
+        jobs[:1] = [
+            ("Verify PR validation or plan release checks", "success", []),
+            ("Run focused release checks", "skipped", []),
+            ("Validate combined main", "skipped", []),
+        ]
     monkeypatch.setattr(
         module,
         "github",
@@ -1881,3 +1886,177 @@ def test_modern_installation_requires_bound_artifact_and_ordered_receipt(monkeyp
             m.setitem(obj, field, value)
             with pytest.raises(ValueError):
                 tool.installed_release("dock108dev/predict", "44")
+
+
+def test_confirmed_schema_refusal_preserves_prior_schema_only(monkeypatch):
+    tool = load("fast_checks")
+    prior, refused = "a" * 40, "b" * 40
+    runs = [
+        dict(id=i, head_sha=sha, run_attempt=1)
+        for i, sha in [(43, refused), (42, prior)]
+    ]
+    refusal = dict(
+        sha=refused,
+        run_id="43",
+        run_attempt="1",
+        mode="deploy",
+        status="FAIL",
+        schema_maintenance=False,
+        publish_only=False,
+        deployed=False,
+        failed_stage="deploy",
+        phases={"deploy": 13},
+        handoff_uncertain=False,
+        maintenance_required=True,
+        refusal="schema_pending",
+        reason="schema_pending",
+    )
+    images = [
+        dict(role=name, digest="ghcr.io/dock108dev/predict@sha256:" + str(i) * 64)
+        for i, name in enumerate(["web", "collector", "archive"])
+    ]
+    installed = dict(
+        sha=prior,
+        run_id="42",
+        run_attempt="1",
+        mode="maintenance",
+        status="PASS",
+        deployed=True,
+        publish_only=False,
+        handoff_uncertain=False,
+        images=images,
+        receipt=" ".join(
+            ["PREDICT_RELEASE_DEPLOYED", prior, *(i["digest"] for i in images)]
+        ),
+    )
+    expired = False
+
+    def github(path):
+        if "/workflows/" in path:
+            return json.dumps(dict(workflow_runs=runs))
+        if path.endswith("/zip"):
+            data = BytesIO()
+            with ZipFile(data, "w") as archive:
+                metrics = refusal if path.endswith("/43/zip") else installed
+                archive.writestr("release/metrics.json", json.dumps(metrics))
+            return data.getvalue()
+        run = next(row for row in runs if f"/runs/{row['id']}/" in path)
+        artifact = dict(
+            id=run["id"],
+            name=f"personal-beta-{run['id']}-1",
+            expired=expired and run["id"] == 42,
+            workflow_run=dict(run, head_branch="main"),
+        )
+        return json.dumps(dict(total_count=1, artifacts=[artifact]))
+
+    monkeypatch.setattr(tool, "github", github)
+    args = ("dock108dev/predict", "44")
+    assert tool.installed_release(*args, for_schema=True) == (prior, 42)
+    with monkeypatch.context() as m:
+        m.setitem(installed, "refusal", "schema_pending")
+        with pytest.raises(ValueError, match="Conflicting"):
+            tool.installed_release(*args, for_schema=True)
+    with pytest.raises(ValueError, match="attempted a deployment"):
+        tool.installed_release(*args)
+    for field, value in [
+        ("handoff_uncertain", True),
+        ("refusal", "schema_unverified"),
+        ("mode", "maintenance"),
+        ("maintenance_required", False),
+        ("receipt", "conflicting"),
+        ("run_id", "42"),
+    ]:
+        with monkeypatch.context() as m:
+            m.setitem(refusal, field, value)
+            with pytest.raises(ValueError):
+                tool.installed_release(*args, for_schema=True)
+
+    expired = True
+    with pytest.raises(ValueError, match="no usable deployment receipt"):
+        tool.installed_release(*args, for_schema=True)
+
+
+def test_schema_gate_tracks_installed_history_through_maintenance(
+    tmp_path, monkeypatch
+):
+    tool = load("release_schema")
+    base, merge, followup = "a" * 40, "b" * 40, "c" * 40
+    first = dict(
+        path="app/storage/migrations/172_previous.sql", mode="100644", sha="1" * 40
+    )
+    added = dict(
+        path="app/storage/migrations/173_delivery_context.sql",
+        mode="100644",
+        sha="2" * 40,
+    )
+    tree = dict(tree=[first], truncated=False)
+    candidate = [first, added]
+    installed = base
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    for name, value in dict(
+        GITHUB_REPOSITORY="dock108dev/predict",
+        GITHUB_RUN_ID="44",
+        GITHUB_OUTPUT=str(output),
+        GITHUB_STEP_SUMMARY=str(summary),
+    ).items():
+        monkeypatch.setenv(name, value)
+
+    def github(path):
+        assert path == f"repos/dock108dev/predict/git/trees/{installed}?recursive=1"
+        return json.dumps(tree)
+
+    def ls_tree(command, **kwargs):
+        assert command == [
+            "git",
+            "ls-tree",
+            "-rz",
+            head,
+            "--",
+            "app/storage/migrations/",
+        ]
+        return "".join(f"{e['mode']} blob {e['sha']}\t{e['path']}\0" for e in candidate)
+
+    monkeypatch.setattr(tool, "checkout_sha", lambda: head)
+    monkeypatch.setattr(
+        tool, "installed_release", lambda *a, for_schema: (installed, 42)
+    )
+    monkeypatch.setattr(tool, "github", github)
+    monkeypatch.setattr(tool.subprocess, "check_output", ls_tree)
+    # The next push has the same migrations as its parent, but not the install.
+    for head in (merge, followup):
+        monkeypatch.setenv("GITHUB_SHA", head)
+        output.write_text("")
+        tool.main()
+        assert output.read_text() == "schema=pending\n"
+        assert "173_delivery_context.sql" in summary.read_text()
+        assert "mode=maintenance" in summary.read_text()
+
+    installed = merge
+    tree["tree"].append(added)
+    output.write_text("")
+    tool.main()
+    assert output.read_text() == "schema=current\n"
+
+    for defect in [
+        dict(truncated=True),
+        dict(tree=[]),
+        dict(tree=[first, added, added]),
+        dict(tree=[first, added | {"sha": "3" * 40}]),
+        dict(tree=[first, added | {"path": "app/storage/migrations/173_renamed.sql"}]),
+        dict(
+            tree=[
+                first,
+                added,
+                added | {"path": "app/storage/migrations/174_removed.sql"},
+            ]
+        ),
+    ]:
+        output.write_text("")
+        with monkeypatch.context() as m:
+            for key, value in defect.items():
+                m.setitem(tree, key, value)
+            with pytest.raises(SystemExit, match="Cannot verify"):
+                tool.main()
+            assert not output.read_text()
+            assert "Schema unverified" in summary.read_text()
