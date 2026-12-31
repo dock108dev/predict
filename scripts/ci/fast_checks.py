@@ -986,13 +986,15 @@ def stopped_before_release(prefix, run):
     )
 
 
-def installed_release(repository, run_id):
+def installed_release(repository, run_id, *, for_schema=False):
     # Environment success alone includes publish-only runs and skipped releases.
     # Only the host receipt in the matching CI attempt proves deployment.
     prefix = f"repos/{repository}/actions"
+    # Several pushes can be held behind one maintenance window.
+    limit = 30 if for_schema else 10
     history = json.loads(
         github(
-            f"{prefix}/workflows/ci.yml/runs?branch=main&status=completed&per_page=10"
+            f"{prefix}/workflows/ci.yml/runs?branch=main&status=completed&per_page={limit}"
         )
     )
     for run in history["workflow_runs"]:
@@ -1034,7 +1036,7 @@ def installed_release(repository, run_id):
             raise ValueError("Deployment receipt revision does not match its CI run")
         # Older handoff artifacts predate embedded run identity. Bind those
         # by the exact Actions artifact owner, name, attempt and receipt SHA.
-        if {"run_id", "run_attempt", "mode", "receipt"} & receipt.keys():
+        if for_schema or {"run_id", "run_attempt", "mode", "receipt"} & receipt.keys():
             if (
                 receipt.get("run_id") != str(run["id"])
                 or receipt.get("run_attempt") != str(run["run_attempt"])
@@ -1064,7 +1066,29 @@ def installed_release(repository, run_id):
             and receipt["deployed"] is True
             and receipt["publish_only"] is False
         ):
+            if for_schema and (
+                receipt.get("handoff_uncertain") is not False
+                or receipt.get("refusal")
+                or receipt.get("maintenance_required")
+            ):
+                raise ValueError("Conflicting installation evidence")
             return sha, run["id"]
+        # A definitive pre-rollout schema refusal (e.g. CI #819) cannot
+        # advance the installed schema. Keep focused validation conservative.
+        if (
+            for_schema
+            and receipt.get("mode") == "deploy"
+            and receipt.get("schema_maintenance") is False
+            and receipt["status"] == "FAIL"
+            and receipt["deployed"] is False
+            and receipt["publish_only"] is False
+            and receipt.get("failed_stage") == "deploy"
+            and receipt.get("handoff_uncertain") is False
+            and receipt.get("maintenance_required") is True
+            and receipt.get("refusal") == receipt.get("reason") == "schema_pending"
+            and "receipt" not in receipt
+        ):
+            continue
         if receipt["deployed"] is not False or (
             "deploy" in receipt["phases"]
             and not (

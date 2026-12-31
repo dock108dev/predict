@@ -34,6 +34,7 @@ jobs:
       contents: read
     outputs:
       mode: ${{ steps.intent.outputs.mode }}
+      schema: ${{ steps.schema.outputs.schema }}
       combined: ${{ steps.validation.outputs.combined || steps.plan.outputs.combined }}
       superseded: ${{ steps.validation.outputs.superseded }}
       proof: ${{ steps.validation.outputs.proof }}
@@ -95,6 +96,14 @@ jobs:
           fi
           printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
           printf 'Release selection (execution pending)\n\n    %s\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check ordinary deployment against installed migrations
+        id: schema
+        if: >-
+          steps.intent.outputs.mode == 'deploy' && vars.HETZNER_DEPLOY_ENABLED == 'true' &&
+          steps.validation.outputs.superseded != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/release_schema.py
       - name: Explain failed validation
         if: failure() && steps.intent.outputs.superseded != 'true'
         run: echo "Validation failed. Inspect checks and missing evidence before recovery. No handoff." >> "$GITHUB_STEP_SUMMARY"
@@ -238,11 +247,12 @@ jobs:
           retention-days: 7
   personal:
     name: Personal beta checks and deploy
-    needs: prepare
+    needs: [candidate, prepare]
     if: >-
       !cancelled() && needs.prepare.result == 'success' && github.ref == 'refs/heads/main' &&
       needs.prepare.outputs.manifest != '' && vars.HETZNER_DEPLOY_ENABLED == 'true' &&
-      (needs.prepare.outputs.mode == 'deploy' || needs.prepare.outputs.mode == 'maintenance')
+      ((needs.prepare.outputs.mode == 'deploy' && needs.candidate.outputs.schema == 'current') ||
+       needs.prepare.outputs.mode == 'maintenance')
     runs-on: ubuntu-24.04
     environment: hetzner
     permissions:

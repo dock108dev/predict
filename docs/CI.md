@@ -135,7 +135,7 @@ from the PR readiness archive. The tested Git commit must have the previous
 main revision and PR head as parents. Its tree must match the pushed checkout.
 This allows squash commits while rejecting a changed base or merge resolution.
 
-A verified PR supplies a proof and skips focused planning. GitHub can still
+A verified PR supplies a proof and skips focused test planning. GitHub can still
 expand the environment of a skipped step. Use the planner's scalar step
 outputs for conditional setup and receipt flags. Decoding the absent plan
 there prevents even a verified merge from reaching image preparation.
@@ -155,6 +155,21 @@ manual CI dispatch on main runs focused checks, the disposable proxy and Full
 without writing packages or requesting SSH. An unknown or explicitly broadened
 comparison requires focused checks including supplemental SQL and Full before
 publication. A manual Full run alone cannot supply release proof.
+
+The [migration check](../scripts/ci/release_schema.py) runs independently of
+test selection for enabled ordinary deployments, including verified merges.
+It compares ordered SQL filenames and Git blob IDs against the last confirmed
+installation across up to 30 completed main runs. An exact pre-rollout
+`schema_pending` refusal leaves that baseline in place. A later push still
+includes all migrations since the installation even if it changes only docs.
+
+An append-only change reports **Maintenance required** and skips the entire
+production job. Validation, publication and image advisories still run. A
+successful maintenance receipt updates the baseline for subsequent pushes.
+Missing, expired or conflicting installation evidence, incomplete trees and
+rewritten migrations fail the check. Reconcile the [release record](#release-readback)
+before recovery. This comparison predicts the need for maintenance. The host
+still verifies the live migration ledger and checksums under its lock.
 
 | Result | Next action |
 | --- | --- |

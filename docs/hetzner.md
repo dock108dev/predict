@@ -295,7 +295,7 @@ authorized mode from the table.
 | --- | --- | --- |
 | `validate-only` (default) | Focused preflight, disposable proxy and Full validation | No package write or SSH |
 | `publish-only` | Focused checks, proxy and verified image publication | Registry writes only |
-| `deploy` | Publication followed by ordinary handoff when enabled | Preserves the running collector or refuses rollout |
+| `deploy` | Publication followed by ordinary handoff when enabled and migration history matches | Preserves the running collector or refuses rollout |
 | `maintenance` | Publication followed by guarded handoff when enabled | Can stop writers. Requires a separately approved disruptive window |
 
 Every manual request checks current main before setup. Use the independent
@@ -312,6 +312,13 @@ are separate. If publication is `partial_or_unconfirmed`, inspect the per-role
 registry history in the preparation artifact. Some writes may have committed.
 Only a fully verified manifest can reach the SSH job. A superseded or disabled
 handoff does not establish installation.
+
+For a push or manual `deploy`, CI [compares migrations](CI.md#pr-to-deployment)
+with the last confirmed installation before requesting SSH. New migrations
+leave the images published and the handoff skipped. Check the workflow
+summary for **Maintenance required**. A green run can leave the old revision
+installed. Missing evidence or edits to installed migrations block ordinary
+deployment and require reconciliation.
 
 Normal releases use the fast image-manifest protocol. They check for pending
 migrations before rollout and again after database verification. A late
