@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from time import perf_counter
 
+from app.storage import paper_control
 from app.collection.native_trading_identity import expected
 from app.collection.sportsgameodds_adapter import parse_page
 from app.storage import availability, native_trading
@@ -18,6 +19,7 @@ from app.storage.sgo_line_presence import observe
 from app.storage.sportsgameodds_reference import prepare_page, upsert_rows
 from app.storage.store import stamp
 from integration_tests.test_f13_comparison import paired_page, read
+from tests.availability_fixture import legacy_control
 from tests.pregame_fixture import AT, PregameFixture
 from tests.test_native_trading_sql import native_book
 
@@ -30,7 +32,7 @@ def when(index):
 
 
 def start_run(db):
-    run = availability.control(db, 'start', None)['run_id']
+    run = legacy_control(db, 'start', None)['run_id']
     # Only the disposable fixture's native and SGO records use this historic clock.
     db.execute('UPDATE availability_run SET started_at=%s WHERE id=%s', (START, run))
     return run
@@ -182,7 +184,7 @@ class CommittedAvailability(PregameFixture):
             with db.transaction():
                 assert drain_references(db, at=when(800))['published'] == 2
             assert ledger(db) == before
-            availability.control(db, 'stop', run)
+            paper_control.command(db, 'stop', run)
             native_trading.publish(db, {'new': image(seed, P, 900, quantity=120)}, at=when(900))
             stopped = ledger(db)
             assert [r['id'] for r in stopped] == [r['id'] for r in before]
@@ -336,7 +338,7 @@ class CoverageClock(PregameFixture):
                 (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,status,fingerprint)
                 VALUES ('feeds',1,clock_timestamp(),clock_timestamp(),'running','{}','{}',true,%s,'test')""",
                 (Jsonb(dict(worker_health=dict(quote_lanes=lanes))),))
-            availability.control(db, 'start', None)
+            legacy_control(db, 'start', None)
             check_space = jobs.require_sql_runway
 
             def heartbeat():
@@ -377,7 +379,7 @@ class Recovery(PregameFixture):
         from app.storage.availability_jobs import maintain
 
         with self.connect() as db, db.transaction(force_rollback=True):
-            run = availability.control(db, 'start', None)['run_id']
+            run = legacy_control(db, 'start', None)['run_id']
             for venue in (K, P):
                 db.execute("""INSERT INTO availability_head
                     (run_id,offer_id,selection_id,venue,episode,valid_until,revision)
@@ -493,7 +495,7 @@ class MarketsDelivery(PregameFixture):
             db.execute("TRUNCATE availability_run,native_trading_offer,native_trading_snapshot CASCADE")
 
     def _start(self, db):
-        availability.control(db, 'start_markets', None)
+        legacy_control(db, 'start_markets', None)
         return availability.active_run(db)
 
     async def test_baseline_ordered_reentry_and_ack_rollback(self):

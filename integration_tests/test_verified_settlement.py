@@ -5,11 +5,13 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
+from app.storage import paper_control
 from app.collection import experiment_acquisition, sgo_game_results
 from app.collection.sportsgameodds_adapter import parse_page
 from app.research import availability_report, experiment, result_scope, verified_grades
-from app.storage import availability, database_roles
+from app.storage import database_roles
 from app.storage.store import encoded
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
 from tests.test_experiment_acquisition_sql import source_data
 from tests.test_verified_grades import execution
@@ -31,7 +33,7 @@ class VerifiedSettlement(LatestBoardFixture):
         with self.connect() as db:
             db.execute('TRUNCATE availability_run,ev_experiment_record,ev_experiment_accounting CASCADE')
             db.execute('INSERT INTO ev_experiment_accounting(singleton) VALUES(true)')
-            run = availability.control(db, 'start_paper', None)['run_id']
+            run = legacy_control(db, 'start_paper', None)['run_id']
             for status in ('unfilled', 'invalid', 'filled', 'filled'):
                 identity = db.execute("""INSERT INTO availability_observation
                     (run_id,selection_id,episode,venue,revision,original,change_reason,deadline,disposition,persisted_at)
@@ -70,7 +72,7 @@ class VerifiedSettlement(LatestBoardFixture):
             self.assertTrue(experiment.task_authorized(db, job['token'], at=now))
             self.assertFalse(result_scope.events(db))  # No unrelated Men's D1 scope expansion.
             db.execute('RESET ROLE')
-            availability.control(db, 'stop', run)
+            paper_control.command(db, 'stop', run)
             db.execute('SET ROLE predict_collector')
             self.assertFalse(experiment.task_authorized(db, job['token'], at=now))
             self.assertEqual(result_scope.reason(db, game), result_scope.EXCLUDED)

@@ -8,8 +8,8 @@ from aiohttp import web
 
 from app.collection.odds_http import BudgetStop
 from app.owned_work import joined_thread
-from app.research import market_opportunities, paper_review
-from app.research import availability_report, experiment_analytics, paper_diagnostics, verified_portfolio, verified_report, workspace
+from app.research import paper_review
+from app.research import availability_report, experiment_analytics, verified_portfolio, workspace
 from app.storage import availability, paper_configuration
 from app.research import novig_week_report, paper_campaigns, paper_capture_health, paper_ledger
 from app.storage.store import connect, encoded
@@ -69,7 +69,6 @@ def mount(app):
     first_decision_gate = asyncio.Semaphore(1)
     analytics_gate = asyncio.Semaphore(1)
     week_report_gate = asyncio.Semaphore(1)
-    execution_gate = asyncio.Semaphore(1)
     paper_connection = PaperConnectionSettings()
     app.on_cleanup.append(paper_connection.cleanup)
     dated_export = asyncio.Lock()
@@ -80,31 +79,85 @@ def mount(app):
             raise PublicRequestError('Choose an existing study run.')
         return value
 
+    async def owner_state(request):
+        from app.storage import paper_control
+
+        if request.query:
+            raise PublicRequestError('Paper controls take no filters.')
+        if request.method == 'GET':
+            return _response(await work(paper_control.read, lane=study_controls))
+        body = await read_json(request)
+        if isinstance(body, dict) and 'expected_run' in body:
+            action = body.get('action')
+            expected = study_run(body['expected_run'])
+            if action == 'stop' and set(body) == {'action', 'expected_run'} and expected:
+                return _response(await work(paper_control.command, action, expected,
+                                            read_only=False, lane=study_controls))
+            version = body.get('rule_id')
+            if isinstance(version, str) and re.fullmatch(r'[0-9]{1,19}', version):
+                if action == 'enable' and set(body) == {'action', 'expected_run', 'rule_id'}:
+                    return _response(await work(paper_control.command, action, expected, version,
+                                                read_only=False, lane=study_controls))
+                if (action in ('preview_rules', 'apply_rules') and
+                        set(body) == {'action', 'expected_run', 'rule_id', 'rules'}):
+                    preview = action == 'preview_rules'
+                    return _response(await work(paper_configuration.change, action, expected,
+                        version, body['rules'], read_only=preview,
+                        lane=study_reads if preview else study_controls))
+        raise PublicRequestError('Refresh Paper Trading before changing controls.')
+
+    async def history(request):
+        from app.research import paper_history
+
+        query = request.query
+        panel = query.get('panel', 'offers')
+        offers = panel == 'offers'
+        filters = (paper_review.FILTERS - {'since', 'until'} if offers else
+                   {'game', 'search', 'venue'} if panel == 'decisions' else
+                   {'game', 'search', 'venue', 'cohort', 'band', 'sort', 'portfolio'})
+        export = 'export' in query
+        if (panel not in ('offers', 'decisions', 'trades', 'results')
+                or len(query) != len(set(query))
+                or set(query) - filters - {'start', 'end', 'panel', 'page', 'cut', 'export'}
+                or ('cut' in query and not workspace.HASH.fullmatch(query['cut']))
+                or export and (query['export'] != '1' or 'cut' not in query)
+                or not re.fullmatch(r'[1-9][0-9]{0,8}', query.get('page', '1'))
+                or any(not 0 < len(query[key]) <= 512 for key in filters & set(query))
+                or len(query.get('search', '')) > 200
+                or query.get('venue') not in (None, *availability.VENUES)
+                or query.get('gap') not in (None, 'range')
+                or query.get('portfolio') not in (None, 'active', 'settled')
+                or 'portfolio' in query and not export
+                or ('cohort' in query) != ('band' in query)
+                or query.get('cohort') not in (None, *verified_portfolio.DIMENSIONS)
+                or not offers and query.get('sort') not in (None, *verified_portfolio.SORTS)):
+            raise PublicRequestError('Choose valid Paper Trading filters.')
+        scope = {key: query[key] for key in filters & set(query)}
+        if offers:
+            try:
+                paper_review.validate(scope)
+            except workspace.SelectionError as exc:
+                raise PublicRequestError(str(exc)) from None
+        result = await work(paper_history.read, start=query.get('start'), end=query.get('end'),
+                            cut=query.get('cut'), page=int(query.get('page','1')),
+                            filters=None if offers else scope, opportunity_filters=scope if offers else None,
+                            offers_only=offers, trades=panel in ('trades', 'results'),
+                            export=export, lane=study_reads)
+        if export:
+            return web.Response(body=result, content_type='text/csv', charset='utf-8',
+                headers={**HEADERS, 'Content-Disposition':f'attachment; filename="paper-{panel}.csv"'})
+        return _response(result)
+
+    app.router.add_get('/api/paper-trading/state', owner_state, allow_head=False)
+    app.router.add_post('/api/paper-trading/state', owner_state)
+    app.router.add_get('/api/paper-trading/history', history)
+
     async def study(request):
         query = request.query
-        if request.method == 'POST':
-            body = await read_json(request)
-            if not query and isinstance(body, dict) and isinstance(body.get('rule_id'), str):
-                action = body.get('action')
-                if action == 'start_reviewer' and set(body) == {'action','expected_run','rule_id'}:
-                    return _response(await work(availability.control, action, study_run(body['expected_run']),
-                        body['rule_id'], read_only=False, lane=study_controls))
-                if (action in ('preview_rules','apply_rules') and
-                        set(body) == {'action','expected_run','rule_id','rules'}):
-                    return _response(await work(paper_configuration.change, action, study_run(body['expected_run']),
-                        body['rule_id'], body['rules'], read_only=action=='preview_rules',
-                        lane=study_reads if action=='preview_rules' else study_controls))
-            if (query or not isinstance(body, dict) or set(body) != {'action','expected_run'}
-                    or body['action'] not in ('start','stop','start_paper','start_main','start_markets')):
-                raise PublicRequestError('Choose Start or Stop for this study.')
-            return _response(await work(availability.control, body['action'], study_run(body['expected_run']),
-                                        read_only=False, lane=study_controls))
-        if 'measured_game' in query:
-            game = query['measured_game']
-            if len(query) != 2 or not query.get('run') or not 0 < len(game) <= 512 or game == '*':
-                raise PublicRequestError('Choose a game in a saved study.')
-            value = await work(availability_report.measured_game, study_run(query['run']), game, lane=study_reads)
-            return _response(value)
+        if not query.get('run'):
+            raise PublicRequestError('Select exact archived evidence in Support.')
+        if len(query) != len(set(query)):
+            raise PublicRequestError('Choose one archived period.')
         if 'snapshot' in query:
             if (len(query) != 2 + ('cut' in query) or query['snapshot'] != '1' or not query.get('run')
                     or ('cut' in query and not workspace.HASH.fullmatch(query['cut']))):
@@ -112,89 +165,11 @@ def mount(app):
             result = await work(availability_report.snapshot, study_run(query['run']), cut=query.get('cut'), lane=study_reads)
             return web.Response(body=result, content_type='application/zip', headers={**HEADERS,
                 'Content-Disposition':'attachment; filename="predict-paper.zip"'})
-        if 'opportunities' in query:
-            if (len(query)!=len(set(query)) or set(query)-paper_review.FILTERS-{'run','opportunities','page','cut','export','compact'}
-                    or query.get('compact') not in (None,'1')
-                    or query.get('export') not in (None,'1') or 'export' in query and 'cut' not in query
-                    or query['opportunities'] != '1' or query.get('gap') not in (None, 'range')
-                    or not query.get('run') and ('compact' not in query or 'export' in query)
-                    or not 0 < len(query.get('game','*')) <= 512
-                    or query.get('venue') not in (None, *availability.VENUES)
-                    or len(query.get('search','')) > 200 or len(query.get('outcome','')) > 60
-                    or not re.fullmatch(r'[1-9][0-9]{0,8}', query.get('page','1'))
-                    or ('cut' in query and not workspace.HASH.fullmatch(query['cut']))):
-                raise PublicRequestError('Choose valid opportunity filters.')
-            filters = {key:query[key] for key in paper_review.FILTERS if key in query}
-            try:
-                paper_review.validate(filters)
-            except workspace.SelectionError as error:
-                raise PublicRequestError(str(error)) from None
-            if 'export' in query:
-                value = await work(market_opportunities.scoped_csv, study_run(query['run']), query['cut'],
-                                   filters, lane=study_reads)
-                return web.Response(text=value, content_type='text/csv', headers={**HEADERS,
-                    'Content-Disposition':'attachment; filename="predict-opportunities.csv"'})
-            value = await work(availability_report.read, run_id=study_run(query.get('run')),
-                page=int(query.get('page','1')), lane=study_reads,
-                opportunity_filters=filters, offers_only='compact' in query)
-            if 'cut' in query and query['cut'] != value.get('market_opportunities',{}).get('cut'):
-                value['cut_changed'] = True
-            return _response(value)
-        if len(query)==1 and query.get('compact')=='1':
-            return _response(await work(availability_report.read, offers_only=True, lane=study_reads))
-        filters = {key:query[key] for key in ('venue','disposition','verification','search','paper_status','paper_outcome','sort','portfolio','cohort','band') if key in query}
-        page = query.get('page','1')
-        through = query.get('through')
-        history = query.get('history')
-        if (len(query)!=len(set(query)) or set(query)-set(filters)-{'run','page','through','export','history'}
-                or history is not None and (not workspace.HASH.fullmatch(history) or 'export' in query
-                                            or not query.get('run') or not through)
-                or query.get('venue') not in (None,*availability.VENUES)
-                or query.get('disposition') not in (None,*availability_report.DISPOSITIONS)
-                or ('cohort' in query) != ('band' in query)
-                or query.get('cohort') not in (None,*verified_portfolio.DIMENSIONS)
-                or not 0 < len(query.get('band','*')) <= 200
-                or query.get('sort') not in (None,*verified_portfolio.SORTS)
-                or 'portfolio' in query and ('export' not in query or query['portfolio'] not in ('active','settled'))
-                or query.get('paper_outcome') not in (None,*paper_diagnostics.OUTCOMES)
-                or query.get('paper_status') not in (None,*verified_report.STATUSES)
-                or query.get('verification') not in (None,*availability_report.VERIFICATIONS)
-                or len(query.get('search','')) > 200 or query.get('export') not in (None,'1')
-                or not re.fullmatch(r'[1-9][0-9]{0,8}',page)
-                or through is not None and not re.fullmatch(r'[1-9][0-9]{0,17}',through)):
-            raise PublicRequestError('Choose valid observation filters.')
-        export = 'export' in query
-        value = await work(availability_report.read, run_id=study_run(query.get('run')), page=int(page),
-                           filters=filters, export=export, through=int(through) if through else None, history_key=history,
-                           lane=study_reads)
-        if export:
-            return web.Response(body=value, content_type='text/csv', charset='utf-8', headers={**HEADERS,
-                'Content-Disposition':'attachment; filename="predict-availability.csv"'})
-        return _response(value)
-
-    async def observation(request):
-        identity = request.match_info['observation_id']
-        if request.query or not re.fullmatch(r'[1-9][0-9]{0,17}',identity):
-            raise PublicRequestError('Choose one study observation.')
-        return _response(await work(availability_report.detail, int(identity)))
-
-    async def campaigns(request):
-        if request.query:
-            raise PublicRequestError('Campaign options belong in the JSON body.')
-        if request.method == 'POST':
-            body = await read_json(request)
-            return _response(await work(paper_campaigns.create_live, body, read_only=False))
-        return _response(await work(paper_campaigns.discovery))
-
-    def ledger(db, identity, *, landing, **options):
-        value = paper_ledger.read_paper_trades(db, identity, **options)
-        if landing and value.get("campaign"):
-            latest = db.execute(
-                "SELECT settings->>'paper_policy' AS policy FROM public.availability_run ORDER BY started_at DESC LIMIT 1"
-            ).fetchone()
-            if latest and latest["policy"] == availability_report.MAIN_POLICY:
-                value["decision_run"] = True
-        return value
+        if set(query) != {'run', 'export'} or query['export'] != '1':
+            raise PublicRequestError('Choose an exact period export in Support.')
+        value = await work(availability_report.read, run_id=study_run(query['run']), export=True, lane=study_reads)
+        return web.Response(body=value, content_type='text/csv', charset='utf-8', headers={**HEADERS,
+            'Content-Disposition':'attachment; filename="predict-availability.csv"'})
 
     async def paper_trades(request):
         query = request.query
@@ -206,18 +181,20 @@ def mount(app):
                 or query.get('export', '0') not in ('0', '1')
                 or any(len(query[key]) > 200 for key in filter_fields & set(query))):
             raise PublicRequestError('Choose valid paper trade filters.')
-        identity = _identity(query['campaign']) if 'campaign' in query else None
-        value = await work(ledger, identity, landing=not query, page=int(page), timeout=5,
+        if 'campaign' not in query:
+            raise PublicRequestError('Choose the exact campaign in Support.')
+        value = await work(paper_ledger.read_paper_trades, _identity(query['campaign']), page=int(page), timeout=5,
                            filters={key: query[key].strip() for key in filter_fields & set(query)},
                            oldest=query.get('sort') == 'oldest')
         filename = f'predict-paper-trades-page-{page}.json' if query.get('export') == '1' else None
         return _response(value, filename=filename)
 
     async def retire_campaign(request):
-        if request.query:
-            raise PublicRequestError('A retirement cutoff belongs in the JSON body.')
+        payload = await read_json(request)
+        if request.query or payload != {'cutoff_at': None}:
+            raise PublicRequestError('Only an immediate stop is available.')
         value = await work(paper_campaigns.retire, _identity(request.match_info['campaign_id']),
-                           await read_json(request), read_only=False)
+                           payload, read_only=False)
         return _response(value)
 
     async def campaign_capture_health(request):
@@ -244,31 +221,12 @@ def mount(app):
         value = await work(experiment_analytics.read, identity, timeout=12, lane=analytics_gate)
         return _response(value, filename=f'predict-analysis-{identity[:12]}.json' if query else None)
 
-    async def novig_week(request):
-        if request.method == 'GET':
-            query = request.query
-            if set(query) - {'campaign'} or len(query) != len(set(query)):
-                raise PublicRequestError('Choose a saved Novig Paper run.')
-            campaign_id = _identity(query['campaign']) if 'campaign' in query else None
-            return _response(await work(paper_campaigns.novig_week_status, campaign_id))
-        if request.query:
-            raise PublicRequestError('The Novig paper week uses its saved strategy.')
-        if await read_json(request) != {}:
-            raise PublicRequestError('The Novig paper week uses its saved strategy.')
-        return _response(await work(paper_campaigns.activate_novig_week, read_only=False))
-
-    async def restart_novig_week(request):
-        body = await read_json(request)
-        if request.query or not isinstance(body, dict) or set(body) != {'campaign'} or not isinstance(body['campaign'], str):
-            raise PublicRequestError('Choose the current Novig Paper run to start fresh.')
-        return _response(await work(paper_campaigns.restart_novig_week, _identity(body['campaign']), read_only=False))
-
     async def novig_report(request):
         query = request.query
-        if (set(query) - {'campaign', 'export'} or len(query) != len(set(query))
+        if ('campaign' not in query or set(query) - {'campaign', 'export'} or len(query) != len(set(query))
                 or query.get('export') not in (None, '1')):
             raise PublicRequestError('Open the saved Novig week report or export its evidence.')
-        campaign_id = _identity(query['campaign']) if 'campaign' in query else None
+        campaign_id = _identity(query['campaign'])
         export = query.get('export') == '1'
         value = await work(novig_week_report.read, campaign_id=campaign_id, export=export, timeout=8, lane=week_report_gate)
         return _response(value, filename=f"predict-novig-week-{value['campaign_id'][:12]}.json" if export and value.get('campaign_id')
@@ -296,32 +254,6 @@ def mount(app):
         mime, body = saved
         return web.Response(body=body, content_type=mime, headers=HEADERS)
 
-    async def convert_to_live(request):
-        from app.research import execution_framework
-
-        if request.query:
-            raise PublicRequestError('Choose execution settings in the form.')
-        campaign_id = _identity(request.match_info['campaign_id'])
-        try:
-            if request.method == 'GET':
-                value = await work(execution_framework.preview, campaign_id)
-            else:
-                body = await read_json(request)
-                if body == {"action": "verify_mock"}:
-                    async with execution_gate:
-                        value = await joined_thread(__name__, "execution_mock_after_cancellation",
-                                                    execution_framework.verify_mock, connect, campaign_id)
-                elif isinstance(body, dict) and not set(body) - {"risk"}:
-                    value = await work(execution_framework.save_preview, campaign_id, body.get("risk"),
-                                       read_only=False)
-                else:
-                    raise PublicRequestError('Choose valid execution settings.')
-        except KeyError:
-            raise web.HTTPNotFound(reason='Select a saved source experiment.') from None
-        except ValueError as exc:
-            raise PublicRequestError(str(exc)) from None
-        return _response(value)
-
     async def execution_settings(request):
         from app.research import execution_framework
 
@@ -335,8 +267,8 @@ def mount(app):
         from app.research import novig_paper_automation as automation
 
         body = await read_json(request)
-        if request.query or body not in ({"action": "activate"}, {"action": "stop"}):
-            raise PublicRequestError('Choose Activate or Stop for the Win $25 campaign.')
+        if request.query or body != {"action": "stop"}:
+            raise PublicRequestError('Only Stop is available for existing Novig Paper orders.')
         try:
             value = await work(automation.change_control, body['action'], read_only=False)
         except (OSError, ValueError) as exc:
@@ -366,15 +298,6 @@ def mount(app):
             return value['paper_connection']
 
         return _response(dict(paper_connection=await paper_connection.recheck(read_status)))
-
-    async def compare_experiments(request):
-        query = request.query
-        if len(query) != 2 or set(query) != {'left', 'right'}:
-            raise PublicRequestError('Select two experiments to compare.')
-        left, right = _identity(query['left']), _identity(query['right'])
-        if left == right:
-            raise PublicRequestError('Select two different experiments to compare.')
-        return _response(await work(experiment_analytics.compare, left, right, timeout=12, lane=analytics_gate))
 
     async def run(request):
         query = dict(request.query)
@@ -475,28 +398,18 @@ def mount(app):
         return _response(value, filename=f"predict-checkpoint-{game[:12]}.json" if query else None)
 
     app.router.add_get(BASE + '/availability', study)
-    app.router.add_post(BASE + '/availability', study)
-    app.router.add_get(BASE + '/availability/{observation_id}', observation)
-    app.router.add_get(BASE + '/campaigns', campaigns)
     app.router.add_get(BASE + '/paper-trades', paper_trades)
-    app.router.add_post(BASE + '/campaigns', campaigns)
     app.router.add_post(BASE + '/campaigns/{campaign_id}/retire', retire_campaign)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/capture-health', campaign_capture_health)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/first-decisions', campaign_first_decisions)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/analytics', campaign_analytics)
-    app.router.add_get(BASE + '/novig-week', novig_week)
-    app.router.add_post(BASE + '/novig-week', novig_week)
-    app.router.add_post(BASE + '/novig-week/restart', restart_novig_week)
     app.router.add_get(BASE + '/novig-week/report', novig_report)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/price-audit/{ticket_id}', price_audit)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/price-audit/{ticket_id}/screenshot', price_audit_screenshot)
-    app.router.add_get(BASE + '/campaigns/{campaign_id}/convert-to-live', convert_to_live)
-    app.router.add_post(BASE + '/campaigns/{campaign_id}/convert-to-live', convert_to_live)
     app.router.add_get(BASE + '/execution', execution_settings, allow_head=False)
     app.router.add_post(BASE + '/execution/paper/recheck', recheck_paper)
     app.router.add_post(BASE + '/execution/paper/control', novig_paper_control)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/novig-paper/{ticket_id}', novig_paper_result)
-    app.router.add_get(BASE + '/experiment-comparison', compare_experiments)
     app.router.add_get(BASE + "/result-evidence/{result_id}", result_evidence)
     app.router.add_get(BASE + "/runs/{run_id}", run)
     app.router.add_get(BASE + "/runs/{run_id}/official-shadow/{game_id}", official_shadow)

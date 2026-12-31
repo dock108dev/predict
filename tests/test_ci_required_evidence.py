@@ -251,7 +251,7 @@ class RequiredEvidenceTests(unittest.TestCase):
         module = load("required_evidence")
         fast = load("fast_checks")
         for name in (
-            "test_owner_activates_and_reopens_disarmed_configuration",
+            "test_owner_cannot_activate_or_convert_legacy_work",
             "test_week_report_reuses_one_capture_at_two_sizes_and_preserves_pending_grades",
             "test_trade_detail_reopens_frozen_price_audit",
         ):

@@ -243,7 +243,7 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 await route.fulfill(status=404)
 
         async with async_playwright() as runtime:
-            browser = await runtime.chromium.launch()
+            browser = await runtime.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM"))
             page = await browser.new_page(
                 viewport=dict(width=width, height=900),
                 is_mobile=width == 390,
@@ -442,7 +442,7 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             )
             await expect(settings.get_by_role("link")).to_have_count(1)
             await expect(settings.get_by_role("link")).to_have_attribute(
-                "href", "/experiments?campaign=" + "b" * 64 + "&view=convert-to-live"
+                "href", "/admin?section=support&campaign=" + "b" * 64
             )
             await page.get_by_role(
                 "button", name="Stop Paper orders", exact=True
@@ -556,7 +556,7 @@ def test_operations_refreshes_sportsbook_and_keeps_stop_available(width):
                 await route.fulfill(status=404, json={})
 
         async with async_playwright() as playwright:
-            browser = await playwright.chromium.launch()
+            browser = await playwright.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM"))
             page = await browser.new_page(viewport={"width": width, "height": 844})
             await page.clock.install()
             page.on("pageerror", lambda error: errors.append(str(error)))

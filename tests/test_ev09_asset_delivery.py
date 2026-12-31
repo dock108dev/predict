@@ -14,7 +14,7 @@ from tests.test_current_state import owner
 
 
 PUBLIC_DESK_PAGES = {"/": "Markets · Predict", "/data": "Games · Predict", "/games": "Games · Predict",
-                     "/experiments": "Experiments",
+                     "/paper-trading": "Paper Trading · Predict",
                      "/admin": "Predict · Admin"}
 
 
@@ -158,10 +158,10 @@ class Assets(unittest.IsolatedAsyncioTestCase):
             for path, expected, values in (
                 ('/dashboard', '/', {}),
                 ('/?id=exact-existing-contract', '/data', {'id':['exact-existing-contract']}),
-                ('/research?section=experiments&campaign=frozen&run=saved&trade=exact', '/experiments',
-                 {'campaign':['frozen'],'run':['saved'],'trade':['exact']}),
-                ('/experiments/?campaign=frozen&trade_capture=retained_replay', '/experiments',
-                 {'campaign':['frozen'],'trade_capture':['retained_replay']}),
+                ('/research?section=experiments&campaign=frozen&run=saved&trade=exact', '/admin',
+                 {'section':['support'],'campaign':['frozen'],'run':['saved'],'trade':['exact']}),
+                ('/experiments/?campaign=frozen&trade_capture=retained_replay', '/admin',
+                 {'section':['support'],'campaign':['frozen'],'trade_capture':['retained_replay']}),
                 ('/experiments?context=1&offset=10', '/data', {'evidence':['checkpoints'],'context':['1'],'offset':['10']}),
                 ('/research?id=experiment-one&revision=revision-one', '/data', {'id':['experiment-one'],'revision':['revision-one'],'evidence':['checkpoints']}),
                 ('/game?game_key=combined%3Aevent%3Aone&game_capture=captured-one&line=exact-winner', '/data', {'game_key':['combined:event:one'],'game_capture':['captured-one'],'line':['exact-winner']}),
@@ -170,7 +170,7 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 ('/watchlist', '/', {}),
                 ('/games?view=history', '/games', {}),
                 ('/games?view=captures', '/admin', {'section':['sources']}),
-                ('/games?evidence=populations', '/experiments', {}),
+                ('/games?evidence=populations', '/paper-trading', {}),
                 ('/raw-odds?original_bookmaker_id=pinnacle', '/data', {'original_bookmaker_id':['pinnacle'],'reference_scope':['all']}),
                 ('/view/current/research.html?book=pinnacle', '/data', {'book':['pinnacle'],'original_bookmaker_id':['pinnacle'],'reference_scope':['all']}),
                 ('/browse-odds?venue=draftkings&reference_scope=all', '/data', {'venue':['draftkings'],'original_bookmaker_id':['draftkings'],'reference_scope':['all']}),
@@ -273,6 +273,30 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(name=name):
                     response = await client.get(f'/view/current/{name}')
                     self.assertEqual(response.status, 404)
+
+
+    async def test_stale_forms_cannot_write_or_initiate_work(self):
+        async with TestClient(TestServer(self.app())) as client:
+            base = "/api/research/workspace"
+            origin = {"Origin": str(client.make_url("/")).rstrip("/")}
+            with patch("app.dashboard.research_workspace_api.connect") as connect:
+                for action in ("start", "start_main", "start_paper", "start_markets", "start_reviewer"):
+                    payload = dict(action=action, expected_run=None)
+                    if action == "start_reviewer":
+                        payload["rule_id"] = "0"
+                    self.assertEqual((await client.post(base+"/availability", json=payload, headers=origin)).status,405)
+                    self.assertEqual((await client.post("/api/paper-trading/state", json=payload, headers=origin)).status,422)
+                for path in ("/campaigns", "/novig-week", "/novig-week/restart", "/campaigns/old/convert-to-live"):
+                    self.assertIn((await client.post(base+path,json={},headers=origin)).status,(404,405))
+                future = {"cutoff_at":"2099-01-01T00:00:00Z"}
+                response = await client.post(base+"/campaigns/"+'a'*64+"/retire",json=future,headers=origin)
+                self.assertEqual(response.status,422)
+                for path in ("/experiments?view=create","/experiments?view=schedule","/research?view=compare"):
+                    self.assertEqual((await client.get(path)).status,410)
+                for name in ("experiment-workspace.js","availability.js","experiment-workspace.css","novig-experiment.js",
+                             "research-campaigns.js","paper.js","verified-paper.js","experiment-analysis.js"):
+                    self.assertEqual((await client.get("/view/current/"+name)).status,404)
+                connect.assert_not_called()
 
 
 class Composition(unittest.TestCase):

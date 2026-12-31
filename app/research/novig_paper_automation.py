@@ -65,29 +65,6 @@ def _campaign(db, campaign_id=None):
         (POLICY, VARIANT, campaign_id, campaign_id)).fetchone()
 
 
-def carry_control_for_reset(db, prior_campaign_id, next_campaign_id, *, at):
-    for identity in (prior_campaign_id, next_campaign_id):
-        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', ('execution-config:' + identity,))
-    prior = _campaign(db, prior_campaign_id)
-    config = execution._latest_configuration(db, prior_campaign_id)
-    if config is None:
-        return
-    identity = hashed(['execution_configuration', next_campaign_id, 1])
-    db.execute('''INSERT INTO public.execution_configuration(id,campaign_id,version,strategy,risk)
-        VALUES (%s,%s,1,%s,%s)''', (identity, next_campaign_id,
-                                    Jsonb(execution._campaign_strategy(db, next_campaign_id)), Jsonb(config['risk'])))
-    stopped = prior['stopped_at'] or db.execute('''SELECT EXISTS(
-        SELECT 1 FROM public.execution_control control JOIN public.execution_configuration config
-        ON config.id=control.configuration_id WHERE config.campaign_id=%s AND control.environment=%s
-        AND control.stopped) stopped''', (prior_campaign_id, PAPER_ENVIRONMENT)).fetchone()['stopped']
-    if stopped:
-        db.execute('''INSERT INTO public.execution_control(configuration_id,environment,stopped)
-            VALUES (%s,%s,true)''', (identity, PAPER_ENVIRONMENT))
-    if stopped or prior['activated_at']:
-        db.execute('''INSERT INTO public.novig_paper_activation(campaign_id,activated_at,stopped_at)
-            VALUES (%s,%s,%s)''', (next_campaign_id, at if not stopped else None, at if stopped else None))
-
-
 def _cutoff(campaign):
     expiry = stamp(campaign['payload']['expires_at'])
     return min(expiry, campaign['cutoff_at'] or expiry)
@@ -117,26 +94,14 @@ def change_control(db, action):
         if not config:
             raise ValueError('The saved Win $25 strategy is unavailable.')
         at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
-        if action == 'activate':
-            strategy = row['payload']
-            if (strategy.get('experiment_policy') != POLICY or strategy.get('variant') != VARIANT
-                    or F(strategy['target_profit_usd']) != 25 or F(strategy['minimum_ev']) != F(3, 100)
-                    or not stamp(strategy['activation_at']) <= at < _cutoff(row)):
-                raise ValueError('The Win $25 campaign is outside its saved activation window.')
-            if execution._connection(db, config['id'], PAPER_ENVIRONMENT)['stopped'] or row['stopped_at']:
-                raise ValueError('Novig Paper is stopped for this campaign.')
-            # Parse the scoped signing key before persisting an activation.
-            NovigPaper()
-            db.execute('''INSERT INTO public.novig_paper_activation(campaign_id,activated_at)
-                VALUES (%s,%s) ON CONFLICT DO NOTHING''', (campaign_id, at))
-        elif action == 'stop':
+        if action == 'stop':
             execution.stop(db, config['id'], PAPER_ENVIRONMENT)
             db.execute('''INSERT INTO public.novig_paper_activation(campaign_id,activated_at,stopped_at)
                 VALUES (%s,NULL,%s) ON CONFLICT (campaign_id) DO UPDATE
                 SET stopped_at=COALESCE(novig_paper_activation.stopped_at,EXCLUDED.stopped_at)''',
                 (campaign_id, at))
         else:
-            raise ValueError('Choose Activate or Stop for Novig Paper.')
+            raise ValueError('Only Stop is available for Novig Paper.')
         return control(db)
 
 

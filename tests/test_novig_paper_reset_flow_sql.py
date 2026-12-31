@@ -1,5 +1,6 @@
 """Prospective reset through ordered checks and a signed disposable Paper fill."""
 
+from tests import legacy_campaign_fixture
 from copy import deepcopy
 from datetime import timedelta
 from fractions import Fraction
@@ -35,10 +36,10 @@ class NovigPaperResetFlowSQL(WaveFixture):
         with self.connect() as db:
             setup_campaign(db, utc())
             with patch.dict('os.environ', venue.env):
-                control = automation.change_control(db, 'activate')
+                control = legacy_campaign_fixture.activate_orders(db)
             campaign = control['campaign_id']
             if replacement:
-                fresh = paper_campaigns.restart_novig_week(db, campaign)
+                fresh = legacy_campaign_fixture.restart_novig_week(db, campaign)
                 campaign = fresh['id']
                 seed(self, db, venue, label='candidate-search', production_fee=True,
                      target=stamp(fresh['activation_at']) + timedelta(milliseconds=2))
@@ -57,8 +58,8 @@ class NovigPaperResetFlowSQL(WaveFixture):
             intent = automation.read_result(db, campaign, ticket)
             self.assertEqual(intent['status'], 'pending')
             self.assertEqual(bool(intent['intent_id']), queued)
-            replacement = paper_campaigns.restart_novig_week(db, campaign)['id']
-            self.assertEqual(paper_campaigns.restart_novig_week(db, campaign)['id'], replacement)
+            replacement = legacy_campaign_fixture.restart_novig_week(db, campaign)['id']
+            self.assertEqual(legacy_campaign_fixture.restart_novig_week(db, campaign)['id'], replacement)
         for _ in range(2):
             with self.connect() as db:
                 old = novig_week_report.read(db, campaign_id=campaign, export=True)
@@ -127,6 +128,23 @@ class NovigPaperResetFlowSQL(WaveFixture):
             paper_campaigns.retire(db, campaign, dict(cutoff_at=cutoff.isoformat()))
             self._check_cutoff(db, campaign, ticket, cutoff, 'paper_campaign_retired')
 
+    def test_stop_schedule_fences_decisions_and_signed_dispatch_before_enable(self):
+        from app.storage import paper_control
+
+        venue, campaign, ticket = self._handoff()
+        with self.connect() as owner, self.connect() as worker:
+            with owner.transaction():
+                paper_campaigns.retire(owner, campaign, dict(cutoff_at=None))
+                assert not worker.execute('SELECT pg_try_advisory_xact_lock(%s) held',
+                                          (paper_board.DISPATCH_LOCK,)).fetchone()['held']
+                assert not worker.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) held',
+                                          ('execution-paper-stop:' + campaign,)).fetchone()['held']
+                assert not paper_control.read(worker)['can_enable']
+            assert paper_control.read(worker)['can_enable']
+            automation.tick(self.connect, adapter_factory=venue.adapter)
+            assert automation.read_result(worker, campaign, ticket)['status'] == 'skipped'
+            assert not venue.posts
+
     def test_unpolled_handoff_expires_with_its_campaign(self):
         _, campaign, ticket = self._handoff()
         with self.connect() as db:
@@ -141,7 +159,7 @@ class NovigPaperResetFlowSQL(WaveFixture):
             first = automation.read_result(db, campaign, ticket)
             self.assertIsNotNone(first['dispatched_at'])
             saved = fingerprint(db)
-            replacement = paper_campaigns.restart_novig_week(db, campaign)['id']
+            replacement = legacy_campaign_fixture.restart_novig_week(db, campaign)['id']
         automation.tick(self.connect, adapter_factory=venue.adapter)
         with self.connect() as db:
             self.assertEqual(automation.read_result(db, campaign, ticket)['status'], 'awaiting_reconciliation')
@@ -167,18 +185,18 @@ class NovigPaperResetFlowSQL(WaveFixture):
             with self.connect() as db:
                 setup_campaign(db, utc())
                 with patch.dict('os.environ', venue.env):
-                    self.assertEqual(automation.change_control(db, 'activate')['state'], 'active')
+                    self.assertEqual(legacy_campaign_fixture.activate_orders(db)['state'], 'active')
                 old = automation.control(db)
                 seed(self, db, venue, label='original-run')
                 self.assertGreater(paper_board.publish(db), 0)
                 original_rows = committed_rows(db, old['campaign_id'])
                 self.assertEqual(len(original_rows), 1)
 
-                fresh = paper_campaigns.restart_novig_week(db, old['campaign_id'])
+                fresh = legacy_campaign_fixture.restart_novig_week(db, old['campaign_id'])
                 campaign = fresh['id']
                 self.assertNotEqual(campaign, old['campaign_id'])
                 self.assertEqual(fresh['expires_at'], old['cutoff_at'])
-                self.assertEqual(paper_campaigns.restart_novig_week(db, old['campaign_id'])['id'], campaign)
+                self.assertEqual(legacy_campaign_fixture.restart_novig_week(db, old['campaign_id'])['id'], campaign)
                 self.assertEqual(committed_rows(db, campaign), [])
                 self.assertEqual(automation.control(db)['campaign_id'], campaign)
                 self.assertEqual(automation.control(db)['state'], 'active')

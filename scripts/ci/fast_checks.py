@@ -410,7 +410,7 @@ def plan(root, paths, *, broad=False):
             "app/research/experiment_analytics.py",
             "app/research/experiment_models.py",
             "app/dashboard/research_workspace_api.py",
-            "app/dashboard/opportunity_static/current/experiment-analysis.js",
+            "app/dashboard/opportunity_static/current/paper-chart.js",
         ):
             pure.update(
                 {

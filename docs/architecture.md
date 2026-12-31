@@ -1,7 +1,7 @@
 # Architecture and data
 
 The data process owns source collection, admission and affected-game calculations.
-The web process serves Markets, Games, Experiments and Admin from committed PostgreSQL
+The web process serves Markets, Games, Paper Trading and Admin from committed PostgreSQL
 records and local owner settings. Archive export and paper grading consume admitted
 observations through their own workflows. Scanner previews run in checkout fixtures.
 [Current pregame](current-pregame.md) · [Runtime](data-app-runtime-contract.md)
@@ -14,11 +14,10 @@ observations through their own workflows. Scanner previews run in checkout fixtu
   Authoritative changes and kickoff govern eligibility. A known continuity loss
   preserves observed odds and EV and requires an execution recheck. Publication
   notices refresh the committed board.
-- **Experiments** (`/experiments`) saves versioned
-  definitions and scheduled campaigns, replays retained Eastern game dates, and
-  displays versioned paper results. Fixed-profit and Kelly runs can share frozen
-  capture inputs while retaining their own tickets and outcomes. Exact evidence
-  and report exports use the selected run and result revision.
+- **Paper Trading** (`/paper-trading`) reads offers, decisions, simulated
+  trades and results across eligible periods. Dates and filters affect the
+  report only. Enable, Stop and prospective rule changes check current owner
+  state. Older policies retain their own decisions and financial evidence.
 - **Games** (`/games`) groups saved markets by game, market family and period
   before pagination. Exact `/data` bookmarks retain their evidence context.
   The offer inspector opens exact revisions, source receipts, historical pulls
@@ -31,11 +30,11 @@ observations through their own workflows. Scanner previews run in checkout fixtu
 The browser reads stored data during ordinary navigation, refresh and inspection.
 Saved comparisons preserve their original capture, fee assumptions and revision.
 Opportunities bookmarks open Dashboard. Browse, game and replay bookmarks open Data.
-Legacy `/settings` opens `/admin?section=operations`. A `/research` campaign
-bookmark opens Experiments. A research ID with a revision, or an Experiments
-ID or context, opens `/data?evidence=checkpoints`. The [router](../app/dashboard/workspace_routes.py)
-retains approved selection fields and drops arbitrary redirect parameters.
-[Workspace guide](personal-data-workspace.md) · [Paper experiments](paper-experiments.md)
+Legacy `/settings` opens `/admin?section=operations`. Generic `/research` and
+`/experiments` entries open Paper Trading. **Admin → Support** resolves exact
+paper evidence. A research ID and revision open Data checkpoints. The
+[router](../app/dashboard/workspace_routes.py) rejects obsolete launch links.
+[Workspace guide](personal-data-workspace.md) · [Paper Trading](paper-trading.md) · [Earlier policies](paper-experiments.md)
 
 ## Product boundary
 
@@ -195,7 +194,7 @@ a Dashboard quote. Verify exchange movement at the original probability
 and compare with a fresh read of already-admitted SGO inputs.
 
 The [report](../app/research/availability_report.py) reads only the selected
-run. See [owner workflow](personal-data-workspace.md#exchange-availability).
+run. See [owner workflow](personal-data-workspace.md#paper-trading).
 The web role changes study controls and resolves pending work on Stop.
 The collector records observations and verification. Migration 165
 invalidates only the two venues’ mutable heads until a new receipt arrives.
@@ -263,13 +262,16 @@ See the [regression checks](development.md#markets-delivery-under-concurrent-wri
 
 | Installed surface | Responsibility |
 | --- | --- |
-| `/`, `/experiments` | Dashboard and paper campaigns, replays and results |
+| `/`, `/paper-trading` | Markets and the continuous Paper Trading workspace |
+| `GET /api/paper-trading/history` | Date-scoped history, filters and matching CSV downloads |
+| `GET` and `POST /api/paper-trading/state` | Current operating state and protected owner actions |
+| `/admin?section=support`, `GET /api/paper-trading/support` | Diagnostics and exact retained evidence |
 | `/games`, `/data` | Saved markets, exact offers, original receipts and retained evidence |
 | `/admin` | Administration overview and investigation tools |
 | `/admin?section=operations` | Collection, Paper controls, sources, usage, holds and storage |
 | `/admin?section=calculations` | Fee assumptions |
 | `/api/research/dashboard`, `/api/research/dashboard-updates`, `/api/research/dashboard-liquidity` | Committed Dashboard reads, Novig publication notices and scoped amount evaluation |
-| `/api/research/workspace/campaigns` and related campaign and run routes | Experiment definitions, versioned results and exact saved evidence |
+| `/api/research/workspace/availability` and retained campaign and report readers | Exact historical observations, policy-specific exports and saved results |
 | `/api/research/data-upcoming`, `/api/research/games`, `/api/research/game`, `/api/research/markets`, `/api/research/market` | Current main lines, grouped Data reads and selected acquisition evidence |
 | `/api/raw/prices`, `/api/raw/inputs` | Retained raw price and source evidence reads |
 | `/api/odds-replay`, `/api/workspace/session` | Saved captures and retained sessions with revision-bound details |
@@ -353,13 +355,14 @@ Paths are relative to `app/`.
 | Domain | Authoritative modules |
 | --- | --- |
 | Entry points and workspace routes | `dashboard/opportunity_board.py`, `dashboard/workspace_app.py`, `dashboard/workspace_routes.py` |
-| Workbench and paper results | `dashboard/research_workspace_api.py`, `research/workspace.py`, `research/paper_campaigns.py`, `dashboard/paper_results_view.py` |
+| Paper Trading | `storage/paper_control.py`, `storage/paper_configuration.py`, `research/paper_history.py`, `dashboard/paper_support.py` |
+| Historical reports and paper evidence | `dashboard/research_workspace_api.py`, `research/workspace.py`, `research/paper_campaigns.py`, `dashboard/paper_results_view.py` |
 | Dashboard publication | `storage/native_trading.py` commits native observations, publishes changes and exposes the read entry points. `storage/native_trading_values.py` computes exact values for the committed basis and retained calculations. |
 | Committed reads | `dashboard/research_api.py` owns the read-only repeatable-read transaction and SQL clock. `storage/native_trading_dashboard.py` selects heads, batches missing depth and display evidence, and assembles the response in that transaction. Data and research consume its current-offer reads. |
 | Eligibility | `storage/native_trading_eligibility.py` classifies heads and applies the ordered price, execution, odds and size checks for both ranking and pin explanations. `storage/native_trading_quote.py` owns production quote authority and deadline reasons. |
 | Display evidence | `storage/native_trading_projection.py` turns the supplied heads and hydrated views into display rows, saved evidence, tracked pins and arrivals. It performs no SQL. |
 | Page publication | `dashboard/dashboard_snapshot.py` groups complete bets, filters and orders pages at read time. `dashboard/dashboard_worktable.py` owns refresh, overlay generations, cache validity and publication wakeups. |
-| Live paper decision inputs | `storage/native_trading_paper.py` consumes committed heads and sizing evidence for `research/paper_board.py`. The Dashboard can run without any configured experiments. Study checkpoint schedules never determine board eligibility or publication priority. |
+| Live paper decision inputs | `storage/native_trading_paper.py` consumes committed heads and sizing evidence for `research/paper_board.py`. Markets runs independently of Paper Trading. Study checkpoint schedules never determine board eligibility or publication priority. |
 | Dashboard browser selection | In `dashboard/opportunity_static/current/`, `dashboard-eligibility.js` projects a quote for the selected view and time, including exact pins, interruption and saved evidence. `dashboard-page.js` selects and orders visible quotes from the packet and a sampled clock and lane state. It computes the next display boundary. |
 | Dashboard controller | `dashboard.js` owns request generations, subscriptions, timers, focus, pointer protection and DOM updates. `dashboard-committed.js` reconciles scoped packets by exact identity. `research-tools.js` refreshes open details and preserves original export evidence. |
 | Data views and evidence | `dashboard/research_api.py`, `storage/market_board.py`, `storage/acquisition_snapshot.py`, `storage/research_catalog.py`, `dashboard/replay_api.py` |
@@ -462,7 +465,7 @@ See [acquisition](acquisition.md) for ownership, capacity and completeness limit
 | SportsGameOdds discovery scope | `app/collection/sportsgameodds_worker.py`, `app/collection/sportsgameodds_adapter.py` | The worker builds the exact request used across a cursor walk. The adapter owns the supported leagues and page bounds. | Worker, transport, checkpoint restore, accounting and SQL admission. |
 | The Odds API featured market keys | `app/collection/current_aggregate_policy.py` | Maps the product market families to their provider request keys. | Configuration, scheduler, quota declarations, quote admission and coverage reporting. |
 | Persisted current event and contract identity | `app/storage/current_rows.py` | Builds the identifiers used to persist and find exact event and contract rows. | Admission, desk overlays, ordinary publication, Scanner and Coverage. |
-| Ordinary page and API routing | `app/dashboard/workspace_routes.py` and `app/dashboard/workspace_app.py` | Mounts Markets, Games, Experiments and Admin and keeps compatibility redirects in one place. The pregame API and retained readers have independent handlers. | `opportunity_board`, workspace navigation and saved bookmarks. |
+| Ordinary page and API routing | `app/dashboard/workspace_routes.py` and `app/dashboard/workspace_app.py` | Mounts the four workspace destinations and handles saved links. The pregame API and retained readers have independent handlers. | `opportunity_board`, workspace navigation and saved bookmarks. |
 | Desk and replay phase selection | `app/dashboard/snapshot_display.py` | Applies the pregame boundary consistently to selected rows and related games and pairs. | Current and captured snapshot reads, replay lists and replay details. |
 | Best sportsbook payout and two-sided de-vig | `app/comparison/sgo_reference.py` | Owns the book order, tie-break, exact American-price parsing and normalization of a qualified pair. | Settlement-reviewed SGO reference, direct public book estimates, Browse odds and same-frame SGO baseline. |
 | Desk sportsbook line selection and enrichment | `app/dashboard/desk_sportsbooks.py` | Matches sportsbook prices to the exact displayed live line and applies live freshness. | Live snapshot list and Quote Quality. |

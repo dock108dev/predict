@@ -100,7 +100,7 @@ Upcoming shows the last observed ask and size, the observation time, and the
 recorded EV when one is available. Reaching a quote's freshness deadline does
 not trigger a browser refresh or remove those observations. The same quote can
 be inspected in Data, and a paper decision without sufficient execution
-evidence retains the observed inputs in Experiments. The Ranked EV view and
+evidence retains its observed inputs in Support. The Ranked EV view and
 paper fills use their execution qualification rules at read or decision time.
 
 An ordinary paid SportsGameOdds request uses the time left in its collection

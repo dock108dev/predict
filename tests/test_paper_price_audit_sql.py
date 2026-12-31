@@ -1,3 +1,4 @@
+from tests import legacy_campaign_fixture
 from datetime import timedelta
 from threading import Event
 from unittest import skipUnless
@@ -34,7 +35,7 @@ class PaperPriceAuditSQL(WaveFixture):
 
         market_id = 'audit-exact-ask'
         with self.connect() as db:
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
             campaign = week['id']
             comparison = next(item['id'] for item in week['variants'] if item['key'] == 'win_5')
             now = experiment.utc()

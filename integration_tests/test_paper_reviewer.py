@@ -4,6 +4,7 @@ from email.utils import format_datetime
 from fractions import Fraction as F
 from io import BytesIO
 
+from app.storage import paper_control
 from app.comparison.paper_rules import DEFAULTS
 from app.research import availability_report
 from app.research.workspace import SelectionError
@@ -43,7 +44,7 @@ class PaperReviewer(LatestBoardFixture):
         with self.connect() as db:
             publish(db, minutes=120, alternate=False)
             native, = db.execute('SELECT id,canonical_game_id FROM native_trading_offer').fetchall()
-            rid = availability.control(db, 'start_reviewer', None, '0')['run_id']
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
             packet = db.execute("SELECT id,accepted_at FROM market_delivery").fetchone()
             assert market_opportunities.maintain(db)
             first, = db.execute("SELECT * FROM market_opportunity_revision").fetchall()
@@ -73,7 +74,7 @@ class PaperReviewer(LatestBoardFixture):
                 with self.assertRaises(psycopg.errors.CheckViolation), db.transaction():
                     db.execute(query)
             self.assertRaises(SelectionError, paper_configuration.change, db, 'apply_rules', rid, applied['rule_id'], DEFAULTS)
-            availability.control(db,'stop',rid)
+            paper_control.command(db, 'stop', rid)
             market_opportunities.maintain(db)
             with db.transaction():
                 report = availability_report.read(db,run_id=rid)
@@ -115,7 +116,7 @@ class PaperReviewer(LatestBoardFixture):
 
         with self.connect() as db:
             kickoff = publish(db, minutes=120, alternate=False, price='.49', qty='1')
-            rid = availability.control(db,'start_reviewer',None)['run_id']
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
             market_opportunities.maintain(db)
             update_offer(db,1,'.49','1')
             first, = db.execute('SELECT * FROM market_opportunity_revision').fetchall()
@@ -152,7 +153,7 @@ class PaperReviewer(LatestBoardFixture):
     async def test_rule_revisions_cannot_reopen_unchanged_comparison(self):
         with self.connect() as db:
             publish(db, alternate=False, price='.47')
-            rid = availability.control(db, 'start_reviewer', None, '0')['run_id']
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
             market_opportunities.maintain(db)
             await fail_comparison(db)
 
@@ -186,7 +187,7 @@ class PaperReviewer(LatestBoardFixture):
             publish(db, alternate=False, price='.47', qty='50')
             draft = dict(DEFAULTS, minimum_quantity=55)
             version = paper_configuration.change(db, 'apply_rules', None, '0', draft)['rule_id']
-            rid = availability.control(db, 'start_reviewer', None, version)['run_id']
+            rid = paper_control.command(db, 'enable', None, version)['run_id']
             market_opportunities.maintain(db)
             await fail_comparison(db)
             update_offer(db, 1, '.47', '55')
@@ -206,7 +207,7 @@ class PaperReviewer(LatestBoardFixture):
 
         with self.connect() as db:
             publish(db, alternate=True)
-            rid = availability.control(db,'start_reviewer',None,'0')['run_id']
+            rid = paper_control.command(db, 'enable', None,'0')['run_id']
             classify = main_first.classify
 
             def missing(record, ref, inputs, at):
@@ -238,3 +239,136 @@ class PaperReviewer(LatestBoardFixture):
                 assert not reason
                 assert 0 < F(original['markets']['ev']) == 2*probability-1 < F('0.00005')
                 assert not original['markets']['purchase_range']
+
+
+class PaperControls(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            db.execute("""TRUNCATE availability_run, paper_rule, data_runtime, paper_campaign,
+                ev_experiment_game, native_trading_offer, native_trading_snapshot,
+                current_event, sgo_quote_revision CASCADE""")
+
+    async def test_health_does_not_own_enablement_or_clear_a_source_hold(self):
+        from psycopg.types.json import Jsonb
+        from app.storage import database_roles
+
+        with self.connect() as db:
+            with db.transaction():
+                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                state = paper_control.read(db)
+            assert state['can_enable'] and state['rules'] == DEFAULTS
+            assert not state['enabled'] and not state['can_proceed'] and not state['expected_run']
+            for retired in ('start', 'start_paper', 'start_main', 'start_markets', 'start_reviewer'):
+                self.assertRaises(SelectionError, paper_control.command, db, retired, None, '0')
+            self.assertRaises(SelectionError, paper_control.command, db, 'enable', None, '1')
+            assert not availability.active_run(db)
+            with db.transaction(force_rollback=True):
+                paper_control.command(db, 'enable', None, '0')
+            assert not availability.active_run(db)
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
+            state = paper_control.read(db)
+            assert state['enabled'] and not state['can_enable'] and not state['can_proceed']
+            assert (state['worker'], state['collection']) == ('unavailable', 'unavailable')
+            lanes = {key: dict(state='receiving') for key in
+                     ('kalshi_rest', 'polymarket_us_rest', 'polymarket_us_stream', 'sportsgameodds')}
+            status = dict(worker_health=dict(quote_lanes=lanes))
+            db.execute("""INSERT INTO data_runtime
+                (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,status,fingerprint)
+                VALUES ('paper',1,now(),now(),'running','{}','{}',true,%s,'fixture')""", (Jsonb(status),))
+            db.execute("UPDATE availability_run SET worker_at=now()-interval '10 minutes'")
+            stale = paper_control.read(db)
+            assert (stale['worker'], stale['collection']) == ('stale', 'active')
+            assert stale['enabled'] and not stale['can_proceed']
+            db.execute('UPDATE availability_run SET worker_at=now(),pressure=true')
+            assert paper_control.read(db)['pressure']
+            db.execute('UPDATE availability_run SET pressure=false')
+            assert paper_control.read(db)['can_proceed']
+            with db.transaction(force_rollback=True):
+                db.execute("""UPDATE data_runtime SET paused_sources='["kalshi"]'""")
+                assert paper_control.read(db)['can_proceed']
+                db.execute("""UPDATE data_runtime SET paused_sources='["kalshi","polymarket_us"]'""")
+                assert not paper_control.read(db)['can_proceed']
+                db.execute("""UPDATE data_runtime SET paused_sources='[]'""")
+                db.execute("""INSERT INTO current_row_state(kind,identity,state,received_at)
+                    VALUES ('source','sportsgameodds','{"state":"accounting_hold"}',now()::text)""")
+                interrupted = paper_control.read(db)
+                assert interrupted['collection'] == 'active' and not interrupted['can_proceed']
+                assert any('reference interrupted' in msg for msg in interrupted['blockers'])
+            status['sources'] = [dict(provider='sportsgameodds', metrics=dict(objects=dict(paused=True, held=3)))]
+            hold = db.execute("""UPDATE data_runtime SET paused_sources='["kalshi"]',status=%s
+                RETURNING paused_sources,status""", (Jsonb(status),)).fetchone()
+            database_roles.enable(db)
+            db.execute('SET ROLE predict_web')
+            blocked = paper_control.read(db)
+            assert blocked['health']['kalshi_rest'] == 'paused' and blocked['held_objects'] == 3
+            assert not blocked['can_proceed'] and any('credit hold' in msg for msg in blocked['blockers'])
+            paper_control.command(db, 'stop', rid)
+            state = paper_control.read(db)
+            assert state['can_enable'] and not state['enabled']
+        with self.connect() as db:
+            second = paper_control.command(db, 'enable', rid, '0')['run_id']
+            self.assertRaises(SelectionError, paper_control.command, db, 'stop', rid)
+            self.assertRaises(SelectionError, paper_control.command, db, 'enable', rid, '0')
+            self.assertRaises(SelectionError, paper_configuration.change, db,
+                              'apply_rules', rid, '0', dict(DEFAULTS, main_minutes=90))
+            assert paper_control.read(db)['expected_run'] == second
+            assert db.execute('SELECT paused_sources,status FROM data_runtime').fetchone() == hold
+            assert not db.execute('SELECT 1 FROM execution_control').fetchone()
+
+    async def test_active_schedule_and_legacy_checks_require_separate_stops(self):
+        from app.research import paper_campaigns
+        from tests.availability_fixture import legacy_control
+
+        with self.connect() as db:
+            prior = legacy_control(db, 'start_markets', None)['run_id']
+            db.execute("""INSERT INTO paper_campaign(id, payload, payload_bytes) VALUES
+                ('scheduled', '{"name":"Prices","start_date":"2001-01-01","end_date":"2099-01-01"}', 70)""")
+            old = paper_control.read(db)
+            assert old['legacy'] == 'Markets' and old['worker'] == 'unavailable'
+            assert not old['enabled'] and not old['can_enable']
+            self.assertRaises(SelectionError, paper_control.command, db, 'enable', prior, '0')
+            assert paper_control.read(db)['expected_run'] == prior
+            paper_control.command(db, 'stop', prior)
+            stopped = paper_control.read(db)
+            assert not stopped['legacy'] and not stopped['can_enable']
+            assert [row['name'] for row in stopped['schedules']] == ['Prices']
+            self.assertRaises(SelectionError, paper_control.command, db, 'enable', prior, '0')
+            paper_campaigns.retire(db, 'scheduled', dict(cutoff_at=None))
+            assert paper_control.read(db)['can_enable']
+
+    async def test_legacy_purchase_blocks_reviewer_before_any_new_dispatch(self):
+        from app.collection import availability_worker
+        from app.storage import availability_jobs, verified_paper, paper_game
+        from tests.availability_fixture import legacy_control
+
+        with self.connect() as db:
+            publish(db, alternate=False)
+            prior = legacy_control(db, 'start_markets', None)['run_id']
+            market_opportunities.maintain(db)
+            async with transport(response) as native:
+                await verify(db, native)
+                job = verified_paper.claim(db, 'kalshi')
+                assert job
+                await availability_worker._verify_one(db, native, job)
+            first = db.execute('SELECT * FROM verified_paper_attempt').fetchone()
+            assert first['status'] == 'filled' and not first['grade']
+            paper_control.command(db, 'stop', prior)
+            market_opportunities.maintain(db)
+        with self.connect() as db:
+            original = job['original']
+            replacement = dict(original, record=dict(original['record'], event=dict(
+                original['record']['event'], id='replacement')), game_link=dict(
+                original['game_link'], canonical_game_id='new', sgo_event_id='other'))
+            assert paper_game.purchased(db, [replacement])
+            later = (now() + timedelta(days=2)).isoformat()
+            rematch = dict(replacement, game_link=dict(replacement['game_link'], native_start=later,
+                           sgo_start=later, sgo_prior_start=None, sgo_original_start=None))
+            assert not paper_game.purchased(db, [rematch])
+            current = paper_control.command(db, 'enable', prior, '0')['run_id']
+            assert market_opportunities.maintain(db)
+            assert db.execute('SELECT status FROM market_opportunity_revision WHERE run_id=%s',
+                              (current,)).fetchone()['status'] == 'already_filled'
+            assert not availability_checks.claim_event(db) and not availability_jobs.claim(db, 'kalshi')
+            assert not verified_paper.claim(db, 'kalshi')
+            assert db.execute('SELECT * FROM verified_paper_attempt').fetchall() == [first]
+            assert not db.execute('SELECT 1 FROM paper_game_claim').fetchall()

@@ -1,11 +1,9 @@
-# Markets paper experiment
+# Earlier Markets policy and replay evidence
 
-This guide describes the earlier `markets-1` policy. For new starts see
-[Paper Trading](paper-trading.md).
-
-In **Experiments**, choose **Review Markets experiment**. Starting this policy
-can consume sportsbook credits. The feature is opt-in. Deploying the code
-does not start an experiment, buy a contract or change an existing run.
+This guide describes the retained `markets-1` policy. New activation of that
+policy is retired. Use [Paper Trading](paper-trading.md) to identify any work
+that remains active. Opening history leaves it unchanged. **Admin → Support**
+provides the original policy, offer revisions, checks and exports.
 
 ## Read a run
 
@@ -43,35 +41,20 @@ evidence and remains unavailable in the ordinary report.
 
 ## Trace a missed purchase
 
-1. Open **Decisions** for the run and expand the game. The counts
-   describe frozen comparisons, contenders, selections and purchases. Use
-   **Inspect opportunities and both requests** for that exact game, including
-   positives that never reached a comparison.
-2. In **Checks → Opportunities**, compare both coverage ratios. Select **Inspect
-   purchase-range gaps** to see every uncovered interval in the current
-   selection. Each contributes one reason from its last in-range revision
-   and, if admitted, the last attempt on that revision. A later weak price
-   can change the latest outcome. It cannot explain an earlier gap. A
-   pending check can still finish. A stopped or superseded record describes
-   how work ended and may leave the original wait unexplained.
-3. Expand the interval. Compare the exchange and SportsGameOdds send
-   clocks on the same check. A claim alone supplies neither. Missing clocks
-   mean no recorded dispatch. Unknown causes stay unknown. A refusal,
-   missing exact pair or expired book cannot establish negative economics.
-   A timely, usable pair and book can still fail on price, depth, odds or EV.
-4. In **Diagnostics**, read exchange failures separately for verification
-   and execution. The exchange response may have passed before the book
-   expired at the combined decision. The timeline keeps both findings.
-   Selection still needs a separate execution book. Check its request
-   and the final paper reason even when no execution was sent.
-
-**Diagnostics → Discovery** counts optional readings. One
-line can appear in many samples. Missing samples leave conditions unknown.
-A quote aged 31 seconds can give two stale readings and one positive
-interval with a successful independent check and purchase. The original
-quote can establish discovery while its other inputs remain eligible.
-It cannot authorize execution. Historical Main-first runs use their own
-sampled qualification rules, including original exchange freshness.
+1. In **Admin → Support**, find the original offer ID or observation date.
+   Match the game, line, observation time and policy before opening a revision.
+   Check original prices, admission failures and any later corroboration.
+2. Follow each observation to the saved checks. Compare the exchange and
+   SportsGameOdds send clocks on the same attempt. A claim or reservation
+   alone cannot establish dispatch. A refusal, missing exact pair or expired
+   book cannot establish negative economics.
+3. Read the combined decision and any separate execution evidence. A timely
+   exchange response can still expire before the combined decision. A
+   purchase requires its own fresh execution book. Inspect the execution
+   reason even if no order book request was sent.
+4. Inspect the period's delivery positions, gaps and recovery observations.
+   Optional samples can repeatedly observe the same positive interval. They
+   cannot prove complete discovery or authorize a purchase.
 
 The full ZIP ignores display filters and fixes one report cutoff. Filter
 `intervals.csv` on `range_gap_reason` and follow `range_gap_revision_id`
@@ -141,15 +124,17 @@ scheduling tradeoff and the assumptions behind each simulation. See also
 
 ## Rollout and recovery
 
-1. Apply migrations 170 and 171 and refresh the normal web and collector
-   grants before enabling new starts. Retain the version-aware workers,
-   readers and grade history. The new settings version is `markets-1`.
+1. Preserve migrations 170 and 171, the original role grants, delivery
+   cursors, protected decisions, grade history and compatible workers.
+   Follow the [current transition procedure](paper-trading.md) before
+   changing any active work.
 2. Verify provider entitlement, ordinary collection cadence, storage
-   runway and source health before a separately authorized start. Compare
-   publication tails, oldest pending input, ordinary starts and purchase-range
-   coverage per venue and game against the same ordinary-only workload.
-   Keep the policy stopped until the owner accepts the measured residual
-   publication delay and records a decision on [#215](https://github.com/dock108dev/predict/issues/215).
+   runway and source health before any separately authorized transition.
+   Compare publication delays, oldest pending input, ordinary starts and
+   purchase-range coverage per venue and game against the same ordinary-only
+   workload.
+   New Paper Trading requires owner review of the measured residual
+   publication delay and a decision on [#215](https://github.com/dock108dev/predict/issues/215).
    A simulation cannot guarantee enough headroom for a particular slate.
 3. The delivery consumer uses one predecessor chain per venue, shared
    source updates and authority changes. It commits progress with the
@@ -161,11 +146,11 @@ scheduling tradeoff and the assumptions behind each simulation. See also
    expiries. One fill per run and game remains the constraint.
 4. The delivery queue and timers have a 32 MiB sublimit inside the existing
    128 MiB study budget. A damaged packet, missing predecessor or exhausted
-   capacity can halt the run. Preserve the gap and evidence. Stop the
-   experiment and inspect the last contiguous input and storage runway.
-   A restart can resume intact unacknowledged work. Never clear a gap to
-   claim completeness or resend an uncertain paid request.
-5. To back out, use **Stop**, keep new starts disabled operationally and
+   capacity can halt delivery. Preserve the gap and evidence. Inspect the
+   last contiguous input and storage runway. A restart can resume intact
+   unacknowledged work. Never clear a gap to claim completeness or resend an
+   uncertain paid request.
+5. To back out with owner approval, use the targeted **Stop** and
    verify no new sends or fills. Keep the compatible reader and grader
    running for pending outcomes, corrections and exports. Do not reverse
    the schema or delete acted-on history. Record rollout observations on

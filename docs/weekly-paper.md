@@ -1,27 +1,20 @@
 # Weekly verified-paper evaluation
 
-For the current reviewer, start with [Paper Trading](paper-trading.md).
-The Markets study controls below apply to historical policies.
-
-Use **Experiments → Results** for Main-first and Markets. Earlier verified
-paper runs call this **Performance**. The weekly report
-adds operating days, related positions, coverage, forecast errors and changes
-since the prior export. The command only reads local files. It makes no
-requests, schedules no work and has no database or trading connection.
+Use [Paper Trading](paper-trading.md) for date-filtered review across
+periods. For a reproducible offline report, use **Admin → Support** and
+save one complete period at a time. Keep incompatible policies separate.
+The offline reader adds operating days, related positions, coverage,
+forecast errors and changes since a prior export. It reads local files
+without database, trading or provider access.
 
 ## Markets paper runs
 
-Open **Experiments → Availability study** and select the existing Markets
-run. **Review Markets experiment** shows the policy before any explicit
-Start. Starting a new run can consume sportsbook credits. It never places
-a real order. Stop ends new purchases. Scores and corrections can still
-change the results of earlier fills.
+Locate the original record in Support by date, offer or exact identifier.
+Inspect the revision, source clocks, original valuation, independent checks,
+comparison and grade history. Later corrections can change an earlier fill.
 
-In **Checks → Opportunities**, choose a game, exchange or latest outcome and use
-**Apply**. Expand a row for each revision, its source clocks, the original
-Markets valuation, the independent checks, comparison and grade history.
 Markets uses a $25 net-profit target and exact after-fee EV above zero.
-The strategy models up to $10 risk including fees. Different sizing can
+The default strategy models up to $10 risk including fees. Different sizing can
 change the sign of a tiny EV. Only verified terms can qualify a purchase.
 A positive interval counts once even across multiple revisions or attempts.
 A return after an observed nonpositive price or withdrawal starts another
@@ -41,7 +34,7 @@ revision checked before a +4% revision counts toward overall coverage.
 It cannot credit the +4% revision with a purchase-range check. A shared
 sportsbook request can cover two members for a single charge. A missing
 denominator shows Unavailable. An empty list during a gap cannot establish
-a measured zero. Use **Diagnostics → Coverage** for health and timing.
+a measured zero. Use Support for delivery gaps and recovery evidence.
 Milestones can overlap. Latest outcomes partition the displayed population.
 Results compares wins and losses only, using the same all-in risk for
 both rates. Pushes and voids are settled separately. An unresolved grade
@@ -49,7 +42,8 @@ or pending correction stays outside the comparison.
 
 ### Save a Markets snapshot
 
-**Full ZIP** includes the entire run, even from a filtered list.
+Open **Inspect period, incidents and full export** from the saved evidence.
+**Export full period ZIP** includes the entire period regardless of filters.
 If the ledger or a grade changes between reads, refresh before continuing.
 Keep each downloaded ZIP in a separate private folder. Prior snapshots
 preserve the results that were visible at their cutoff.
@@ -70,30 +64,17 @@ preserve the results that were visible at their cutoff.
   would double-count corrected purchases.
 
 Extract `context.json` and `opportunities.csv` from the same ZIP for the
-[offline command](#generate-a-snapshot). Use `opportunities.csv` in place of
-`all.csv`. **Check history** exports single-table diagnostics for the chosen
-filters. A filtered CSV cannot substitute for the complete snapshot.
+[offline command](#generate-a-snapshot). A filtered daily CSV cannot substitute for this complete snapshot.
 
 ## Save earlier verified-paper evidence
 
-1. In the signed-in app, select the existing verified paper run. Open
-   **Opportunities**, clear filters and use the full run. Save its JSON
-   response from the browser network panel as `context.json`. This is the
-   GET of `/api/research/workspace/availability?run=RUN_ID`. Record the
-   observation cutoff (`through`) and snapshot time (`as_of`). Use a fresh
-   directory in ignored local storage for each snapshot. Never commit
-   private inputs, results, service addresses or session data.
-2. Use **Export CSV** on the same unfiltered Opportunities screen. Save the
-   download as `all.csv`. Check the export request for the same run and
-   cutoff. Active or Settled exports omit other observations.
-3. Check the visible Performance totals against the saved files. A cutoff
-   limits observation IDs. Grades, gaps and pending requests can change
-   between reads. The script checks run, cutoff, observation counts,
-   first attempts and Performance totals and series. A grade observed
-   after the JSON timestamp or a mismatch requires a fresh pair of files.
-   A correction that leaves the same state and money can only be identified
-   with the saved result IDs. Keep each pair and its acquisition times.
-   Never reconstruct an older grade by exporting its cutoff again.
+For earlier verified-paper and Main-first records, open the exact period
+in Support. Save the full ZIP and extract `context.json` and
+`opportunities.csv` together. These files capture the same read-only
+transaction. Keep the original ZIP, acquisition time and result IDs.
+A repeated download can include corrections even if the observation
+cutoff stays the same. Never combine files from different downloads.
+Keep private inputs, results, service addresses and session data out of Git.
 
 ## Generate a snapshot
 
@@ -103,15 +84,15 @@ private local folders. Omit the final option for the first report.
 ```sh
 current=.local/weekly/current-snapshot
 prior=.local/weekly/previous-snapshot
-.venv/bin/python -m scripts.weekly_paper "$current/all.csv" "$current/context.json" \
-  "$current/results" --prior "$prior/all.csv"
+.venv/bin/python -m scripts.weekly_paper "$current/opportunities.csv" "$current/context.json" \
+  "$current/results" --prior "$prior/opportunities.csv"
 ```
 
 The destination must be new. Open `results/index.html` locally. Tables
 scroll horizontally and have a keyboard focus target. `results/report.json`
 retains exact fractional values, source file hashes, cumulative results and
 changed grade references. Review any unexpected movement with the saved
-execution and **Inspect** evidence. The prior export is for detecting
+execution and Support evidence. The prior export is for detecting
 changes only. Each position contributes at most one current outcome.
 
 ## Reading the report
@@ -136,7 +117,7 @@ changes only. Each position contributes at most one current outcome.
   The secondary version orders the same current results by reported grade
   observation time and groups identical timestamps. Corrections can revise
   both retrospective series.
-- **Timing.** Use midnight boundaries in America/New_York. Count every date
+- **Timing.** The offline report uses midnight boundaries in America/New_York. Daily Paper Trading filters use UTC. Count every date
   from activation through Stop or the report time, including zero-trade
   days. Report the last seven touched dates or the available shorter period.
   The first and last dates may be partial. Gap time is the union of all
@@ -155,7 +136,7 @@ changes only. Each position contributes at most one current outcome.
   unless eligibility can be proven.
 - **Interpretation.** Breakdowns use the exact execution EV, observed
   average entry price, time to scheduled start and separate exchange
-  and sportsbook line classifications. The policy rounds EV before
+  and sportsbook line classifications. The default policy rounds EV before
   thresholding, so a qualifying exact ratio may be just under 3%.
   Expected wins sum recorded probabilities. Compare mean probability
   with win rate by probability band. The Brier score averages squared

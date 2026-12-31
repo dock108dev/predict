@@ -15,9 +15,10 @@ from app.dashboard import research_api
 from app.dashboard.dashboard_updates import DashboardUpdates
 from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.workspace_app import create_app
-from app.storage import availability, native_trading
+from app.storage import native_trading
 from app.storage.current_rows import contract_id
 from browser_tests import test_dashboard_win_target as targets
+from tests.availability_fixture import legacy_control
 from tests.current_fixture import InjectedTestProvider
 from scripts.dashboard_refresh_benchmark import burst_books, expand_board
 from tests.pregame_fixture import PregameFixture
@@ -36,7 +37,7 @@ class RankedRefresh(PregameFixture):
             assert db.info.dbname.startswith("prediction_arb_latest_board_")
             db.execute("TRUNCATE availability_run CASCADE")
             if paper:
-                availability.control(db, "start_paper", None)
+                legacy_control(db, "start_paper", None)
             seed = expand_board(db, datetime.now(timezone.utc), modeled=modeled)[
                 "kalshi"
             ]

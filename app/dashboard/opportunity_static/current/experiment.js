@@ -340,7 +340,7 @@ export async function inspectExperiment(id,revision,caseId,button,{updateURL=tru
 }
 export function closeExperiment(){if($('experiment-detail')?.open){suppressCloseURL=true;$('experiment-detail').close();}}
 $('experiment-close').onclick=()=>$('experiment-detail').close();
-function listingRoute(){return location.pathname==='/experiments'||(location.pathname==='/data'&&new URLSearchParams(location.search).get('evidence')==='checkpoints');}
+function listingRoute(){return (location.pathname==='/data'&&new URLSearchParams(location.search).get('evidence')==='checkpoints');}
 $('experiment-detail').addEventListener('close',()=>{if(selected?.exportUrl)URL.revokeObjectURL(selected.exportUrl);selected=null;opener?.focus({preventScroll:true});const suppress=suppressCloseURL;suppressCloseURL=false;const q=new URLSearchParams(location.search);if(!suppress&&(listingRoute()||q.get('evidence')==='populations')){for(const key of ['id','revision','case'])q.delete(key);history.replaceState(null,'',location.pathname+(q.size?'?'+q:''));}});
 function saveListURL(){if(!listingRoute())return;const q=new URLSearchParams(location.search);for(const key of ['id','revision','case','offset'])q.delete(key);q.set('context',$('experiment-context').checked?'1':'0');if(pageOffset)q.set('offset',String(pageOffset));history.pushState(null,'',location.pathname+'?'+q);}
 if($('experiment')){

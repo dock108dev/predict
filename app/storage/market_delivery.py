@@ -243,7 +243,7 @@ def start(db, run_id, at):
         _check_budget(db)
     except (DeliveryFault, BudgetStop, ValueError, OSError) as error:
         from app.research.workspace import SelectionError
-        raise SelectionError('Cannot start the study. Check evidence storage and Markets inputs.') from error
+        raise SelectionError('Cannot enable Paper Trading. Check evidence storage and Markets inputs.') from error
 
 
 def frontier(db, run_id):

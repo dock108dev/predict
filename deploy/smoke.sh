@@ -151,8 +151,8 @@ first=$(request -fsS "$web/api/admin/status" | jq -er 'select(.dispatch_enabled 
 [[ $(request -s -o /dev/null -w '%{http_code}' "$web/") == 200 ]]
 request -fsS "$web/" > "$scratch/dashboard.html"
 grep -q '/view/current/dashboard.js' "$scratch/dashboard.html"
-request -fsS "$web/experiments" > "$scratch/experiments.html"
-grep -q '/view/current/experiment-workspace.js' "$scratch/experiments.html"
+request -fsS "$web/paper-trading" > "$scratch/paper-trading.html"
+grep -q '/view/current/paper-trading.js' "$scratch/paper-trading.html"
 for path in /scanner /arbs /my-bets /trading-fees; do
     [[ $(request -s -o /dev/null -w '%{http_code}' "$web$path") == 410 ]]
 done

@@ -2,7 +2,9 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+from app.storage import paper_control
 from app.storage import availability, main_measurements as measures
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture
 
 KICKOFF = datetime(2027,1,1,tzinfo=timezone.utc)
@@ -20,7 +22,7 @@ class MainMeasurements(LatestBoardFixture):
     async def asyncSetUp(self):
         with self.connect() as db:
             db.execute('TRUNCATE public.availability_run CASCADE')
-            availability.control(db, 'start_main', None)
+            legacy_control(db, 'start_main', None)
             self.run = availability.active_run(db)
 
     async def test_phase_boundaries_and_restart_preserve_uncertainty(self):
@@ -60,7 +62,7 @@ class MainMeasurements(LatestBoardFixture):
             assert second['price_changes'] == second['anchor_changes'] == 1
             assert second['ranges']['price'] == ['1/2','51/100']
             assert first['reasons'] == {'price_moved': 1}
-            availability.control(db, 'stop', str(self.run['id']))
+            paper_control.command(db, 'stop', str(self.run['id']))
             assert game in measures.report(db,self.run,game='game')['games']
             assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
 
@@ -100,7 +102,7 @@ class MainMeasurements(LatestBoardFixture):
             for _ in range(3):
                 assert not measures.reserve(db,self.run,'g',[original])
             assert measures.reserve(db,self.run,'g',[original]) == 'attempt_capacity'
-            availability.control(db,'stop',str(self.run['id']))
+            paper_control.command(db, 'stop', str(self.run['id']))
             assert not availability.active_run(db)
             assert db.execute("SELECT attempts FROM main_paper_game WHERE game='g'").fetchone()['attempts'] == 4
 
@@ -146,7 +148,7 @@ class MainMeasurements(LatestBoardFixture):
             with db.transaction():
                 assert not enroll(db,self.run,'game',at,[original])
                 assert measures._charge(db) >= 3*measures.RESULT_LIMIT + 2*measures.EXECUTION_LIMIT
-            availability.control(db,'stop',str(self.run['id']))
+            paper_control.command(db, 'stop', str(self.run['id']))
         with self.connect() as db:
             row = measures.report(db,self.run)['games'][0]
             assert row['max_qualifying'] == row['attempts'] == 1
@@ -198,7 +200,7 @@ class MainMeasurements(LatestBoardFixture):
                 detail = availability_report.measured_game(db, self.run['id'], key)
                 assert detail['game'] == matched
                 assert detail['source_history'][key]['early']['lines'][0]['id'] == key
-            availability.control(db, 'stop', str(self.run['id']))
+            paper_control.command(db, 'stop', str(self.run['id']))
             with db.transaction():
                 db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
                 exported = availability_report.snapshot(db, str(self.run['id']))
@@ -222,7 +224,7 @@ class MainMeasurements(LatestBoardFixture):
                              [sample(id='another-line', reason='main_not_open')])
             [matched] = measures.report(db, self.run)['games']
             assert source in matched['source_history']
-            availability.control(db, 'stop', str(self.run['id']))
+            paper_control.command(db, 'stop', str(self.run['id']))
             db.execute("UPDATE native_trading_offer SET published_at=clock_timestamp() WHERE id=%s", (row['id'],))
             assert measures.report(db, self.run)['observed'] == 2
 
@@ -266,7 +268,7 @@ class MainMeasurements(LatestBoardFixture):
             assert measures.report(db, self.run)['observed'] == 2
             measures.observe(db, self.run, target, KICKOFF, at+timedelta(minutes=10),
                              [sample(reason='main_not_open')])
-            availability.control(db, 'stop', str(self.run['id']))
+            paper_control.command(db, 'stop', str(self.run['id']))
         with self.connect() as db:
             [matched] = measures.report(db, self.run)['games']
             assert source in matched['source_history']
@@ -326,7 +328,7 @@ class MainMeasurements(LatestBoardFixture):
                 db.execute("""TRUNCATE availability_run, ev_experiment_game, native_trading_offer,
                     native_trading_snapshot, current_event, sgo_quote_revision CASCADE""")
                 publish(db,price=price,alternate=False)
-                availability.control(db,'start_reviewer',None)
+                paper_control.command(db, 'enable', None, '0')
                 market_opportunities.maintain(db,capacity)
                 assert db.execute('SELECT count(*) n FROM availability_observation').fetchone()['n'] == count
                 if count == 0:

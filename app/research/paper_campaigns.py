@@ -1,4 +1,4 @@
-"""UI-authored daily paper schedules and exact daily/weekly comparisons."""
+"""Retained daily paper schedules and exact daily/weekly comparisons."""
 from bisect import bisect_right
 from datetime import date, datetime, time, timedelta, timezone
 from fractions import Fraction as F
@@ -215,74 +215,6 @@ def modes(config):
     return [primary, 'kelly'] if config.get('kelly_comparison') else [primary]
 
 
-def create_live(db, body):
-    if (not isinstance(body, dict) or set(body) - {'name', 'start_date', 'end_date', 'supersedes', 'fees_included'}
-            or not isinstance(body.get('fees_included', False), bool)):
-        raise workspace.SelectionError('Enter a name and dates for the live experiment.')
-    start = date.fromisoformat(workspace.game_day(body.get('start_date')))
-    now = db.execute('SELECT clock_timestamp() now').fetchone()['now']
-    if start < now.astimezone(EASTERN).date():
-        raise workspace.SelectionError('Choose today or a future start date.')
-    start_of_window = datetime.combine(start, time.min, EASTERN) - timedelta(minutes=10)
-    fields = dict(body)
-    live_net = fields.pop('fees_included', False)
-    minimum = '3/100' if live_net else '1/25'
-    policy = dict(fields, scope=ALL_SPORTS, portfolios=['best_venue'], sizing_mode='fixed_profit',
-                  target_profit_usd='25', kelly_comparison=False, minimum_ev=minimum,
-                  bucket_edges=[minimum, '2/25', '3/20', '1/4'],
-                  portfolio_rule=paper.MAIN_FIRST_ONE_PER_GAME if live_net else paper.MAIN_FIRST_SIDE_AND_TOTAL,
-                  depth_policy=paper_depth.LIVE_NET_POLICY if live_net else paper_depth.NATIVE_CAMPAIGN_POLICY,
-                  prospective_start_at=max(now, start_of_window).isoformat(timespec='seconds'))
-    with db.transaction():
-        records._writer_lock(db)
-        identity, config, exists = registration(db, policy)
-        if not exists:
-            insert_registration(db, identity, config)
-    return dict(id=identity, **config)
-
-
-def activate_novig_week(db):
-    """Register the production-book paper week exactly once, at the database clock."""
-    with db.transaction():
-        records._writer_lock(db)
-        if not _novig_week_configs(db):
-            if novig_week_archived(db):
-                raise workspace.UnknownSelection('This paper week was archived.')
-            opened = db.execute('SELECT clock_timestamp() AS now').fetchone()['now'].astimezone(timezone.utc)
-            expires = opened + timedelta(hours=168)
-            template = configuration(dict(
-                name=NOVIG_WEEK_NAME, start_date=opened.astimezone(EASTERN).date().isoformat(),
-                end_date=expires.astimezone(EASTERN).date().isoformat(),
-                prospective_start_at=opened.isoformat(), scope=ALL_SPORTS, portfolios=['best_venue'],
-                sizing_mode='fixed_profit', target_profit_usd='25', kelly_comparison=False,
-                minimum_ev='3/100', bucket_edges=['3/100', '2/25', '3/20', '1/4'],
-                portfolio_rule=paper.MAIN_FIRST_ONE_PER_GAME, depth_policy=paper_depth.LIVE_NET_POLICY,
-            ))
-            template.update(experiment_policy=NOVIG_WEEK, activation_at=opened.isoformat(),
-                            expires_at=expires.isoformat(), venue_policy=NOVIG_VENUE_POLICY,
-                            market_families=['moneyline', 'spread', 'total'], pregame_window_seconds=600,
-                            occupancy_policy='isolated-variant-per-game-1',
-                            odds_minimum=-300, odds_maximum=300,
-                            minimum_ev_comparison='strictly_above', book_environment='production_public')
-            parent = None
-            for variant, name, target in NOVIG_VARIANTS:
-                config = dict(template, variant=variant, target_profit_usd=target,
-                              discoverable=parent is None)
-                if parent:
-                    config.update(name=f'{NOVIG_WEEK_NAME} · {name}', parent_experiment_id=parent)
-                identity = hashed(config)
-                insert_registration(db, identity, config, created_at=opened)
-                parent = parent or identity
-            _notify_novig_week(db)
-        return novig_week_status(db)
-
-
-def _notify_novig_week(db):
-    from app.storage.paper_t10_trail import UPDATES_CHANNEL
-
-    db.execute('SELECT pg_notify(%s,%s)', (UPDATES_CHANNEL, 'novig_week_activated'))
-
-
 def novig_week_archived(db):
     """An archived latest week must never look like an invitation to activate a new one."""
     latest = db.execute('''SELECT a.campaign_id FROM public.paper_campaign c
@@ -308,52 +240,6 @@ def _novig_week_configs(db, campaign_id=None):
     if campaign_id and not configs:
         raise workspace.UnknownSelection('Unknown Novig Paper run.')
     return configs
-
-
-def restart_novig_week(db, expected_id):
-    """Open the next prospective run without rewriting the prior run or its results."""
-    from . import novig_paper_automation, paper_board
-
-    with db.transaction():
-        # Finish any collector dispatch that already read the old campaign.
-        db.execute('SELECT pg_advisory_xact_lock(%s)', (paper_board.DISPATCH_LOCK,))
-        novig_paper_automation.lock_active_control(db)
-        records._writer_lock(db)
-        configs = _novig_week_configs(db)
-        baseline = configs.get('win_25')
-        if not baseline:
-            raise workspace.UnknownSelection('Start the Novig paper week before creating a fresh run.')
-        if baseline['id'] != expected_id:
-            if baseline['payload'].get('previous_experiment_id') == expected_id:
-                return novig_week_status(db)
-            raise workspace.SelectionError('The active Novig Paper run changed. Refresh its status before starting a fresh run.')
-        novig_paper_automation.activation_lock(db, baseline['id'])
-        opened = db.execute('SELECT clock_timestamp() AS now').fetchone()['now'].astimezone(timezone.utc)
-        expires = min(min(stamp(row['payload']['expires_at']), row['cutoff_at'] or stamp(row['payload']['expires_at']))
-                      for row in configs.values())
-        if opened >= expires:
-            raise workspace.SelectionError('This Novig Paper run has no remaining decision window.')
-        if set(configs) != {key for key, _, _ in NOVIG_VARIANTS} or any(row['cutoff_at'] for row in configs.values()):
-            raise workspace.SelectionError('The saved Novig Paper variants already have a retirement or are incomplete.')
-        db.execute('''INSERT INTO public.paper_campaign_retirement(campaign_id,cutoff_at,recorded_at)
-            SELECT unnest(%s::text[]),%s,%s''', ([row['id'] for row in configs.values()], opened, opened))
-        parent = None
-        for key, _, _ in NOVIG_VARIANTS:
-            config = dict(configs[key]['payload'], activation_at=opened.isoformat(),
-                          prospective_start_at=opened.isoformat(), expires_at=expires.isoformat(),
-                          start_date=opened.astimezone(EASTERN).date().isoformat(),
-                          end_date=expires.astimezone(EASTERN).date().isoformat(),
-                          previous_experiment_id=baseline['id'])
-            if parent:
-                config['parent_experiment_id'] = parent
-            else:
-                config['candidate_policy'] = 'recheck_above_floor_1'
-            identity = hashed(config)
-            insert_registration(db, identity, config, created_at=opened)
-            parent = parent or identity
-        novig_paper_automation.carry_control_for_reset(db, baseline['id'], parent, at=opened)
-        _notify_novig_week(db)
-        return novig_week_status(db)
 
 
 def novig_end_reason(expires, cutoff, at):
@@ -443,16 +329,26 @@ def insert_registration(db, identity, config, *, created_at=None):
 
 
 def retire(db, identity, body):
+    from .paper_board import DISPATCH_LOCK
+
     if not isinstance(body, dict) or set(body) != {'cutoff_at'}:
         raise workspace.SelectionError('Choose an experiment retirement cutoff.')
     requested = _cutoff(body['cutoff_at']) if body['cutoff_at'] is not None else None
     with db.transaction():
+        # Drain the open board snapshot before recording a cutoff. Take
+        # this before any writer locks needed by the dispatched workers.
+        db.execute('SELECT pg_advisory_xact_lock(%s)', (DISPATCH_LOCK,))
         records._writer_lock(db)
         campaign = db.execute('SELECT payload FROM public.visible_paper_campaign WHERE id=%s', (identity,)).fetchone()
         if not campaign:
             raise workspace.UnknownSelection('Unknown scheduled experiment.')
         if campaign['payload'].get('parent_experiment_id'):
             identity = campaign['payload']['parent_experiment_id']
+        if campaign['payload'].get('experiment_policy') == NOVIG_WEEK:
+            from .novig_paper_automation import activation_lock
+            # A signed Paper intent and retirement must agree on which
+            # side of the cutoff the durable dispatch claim belongs to.
+            activation_lock(db, identity)
         prior = db.execute('''SELECT cutoff_at,recorded_at AS retirement_recorded_at FROM public.paper_campaign_retirement
             WHERE campaign_id=%s''', (identity,)).fetchone()
         if prior:

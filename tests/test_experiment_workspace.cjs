@@ -9,9 +9,9 @@ document.createElement=tag=>{const item=originalCreate(tag);if(tag==='select')Ob
 document.createElementNS=(_,tag)=>document.createElement(tag);
 Element.prototype.showModal=function(){this.open=true;};
 Element.prototype.close=function(){this.open=false;this.onclose?.();};
-for(const match of fs.readFileSync('app/dashboard/opportunity_static/current/experiments.html','utf8').matchAll(/id="([^"]+)"/g)){const item=new Element('div');item.id=match[1];document.body.append(item);}
+for(const match of fs.readFileSync('app/dashboard/opportunity_static/current/data.html','utf8').matchAll(/id="([^"]+)"/g)){const item=new Element('div');item.id=match[1];document.body.append(item);}
 const $=id=>document.getElementById(id),pending=[],downloads=[],revoked=[];
-const context={document,URLSearchParams,Blob,URL:{createObjectURL:blob=>{downloads.push(blob);return 'blob:captured-game';},revokeObjectURL:url=>revoked.push(url)},Date,Intl,JSON,Math,Number,String,BigInt,Map,Set,Error,location:{pathname:'/experiments',search:'?context=0'},history:{pushState(){},replaceState(){}},window:{addEventListener(){}},fetch:(url,options)=>new Promise(resolve=>pending.push({url,options,resolve}))};
+const context={document,URLSearchParams,Blob,URL:{createObjectURL:blob=>{downloads.push(blob);return 'blob:captured-game';},revokeObjectURL:url=>revoked.push(url)},Date,Intl,JSON,Math,Number,String,BigInt,Map,Set,Error,location:{pathname:'/data',search:'?evidence=checkpoints&context=0'},history:{pushState(){},replaceState(){}},window:{addEventListener(){}},fetch:(url,options)=>new Promise(resolve=>pending.push({url,options,resolve}))};
 const strip=source=>source.replace(/^import .*;\n/gm,'').replace(/export /g,'');
 context.clock=value=>new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(value));
 Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/comparison-board.js','utf8'))+';return {american,rational};})()',context));

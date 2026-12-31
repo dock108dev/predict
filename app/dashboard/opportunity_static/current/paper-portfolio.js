@@ -1,10 +1,9 @@
 // All amounts, rankings and comparable populations come from the same frozen report.
 import {count,link,node,pct,stack,table,money} from './workspace-ui.js';
-import {timezone} from './desk-preferences.js';
 import {fairOdds,number,readable,selection,venue} from './workspace-format.js';
-import {closingDetail,closingLabel,closingReport} from './sportsbook-close.js';
+import {closingReport} from './sportsbook-close.js';
 import {comparison as decisionComparison} from './main-first.js';
-import {performanceFigure} from './experiment-analysis.js';
+import {performanceFigure} from './paper-chart.js';
 
 const missing='Unavailable';
 const positive=value=>number(value)>0?'+':'';
@@ -13,7 +12,7 @@ const rate=value=>positive(value)+pct(value);
 const odds=value=>fairOdds(value)??missing;
 const contracts=value=>number(value)?.toLocaleString('en-US',{maximumFractionDigits:6})??missing;
 const note=text=>node('p',text,'experiment-note');
-const date=new Intl.DateTimeFormat('en-US',{timeZone:timezone(),month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const date=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const at=value=>value?date.format(new Date(value)):missing;
 const pick=row=>selection(row).replace(' -',' −');
 const status=row=>({pending:'Pending',unresolved:'Unresolved',win:'Win',loss:'Loss',push:'Push',void:'Void'})[row.grade_state]||'Unresolved';
@@ -34,7 +33,7 @@ function figures(values) {
   return list;
 }
 
-function path(row,{when,title,inspect},close) {
+function path(row,{when,title,support},close) {
   const panel=node('div',undefined,'portfolio-details');
   const steps=node('ol',undefined,'portfolio-path');
   const step=(name,time,...values)=>{
@@ -56,15 +55,16 @@ function path(row,{when,title,inspect},close) {
   const reason=row.grade_reason?title(row.grade_reason):row.grade_state==='pending'?'Awaiting a matching result':missing;
   const observed=row.grade_state==='pending'&&!row.grade_observed_at?undefined:row.grade_observed_at;
   step('Grade · '+status(row),observed,reason,...(score(row)===missing?[]:['Away–home · '+score(row)]));
-  const inspectButton=node('button','Inspect evidence #'+row.id);
-  inspectButton.type='button';
-  inspectButton.onclick=()=>inspect(inspectButton,row);
+  for (const [index,event] of (row.grade_history||[]).entries()) {
+    step(index?'Correction':'Original grade',event.recorded_at,title(event.grade.state),money(event.grade.pnl_usd));
+  }
+  const inspectButton=support('Grades and original evidence',{observation:row.id});
   if (row.main_decision) panel.append(decisionComparison(row.main_decision,{title,when}));
   panel.append(steps,figures([
     ['Posted odds',row.execution_posted_odds??missing],['After-fee odds',row.execution_effective_odds??missing],
     ['Modeled fees',money(row.execution_modeled_fee_usd)],['Profit if won',profit(row.execution_modeled_win_profit_usd)],
     ['Expected profit',row.missing_terms?missing:profit(row.execution_modeled_expected_profit_usd)],
-  ]),closingDetail(close),inspectButton);
+  ]),inspectButton);
   return panel;
 }
 
@@ -83,10 +83,11 @@ function trade(row,settled,tools,close) {
   heading.append(node('strong',pick(row)),node('small',[row.game||missing,row.league||missing].join(' · ')),
     node('small',tools.title(row.period)+' '+readable(row.family)+' · Starts '+at(row.kickoff)));
   if (row.game_trades>1) heading.append(node('small',count(row.game_trades)+' trades in game'));
-  heading.append(node('small',closingLabel(close),'trade-close'));
+
   const entry=node('span',undefined,'portfolio-entry');
   entry.append(node('strong',tools.title(row.venue)),node('small','Filled '+at(row.paper_finished_at)),
     node('small',status(row)+(settled?' · '+score(row):''),row.grade_state==='unresolved'?'study-warning':''));
+  if (row.grade_history?.length>1) entry.append(node('small','Corrected '+at(row.grade_history.at(-1).recorded_at)));
   const price=measure('Avg. odds',odds(row.execution_modeled_average_price));
   if (row.execution_effective_odds) price.append(node('small',row.execution_effective_odds+' after fees'));
   summary.append(heading,entry,price,
@@ -105,7 +106,7 @@ function trade(row,settled,tools,close) {
   return item;
 }
 
-function toolsBar(data,scope,panel,sort,{url,api,choose,navigate,title}) {
+function toolsBar(data,scope,panel,sort,{url,download,choose,navigate,title}) {
   const bar=node('div',undefined,'portfolio-tools');
   const filters=node('details');
   const form=node('form',undefined,'experiment-filters');
@@ -122,10 +123,10 @@ function toolsBar(data,scope,panel,sort,{url,api,choose,navigate,title}) {
   const order=choose('Sort by',[['newest','Latest fill'],['kickoff','Game start'],['ev','Highest EV'],['stake','Largest stake']],sort||'newest');
   const target={...scope,panel};
   if (sort) target.sort=sort;
-  form.append(field,exchange.label,order.label,node('button','Apply','control-primary'),link('Reset',url({run:scope.run,panel})));
+  form.append(field,exchange.label,order.label,node('button','Apply','control-primary'),link('Reset',url({panel})));
   form.onsubmit=event=>{
     event.preventDefault();
-    const next={...target,view:'availability',sort:order.select.value};
+    const next={...target,sort:order.select.value};
     delete next.search;
     delete next.venue;
     if (search.value.trim()) next.search=search.value.trim();
@@ -133,15 +134,14 @@ function toolsBar(data,scope,panel,sort,{url,api,choose,navigate,title}) {
     navigate(next);
   };
   filters.append(node('summary','Filter & sort'),form);
-  bar.append(filters,node('small','American odds · After-fee EV · '+timezone()));
+  bar.append(filters,node('small','American odds · After-fee EV · '+'UTC'));
   const page=data.page;
-  const pinned={...target,through:data.through};
+  const pinned={...target};
   if (page>1) bar.append(link('Previous',url({...pinned,page:page-1})));
   if (page>1||data.paper.portfolio[panel].has_next) bar.append(node('span','Page '+count(page)));
   if (data.paper.portfolio[panel].has_next) bar.append(link('Next',url({...pinned,page:page+1})));
   if (data.paper.portfolio[panel].count) {
-    const query=new URLSearchParams({...scope,through:data.through,export:'1',portfolio:panel});
-    bar.append(link('Export CSV',api+'?'+query));
+    bar.append(link('Export CSV',download({portfolio:panel})));
   }
   return bar;
 }
@@ -176,7 +176,7 @@ export function tradeList(data,panel,scope,sort,tools) {
     rows.append(...list.rows.map(row=>trade(row,settled,tools,data.closing?.trades[row.id])));
   }
   const parts=[head,toolsBar(data,scope,panel,sort,tools),rows];
-  if (list.count) parts.push(note('CSV · All matching '+panel+' trades through #'+data.through+'. Grades can change before export.'));
+
   return parts;
 }
 
@@ -207,7 +207,7 @@ export function performanceReport(data,signal,{url,title,choose},scope) {
   signal.addEventListener('abort',chart.close,{once:true});
   const values=node('details',undefined,'portfolio-values');
   values.append(node('summary','Cumulative values'),table(['Trade in fill order','Selection','Expected','Actual'],
-    p.series.map((item,i)=>[stack((i+1)+' · #'+item.id,at(item.paper_finished_at)+' '+timezone()),
+    p.series.map((item,i)=>[stack(String(i+1),at(item.paper_finished_at)+' '+'UTC'),
       stack(pick(item),item.game+' · '+title(item.venue)),profit(item.expected_usd),profit(item.pnl_usd)])));
   const options=[['venue','Exchange'],['league','League'],['family','Market'],['ev_band','Entry EV'],['lead','Time to start']]
     .filter(([key])=>p.breakdowns[key]);
@@ -216,7 +216,7 @@ export function performanceReport(data,signal,{url,title,choose},scope) {
   const render=()=>{
     const key=group.select.value;
     const label=group.select.selectedOptions[0].textContent;
-    const href=band=>url({...scope,through:data.through,panel:'settled',cohort:key,band});
+    const href=band=>url({...scope,panel:'settled',cohort:key,band});
     breakdown.replaceChildren(comparison(label,p.breakdowns[key],title,scope.cohort&&scope.cohort!==key?null:href));
   };
   group.select.onchange=render;

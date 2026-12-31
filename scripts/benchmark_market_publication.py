@@ -23,6 +23,7 @@ from app.research import availability_report
 from app.storage import availability, market_delivery, native_trading
 from app.storage.current_rows import CurrentRowStore
 from app.storage.sportsgameodds_reference import prepare_page, upsert_rows
+from tests.availability_fixture import legacy_control
 from tests.main_first_fixture import detection, now
 from tests.pregame_fixture import PregameFixture
 from tests.test_availability_sportsbook import body
@@ -162,7 +163,7 @@ def _trial(db, base, books, active, full):
     db.execute("TRUNCATE availability_run,native_trading_offer,native_trading_snapshot CASCADE")
     initial = _physical(db)
     if active:
-        availability.control(db, 'start_markets', None)
+        legacy_control(db, 'start_markets', None)
         run = availability.active_run(db)
     at, first_commit, sample = _publish(db, base, books)
     heads = db.execute("SELECT id,snapshot_id FROM native_trading_offer ORDER BY id").fetchall()

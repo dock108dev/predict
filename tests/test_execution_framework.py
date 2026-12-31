@@ -5,7 +5,8 @@ from base64 import b64decode
 from decimal import Decimal
 from hashlib import sha256
 import json
-from uuid import uuid4
+from datetime import timedelta
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -16,12 +17,38 @@ from psycopg.types.json import Jsonb
 import pytest
 
 from app.research import execution_framework as execution
-from app.research import novig_paper_execution as paper, novig_paper_smoke
-from app.storage.store import encoded, hashed, stamp
+from app.research import novig_paper_execution as paper
+from app.storage.store import encoded, hashed, now, stamp
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
 
 
 PHASE_TERMS = dict(preGame=dict(coefficient='0.03'), live=dict(coefficient='0.06'))
+
+
+def simulate_order(connect, adapter, campaign_id, market_id, outcome_id, price):
+    """Resume the same exact Paper smoke intent on every invocation."""
+    price = execution._limit_price(price)
+    market_id, outcome_id = UUID(str(market_id)), UUID(str(outcome_id))
+    with connect() as db, db.transaction():
+        config = execution.preview(db, campaign_id)['configuration']
+        if config is None:
+            raise ValueError('Save a disarmed configuration for this campaign first.')
+        identity = uuid5(NAMESPACE_URL, f'predict:novig-paper-smoke:{campaign_id}:{adapter.connection_id}:'
+                         f'{market_id}:{outcome_id}:{execution._as_decimal(price)}')
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', (str(identity),))
+        intent = execution._order(db, identity)
+        if intent is None:
+            market = adapter.market(market_id)
+            at = stamp(now())
+            intent = execution.create_intent(db, intent_id=identity, configuration_id=config['id'],
+                environment=adapter.environment, market_id=market_id, outcome_id=outcome_id,
+                connection_id=adapter.connection_id, limit_price=price, native_quantity=1,
+                expires_at=at + timedelta(seconds=30), fee_terms=market['fee'], phase='OPEN_PREGAME',
+                evidence_reference='novig_paper_smoke:signed_catalog', at=at)
+    current = execution.dispatch(connect, intent['id'], adapter)
+    if current['dispatched_at'] is not None:
+        current = execution.reconcile(connect, intent['id'], adapter)
+    return current
 
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
@@ -101,13 +128,13 @@ class ExecutionSQL(LatestBoardFixture):
 
         fixture = SignedWalletFixture()
         market_id, outcome_id = uuid4(), uuid4()
-        queued = novig_paper_smoke.run(self.connect, fixture, identity, market_id, outcome_id, '0.47')
+        queued = simulate_order(self.connect, fixture, identity, market_id, outcome_id, '0.47')
         assert queued['state'] == 'queued' and queued['venue_order_id'] == fixture.order_id
         with self.connect() as db:
             execution.stop(db, first['id'], paper.PAPER_ENVIRONMENT)
             revised = execution.save_preview(db, identity, {'per_order_budget': '5'})['configuration']
         fixture.state = 'CANCELED'
-        expired = novig_paper_smoke.run(self.connect, fixture, identity, market_id, outcome_id, '0.47')
+        expired = simulate_order(self.connect, fixture, identity, market_id, outcome_id, '0.47')
         assert expired['id'] == queued['id'] and expired['state'] == 'canceled'
         assert expired['maximum_cash'] == Decimal('0.00478') and fixture.placements == 1
         with (patch.dict('os.environ', {paper.PAPER_KEY_ID: str(fixture.connection_id),
@@ -116,7 +143,7 @@ class ExecutionSQL(LatestBoardFixture):
             assert execution.settings(db)['paper_connection']['state'] == 'configured_unverified'
             assert revised['version'] == 2
         with pytest.raises(execution.ExecutionStopped):
-            novig_paper_smoke.run(self.connect, fixture, identity, market_id, uuid4(), '0.47')
+            simulate_order(self.connect, fixture, identity, market_id, uuid4(), '0.47')
 
     async def test_paper_wallet_readback_reopens_one_uncertain_fill_after_stop(self):
         identity = self.source('Paper filled verification')
@@ -155,7 +182,7 @@ class ExecutionSQL(LatestBoardFixture):
                         dict(kind='FEE', ref=str(fill_id), amount=self.charged)]
 
         active = SignedWalletFixture()
-        uncertain = novig_paper_smoke.run(self.connect, active, identity, market_id, outcome_id, '0.485')
+        uncertain = simulate_order(self.connect, active, identity, market_id, outcome_id, '0.485')
         assert uncertain['state'] == 'needs_reconciliation' and active.placements == 1
         with self.connect() as db:
             execution.stop(db, config['id'], paper.PAPER_ENVIRONMENT)

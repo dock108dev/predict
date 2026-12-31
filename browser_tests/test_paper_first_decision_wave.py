@@ -1,4 +1,4 @@
-"""A foreground Experiments tab reads the saved ticket only after commit."""
+"""Support can read a saved ticket only after commit."""
 
 import asyncio
 import os
@@ -250,7 +250,6 @@ class FirstDecisionBrowser(WaveFixture):
                 await page.goto(
                     str(server.make_url(f"/experiments?campaign={campaign}&view=audit"))
                 )
-                await page.get_by_text("Why games were skipped", exact=True).click()
                 game = page.locator(
                     f"[data-first-decision-game='{decision['game_id']}']"
                 )
@@ -305,12 +304,11 @@ class FirstDecisionBrowser(WaveFixture):
                 await page.goto(
                     str(server.make_url(f"/experiments?campaign={campaign}&view=audit"))
                 )
-                await page.get_by_text("Why games were skipped", exact=True).click()
                 slow_game = page.locator(
                     f"[data-first-decision-game='{timeout['game_id']}']"
                 )
                 await expect(slow_game).to_contain_text(
-                    "Evaluation incomplete · The committed offer read timed out"
+                    "dashboard evidence read timeout"
                 )
                 await slow_game.get_by_text("Decision details", exact=True).click()
                 await slow_game.get_by_role("link", name="Capture log").click()
@@ -336,7 +334,7 @@ class FirstDecisionBrowser(WaveFixture):
                 )
                 await browser.close()
 
-    async def test_experiments_shows_a_committed_dashboard_ticket_without_navigation(
+    async def test_support_refresh_reads_only_committed_tickets(
         self,
     ):
         with self.connect() as db:
@@ -347,7 +345,7 @@ class FirstDecisionBrowser(WaveFixture):
         server = TestServer(create_app(provider, owner()))
         await server.start_server()
         self.addAsyncCleanup(server.close)
-        stop, saving, allow_commit = (Event() for _ in range(3))
+        stop, saving, allow_commit, committed = (Event() for _ in range(4))
         save = paper_board._save
 
         def hold_commit(*args, **kwargs):
@@ -384,8 +382,10 @@ class FirstDecisionBrowser(WaveFixture):
                     campaign = fixture_campaign(
                         db, experiment.utc() - timedelta(seconds=3)
                     )
-                await page.goto(str(server.make_url("/experiments?view=ledger")))
-                empty = page.get_by_text("No qualifying paper trades recorded yet.")
+                await page.goto(
+                    str(server.make_url(f"/admin?section=support&campaign={campaign}"))
+                )
+                empty = page.get_by_text("No saved decisions in this selection.")
                 await expect(empty).to_be_visible()
                 now = experiment.utc()
                 target = now - timedelta(seconds=1)
@@ -406,10 +406,15 @@ class FirstDecisionBrowser(WaveFixture):
                     row_factory=payload_row,
                     connect_timeout=5,
                 )
+
+                def on_status(_, status):
+                    if status.get("last_committed_at"):
+                        committed.set()
+
                 worker = Thread(
                     target=paper_result_worker.run_dashboard_decisions,
                     args=(stop,),
-                    kwargs={"connector": collector},
+                    kwargs={"connector": collector, "report": on_status},
                 )
                 worker.start()
                 try:
@@ -418,7 +423,9 @@ class FirstDecisionBrowser(WaveFixture):
                         self.assertEqual(committed_rows(db, campaign), [])
                     await expect(empty).to_be_visible()
                     allow_commit.set()
-                    ledger = page.get_by_role("list", name="Recorded paper trades")
+                    self.assertTrue(await asyncio.to_thread(committed.wait, 8))
+                    await page.reload()
+                    ledger = page.locator("#evidence")
                     await expect(ledger).to_contain_text("To win $25.01", timeout=15000)
                     await expect(ledger).to_contain_text("EV before fees")
                     await expect(ledger).to_contain_text("$8.34")
@@ -442,7 +449,7 @@ class FirstDecisionBrowser(WaveFixture):
                         for _, url in requests
                         if "/api/research/workspace/" in url
                     }
-                    self.assertEqual(workspace, {"paper-trades"})
+                    self.assertEqual(workspace, set())
                 finally:
                     stop.set()
                     allow_commit.set()

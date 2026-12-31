@@ -67,7 +67,7 @@ export function coverageURL(query, extra = {}) {
 }
 
 function researchURL(query, extra = {}) {
-  return '/experiments?' + new URLSearchParams({...coverageContext(query), ...extra});
+  return '/admin?section=support&' + new URLSearchParams({...coverageContext(query), ...extra});
 }
 
 export function readDailyCoverage(query, {summary = false} = {}) {
@@ -135,7 +135,7 @@ function versionsPicker(value, query, to) {
   root.append(actions);
   if (value.runs?.length) {
     const versions = node('details');
-    versions.append(node('summary', 'Saved experiment versions for this date'));
+    versions.append(node('summary', 'Saved evidence for this date'));
     const list = node('ul');
     for (const run of value.runs) {
       const item = node('li');
@@ -660,7 +660,7 @@ export async function renderCoverage(root, incoming, isCurrent) {
     if (value.run_population?.kind === 'retained_provider_snapshot') root.append(node('p', 'This saved provider snapshot uses the odds-provider games and season membership known when it was saved. Its saved expected-slate denominator is unknown.', 'workspace-notice'));
     if (!value.population_revision && !value.run_population) root.append(node('p', 'Capture counts use retained provider games with evidence of D1 membership for both teams.'));
     const actions = node('div', undefined, 'workspace-links');
-    actions.append(link(value.run ? 'Open selected experiment' : 'Open Experiments for this date',
+    actions.append(link(value.run ? 'Open saved evidence' : 'Open Support for this date',
       researchURL(query, workbenchContext(incoming)), 'research-button'));
     request.set('export', '1');
     actions.append(link('Export dated game and coverage ledger', endpoint + '?' + request, 'research-button'));

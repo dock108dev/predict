@@ -12,10 +12,12 @@ from uuid import uuid4
 import httpx
 from psycopg.types.json import Jsonb
 
+from app.storage import paper_control
 from app.collection.availability_worker import AvailabilityWorker, DirectReads, Refused, verify
 from app.collection.native_experiment_depth import NativeExperimentDepth
 from app.research.workspace import SelectionError
 from app.storage import availability, availability_jobs as jobs
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture
 from tests.test_availability_kalshi import BOOK, fixture
 from tests.test_availability_result import original
@@ -78,7 +80,7 @@ class AvailabilityWorkerTest(LatestBoardFixture):
     async def asyncSetUp(self):
         with self.connect() as db:
             db.execute('TRUNCATE availability_run CASCADE')
-            self.run_id = availability.control(db, 'start', None)['run_id']
+            self.run_id = legacy_control(db, 'start', None)['run_id']
 
     async def test_pmus_burst_shares_only_post_commit_reads_and_keeps_each_limit(self):
         from app.collection.native_trading_identity import native_event, record
@@ -205,8 +207,8 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                 headers={'Date': format_datetime(now(), usegmt=True), 'CF-Cache-Status': 'MISS'})
 
         with self.connect() as db:
-            availability.control(db, 'stop', self.run_id)
-            run = availability.control(db, 'start_paper', self.run_id)['run_id']
+            paper_control.command(db, 'stop', self.run_id)
+            run = legacy_control(db, 'start_paper', self.run_id)['run_id']
             def enqueue(i):
                 return db.execute("""INSERT INTO availability_observation
                     (run_id, selection_id, episode, venue, revision, original, change_reason, deadline)
@@ -333,7 +335,7 @@ class AvailabilityWorkerTest(LatestBoardFixture):
 
             def stop(request):
                 sent.append(request.method)
-                availability.control(db, 'stop', self.run_id)
+                paper_control.command(db, 'stop', self.run_id)
                 return response(request)
 
             identity = insert(db, self.run_id)
@@ -346,9 +348,9 @@ class AvailabilityWorkerTest(LatestBoardFixture):
             self.assertIn('external-api.kalshi.com', proof['url'])
             self.assertEqual(len(proof['sha256']), 64)
             assert jobs.claim(db,'kalshi') is None
-            new = availability.control(db, 'start', self.run_id)['run_id']
+            new = legacy_control(db, 'start', self.run_id)['run_id']
             with self.assertRaises(SelectionError):
-                availability.control(db, 'stop', self.run_id)
+                paper_control.command(db, 'stop', self.run_id)
             assert str(availability.active_run(db)['id']) == new
 
     async def test_interrupted_claim_is_never_replayed_and_late_keeps_conditions(self):
@@ -565,7 +567,7 @@ class AvailabilityWorkerTest(LatestBoardFixture):
                 _, _, reason = await native._read(venue, 'https://example.invalid/events',
                                                  now()+timedelta(milliseconds=700))
                 assert not reason and not task.done()
-                availability.control(db, 'stop', self.run_id)
+                paper_control.command(db, 'stop', self.run_id)
                 await task
                 row = lookup(db, identity)
                 assert calls == ['/events'] and row['sent_at'] is None
@@ -704,7 +706,7 @@ class CombinedChecksTest(LatestBoardFixture):
     async def asyncSetUp(self):
         with self.connect() as db:
             db.execute('TRUNCATE availability_run CASCADE')
-            self.run_id = availability.control(db, 'start', None)['run_id']
+            self.run_id = legacy_control(db, 'start', None)['run_id']
 
     async def test_exchange_lock_splits_claim_but_not_guarded_event_read(self):
         from tempfile import TemporaryDirectory
@@ -786,7 +788,7 @@ class CombinedChecksTest(LatestBoardFixture):
             respond = source.transport.fetch.side_effect
 
             async def stop(*args):
-                availability.control(db, 'stop', self.run_id)
+                paper_control.command(db, 'stop', self.run_id)
                 return await respond(*args)
 
             source.transport.fetch.side_effect = stop
@@ -976,7 +978,7 @@ class CombinedChecksTest(LatestBoardFixture):
             job, = checks.claim_event(db)
             checks.save(db, job, 'sportsbook', dict(status='unverified', reason='sgo_timeout'))
             claimed = jobs.claim(db, 'kalshi')
-            availability.control(db, 'stop', self.run_id)
+            paper_control.command(db, 'stop', self.run_id)
             jobs.finish(db, claimed, worker.unknown('stopped'), [])
             row = lookup(db, third)
             assert row['disposition'] == 'stopped' and row['result']['reason'] == 'owner_stop'

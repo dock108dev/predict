@@ -1,21 +1,22 @@
-"""The installed Experiments page can configure live capture and leave old reports alone."""
+"""Support resolves historical bookmarks without making collection or trading requests."""
 
 import os
-from datetime import timedelta
+from datetime import timedelta, timezone
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import skipUnless
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 from psycopg import sql
 
 from app.dashboard.workspace_app import create_app
-from app.research import experiment, paper_board, paper_campaigns, paper_depth
+from app.research import experiment, paper_board
 from app.storage import database_roles
-from app.storage.store import connect, stamp
+from app.storage.store import connect, hashed
 from tests.current_fixture import InjectedTestProvider
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
 from tests.test_current_state import owner
@@ -26,13 +27,18 @@ from tests.test_paper_first_decision_wave_sql import (
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
-class LiveExperimentIntegration(LatestBoardFixture):
-    async def test_live_game_review_opens_trade_math_and_explains_completed_pass(self):
+class SupportIntegration(LatestBoardFixture):
+    async def asyncSetUp(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+            db.execute("""TRUNCATE availability_run, paper_rule, ev_experiment_game, paper_campaign,
+                native_trading_offer, native_trading_snapshot, current_event, sgo_quote_revision CASCADE""")
+
+    async def test_old_bookmarks_open_only_the_exact_campaign_and_ticket(self):
         at = experiment.utc()
         target = at - timedelta(minutes=2)
         kickoff = target + timedelta(minutes=10)
         with TemporaryDirectory() as folder, self.connect() as db:
-            database_roles.enable(db)
             campaign = fixture_campaign(db, target, live_net=True)
             db.execute(
                 "UPDATE public.paper_first_decision_epoch SET board_active_at=%s",
@@ -71,6 +77,12 @@ class LiveExperimentIntegration(LatestBoardFixture):
                 finally:
                     db.execute("DROP SCHEMA fixture_clock CASCADE")
 
+            ticket = db.execute(
+                """SELECT payload#>>'{tickets,0,id}' AS id FROM paper_first_decision
+                    WHERE campaign_id=%s AND state='trade'""",
+                (campaign,),
+            ).fetchone()["id"]
+            other = fixture_campaign(db, target, name="Similar campaign", live_net=True)
         provider = InjectedTestProvider()
         provider.status = lambda: {}
         async with (
@@ -95,50 +107,74 @@ class LiveExperimentIntegration(LatestBoardFixture):
                     page = await browser.new_page(
                         viewport={"width": width, "height": 844}
                     )
+                    methods = []
+                    page.on("request", lambda request: methods.append(request.method))
+                    base = "/experiments?campaign=" + campaign
+                    await page.goto(str(server.make_url(base)))
+                    evidence = page.locator("#evidence")
+                    await expect(evidence).to_contain_text(ticket)
+                    await expect(evidence).to_contain_text("pass")
+                    await expect(evidence).to_contain_text("Awaiting result")
+                    assert "/admin?section=support&campaign=" in page.url
+                    assert (
+                        await page.locator("body").evaluate("body => body.scrollWidth")
+                        == width
+                    )
                     await page.goto(
-                        str(server.make_url("/experiments?campaign=" + campaign))
+                        str(server.make_url(base + "&view=ledger&trade=" + ticket))
                     )
-                    navigation = page.get_by_role(
-                        "navigation", name="Experiment", exact=True
-                    )
-                    await navigation.get_by_role("link", name="Ledger").click()
-                    trade = page.get_by_role("list", name="Recorded paper trades")
-                    await trade.get_by_text("View math", exact=True).click()
-                    await expect(
-                        trade.get_by_text("How fair odds were calculated")
-                    ).to_be_visible()
-                    await expect(
-                        trade.get_by_text("Modeled fees", exact=False)
-                    ).to_be_visible()
-                    await expect(trade.get_by_text("Awaiting result")).to_be_visible()
-                    await navigation.get_by_role("link", name="Games").click()
-                    await page.get_by_text("Why games were skipped", exact=True).click()
-                    await expect(
-                        page.get_by_text("Full-game main line unverified", exact=False)
-                    ).to_be_visible()
-                    await (
-                        page.locator('[data-first-decision-state="trade"]')
-                        .get_by_text("View math", exact=True)
-                        .click()
+                    await expect(page.locator("#message")).to_contain_text(
+                        "Evidence cutoff"
                     )
                     await expect(
-                        page.get_by_text("Pregame offer deadline")
-                    ).to_be_visible()
+                        evidence.locator("[data-first-decision-game]")
+                    ).to_have_count(1)
+                    await expect(evidence).to_contain_text(ticket)
+                    await page.get_by_text("Decision details", exact=True).click()
+                    await expect(evidence).to_contain_text("win_profit_usd")
+                    await page.goto(
+                        str(
+                            server.make_url(
+                                f"/research?section=experiments&campaign={other}&ticket={ticket}"
+                            )
+                        )
+                    )
+                    await expect(page.locator("#message")).to_contain_text(
+                        "No such ticket"
+                    )
+                    await expect(evidence).to_be_empty()
+                    assert set(methods) == {"GET"}
                     await page.close()
             await browser.close()
 
-    async def test_create_revise_and_end_a_live_experiment(self):
+    async def test_offer_incident_recovery_and_export_preserve_original_period(self):
+        from app.storage import market_opportunities
+        from app.storage.paper_control import command
+        from tests.availability_fixture import legacy_control
+        from tests.main_first_fixture import publish
+
         with self.connect() as db:
-            database_roles.enable(db)
+            publish(db, alternate=False)
+            older = legacy_control(db, "start_markets", None)["run_id"]
+            market_opportunities.maintain(db)
+            command(db, "stop", older)
+            market_opportunities.maintain(db)
+            current = command(db, "enable", older, "0")["run_id"]
+            market_opportunities.maintain(db, {"kalshi": {"requests": 0}})
+            market_opportunities.maintain(db)
+            command(db, "stop", current)
+            market_opportunities.maintain(db)
+            row = db.execute(
+                """SELECT id,offer_id,evidence,observed_at FROM paper_revision_evidence
+                    WHERE run_id=%s""",
+                (current,),
+            ).fetchone()
+            (observation,) = db.execute(
+                "SELECT id FROM availability_observation WHERE run_id=%s", (current,)
+            ).fetchall()
+
         provider = InjectedTestProvider()
         provider.status = lambda: {}
-        # create_live opens the next game day ten minutes before Eastern
-        # midnight. Pick that already-open day so starting Chromium across
-        # midnight cannot leave the form with yesterday's date.
-        eastern = paper_campaigns.experiment.utc().astimezone(paper_campaigns.EASTERN)
-        day = (eastern + timedelta(minutes=10)).date()
-        start, end = str(day), str(day + timedelta(days=7))
-        name = "Live Win $25 fixture"
         async with (
             TestServer(create_app(provider, owner())) as server,
             async_playwright() as runtime,
@@ -146,7 +182,10 @@ class LiveExperimentIntegration(LatestBoardFixture):
             browser = await runtime.chromium.launch(
                 executable_path=os.getenv("PREDICT_CI_CHROMIUM")
             )
-            page = await browser.new_page(viewport={"width": 390, "height": 844})
+            page = await browser.new_page(viewport={"width": 320, "height": 844})
+            page.set_default_timeout(5000)
+            methods = []
+            page.on("request", lambda request: methods.append(request.method))
             with (
                 patch.dict(
                     os.environ,
@@ -158,108 +197,93 @@ class LiveExperimentIntegration(LatestBoardFixture):
                     side_effect=partial(connect, self.name),
                 ),
             ):
-                await page.goto(str(server.make_url("/experiments")))
-                await page.get_by_role("link", name="Create experiment").click()
-                await page.get_by_role("textbox", name="Name").fill(name)
-                await page.get_by_label("Start date (Eastern)").fill(start)
-                await page.get_by_label("End date (Eastern)").fill(end)
-                await page.get_by_role("button", name="Start experiment").click()
-                await expect(
-                    page.get_by_text(
-                        "No settled trade has both a saved paper result and expectation."
-                    )
-                ).to_be_visible()
-                with self.connect() as db:
-                    (campaign,) = [
-                        item
-                        for item in paper_campaigns.index(db)
-                        if item["name"] == name
-                    ]
-                    self.assertEqual(
-                        campaign["depth_policy"], paper_depth.NATIVE_CAMPAIGN_POLICY
-                    )
-                    self.assertIn("prospective_start_at", campaign)
-                    self.assertNotIn("retained_replay_start_at", campaign)
-                    original = campaign["id"]
-
-                status = await page.evaluate(
-                    """async payload => (await fetch('/api/research/workspace/campaigns', {
-                    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
-                })).status""",
-                    dict(
-                        name="Retired replay config",
-                        start_date=start,
-                        end_date=end,
-                        retained_replay_start_at=campaign["prospective_start_at"],
-                    ),
+                day = row["observed_at"].astimezone(timezone.utc).date().isoformat()
+                daily = "/paper-trading?" + urlencode(
+                    dict(panel="offers", start=day, end=day, offer=row["offer_id"])
                 )
-                self.assertEqual(status, 422)
-                for path in (
-                    f"/api/research/workspace/campaigns/{original}/trades",
-                    f"/api/research/workspace/campaigns/{original}/days/{start}",
-                    "/api/research/workspace/landing",
-                    "/api/research/paper",
-                ):
-                    response = await page.request.get(str(server.make_url(path)))
-                    self.assertEqual(response.status, 404, path)
-                for dataset in ("frozen", "preview"):
-                    response = await page.request.get(
-                        str(server.make_url("/api/odds-replay")),
-                        params={"dataset": dataset},
-                    )
-                    self.assertEqual(response.status, 410)
-
-                await page.get_by_role("link", name="Configuration").click()
-                await page.get_by_role("link", name="Revise experiment").click()
-                await page.get_by_role("textbox", name="Name").fill(name + " revised")
-                await page.get_by_role("button", name="Start experiment").click()
-                await expect(
-                    page.get_by_text(
-                        "No settled trade has both a saved paper result and expectation."
-                    )
-                ).to_be_visible()
-                with self.connect() as db:
-                    (revised,) = [
-                        item
-                        for item in paper_campaigns.index(db)
-                        if item.get("supersedes") == original
-                    ]
-                await page.get_by_role("link", name="Configuration").click()
-                header = page.locator(".experiment-header")
-                await expect(
-                    header.get_by_role("heading", name=name + " revised", exact=True)
-                ).to_be_visible()
-                await expect(header.locator("p")).to_contain_text("Paper experiment")
-                await page.get_by_text("End experiment", exact=True).click()
-                retire_url = str(
-                    server.make_url(
-                        f"/api/research/workspace/campaigns/{revised['id']}/retire"
-                    )
+                entry = "/admin?" + urlencode(
+                    dict(section="support", start=day, end=day, back=daily)
                 )
-                async with page.expect_response(
-                    lambda response: (
-                        response.request.method == "POST" and response.url == retire_url
-                    )
-                ) as retired:
-                    await page.get_by_role("button", name="End experiment now").click()
-                response = await retired.value
+                await page.goto(str(server.make_url(entry)))
+                await expect(
+                    page.get_by_role("link", name="Inspect delivery, incidents")
+                ).to_have_count(1)
+                await page.get_by_role("link", name="Paper capacity").click()
+                await expect(page.locator("#evidence")).to_contain_text(
+                    "Outstanding reservations"
+                )
+                await page.locator("#identity").fill(
+                    row["observed_at"].astimezone(timezone.utc).date().isoformat()
+                )
+                await page.get_by_role("button", name="Find evidence").press("Enter")
+                evidence = page.locator("#evidence")
+                await expect(evidence).to_contain_text("markets-1")
+                await expect(evidence).to_contain_text("markets-2")
+                await page.locator("#kind").select_option("offer")
+                await page.locator("#identity").fill(row["offer_id"])
+                await page.get_by_role("button", name="Find evidence").click()
+                await page.get_by_role("link", name="markets-2").click()
+                await expect(evidence).to_contain_text(current)
+                assert (
+                    await page.locator("body").evaluate("body => body.scrollWidth")
+                    == 320
+                )
+                href = await page.get_by_role(
+                    "link", name="Export this selection"
+                ).get_attribute("href")
+                response = await page.request.get(str(server.make_url(href)))
                 assert response.ok, await response.text()
-                receipt = await response.json()
-                self.assertEqual(receipt["id"], revised["id"])
-                await expect(header.locator("p")).to_contain_text("Ended")
-                with self.connect() as db:
-                    saved = db.execute(
-                        "SELECT cutoff_at,recorded_at FROM public.paper_campaign_retirement WHERE campaign_id=%s",
-                        (revised["id"],),
-                    ).fetchone()
-                    self.assertEqual(
-                        saved,
-                        {
-                            field: stamp(receipt[field])
-                            for field in ("cutoff_at", "recorded_at")
-                        },
+                exported = await response.json()
+                assert exported["revision"]["evidence"] == row["evidence"]
+                assert exported["period"]["id"] == current
+                assert (
+                    exported["provider_requests"] == exported["orders_submitted"] == 0
+                )
+                digest = exported.pop("evidence_sha256")
+                exported.pop("as_of")
+                assert hashed(exported) == digest
+                stale = await page.request.get(
+                    str(server.make_url(href.replace(digest, "a" * 64)))
+                )
+                assert stale.status == 422
+                assert "evidence changed" in (await stale.json())["error"]
+                await expect(page.locator("#return")).to_have_attribute("href", daily)
+                await page.get_by_role("link", name="Inspect period").click()
+                await expect(evidence).to_contain_text("Recovered", ignore_case=True)
+                if folder := os.getenv("PREDICT_REVIEW_SCREENS"):
+                    await page.evaluate("document.fonts.ready")
+                    for width, theme in [
+                        (320, "dark"),
+                        (768, "light"),
+                        (1280, "light"),
+                    ]:
+                        await page.set_viewport_size({"width": width, "height": 844})
+                        await page.evaluate(
+                            "t=>document.documentElement.dataset.theme=t", theme
+                        )
+                        assert (
+                            await page.locator("body").evaluate(
+                                "body => body.scrollWidth"
+                            )
+                            == width
+                        )
+                        await page.screenshot(
+                            path=Path(folder) / f"support-{width}.png", full_page=True
+                        )
+                await page.get_by_role(
+                    "link", name="Inspect affected offers"
+                ).first.click()
+                await expect(evidence).to_contain_text("Revision " + str(row["id"]))
+                await page.goto(
+                    str(
+                        server.make_url(
+                            f"/admin?section=support&observation={observation['id']}&run={older}"
+                        )
                     )
-                    assert not db.execute(
-                        "SELECT 1 FROM public.research_workspace_run LIMIT 1"
-                    ).fetchone()
+                )
+                await expect(page.locator("#message")).to_contain_text(
+                    "different period"
+                )
+                await expect(evidence).to_be_empty()
+                assert set(methods) == {"GET"}
             await browser.close()

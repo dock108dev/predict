@@ -85,10 +85,10 @@ def test_daily_research_keeps_current_and_saved_versions_independent():
         expect(current).to_have_attribute("aria-current", "true")
         assert "run=" not in page.url
         expect(
-            page.get_by_role("link", name="Open Experiments for this date", exact=True)
-        ).to_have_attribute("href", f"/experiments?scope=mens-d1&date={day}")
+            page.get_by_role("link", name="Open Support for this date", exact=True)
+        ).to_have_attribute("href", f"/admin?section=support&scope=mens-d1&date={day}")
         versions = page.locator("details").filter(
-            has_text="Saved experiment versions for this date"
+            has_text="Saved evidence for this date"
         )
         versions.locator("summary").click()
         expect(versions.locator(f'a[href*="run={older}"]')).to_have_count(0)

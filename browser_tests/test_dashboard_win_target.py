@@ -1,5 +1,6 @@
 """Size to a win target from the first click on the installed Dashboard surface."""
 
+from tests import legacy_campaign_fixture
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 import json
@@ -53,7 +54,8 @@ class DashboardWinTarget(PregameFixture):
         from time import monotonic
 
         from app.dashboard.prepared_views import PreparedViews
-        from app.storage.availability import control
+        from app.storage.paper_control import command
+        from tests.availability_fixture import legacy_control
         from tests.test_native_trading_sql import exchange_book
 
         self.ingest_current_schedule(datetime.now(timezone.utc))
@@ -164,7 +166,7 @@ class DashboardWinTarget(PregameFixture):
                     for tab in tabs:
                         await inspect(tab, first)
                     with self.connect() as db:
-                        run = control(db, "start_main", None)["run_id"]
+                        run = legacy_control(db, "start_main", None)["run_id"]
                     for quantity, sequence in (("3.99", 11), ("4.04", 12)):
                         started = monotonic()
                         latest = publish(quantity, sequence)
@@ -193,7 +195,7 @@ class DashboardWinTarget(PregameFixture):
                         await inspect(tab, latest)
                         await tab.close()
                     with self.connect() as db:
-                        control(db, "stop", run)
+                        command(db, "stop", run)
                         assert not db.execute(
                             "SELECT 1 FROM availability_observation"
                         ).fetchone()
@@ -949,7 +951,7 @@ class NovigProductionQuoteJourney(WaveFixture):
                         viewport={"width": 390, "height": 844},
                     )
                     with self.connect() as db:
-                        campaign = paper_campaigns.activate_novig_week(db)["id"]
+                        campaign = legacy_campaign_fixture.activate_novig_week(db)["id"]
                         at = experiment.utc()
                         target = at - timedelta(seconds=1)
                         seed_dashboard_wave(

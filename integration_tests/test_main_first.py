@@ -3,9 +3,11 @@ import csv
 import io
 from fractions import Fraction as F
 
+from app.storage import paper_control
 from app.storage import availability, main_sampler
 from app.research import availability_report, verified_grades
 from scripts import weekly_paper
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture
 from tests.main_first_fixture import purchase
 
@@ -13,7 +15,7 @@ from tests.main_first_fixture import purchase
 class MainFirst(LatestBoardFixture):
     def fresh_run(self, db):
         db.execute("TRUNCATE availability_run, ev_experiment_game, native_trading_offer, native_trading_snapshot, current_event, sgo_quote_revision CASCADE")
-        self.run = availability.control(db,'start_main',None)['run_id']
+        self.run = legacy_control(db,'start_main',None)['run_id']
 
     async def asyncSetUp(self):
         with self.connect() as db:
@@ -201,7 +203,7 @@ class MainFirst(LatestBoardFixture):
                 assert float(row["evaluation_ms"]) >= 0
                 assert abs(float(row["evaluation_ms"]) + float(row["admission_ms"])
                            - float(row["detection_to_commit_ms"])) < .001
-            availability.control(db, "stop", self.run)
+            paper_control.command(db, 'stop', self.run)
             main_sampler.sample(db, cache, pool=pool)
             assert not cache
 
@@ -211,7 +213,7 @@ class MainFirst(LatestBoardFixture):
             assert F(trade['execution']['liquidity']['modeled_stake_usd']) == F('9.9984')
             main_sampler.sample(db,{})
             assert verified_grades.grade_batch(db) == 1
-            availability.control(db,'stop',self.run)
+            paper_control.command(db, 'stop', self.run)
             with db.transaction():
                 db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
                 report = availability_report.read(db,run_id=self.run)
@@ -236,7 +238,7 @@ class MainFirst(LatestBoardFixture):
         with self.connect() as db:
             trade = await purchase(db)
             assert verified_grades.grade_batch(db) == 1
-            availability.control(db, 'stop', self.run)
+            paper_control.command(db, 'stop', self.run)
             start = stamp(trade['execution']['book']['contract']['starts_at'])
             for minutes, points, state, pnl in ((95,'5','win','10.8316'), (96,'2','loss','-9.9984')):
                 at = start+timedelta(minutes=minutes)
@@ -302,13 +304,13 @@ class MainFirst(LatestBoardFixture):
         from app.storage import database_roles
         from tests.main_first_fixture import publish, transport, response, fresh
         with self.connect() as db:
-            availability.control(db,'stop',self.run)
-            prior = availability.control(db,'start_paper',self.run)['run_id']
+            paper_control.command(db, 'stop', self.run)
+            prior = legacy_control(db,'start_paper',self.run)['run_id']
             publish(db,minutes=55)
             old = db.execute('SELECT count(*) n FROM availability_observation').fetchone()['n']
             assert old
-            availability.control(db,'stop',prior)
-            run = availability.control(db,'start_main',prior)['run_id']
+            paper_control.command(db, 'stop', prior)
+            run = legacy_control(db,'start_main',prior)['run_id']
             database_roles.enable(db)
 
             def connect():
@@ -328,7 +330,7 @@ class MainFirst(LatestBoardFixture):
                         await owner.close()
             assert result['status'] == 'filled', result
             db.execute('SET ROLE predict_web')
-            availability.control(db,'stop',run)
+            paper_control.command(db, 'stop', run)
             assert db.execute('SELECT count(*) n FROM availability_observation WHERE run_id=%s',(prior,)).fetchone()['n'] == old
             with db.transaction():
                 assert availability_report.read(db,run_id=run)['total'] == 1
@@ -344,7 +346,7 @@ class MainFirst(LatestBoardFixture):
         with self.connect() as db:
             trade = await purchase(db)
             assert verified_grades.grade_batch(db) == 1
-            availability.control(db,'stop',self.run)
+            paper_control.command(db, 'stop', self.run)
             oid = trade['observation_id']
             kickoff = stamp(trade['execution']['book']['contract']['starts_at'])
             close = (kickoff-timedelta(minutes=3)).isoformat()
@@ -416,11 +418,11 @@ class MainFirst(LatestBoardFixture):
         from tests.main_first_fixture import publish
 
         with self.connect() as db:
-            availability.control(db, "stop", self.run)
+            paper_control.command(db, 'stop', self.run)
             # One positive main at .49 and fair .50, already present on Start.
             # Thin provisional sizing cannot exclude it from discovery.
             publish(db, price=".49", qty="3", alternate=False)
-            run = availability.control(db, "start_markets", self.run)["run_id"]
+            run = legacy_control(db, "start_markets", self.run)["run_id"]
             market_opportunities.maintain(db)
             with db.transaction():
                 report = availability_report.read(db, run_id=run)

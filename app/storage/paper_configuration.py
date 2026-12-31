@@ -63,6 +63,14 @@ def _apply(db, run, version, rules):
     return saved['id']
 
 
+def current(db, *, lock=False):
+    # Prefer the unique open owner even if an older import has a later clock.
+    return db.execute("""SELECT id::text, stopped_at, worker_at, pressure,
+            settings->>'version' AS policy, settings->>'paper_policy' AS paper_policy
+        FROM public.availability_run ORDER BY stopped_at DESC NULLS FIRST, started_at DESC, id DESC LIMIT 1"""
+        + (' FOR UPDATE' if lock else '')).fetchone()
+
+
 def change(db, action, expected_run, rule_id, draft):
     try:
         rules = paper_rules.validate(draft)
@@ -72,12 +80,10 @@ def change(db, action, expected_run, rule_id, draft):
     with db.transaction():
         if apply:
             db.execute('SELECT pg_advisory_xact_lock(%s)', (native_trading.PUBLICATION_LOCK,))
-        run = db.execute("""SELECT id::text, stopped_at, pressure, settings->>'version' AS policy
-            FROM public.availability_run ORDER BY started_at DESC LIMIT 1""" +
-            (' FOR UPDATE' if apply else '')).fetchone()
+        run = current(db, lock=apply)
         version, previous = latest(db)
         if (run and run['id']) != expected_run or version != rule_id:
-            raise SelectionError('Paper rules or run changed. Refresh before editing.')
+            raise SelectionError('Paper Trading changed. Refresh before editing.')
         changes = {k:[previous[k], v] for k,v in rules.items() if v != previous[k]}
         before = after = evaluated = 0
         if apply:
@@ -86,8 +92,9 @@ def change(db, action, expected_run, rule_id, draft):
             version = _apply(db, run, version, rules)
         elif run:
             with db.cursor(name='paper_preview') as cur:
-                cur.execute("""SELECT evidence AS original, observed_at FROM public.paper_revision_evidence
-                    WHERE run_id=%s ORDER BY id DESC LIMIT 500""", (expected_run,))
+                cur.execute("""SELECT e.evidence AS original, e.observed_at
+                    FROM public.paper_revision_evidence e JOIN public.availability_run r ON r.id=e.run_id
+                    WHERE r.settings->>'version'='markets-2' ORDER BY e.id DESC LIMIT 500""")
                 for row in cur:
                     original, at = row['original'], stamp(row['observed_at'])
                     before += _eligible(original, previous, at)
