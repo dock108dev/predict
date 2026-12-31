@@ -224,6 +224,9 @@ class PaperReviewer(LatestBoardFixture):
                 await expect(chosen).to_contain_text("Current result · Win")
                 await capture("evidence")
                 await page.get_by_role("button", name="Refresh").click()
+                # The open row is already visible in the old report. Wait for the
+                # replacement read before checking restoration and editing filters.
+                await expect(page.locator("#feedback")).to_have_text("")
                 await expect(chosen).to_have_attribute("open", "")
                 await page.get_by_text("Filters & sort").click()
                 await page.get_by_label("Latest outcome").select_option("unselected")
@@ -245,6 +248,7 @@ class PaperReviewer(LatestBoardFixture):
                 await expect(page.locator(".portfolio-trade")).to_contain_text("Win")
                 await page.get_by_role("link", name="Results", exact=True).click()
                 await expect(page.locator("#report")).to_contain_text("$10.83")
+                assert "game=" in page.url
                 await capture("results")
                 await page.get_by_role("link", name="Settings", exact=True).click()
                 await capture("settings")
@@ -342,6 +346,23 @@ class PaperReviewer(LatestBoardFixture):
                 await expect(rows).to_contain_text("Loss")
                 await page.get_by_role("link", name="Results", exact=True).click()
                 await expect(page.locator("#report")).to_contain_text("-$10.00")
+                await page.get_by_role("link", name="Settled · 1").click()
+                settled_url = page.url
+                await page.locator(".portfolio-trade > summary").press("Enter")
+                await page.get_by_role(
+                    "link", name="Grades and original evidence"
+                ).click()
+                assert "observation=" + str(trade["observation_id"]) in page.url
+                grades = page.locator("article").filter(
+                    has=page.get_by_role("heading", name="Grades and corrections")
+                )
+                await expect(grades.locator("summary")).to_have_count(2)
+                await expect(grades.locator("summary").first).to_contain_text("$10.83")
+                await expect(grades.locator("summary").last).to_contain_text("-$10.00")
+                await page.get_by_role("link", name="Return to Paper Trading").click()
+                assert page.url == settled_url
+                await expect(page.locator(".portfolio-trade")).to_contain_text("Loss")
+                await page.get_by_role("link", name="Results", exact=True).click()
                 await page.get_by_role("button", name="Enable", exact=True).click()
                 await (
                     page.get_by_role("dialog")
