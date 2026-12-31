@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import tarfile
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 
 SCANNER = "ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
@@ -21,6 +21,9 @@ PLATFORM = "linux/amd64"
 PIN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}")
 RELEASE_REPOSITORY = "ghcr.io/dock108dev/predict@"
 ROLES = ("web", "collector", "archive")
+SUPPLIERS = ("base-uv", "base-dependencies", "postgres")
+TARGETS = (*ROLES, *SUPPLIERS)
+SEVERITIES = {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
 
 
 def targets(manifest, revision, dockerfile, compose):
@@ -124,9 +127,13 @@ def validate_report(report, target, platform):
             raise ValueError("Invalid findings")
         for finding in findings:
             if (
-                not finding["VulnerabilityID"]
+                not all(
+                    isinstance(finding[key], str) and finding[key].strip()
+                    for key in ("VulnerabilityID", "PkgName", "InstalledVersion")
+                )
+                or not isinstance(finding.get("FixedVersion", ""), str)
                 or finding["PkgName"] not in names
-                or not finding["Severity"]
+                or finding["Severity"] not in SEVERITIES
             ):
                 raise ValueError("Unattributed finding")
             counts[finding["Severity"]] += 1
@@ -240,8 +247,9 @@ def verify_installed(results, target, platform, env):
 
 
 def run(*args, env=None, stdin=None):
+    # Scanner and image commands can also disclose package details on stderr.
     return subprocess.run(
-        args, input=stdin, stdout=subprocess.PIPE, env=env, check=True, text=True
+        args, input=stdin, capture_output=True, env=env, check=True, text=True
     ).stdout.strip()
 
 
@@ -332,15 +340,71 @@ def download_database(trivy, record, env, public_env):
             raise ValueError("Upstream does not match the pinned database layer")
         record["database_fallback"] = upstream
         record["database_layer"] = expected[0]
-        print("::warning::Retrying the identical database layer from Aqua Security.")
+        print("Retrying the identical database layer from Aqua Security.")
         return fetch(upstream, "upstream-cache")
 
 
-def scan(output, record):
+class DatabaseError(ValueError):
+    """Only fixed, public-safe explanations belong in the job summary."""
+
+
+def validate_database(record, *, now=None):
+    """Use Trivy's publication time, never its download or cache time."""
+    try:
+        metadata = record["database_metadata"]
+        timestamp = metadata["UpdatedAt"]
+        if (
+            type(record["historical"]) is not bool
+            or type(metadata["Version"]) is not int
+            or metadata["Version"] != 2
+            or not re.fullmatch(
+                re.escape(DATABASE) + r"@sha256:[a-f0-9]{64}", record["database"]
+            )
+            or not re.fullmatch("[a-f0-9]{64}", record["database_sha256"])
+            or not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                r"(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-5][0-9])",
+                timestamp,
+            )
+        ):
+            raise ValueError
+        updated = datetime.fromisoformat(timestamp)
+        age = (now or datetime.now(UTC)) - updated
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise DatabaseError("Invalid advisory database evidence.") from error
+    if age < -timedelta(minutes=5):
+        raise DatabaseError("Advisory database is over 5 minutes in the future.")
+    if age > timedelta(hours=24) and not record["historical"]:
+        raise DatabaseError("Stale advisory database (over 24 hours old).")
+
+
+def read_database(db, record, *, now=None):
+    try:
+        metadata = json.loads((db / "metadata.json").read_text())
+        if not (db / "trivy.db").stat().st_size:
+            raise ValueError
+        with (db / "trivy.db").open("rb") as file:
+            record["database_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
+    except (OSError, ValueError) as error:
+        raise DatabaseError(
+            "Missing or invalid advisory database or metadata."
+        ) from error
+    # Do not copy arbitrary metadata into public metrics, even on failure.
+    validate_database(dict(record, database_metadata=metadata), now=now)
+    record["database_metadata"] = {
+        key: metadata[key] for key in ("Version", "UpdatedAt")
+    }
+
+
+def scan(output, record, *, now=None):
     public_env = {key: value for key, value in os.environ.items() if key != "GH_TOKEN"}
-    record["database"] = database_ref(
-        DATABASE, public_env, os.environ.get("TRIVY_DB_DIGEST")
-    )
+    digest = os.environ.get("TRIVY_DB_DIGEST")
+    if record["historical"] and not digest:
+        raise DatabaseError("Historical comparisons require TRIVY_DB_DIGEST.")
+    try:
+        record["database"] = database_ref(DATABASE, public_env, digest)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise DatabaseError("Could not resolve the advisory database pin.") from error
     with tempfile.TemporaryDirectory(prefix="predict-image-advisories-") as directory:
         work = Path(directory)
         config = work / "config"
@@ -378,21 +442,19 @@ def scan(output, record):
             "--mount",
             f"type=bind,source={scan_files},target=/scan",
         )
-        cache = download_database(trivy, record, env, public_env)
-        db = scan_files / cache / "db"
-        record["database_metadata"] = json.loads((db / "metadata.json").read_text())
-        metadata = record["database_metadata"]
-        if (
-            metadata["Version"] != 2
-            or datetime.fromisoformat(
-                metadata["UpdatedAt"].replace("Z", "+00:00")
-            ).tzinfo
-            is None
-            or not (db / "trivy.db").stat().st_size
-        ):
-            raise ValueError("Invalid database metadata or empty database")
-        with (db / "trivy.db").open("rb") as file:
-            record["database_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
+        try:
+            cache = download_database(trivy, record, env, public_env)
+        except (
+            OSError,
+            KeyError,
+            TypeError,
+            ValueError,
+            subprocess.SubprocessError,
+        ) as error:
+            raise DatabaseError(
+                "Could not retrieve the verified advisory database layer."
+            ) from error
+        read_database(scan_files / cache / "db", record, now=now)
         tar = scan_files / "image.tar"
         baseline = record.get("baseline", [])
         if baseline:
@@ -449,9 +511,12 @@ def scan(output, record):
                 report = json.loads(data)
                 counts = validate_report(report, target, platform)
                 verify_installed(report["Results"], target, platform, env)
-                (destination / (label + ".json")).write_text(data + "\n")
+                raw = (data + "\n").encode()
+                (destination / (label + ".json")).write_bytes(raw)
                 target.update(
-                    status="findings" if counts else "clear", severities=dict(counts)
+                    status="findings" if counts else "clear",
+                    severities=dict(counts),
+                    report_sha256=hashlib.sha256(raw).hexdigest(),
                 )
             except (
                 OSError,
@@ -465,6 +530,7 @@ def scan(output, record):
                 target.update(status="unavailable", error=type(error).__name__)
             finally:
                 tar.unlink(missing_ok=True)
+        validate_database(record, now=now)
 
 
 def checked_images(revision, local, published_inputs=False):
@@ -530,48 +596,73 @@ def changed_inputs(base, images):
     ]
 
 
+def scan_summary(record, reason):
+    if record["historical"]:
+        scope = "Historical comparison only"
+        recovery = "Retry the comparison with a verified pinned database."
+    elif record["local"]:
+        scope = "Candidate"
+        recovery = "Retry this preview with fresh data."
+    else:
+        scope = (
+            "Published inputs" if record.get("published_inputs") else "Exact release"
+        )
+        recovery = "Run Image security on current main without redeploying."
+    failed = record["status"] == "unavailable"
+    message = f"{scope} image advisories — {record['status']}"
+    if failed:
+        message += f". {reason} Risk changes unknown. No upload. {recovery}"
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(path).open("a") as stream:
+            stream.write(f"\n{message}\n")
+    print(("::error::" if failed else "") + message)
+
+
 def main(
     *,
     local=False,
     published_inputs=False,
     compare_base=None,
+    historical=False,
     output=Path("test-results/image-advisories"),
 ):
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if any(output.iterdir()):
-        print("Use a fresh directory for image advisory evidence.", file=sys.stderr)
-        return 1
     record = dict(
-        schema=1,
+        schema=2,
         local=local,
+        historical=historical,
         scanner=SCANNER,
         platform=PLATFORM,
         status="unavailable",
         images=[],
     )
+    if published_inputs:
+        record["published_inputs"] = True
+    if any(output.iterdir()):
+        scan_summary(record, "Use a fresh directory for image advisory evidence.")
+        return 1
+    reason = "Could not verify the image inputs."
     try:
         record["sha"] = run("git", "rev-parse", "HEAD")
-        if published_inputs:
-            record["published_inputs"] = True
         record["images"] = checked_images(record["sha"], local, published_inputs)
         if compare_base is not None:
             if not local:
                 raise ValueError("Only local previews can compare image pins")
             record["base_sha"] = compare_base
             record["baseline"] = changed_inputs(compare_base, record["images"])
+        reason = "Could not verify all six image inventories."
+        if tuple(t["target"] for t in record["images"]) != TARGETS:
+            raise ValueError("Incomplete target list")
         scan(output, record)
-        for previous in record.get("baseline", []):
-            if previous["status"] not in ("clear", "findings"):
-                print(
-                    f"::error::Could not verify the previous {previous['target']} inventory"
-                )
-                raise ValueError("Unavailable baseline inventory")
-        statuses = {image["status"] for image in record["images"]}
-        record["status"] = next(
-            status
-            for status in ("unavailable", "findings", "clear")
-            if status in statuses
-        )
+        statuses = {t["status"] for t in record["images"]}
+        if not statuses <= {"clear", "findings"}:
+            raise ValueError("Unavailable inventory")
+        if any(
+            t["status"] not in ("clear", "findings") for t in record.get("baseline", [])
+        ):
+            reason = "Could not verify the previous supplier inventories."
+            raise ValueError("Unavailable baseline inventory")
+        record["status"] = "findings" if "findings" in statuses else "clear"
     except (
         OSError,
         AttributeError,
@@ -581,28 +672,10 @@ def main(
         subprocess.SubprocessError,
     ) as error:
         record["error"] = type(error).__name__
-    finally:
-        (output / "metrics.json").write_text(json.dumps(record, indent=2) + "\n")
-        summary = "\n".join(
-            f"- {image['target']}: {image['status']} {image.get('severities', {})}"
-            for image in record["images"]
-        )
-        scope = (
-            "Local"
-            if local
-            else "Published inputs"
-            if published_inputs
-            else "Exact release"
-        )
-        message = f"{scope} image advisories: {record['status']}\n{summary}"
-        if path := os.environ.get("GITHUB_STEP_SUMMARY"):
-            with Path(path).open("a") as stream:
-                stream.write(f"\n## {message}\n")
-        print(message)
-        if record["status"] == "findings":
-            print(
-                "::warning::Review the pinned images privately with the recorded scanner and database."
-            )
+        if isinstance(error, DatabaseError):
+            reason = str(error)
+    (output / "metrics.json").write_text(json.dumps(record, indent=2) + "\n")
+    scan_summary(record, reason)
     return int(record["status"] == "unavailable")
 
 
@@ -614,6 +687,11 @@ if __name__ == "__main__":
         "--local", action="store_true", help="Use the three local PREDICT_*_IMAGE tags"
     )
     parser.add_argument("--compare-base", help="Base commit for a local pin comparison")
+    parser.add_argument(
+        "--historical",
+        action="store_true",
+        help="Compare with a pinned TRIVY_DB_DIGEST regardless of age. Never publish.",
+    )
     parser.add_argument(
         "--output", type=Path, default=Path("test-results/image-advisories")
     )

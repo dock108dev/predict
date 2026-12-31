@@ -1,76 +1,32 @@
 # Predict Actions governance and security decisions
 
-Reviewed against GitHub and the [CI workflow](../../.github/workflows/ci.yml)
-on December 26, 2026 UTC. Both decisions belong to Mike. No repository
-settings changed. Each change can be made independently. Read the current
-objects again before editing, retain private snapshots and reconcile any drift.
-Neither decision grants permission to merge, release or run maintenance.
+Checked on December 31, 2026 UTC using the read-only queries below.
+The owner controls policy changes, bypass, merge and release. Recheck the
+current objects before relying on these observations.
 
 ## 1. Restrict the production environment to main
 
-**Recommend approval.** [Environment settings](https://github.com/dock108dev/predict/settings/environments)
-for `hetzner` use selected branches. GitHub still listed branch rules
-`main` (66632531) and `refs/pull/*/merge` (66633872), no required reviewer
-or wait timer, and administrator bypass enabled. The second pattern
-[admits pull requests](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags).
-A same-repository PR can change workflow code. The checked-in job guard
-alone cannot provide the same protection as environment policy. This
-eligibility finding does not demonstrate secret access or a leak.
-
-* **Change** — keep selected branches and tags. Delete only the branch
-  `refs/pull/*/merge`. Retain the exact `main` branch and no tag rule.
-  Leave reviewers, bypass, variables and credentials untouched. The
-  [branch policy API](https://docs.github.com/en/rest/deployments/branch-policies)
-  identifies the individual rule to remove.
-* **Verify** — read back the sole branch entry. Only the main handoff job
-  requests the environment, after preparation and only in enabled deploy
-  or maintenance mode. Verify PR checks have no deployment job or environment
-  request. Never probe with the production secret. Check actual admission at
-  the next separately approved main deployment.
-* **Rollback** — after authorization, add a branch rule with the exact old
-  pattern, then compare name and type to the snapshot. Its ID can change.
-  This restores the wider eligibility. If a legitimate main release is
-  blocked, check its ref, enable flag, manifest and environment first.
-* **Alternative** — keeping both rules preserves PR eligibility without a
-  current consumer. A separate credential-free test environment can serve
-  future rehearsal needs.
+[Environment settings](https://github.com/dock108dev/predict/settings/environments)
+for `hetzner` use selected branches with just one entry, branch `main`.
+No PR merge ref or tag is eligible. Administrator bypass remains enabled.
+Only the handoff in [CI](../../.github/workflows/ci.yml) requests this
+environment, after preparation and only in enabled deploy or maintenance
+mode. Check the ref, release mode, enable flag and manifest if admission
+fails. Verify admission at a separately authorized handoff. Never test
+eligibility by exposing the credential to PR code.
 
 ## 2. Require one PR check before normal merges
 
-**Recommend the non-strict rule after the new PR-only name is in use.**
 [Main ruleset 27599510](https://github.com/dock108dev/predict/rules/27599510)
-is active for the default branch. It requires a PR and one approving review,
-dismisses stale approvals and blocks deletion and force pushes. It currently
-requires no status checks. Repository role 5 retains always-bypass authority.
-Classic protection returned 404. Preserve the existing rules, scope, actors
-and merge methods. An admin's ability to bypass does not authorize its use.
+is active on the default branch. It requires a PR, one approval and
+`CI readiness` from GitHub Actions (App 15368). It dismisses stale approvals
+and blocks deletion and force pushes. Repository role 5 retains always-bypass
+authority. Requiring an up-to-date branch is off.
 
-[Manual Full](https://github.com/dock108dev/predict/actions/runs/51724145038)
-and [PR Full](https://github.com/dock108dev/predict/actions/runs/51724151464)
-both reported `CI readiness` on the same head for #149, from the same GitHub
-Actions App (15368). Selecting that app alone could not distinguish them.
-[Full validation](../../.github/workflows/full-validation.yml) now reserves
-this name for PRs. Other runs report `Validation result`. Let older in-flight manual
-comparisons finish before relying on uniqueness. A rerun of a
-historical workflow can still use older job names.
-
-In Settings → Rules → Rulesets → main, add **Require status checks to pass**.
-Select only **CI readiness** from **GitHub Actions**. Leave **Require branches
-to be up to date before merging** off. The [rule fragment](https://docs.github.com/en/rest/repos/rules)
-below matches version 63793865. Do not replace the entire ruleset with it.
-
-```json
-{
-  "type": "required_status_checks",
-  "parameters": {
-    "strict_required_status_checks_policy": false,
-    "do_not_enforce_on_create": false,
-    "required_status_checks": [
-      {"context": "CI readiness", "integration_id": 15368}
-    ]
-  }
-}
-```
+[Full validation](../../.github/workflows/full-validation.yml) reserves
+`CI readiness` for PRs. Other runs report `Validation result`. A rerun of a
+historical workflow can still use older job names. Check the event and
+candidate before relying on a passing name.
 
 | Situation | Expected effect and verification |
 | --- | --- |
@@ -80,14 +36,6 @@ below matches version 63793865. Do not replace the entire ruleset with it.
 | Stale base | [Non-strict](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass) allows merging after main advances. A strict rule would force branch updates and additional PR runs in exchange for testing a newer combination before merge. |
 | Fork | The repository requires first-time contributor approval to run. [Fork PRs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories) get a read-only token and no ordinary secrets. A successful PR check can satisfy the merge rule. The release verifier rejects an associated cross-repository proof. Use a reviewed same-repository PR for ordinary automatic release. |
 | Bypass | The existing actor can still bypass the PR rule. Main CI independently qualifies or refuses the revision. A required job name and App cannot guarantee the contents of an editable workflow. Review workflow changes and preserve the independent release verifier. |
-
-**Validation and reversal.** Read back the added rule and compare the other
-rules and bypass list to the snapshot. Observe passing and failing ordinary
-PRs without issuing a merge or bypass as a test. If unavailable or ambiguous,
-remove only this added status rule with approval, then confirm original rules
-and review requirements. Leaving the current settings permits normal merges
-before readiness and can leave main without a qualified release. Avoid
-requiring post-merge CI, optional diagnostics or individual matrix jobs.
 
 Use these read-only checks from an authenticated checkout.
 

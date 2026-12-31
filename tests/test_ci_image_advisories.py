@@ -1,5 +1,7 @@
 """Qualification must prove the expected image and inventory before reporting clean."""
 
+from datetime import UTC, datetime, timedelta, timezone
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -14,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 40
 IMAGE = "sha256:" + "d" * 64
 DB = "sha256:" + "e" * 64
+NOW = datetime(2026, 12, 21, 0, 0, 0, tzinfo=UTC)
 ROLES = ("web", "collector", "archive")
 
 
@@ -126,14 +129,30 @@ def report():
         "missing-os-package",
         "missing-venv-package",
         "tool-failure",
+        "missing-version",
+        "invalid-fix",
+        "unknown-severity",
+        "stale",
+        "future",
+        "historical",
     ],
 )
 def test_scan_reports_actual_coverage(tmp_path, monkeypatch, case):
     data = report()
-    if case == "findings":
-        data["Results"][0]["Vulnerabilities"] = [
-            dict(Severity="HIGH", PkgName="musl", VulnerabilityID="fixture")
-        ]
+    if case in {"findings", "missing-version", "invalid-fix", "unknown-severity"}:
+        finding = dict(
+            Severity="HIGH",
+            PkgName="musl",
+            InstalledVersion="1",
+            VulnerabilityID="fixture",
+        )
+        if case == "missing-version":
+            del finding["InstalledVersion"]
+        elif case == "invalid-fix":
+            finding["FixedVersion"] = []
+        elif case == "unknown-severity":
+            finding["Severity"] = "private"
+        data["Results"][0]["Vulnerabilities"] = [finding]
     elif case == "missing":
         data["Results"] = [{}]
     elif case == "empty":
@@ -157,8 +176,20 @@ def test_scan_reports_actual_coverage(tmp_path, monkeypatch, case):
             mount = args[args.index("--mount") + 1]
             db = Path(mount.split("source=")[1].split(",")[0]) / "cache/db"
             db.mkdir(parents=True)
+            updated = {
+                "historical": "2001-01-01T00:00:00Z",
+                "stale": "2001-01-01T00:00:00Z",
+                "future": "2099-01-01T00:00:00Z",
+            }.get(case, "2026-12-20T19:07:01Z")
             (db / "metadata.json").write_text(
-                json.dumps({"Version": 2, "UpdatedAt": "2026-12-20T19:07:01Z"})
+                json.dumps(
+                    {
+                        "Version": 2,
+                        "UpdatedAt": updated,
+                        "DownloadedAt": NOW.isoformat(),
+                        "unexpected": "private",
+                    }
+                )
             )
             (db / "trivy.db").write_bytes(b"database")
         elif "/sbin/apk" in args:
@@ -185,11 +216,110 @@ def test_scan_reports_actual_coverage(tmp_path, monkeypatch, case):
     monkeypatch.setattr(advisories, "run", fake_run)
     monkeypatch.setattr(advisories, "exported_config_id", lambda _: IMAGE)
     target = dict(target="web", digest=IMAGE, inputs="a" * 64, status="unavailable")
-    record = dict(images=[target], platform="linux/amd64")
-    advisories.scan(tmp_path, record)
-    expected = case if case in {"clear", "findings"} else "unavailable"
+    record = dict(
+        images=[target], platform="linux/amd64", historical=case == "historical"
+    )
+    if case in {"stale", "future"}:
+        with pytest.raises(advisories.DatabaseError, match="Stale|future"):
+            advisories.scan(tmp_path, record, now=NOW)
+        assert not (tmp_path / "web.json").exists()
+        return
+    advisories.scan(tmp_path, record, now=NOW)
+    assert set(record["database_metadata"]) == {"Version", "UpdatedAt"}
+    expected = {"clear": "clear", "historical": "clear", "findings": "findings"}.get(
+        case, "unavailable"
+    )
     assert target["status"] == expected
-    assert (tmp_path / "web.json").exists() == (expected != "unavailable")
+    path = tmp_path / "web.json"
+    assert path.exists() == (expected != "unavailable")
+    if path.exists():
+        assert target["report_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "seconds,valid",
+    [
+        (86401, False),
+        (86400, True),
+        (86399, True),
+        (-299, True),
+        (-300, True),
+        (-301, False),
+    ],
+)
+def test_freshness_uses_publication_time_in_utc(seconds, valid):
+    published = (NOW - timedelta(seconds=seconds)).astimezone(
+        timezone(timedelta(hours=2))
+    )
+    record = dict(
+        historical=False,
+        database=advisories.DATABASE + "@" + DB,
+        database_sha256="f" * 64,
+        database_metadata={"Version": 2, "UpdatedAt": published.isoformat()},
+    )
+    if valid:
+        advisories.validate_database(record, now=NOW)
+    else:
+        with pytest.raises(advisories.DatabaseError):
+            advisories.validate_database(record, now=NOW)
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        None,
+        "private",
+        "2026-12-21T00:00:00",
+        "2026-12-21X00:00:00Z",
+        "2026-12-21T00:00:00+00:99",
+        "2099-01-01T00:00:00Z",
+    ],
+)
+def test_historical_mode_still_requires_valid_metadata(timestamp):
+    record = dict(
+        historical=True,
+        database=advisories.DATABASE + "@" + DB,
+        database_sha256="f" * 64,
+        database_metadata={"Version": 2, "UpdatedAt": timestamp},
+    )
+    with pytest.raises(advisories.DatabaseError):
+        advisories.validate_database(record, now=NOW)
+
+
+def test_historical_comparison_requires_explicit_pin(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRIVY_DB_DIGEST", raising=False)
+    with pytest.raises(advisories.DatabaseError, match="TRIVY_DB_DIGEST"):
+        advisories.scan(tmp_path, dict(historical=True), now=NOW)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing-db",
+        "empty-db",
+        "missing-metadata",
+        "bad-json",
+        "missing-date",
+        "wrong-version",
+    ],
+)
+def test_invalid_database_cannot_supply_scan_evidence(tmp_path, fault):
+    record = dict(historical=False, database=advisories.DATABASE + "@" + DB)
+    if fault != "missing-db":
+        (tmp_path / "trivy.db").write_bytes(b"" if fault == "empty-db" else b"db")
+    metadata = dict(Version=2, UpdatedAt=NOW.isoformat(), private="private")
+    if fault == "missing-date":
+        del metadata["UpdatedAt"]
+    elif fault == "wrong-version":
+        metadata["Version"] = 1
+    if fault != "missing-metadata":
+        (tmp_path / "metadata.json").write_text(
+            "private" if fault == "bad-json" else json.dumps(metadata)
+        )
+    with pytest.raises(advisories.DatabaseError) as error:
+        advisories.read_database(tmp_path, record, now=NOW)
+    assert "private" not in str(error.value) + json.dumps(record)
+    assert "database_metadata" not in record
 
 
 @pytest.mark.parametrize(
@@ -281,7 +411,10 @@ def test_database_pin_changes_select_complete_release_recovery(path):
     assert "tests/test_ci_image_advisories.py" in portable
 
 
-def test_existing_reports_are_preserved_even_if_new_scan_cannot_start(tmp_path):
+def test_existing_reports_are_preserved_even_if_new_scan_cannot_start(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     prior = tmp_path / "web.json"
     prior.write_text("retained")
     assert advisories.main(output=tmp_path) == 1
@@ -376,7 +509,13 @@ def test_only_complete_evidence_can_replace_security_results(
     tmp_path, monkeypatch, fault
 ):
     metrics = dict(
+        schema=2,
         sha=SHA,
+        local=False,
+        historical=False,
+        database=advisories.DATABASE + "@" + DB,
+        database_sha256="f" * 64,
+        database_metadata={"UpdatedAt": datetime.now(UTC).isoformat(), "Version": 2},
         platform=advisories.PLATFORM,
         scanner=advisories.SCANNER,
         status="clear",
@@ -392,7 +531,13 @@ def test_only_complete_evidence_can_replace_security_results(
     monkeypatch.setattr(sarif.scan, "validate_report", validate)
     for name in sarif.TARGETS:
         metrics["images"].append(
-            dict(target=name, status="clear", packages={"debian": 1}, severities={})
+            dict(
+                target=name,
+                status="clear",
+                packages={"debian": 1},
+                severities={},
+                report_sha256=hashlib.sha256(b'{"Results": []}').hexdigest(),
+            )
         )
         (tmp_path / (name + ".json")).write_text('{"Results": []}')
     last = metrics["images"][-1]
@@ -598,7 +743,10 @@ def test_vendor_watch_checks_both_tags_without_changing_pins(result, capsys):
     assert ("::warning::" in output) == (result == "changed")
     assert (DB in summary) == (result == "changed")
     assert "::notice::" not in output + summary
-    assert "#234" in summary and "#235" in summary
+    assert "#234" not in summary and "#235" not in summary
+    assert "image qualification" in summary and "does not prove remediation" in summary
+    if result == "changed":
+        assert "Database engineering should qualify" in summary
 
 
 def test_comparison_only_rescans_changed_immutable_inputs(monkeypatch):
@@ -650,12 +798,15 @@ def test_preview_compares_advisory_ids_privately_even_at_equal_totals(
         row("retained-id"),
         ("web", hit()),
     ]
-    text = sarif.pin_summary(tmp_path, metrics, rows)
+    lines, warnings = sarif.pin_summary(tmp_path, metrics, rows)
+    text = " ".join(lines)
+    assert len(warnings) == 1 and "new advisory" in warnings[0]
     assert "postgres: 1 critical, 1 high" in text
     assert "1 new, 1 no longer reported, 1 retained (1 raised to critical)" in text
-    assert "base-dependencies: 0 critical, 0 high. Pin unchanged" in text
+    assert "No comparison for unchanged pins" in text
     assert all(
-        word not in text for word in ("retained-id", "new-id", "example", "private")
+        word not in text
+        for word in ("retained-id", "new-id", "example", "private evidence")
     )
     for bad in ([], [dict(previous, digest=IMAGE)]):
         with pytest.raises(ValueError, match="baseline"):
@@ -666,14 +817,19 @@ def test_incomplete_baseline_fails_preview_without_changing_candidate(
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr(advisories, "run", lambda *_: SHA)
-    candidate = dict(target="postgres", digest=IMAGE, status="clear")
+    candidate = [
+        dict(target=name, digest=ref, status="clear")
+        for name, ref in targets(manifest()).items()
+    ]
     prior = dict(target="postgres", digest=DB, status="unavailable")
-    monkeypatch.setattr(advisories, "checked_images", lambda *_: [candidate])
+    monkeypatch.setattr(advisories, "checked_images", lambda *_: candidate)
     monkeypatch.setattr(advisories, "changed_inputs", lambda *_: [prior])
     monkeypatch.setattr(advisories, "scan", lambda *_: None)
-    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    assert advisories.main(local=True, compare_base=SHA, output=tmp_path) == 1
-    result = json.loads((tmp_path / "metrics.json").read_text())
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert advisories.main(local=True, compare_base=SHA, output=tmp_path / "scan") == 1
+    assert "previous supplier inventories" in summary.read_text()
+    result = json.loads((tmp_path / "scan/metrics.json").read_text())
     assert result["status"] == "unavailable"
-    assert result["images"] == [candidate]
+    assert result["images"] == candidate
     assert result["baseline"] == [prior]

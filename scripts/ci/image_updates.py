@@ -11,7 +11,7 @@ import image_advisories as scan
 def check(images, inspect):
     lines = ["## Vendor image updates", ""]
     failed = False
-    for name, issue in (("postgres", 234), ("base-dependencies", 235)):
+    for name, owner in (("postgres", "Database"), ("base-dependencies", "Application")):
         tag, pinned = images[name].split("@")
         try:
             latest = inspect(
@@ -28,17 +28,21 @@ def check(images, inspect):
         except (OSError, subprocess.SubprocessError, ValueError):
             failed = True
             print(f"::error::Could not verify the current {tag} digest")
-            lines.append(f"- Lookup failed for `{tag}` (#{issue}).")
+            lines.append(f"- Lookup failed for `{tag}`.")
             continue
         if latest == pinned:
-            lines.append(f"- `{tag}` matches the pin (#{issue}).")
+            lines.append(f"- `{tag}` matches the pin.")
         else:
-            print(f"::warning::Review the new {tag} digest for #{issue}")
-            lines.append(f"- Review `{tag}@{latest}` for #{issue}.")
+            print(
+                f"::warning::{owner} engineering should qualify the new {tag} digest and rescan."
+            )
+            lines.append(
+                f"- {owner} engineering should qualify `{tag}@{latest}` and rescan."
+            )
     lines.extend(
         [
             "",
-            "A changed digest needs [image qualification](https://github.com/dock108dev/predict/blob/main/docs/CI.md#image-qualification) before release.",
+            "A changed digest does not prove remediation. It needs [image qualification](https://github.com/dock108dev/predict/blob/main/docs/CI.md#image-qualification) before release.",
         ]
     )
     return "\n".join(lines) + "\n", failed

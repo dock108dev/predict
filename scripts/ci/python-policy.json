@@ -209,6 +209,8 @@
     "tests/test_ci_fast_release.py",
     "tests/test_ci_image_cleanup.py",
     "tests/test_ci_image_advisories.py",
+    "tests/test_ci_image_review.py",
+    "tests/test_ci_image_reporting.py",
     "tests/test_ci_reporting.py",
     "tests/test_ci_deploy.py",
     "tests/test_ci_staging.py",
