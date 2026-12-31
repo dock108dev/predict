@@ -155,3 +155,52 @@ scheduling tradeoff and the assumptions behind each simulation. See also
    running for pending outcomes, corrections and exports. Do not reverse
    the schema or delete acted-on history. Record rollout observations on
    the implementation PR. Account review remains separate.
+
+### A period with a recorded delivery halt
+
+**Read-only preflight.** Compare the owner and observation time from
+`/api/paper-trading/state` with **Offers → Inspect halted period in Support**.
+Confirm the exact period, UTC onset, first reason, per-lane positions, pending
+packets and timers. Check ordinary Markets publication, source holds, credit
+reservations and independent execution controls separately. A fresh heartbeat
+only confirms a worker reported. An intact backlog can drain in order after a
+restart. A recorded delivery gap blocks new comparisons even if a retained
+prefix can finish processing. A consumer halt also freezes acknowledgement.
+
+**Preserve evidence before intervention.** Keep the exact Support JSON and
+full period ZIP private. Take a coordinated, consistent backup of SQL and the
+account, control and receipt ledgers. Verify an isolated restore with dispatch
+disabled, no outbound access and private socket-only PostgreSQL. Compare grants,
+migration digests, settings, controls, claims, unsettled charges, fills, grades
+and corrections against the same cut. Stop the procedure on mismatch, missing
+backup, uncertain ownership, unresolved exposure or inadequate runway.
+
+**Inspect offline.** In a repeatable-read, read-only transaction on the restore,
+select the original run in `market_delivery_gap`, `availability_gap` and
+`market_delivery_cursor`. For each lane, start at its consumed position.
+Read `market_delivery` in ID order and match every predecessor to the previous
+position. Check SHA-256 of each stored witness against its digest before
+inspection. Compare the last contiguous ID to published. Check timer origins,
+digests and due times in `market_delivery_timer` separately. Preserve original
+acceptance, receipt, check and expiry clocks. Stop at the first discrepancy.
+The first retained packet can precede the failure in a rolled-back turn.
+Never change cursors, clear gaps, skip predecessors or dispatch a saved input.
+Even a complete retained chain cannot reveal uncaptured offers.
+
+**Owner decisions.** Follow [upgrade and rollback](paper-trading.md#upgrade-and-rollback).
+With explicit approval, target Stop at the affected period and confirm its end
+and absence of further sends or fills. On a lost response or changed owner,
+read current authority again. Reconcile pending checks and signed Paper orders,
+retain late evidence and match reservations to the account ledger. Keep unknown
+charges held. Never retry a paid request to resolve uncertainty. Verify shared
+capacity including old packets and timers, late-result reserves and backup
+space. A refusal leaves the reviewer off. Keep holds and limits intact.
+
+Only a separate owner decision can Enable a new period under the corrected
+worker. Verify the new identity and policy, then follow a fresh accepted input
+through its lane to committed consumption and a corresponding new revision.
+For a qualifying offer confirm independent request and response clocks, verdict
+and any eligible simulated execution. Check ordinary publication, no duplicate
+charge or purchase, and the old gap and history again. If progress stalls,
+evidence changes unexpectedly or guards fail, halt the rollout and use the
+owner-controlled rollback. New activity cannot repair the missing interval.

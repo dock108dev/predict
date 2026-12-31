@@ -409,3 +409,150 @@ class PaperReviewer(LatestBoardFixture):
         await expect(summaries.first).to_contain_text("No verdict")
         await expect(summaries.last).to_contain_text("Exchange only")
         await expect(summaries.filter(has_text="Checked ")).to_have_count(0)
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class DeliveryJourney(LatestBoardFixture):
+    async def test_delivery_halt_and_historical_return(self):
+        import json
+        from app.storage import market_delivery, market_opportunities, paper_control
+        from tests.main_first_fixture import now, publish
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        errors = []
+        with self.connect() as db:
+            database_roles.enable(db)
+            publish(db, alternate=False)
+            rid = paper_control.command(db, "enable", None, "0")["run_id"]
+        self.enterContext(patch("app.dashboard.research_api.connect", self.connect))
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as pw,
+        ):
+            browser = await pw.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+                for width in (1280, 360):
+                    page = await browser.new_page(
+                        viewport=dict(width=width, height=844)
+                    )
+                    page.set_default_timeout(9000)
+                    page.on("pageerror", lambda exc: errors.append(str(exc)))
+                    home = str(
+                        server.make_url("/paper-trading?panel=offers&venue=kalshi")
+                    )
+                    authority = page.locator("#authority")
+                    report = page.locator("#report")
+                    await page.goto(home)
+                    await expect(report).to_contain_text(
+                        "Markets updates are still being processed"
+                    )
+                    with self.connect() as db:
+                        db.execute(
+                            "UPDATE availability_run SET worker_at=now() WHERE id=%s",
+                            (rid,),
+                        )
+                        with patch.object(
+                            market_delivery,
+                            "_apply",
+                            side_effect=AttributeError("private input"),
+                        ):
+                            assert market_opportunities.maintain(db)
+                    await page.route(
+                        "**/api/paper-trading/history*",
+                        lambda route: route.abort(),
+                        times=1,
+                    )
+                    await page.get_by_role("button", name="Refresh").click()
+                    await expect(page.locator("#feedback")).to_contain_text(
+                        "History refresh failed"
+                    )
+                    await expect(authority).to_contain_text("Worker · fresh")
+                    await expect(authority).to_contain_text("New checks · Blocked")
+                    await expect(report).not_to_contain_text("still being processed")
+                    await page.get_by_role("button", name="Retry Paper Trading").click()
+                    await expect(report).to_contain_text("Missed offers are unknown")
+                    await expect(report).not_to_contain_text("still being processed")
+                    await check_layout(page, f"halt-{width}")
+                    await report.get_by_role(
+                        "link", name="Inspect halted period in Support"
+                    ).press("Enter")
+                    evidence = page.locator("#evidence")
+                    await expect(evidence).to_contain_text(rid)
+                    await expect(evidence).to_contain_text("Rolled back")
+                    await expect(evidence).to_contain_text("Missed offers unknown")
+                    await expect(evidence).not_to_contain_text("0 missed")
+                    await expect(evidence).to_contain_text("Consumed 0")
+                    await expect(evidence).to_contain_text("UTC")
+                    await check_layout(page, f"halt-support-{width}")
+                    direct = page.url
+                    async with page.expect_download() as download:
+                        await page.get_by_role(
+                            "link", name="Export this selection"
+                        ).click()
+                    saved = (await (await download.value).path()).read_text()
+                    assert "private input" not in saved
+                    snapshot = json.loads(saved)
+                    assert (
+                        snapshot["delivery"]["gap"]["context"]["operation"] == "packet"
+                    )
+                    assert snapshot["gaps"][0]["missed"] is None
+                    await page.get_by_role(
+                        "link", name="Return to Paper Trading"
+                    ).click()
+                    await expect(page).to_have_url(home)
+                    await expect(report).to_contain_text("Missed offers are unknown")
+                    await page.route(
+                        "**/api/paper-trading/state",
+                        lambda route: route.abort(),
+                        times=1,
+                    )
+                    await page.get_by_role("button", name="Refresh").click()
+                    await expect(authority).to_contain_text("Current state unknown")
+                    async with page.expect_request(
+                        lambda req: req.method == "POST" and req.url.endswith("/state")
+                    ) as stop:
+                        await authority.get_by_role(
+                            "button", name="Stop Paper Trading"
+                        ).click()
+                    assert (await stop.value).post_data_json == {
+                        "action": "stop",
+                        "expected_run": rid,
+                    }
+                    await expect(authority).to_contain_text("Off")
+                    with self.connect() as db:
+                        rid = paper_control.command(db, "enable", rid, "0")["run_id"]
+                        db.execute(
+                            "UPDATE availability_run SET worker_at=%s WHERE id=%s",
+                            (now(), rid),
+                        )
+                    await page.goto(direct)
+                    await expect(evidence).to_contain_text(
+                        "Delivery halted in this stopped period"
+                    )
+                    await expect(
+                        page.get_by_role("button", name="Stop Paper Trading")
+                    ).to_have_count(0)
+                    await page.get_by_role(
+                        "link", name="Return to Paper Trading"
+                    ).click()
+                    await expect(report).to_contain_text("Earlier delivery halted")
+                    await expect(report).to_contain_text(
+                        "Markets updates are still being processed"
+                    )
+                    await expect(authority).not_to_contain_text("New checks · Blocked")
+                    await page.close()
+            await browser.close()
+        assert not errors

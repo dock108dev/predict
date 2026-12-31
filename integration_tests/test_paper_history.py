@@ -12,7 +12,7 @@ from app.collection.sportsgameodds_adapter import parse_page
 from app.comparison.paper_rules import DEFAULTS
 from app.research import availability_report, experiment, paper_history, verified_grades
 from app.research.workspace import SelectionError
-from app.storage import market_opportunities, paper_configuration, verified_paper
+from app.storage import market_delivery, market_opportunities, paper_configuration, verified_paper
 from app.storage.paper_control import command
 from app.storage.store import encoded, stamp
 from tests.availability_fixture import legacy_control
@@ -132,6 +132,11 @@ class PaperHistory(LatestBoardFixture):
                 job = verified_paper.claim(db, "kalshi")
                 await availability_worker._verify_one(db, native, job)
             assert verified_grades.grade_batch(db) == 1
+            # A halt after purchase must preserve the claim, grade and later correction.
+            market_delivery.revalue(db, datetime.now(timezone.utc), "sportsbook")
+            with patch.object(market_delivery, "_apply", side_effect=AttributeError()):
+                assert market_opportunities.maintain(db)
+            assert market_delivery.blocked(db, first)
             command(db, "stop", first)
             market_opportunities.maintain(db)
             change = dict(DEFAULTS, minimum_ev_bps=325)
@@ -194,3 +199,28 @@ class PaperHistory(LatestBoardFixture):
             assert Fraction(totals["difference_usd"]) == Fraction("-10.415")
             assert db.execute("SELECT count(*) n FROM verified_paper_attempt WHERE status='filled'").fetchone()["n"] == 1
             assert db.execute("SELECT count(*) n FROM market_grade_history").fetchone()["n"] == 2
+
+    async def test_delivery_loss_is_unknown_across_midnight_until_stop(self):
+        from app.dashboard import paper_support
+        from app.storage import availability
+
+        with self.connect() as db:
+            start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+            midnight = start + timedelta(days=1)
+            rid = command(db, "enable", None, "0")["run_id"]
+            db.execute("UPDATE availability_run SET started_at=%s,stopped_at=%s",
+                       (start, midnight + timedelta(days=1)))
+            db.execute("""INSERT INTO market_delivery_gap(run_id,observed_at,reason)
+                VALUES (%s,%s,'delivery_AttributeError')""", (rid, midnight))
+            for reason, count in (("delivery_halted", 0), ("counted", 0), ("storage_pressure", 2)):
+                availability.gap(db, dict(id=rid), "all", reason, count=count, since=midnight)
+            for day in ("2025-01-01", "2025-01-03"):
+                assert not read(db, start=day, end=day, offers_only=True)["gaps"]
+            report = read(db, start="2025-01-02", end="2025-01-02", offers_only=True)
+            assert not report["market_opportunities"]["frontier"]["gap"]
+            assert {g["reason"]:g["missed"] for g in report["gaps"]} == {
+                "delivery_halted":None, "delivery_AttributeError":None, "counted":0, "storage_pressure":2}
+            assert all(g["ended_at"] is None for g in report["gaps"])
+            with db.transaction():
+                data = paper_support.read(db, dict(start=report["start"], end=report["end"]))
+                assert data["gaps"] == report["gaps"]

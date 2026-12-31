@@ -284,7 +284,16 @@ export function opportunities(data,tools) {
   const ledger=data.market_opportunities;
   const c=ledger.counts;
   const content=[counts(data,tools),reviewFilters(ledger,tools)];
-  if (ledger.frontier.pending) content.push(note('Markets updates are still being processed. Counts may increase.'));
+  const halt=ledger.frontier.gap;
+  if (halt) content.push(node('p','Delivery halted · '+tools.when(halt.observed_at)+
+    '. New checks are blocked. Missed offers are unknown.','study-warning'),
+    tools.support('Inspect halted period in Support',{run:halt.run_id}));
+  else if (ledger.frontier.pending) {
+    const backlog=note('Markets updates are still being processed. Counts may increase.');
+    backlog.dataset.backlog='';
+    content.push(backlog);
+  }
+  if (data.gaps.some(g=>g.delivery&&g.run_id!==halt?.run_id)) content.push(note('Earlier delivery halted during this range. Missed offers are unknown.'));
   const gap=ledger.frontier.gap||data.gaps.length;
   if (gap) content.push(tools.support('Coverage incomplete · Inspect gaps',{start:data.start,end:data.end}));
   const bar=node('div',undefined,'workspace-links');

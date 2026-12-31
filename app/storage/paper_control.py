@@ -111,8 +111,12 @@ def read(db):
         blockers.append(f'Worker {worker}. New checks and fills are unconfirmed.')
     if pressure:
         blockers.append('Storage pressure blocks new checks.')
-    if active and run['policy'] in ('markets-1', 'markets-2') and market_delivery.blocked(db, run['id']):
-        blockers.append('Offer delivery interrupted. Check missing evidence in Support.')
+    halt = None
+    if active and run['policy'] in ('markets-1', 'markets-2'):
+        halt = db.execute('SELECT observed_at FROM public.market_delivery_gap WHERE run_id=%s',
+                          (run['id'],)).fetchone()
+        if halt:
+            blockers.append('Offer delivery halted. New checks are blocked.')
     if not fee_mode.read(db)['enabled']:
         blockers.append('Paper Trading requires fee-inclusive calculations.')
     if collection != 'active' and active:
@@ -137,6 +141,7 @@ def read(db):
             blockers.append(f'{name} source {", ".join(sorted(states))}.')
     return dict(enabled=enabled, legacy=legacy, schedules=schedules,
                 expected_run=run['id'] if run else None, worker=worker, collection=collection,
+                halted_at=halt['observed_at'].isoformat() if halt else None,
                 worker_at=worker_at.isoformat() if worker_at else None, pressure=pressure,
                 health=lanes, as_of=at.isoformat(), blockers=blockers,
                 held_objects=objects.get('held'), collection_at=runtime['heartbeat_at'],

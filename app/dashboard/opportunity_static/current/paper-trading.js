@@ -188,6 +188,9 @@ function confirmEnable(state) {
 }
 
 function status(state,failed=false) {
+  // Authority and history refresh independently. A stale backlog must
+  // never override a confirmed halt, including on a failed history read.
+  if (state?.halted_at) report.querySelector('[data-backlog]')?.remove();
   const line=node('div',undefined,'paper-state');
   if (!state) {
     authority.replaceChildren(node('strong','Current state unknown · Refresh to check controls.','study-warning'));
@@ -197,7 +200,7 @@ function status(state,failed=false) {
   const label=state.legacy?'Legacy '+state.legacy+' active':state.enabled?'Enabled':state.schedules.length?'Earlier schedule active':'Off';
   line.append(node('strong',failed?'Last known · '+label:label),
     node('span','Collection · '+state.collection),node('span','Worker · '+state.worker),
-    ...(state.enabled?[node('span','New checks · '+(state.can_proceed&&!failed?'Ready':'Unconfirmed'))]:[]),
+    ...(state.enabled?[node('span','New checks · '+(failed?'Unconfirmed':state.halted_at?'Blocked':state.can_proceed?'Ready':'Unconfirmed'))]:[]),
     support('Support'));
   if (busy) line.append(action(state.legacy?'Stop legacy '+state.legacy:'Stop Paper Trading',
     ()=>change(state,'stop'),'paper-stop'));
@@ -206,6 +209,7 @@ function status(state,failed=false) {
   authority.replaceChildren(line,stamp);
   if (failed) authority.prepend(node('strong','Current state unknown. Stop targets only the last known work.','study-warning'));
   if (state.blockers.length) authority.append(node('p',state.blockers.join(' '),'study-warning'));
+  if (state.halted_at) authority.append(support('Inspect delivery halt · '+when(state.halted_at),{run:state.expected_run}));
   for (const item of state.schedules) {
     const row=node('div',undefined,'paper-state');
     row.append(node('strong',item.name),item.cutoff_at?note('Ends '+when(item.cutoff_at)):
@@ -323,6 +327,7 @@ function render(data) {
   }
   parts.push(note('History updated '+when(data.as_of)));
   report.replaceChildren(...parts);
+  if (latest?.halted_at) report.querySelector('[data-backlog]')?.remove();
 }
 
 // Keep the exact expanded record and focus through refresh and browser Back.

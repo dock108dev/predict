@@ -1,6 +1,6 @@
 """Restricted SQL actors in a disposable migrated project database."""
 from tests import legacy_campaign_fixture
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import shutil
@@ -472,7 +472,7 @@ def test_reviewer_upgrade_and_worker_fences(db, tmp_path, monkeypatch):
     """An active historical run survives 172. Old admissions cannot enter the reviewer."""
     from app.research import availability_report
     from app.research.workspace import SelectionError
-    from app.storage import availability, market_opportunities, paper_configuration
+    from app.storage import availability, market_delivery, market_opportunities, paper_configuration
     from app.comparison.paper_rules import DEFAULTS
     from tests.main_first_fixture import publish
 
@@ -494,9 +494,13 @@ def test_reviewer_upgrade_and_worker_fences(db, tmp_path, monkeypatch):
             paper_control.command(web, 'enable', None, '0')
         prior = legacy_control(web,'start_markets',None)['run_id']
         market_opportunities.maintain(worker)
+        # Both sides of the upgrade can read the class-only evidence.
+        market_delivery._gap(worker, prior, datetime.now(timezone.utc), AttributeError(),
+                             dict(operation='capture', stage='publish'))
         with web.transaction():
             before = availability_report.read(web,run_id=prior)
             assert 'reviewer' not in before
+            assert before['market_opportunities']['frontier']['gap']['context'] is None
         with pytest.raises(RuntimeError):
             with migrator.transaction():
                 roles.migrate(migrator)
@@ -506,6 +510,7 @@ def test_reviewer_upgrade_and_worker_fences(db, tmp_path, monkeypatch):
         assert str(availability.active_run(worker)['id']) == prior
         with web.transaction():
             after = availability_report.read(web,run_id=prior)
+            assert after['market_opportunities']['frontier']['gap'] == before['market_opportunities']['frontier']['gap']
             assert after['settings'] == before['settings'] and after['run']==before['run']
         paper_control.command(web, 'stop', prior)
         edit = paper_configuration.change(web,'apply_rules',prior,'0',dict(DEFAULTS,main_minutes=130))
@@ -517,7 +522,13 @@ def test_reviewer_upgrade_and_worker_fences(db, tmp_path, monkeypatch):
                 (run_id,selection_id,episode,venue,revision,original,change_reason,detected_at,deadline)
                 SELECT run_id,selection_id,gen_random_uuid(),venue,revision,original-'markets',change_reason,
                 detected_at,deadline FROM availability_observation WHERE run_id=%s""",(rid,))
+        market_delivery._gap(worker, rid, datetime.now(timezone.utc), AttributeError(),
+                             dict(operation='capture', stage='publish'))
+        assert web.execute('SELECT context FROM market_delivery_gap WHERE run_id=%s', (rid,)).fetchone()[
+            'context']['operation'] == 'capture'
         for actor in (web,worker):
+            with pytest.raises(InsufficientPrivilege):
+                actor.execute('UPDATE market_delivery_gap SET context=NULL')
             with pytest.raises(InsufficientPrivilege):
                 actor.execute("UPDATE paper_rule SET rules='{}'")
             with pytest.raises(InsufficientPrivilege):
