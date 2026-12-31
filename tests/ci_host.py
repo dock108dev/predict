@@ -51,7 +51,10 @@ def release_host(tmp_path):
         "if [ -f fail-proxy ]; then rm fail-proxy; exit 1; fi\n"
     )
     if not shutil.which("flock"):
-        (executable / "flock").write_text("#!/bin/sh\nexit 0\n")
+        (executable / "flock").write_text(
+            "#!/usr/bin/env python3\nimport fcntl, sys\n"
+            "fcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX)\n"
+        )
     for file in executable.iterdir():
         file.chmod(0o755)
     payload = tmp_path / "bundle"
@@ -418,6 +421,12 @@ docker() {
                         return 1
                     elif [[ $* == *' app.storage migrate' ]]; then
                         touch migration-committed
+                        if [[ $database_fault == overlap ]]; then
+                            until [[ -e observer-waiting ]]; do
+                                (( SECONDS < 9 )) || return 1
+                                command sleep .02
+                            done
+                        fi
                     elif [[ $* == *' app.storage verify-role' && $database_fault == auth && $(cat running-db) == "$(db_id 2)" ]]; then
                         return 1
                     fi

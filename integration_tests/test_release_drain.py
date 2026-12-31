@@ -65,28 +65,74 @@ class CollectorRelease(LatestBoardFixture):
             assert db.execute("SELECT count(*) n FROM availability_observation").fetchone()['n'] == 1
 
     async def test_guard_reads_actual_owner_controls_and_fresh_receipts(self):
+        from datetime import datetime, timezone
+        from time import monotonic
+
+        from app.collection.data_runtime import DataRuntime
+        from app.collection.local_ownership import LocalOwnership
+        from tests.test_da_separation_sql import FixtureService
+
         script = (Path(__file__).parents[1]/'deploy/release.sh').read_text()
         query = script.split('WITH authority AS (', 1)[1].split('\n")', 1)[0]
-        with self.connect() as db:
+        feed = dict(provider='kalshi', owner='dashboard_collector', state='receiving',
+                    last_accepted_at='2020-01-01T00:00:00Z')
+
+        def now():
+            return datetime.now(timezone.utc)
+
+        # Use real owner locks and heartbeats. Only the provider report is synthetic.
+        with TemporaryDirectory() as directory, self.connect() as db, \
+                patch('app.collection.runtime_status.clock', now), \
+                patch('app.collection.runtime_work.prepare', return_value=dict(feeds=[feed])):
             def snapshot():
                 row = db.execute('WITH authority AS (' + query).fetchone()
                 return tuple(row.values()) if row else None
 
-            db.execute("""UPDATE data_runtime SET runtime_id=%s,started_at=clock_timestamp()-interval '5 seconds',
-                heartbeat_at=clock_timestamp(),status='{"worker_health":{"feeds":[{"owner":"dashboard_collector",
-                "state":"receiving","last_accepted_at":"2020-01-01T00:00:00Z"}]}}'""", (str(uuid4()),))
-            assert snapshot()[2] is None
-            db.execute('SELECT pg_advisory_lock(120013)')
-            prior = snapshot()
-            assert prior[2:] == ('running', False)
-            db.execute("""UPDATE data_runtime SET status=jsonb_set(status,'{worker_health,feeds,0,last_accepted_at}',
-                to_jsonb(clock_timestamp()))""")
-            assert snapshot()[3] is True
+            def owner():
+                return DataRuntime(FixtureService(), connector=self.connect,
+                                   owner=LocalOwnership(Path(directory)/'owner'))
+
+            async def verified(runtime):
+                async with asyncio.timeout(10):
+                    while True:
+                        value = snapshot()
+                        if value and value[0] == runtime.service.runtime_id and value[2] == 'running':
+                            return value
+                        await asyncio.sleep(.05)
+
             db.execute("""UPDATE data_runtime SET paused_sources='["novig"]'""")
-            assert snapshot()[1] != prior[1]
-            db.execute("UPDATE data_runtime SET global_stopped=true")
-            assert snapshot() is None
-            db.execute("UPDATE data_runtime SET global_stopped=false,state='stopped',dispatch=false")
             assert snapshot()[2] is None
-            db.execute('SELECT pg_advisory_unlock(120013)')
+            first = owner()
+            await first.start()
+            try:
+                prior = await verified(first)
+                assert not prior[3]
+                feed['last_accepted_at'] = now().isoformat()
+                await first.persist_control()
+                assert snapshot()[3]
+            finally:
+                started = monotonic()
+                await first.close()
             assert snapshot()[2] == 'stopped'
+
+            second = owner()
+            await second.start()
+            try:
+                successor = await verified(second)
+                assert successor[0] != prior[0] and successor[1] == prior[1]
+                assert second.paused_sources == {'novig'}
+                assert not successor[3]  # Receipt from the prior owner is too old.
+                feed['last_accepted_at'] = now().isoformat()
+                await second.persist_control()
+                assert snapshot()[3]
+                print(f'Collector stop to verified fresh successor: {monotonic()-started:.3f}s')
+            finally:
+                await second.close()
+            assert snapshot()[2] == 'stopped'
+            db.execute('SELECT pg_advisory_lock(120013)')
+            assert snapshot()[2] is None  # A terminal row cannot override a surviving owner.
+            db.execute('SELECT pg_advisory_unlock(120013)')
+            db.execute("""UPDATE data_runtime SET paused_sources='[]'""")
+            assert snapshot()[1] != prior[1]
+            db.execute('UPDATE data_runtime SET global_stopped=true')
+            assert snapshot() is None

@@ -882,15 +882,20 @@ run_release() (
 )
 
 run_locked_release() (
+    local waiting=$SECONDS acquired
     exec 9>deploy.lock
     flock -x 9 || return 1
+    acquired=$SECONDS
     local header
     IFS= read -r -t 10 header || return 1
     [[ ! -e staging-channel/active.json ]] || { echo 'Staging evaluation in progress. Main handoff refused.' >&2; return 1; }
     if [[ $header == predict-observe-v1 ]]; then
+        [[ -f release_state.py ]] || { echo 'Missing inventory guard.' >&2; return 1; }
+        [[ -f installed-release.json ]] || { echo 'Missing installation receipt.' >&2; return 1; }
         python3 -I release_state.py observe
     else
         run_release "$header"
+        echo "Host lock wait $((acquired - waiting)) seconds, action $((SECONDS - acquired)) seconds." >&2
     fi
 )
 

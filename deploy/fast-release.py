@@ -703,6 +703,8 @@ class Release:
             for line in log if line.startswith("Maintenance warning:")
         }
         for line in log:
+            if timing := re.fullmatch(r"Host lock wait ([0-9]+) seconds, action ([0-9]+) seconds\.", line):
+                self.result.update(host_lock_wait_seconds=int(timing[1]), host_action_seconds=int(timing[2]))
             if elapsed := re.fullmatch(r"Verified new collector owner and retained controls after ([0-9]+) seconds\.", line):
                 self.result["collector_interruption_seconds"] = int(elapsed[1])
         if "PREDICT_COLLECTOR_DRAIN_STARTED" in log:
@@ -764,7 +766,10 @@ class Release:
                 elif self.result["status"] == "SKIPPED":
                     summary.write("Superseded. Follow the newest main run.\n\n")
                 elif self.result["deployed"]:
-                    summary.write("Installed. Verify service health and source progress.\n\n")
+                    summary.write("Host acknowledged delivery. Check the independent installation readback.\n\n")
+                    if "host_lock_wait_seconds" in self.result:
+                        summary.write(f"Host lock wait {self.result['host_lock_wait_seconds']}s, "
+                                      f"action {self.result['host_action_seconds']}s including any collector interruption.\n\n")
                     if self.result.get("collector_drained_restart"):
                         summary.write("Collector drained and restarted. Check source clocks for the coverage gap.\n\n")
                     if "collector_interruption_seconds" in self.result:
