@@ -130,6 +130,9 @@ class SupportIntegration(LatestBoardFixture):
                         evidence.locator("[data-first-decision-game]")
                     ).to_have_count(1)
                     await expect(evidence).to_contain_text(ticket)
+                    await expect(
+                        page.get_by_text("Result source and recorded occurrence")
+                    ).to_be_visible()
                     await page.get_by_text("Decision details", exact=True).click()
                     await expect(evidence).to_contain_text("win_profit_usd")
                     await page.goto(

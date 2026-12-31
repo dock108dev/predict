@@ -50,6 +50,7 @@ def _campaign(db, q, page):
             raise UnknownSelection('No such ticket in this campaign.')
         if len(rows) != 1 or page != 1:
             raise SelectionError('Ambiguous ticket. Choose an exact campaign and ticket.')
+        rows[0]['result_collection'] = result_scope.describe(db, rows[0])
     tickets = [t['id'] for row in rows[:PAGE] for t in row['payload'].get('tickets', ())]
     executions = novig_paper_automation.results(db, q['campaign'], tickets,
                                                  audit=bool(campaign['archived_at'] and 'ticket' in q))

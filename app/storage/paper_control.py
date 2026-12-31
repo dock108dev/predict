@@ -102,7 +102,9 @@ def read(db):
     if legacy:
         blockers.append(f'Stop legacy {legacy} before enabling Paper Trading.')
     if schedules:
-        blockers.append('Earlier paper schedules remain active. Stop each separately.')
+        blockers.append('Earlier paper schedules must end before enabling Paper Trading.')
+        if any(row['cutoff_at'] for row in schedules):
+            blockers.append('A recorded cutoff cannot change. Check collection and order controls in Admin.')
     if not installed:
         blockers.append('Paper Trading needs a database upgrade before it can be enabled.')
     if active and worker != 'fresh':

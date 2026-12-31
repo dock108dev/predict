@@ -817,10 +817,10 @@ def test_database_role_changes_check_sql_permissions_and_release_guards():
     [
         "app/research/paper_ledger.py",
         "app/research/paper_result_worker.py",
-        "app/dashboard/opportunity_static/current/experiment-depth.js",
+        "app/dashboard/opportunity_static/current/support-result.js",
     ],
 )
-def test_first_decision_changes_check_postgres_and_experiments_journey(path):
+def test_first_decision_changes_check_postgres_and_support_journey(path):
     result = selected(path)
     assert "tests/test_paper_first_decisions.py" in command(result, "portable")
     assert "tests/test_paper_first_decision_wave_sql.py" in command(result, "postgres")

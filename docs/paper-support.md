@@ -28,6 +28,9 @@ the list address. Browser Back also preserves the earlier history entry.
   `/admin?section=support&run=REPORT_ID&ticket=TICKET_ID` with the original
   IDs. A saved `result` and `variant` pin the grading version and portfolio.
   Missing, conflicting or unsupported selectors cannot select another version.
+  On an exact campaign ticket, open **Result source and recorded occurrence**
+  for the original kickoff, provider event and scheduled correction status.
+  A retained receipt is available only when it matches that result.
 
 Earlier `/experiments` and `/research` bookmarks with exact identifiers route
 to these readers. Generic entry links go to Paper Trading. Creation,

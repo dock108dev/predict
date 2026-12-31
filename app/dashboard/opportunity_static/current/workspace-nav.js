@@ -140,7 +140,10 @@ function mountCollectionStatus(nav) {
   const panel = document.createElement('details');
   panel.className = 'workspace-collection';
   const summary = document.createElement('summary');
-  summary.textContent = 'Collection';
+  // Paper Trading owns its status line. Keep feed diagnostics accessible
+  // without publishing a second collection headline from a different read.
+  const detailsOnly = nav.dataset.collectionStatus === 'details';
+  summary.textContent = detailsOnly ? 'Feed details' : 'Collection';
   const tooltip = document.createElement('div');
   const state = document.createElement('strong');
   state.setAttribute('role', 'status');
@@ -223,7 +226,7 @@ function mountCollectionStatus(nav) {
       });
       if (!response.ok) throw new Error();
       const value = await response.json();
-      summary.textContent = value.problem ? 'Collection issue' : value.state;
+      if (!detailsOnly) summary.textContent = value.problem ? 'Collection issue' : value.state;
       state.hidden = !value.problem;
       state.textContent = value.state;
       last.textContent = formattedTime(value.last_pull_at);
@@ -237,9 +240,9 @@ function mountCollectionStatus(nav) {
       if (reference && !awaitingRecovery) latestReference = reference;
       updateReference(!reference ? 'Status refresh unavailable' : awaitingRecovery ? 'Awaiting refreshed reference status' : '');
     } catch {
-      state.hidden = true;
+      state.hidden = !detailsOnly;
       state.textContent = 'Collection status unavailable';
-      summary.textContent = 'Collection status unavailable';
+      if (!detailsOnly) summary.textContent = 'Collection status unavailable';
       last.textContent = next.textContent = 'Unavailable';
       problem.hidden = true;
       updateReference('Status refresh unavailable');

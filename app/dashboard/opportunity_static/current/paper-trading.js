@@ -194,7 +194,7 @@ function status(state,failed=false) {
     return;
   }
   const busy=state.enabled||state.legacy;
-  const label=state.legacy?'Legacy '+state.legacy+' active':state.enabled?'Enabled':'Off';
+  const label=state.legacy?'Legacy '+state.legacy+' active':state.enabled?'Enabled':state.schedules.length?'Earlier schedule active':'Off';
   line.append(node('strong',failed?'Last known · '+label:label),
     node('span','Collection · '+state.collection),node('span','Worker · '+state.worker),
     ...(state.enabled?[node('span','New checks · '+(state.can_proceed&&!failed?'Ready':'Unconfirmed'))]:[]),
@@ -210,12 +210,16 @@ function status(state,failed=false) {
     const row=node('div',undefined,'paper-state');
     row.append(node('strong',item.name),item.cutoff_at?note('Ends '+when(item.cutoff_at)):
       action('Stop schedule',()=>change(state,'stop',item),'paper-stop'));
+    if (item.cutoff_at) row.append(link('Collection controls','/admin?section=operations#collection'),
+      link('Order controls','/admin?section=operations#execution'));
     authority.append(row);
   }
 }
 async function change(state,actionName,schedule) {
   if (saving) return;
   saving=true;
+  // A control change invalidates the report cutoff. Retire old links immediately.
+  report.replaceChildren();
   reading++;
   for (const el of authority.querySelectorAll('button')) el.disabled=true;
   feedback.textContent='Checking the change…';

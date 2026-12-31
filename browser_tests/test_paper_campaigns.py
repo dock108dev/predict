@@ -68,6 +68,18 @@ def test_legacy_stop_and_failed_refresh_preserve_the_current_target(width, theme
         expect(page.locator("#feedback")).to_contain_text("unconfirmed")
         assert writes == [dict(action="stop", expected_run=state["expected_run"])]
         expect(page.get_by_role("button", name="Enable")).to_have_count(0)
+        state.update(
+            legacy=None,
+            schedules=[dict(name="Older schedule", cutoff_at="2026-12-31T01:00:00Z")],
+            blockers=["A recorded cutoff cannot change."],
+        )
+        page.reload()
+        expect(page.locator("#authority")).to_contain_text("Earlier schedule active")
+        expect(page.get_by_role("button", name="Enable")).to_have_count(0)
+        expect(page.get_by_role("link", name="Collection controls")).to_have_attribute(
+            "href", "/admin?section=operations#collection"
+        )
+        assert len(writes) == 1
         browser.close()
 
 

@@ -1,4 +1,5 @@
 import {byId, label, link, money, node, pairs, pct, readJSON, recordedDetails} from './workspace-ui.js';
+import {resultCollection} from './support-result.js';
 import {paperExecution} from './novig-paper-result.js';
 import {t10TrailHref} from './paper-t10-link.js';
 
@@ -43,7 +44,8 @@ async function status() {
   const current = byId('current');
   try {
     const s = await readJSON('/api/paper-trading/state');
-    const owner = s.legacy ? 'Legacy ' + s.legacy + ' active' : s.enabled ? 'Enabled' : 'Current Paper Trading off';
+    const owner = s.legacy ? 'Legacy ' + s.legacy + ' active' : s.enabled ? 'Enabled' :
+      s.schedules.length ? 'Earlier schedule active' : 'Current Paper Trading off';
     current.textContent = [owner, 'Collection ' + s.collection, 'Worker ' + s.worker].join(' · ');
     if (s.enabled) current.append(' · New checks ' + (s.can_proceed ? 'ready' : 'unconfirmed'));
     current.append(node('br'), 'Checked ' + utc(s.as_of));
@@ -146,6 +148,7 @@ function showCampaign(data) {
         row.payload.tickets?.map(t => t.posted_odds).filter(Boolean).join(' · ') || 'Unavailable',
         'Valid until':row.quote_expires_at, 'Game ID':row.game_id}));
     box.dataset.firstDecisionGame = row.game_id;
+    if (row.result_collection) box.append(resultCollection(row.result_collection));
     for (const t of row.payload.tickets || []) {
       if (data.selection.ticket && data.selection.ticket !== t.id) continue;
       const grade = row.grade?.tickets?.[t.id];
