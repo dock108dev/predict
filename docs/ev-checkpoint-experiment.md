@@ -1,7 +1,8 @@
 # First observation versus ten minutes before start
 
-The **Experiments** tab opens [paper portfolios and backtests](paper-experiments.md).
-Use its T−10 trail for an individual decision. An exact legacy
+Use **Admin → Support → T−10 trail** for a saved decision.
+See [earlier paper policies](paper-experiments.md) for the original sizing rules.
+An exact legacy
 `/research?id=…&revision=…` link opens **Data → Checkpoints** with the captured
 identity. [Workspace bookmarks](personal-data-workspace.md#bookmarks-and-preserved-capabilities)
 
@@ -79,7 +80,7 @@ checkpoints and protected late reservations. The 4 GiB SQL guard,
 1 GiB free-disk floor, legacy observation sublimit and individual response
 bounds still apply. The 512-game admission limit counts games with pending
 captures or a remaining result window for their current schedule. Retained
-games without remaining work stay available in Data and Experiments. Admin
+games without remaining work stay available for inspection in Data. Admin
 shows the retained total, games with remaining work and recorded refusals.
 This finite allocation establishes no guaranteed collection period.
 
@@ -149,14 +150,10 @@ paid service is selected.
 
 ## Inspection and reproduction
 
-Experiments opens all tracked games, including incomplete captures. Its retained
-case view selects positive-at-either-checkpoint cases. All-game context exposes surrounding
-markets and per-book main progression without turning negative/negative quotes
-into cases. Observed-data plots preserve missing values, show early/late points,
-and mark only source-reported main roles. Data reuses the same captured-game
-inspector and keeps latest stored prices separate. Reference-only books have price plots
-without invented EV or fee claims. Exact inspection includes source inputs,
-policies, fees, cashflows, clocks and missing-data reasons.
+Use the exact Data checkpoint bookmark for captured games. Compare the
+saved policy, fees, cashflows, clocks and missing-data reasons with the
+original source inputs. Keep latest stored prices separate. Use the
+read-only commands below to include games with incomplete captures.
 
 Complete exports contain all retained revisions and shared dependencies for one
 game, with content hashes and a bundle hash. Browser downloads are revision-bound

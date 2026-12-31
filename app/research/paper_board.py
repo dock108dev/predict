@@ -143,7 +143,8 @@ def _due(db, at, *, audit=False, game=None):
     novig = "c.payload->>'experiment_policy'='novig-final-ten-minutes-1'"
     window = ('d.target_at>=%(at)s-%(status_window)s' if audit else
               f'({live_net} OR d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)')
-    pending = '' if audit else '''AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
+    pending = '' if audit else '''AND (c.cutoff_at IS NULL OR %(at)s<c.cutoff_at)
+        AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
         WHERE (decision.campaign_id,decision.game_id)=(c.id,d.game_id)
             AND (decision.schedule_id=d.schedule_id OR decision.target_at=d.target_at
                 OR (c.payload->>'experiment_policy'='novig-final-ten-minutes-1'
@@ -597,9 +598,9 @@ def _save_required(db, row, state, reason, at, tickets=(), offers=None, *, sizin
       SELECT %(campaign_id)s,%(game_id)s,%(schedule_id)s,%(target_at)s,%(deadline_at)s,
         %(observed)s,decision.at,%(state)s,%(reason)s,
         CASE WHEN %(state)s='trade' THEN %(expires)s::timestamptz END,%(payload)s FROM decision
-      WHERE (%(week_expires)s::timestamptz IS NULL OR decision.at<%(week_expires)s
-          AND NOT EXISTS (SELECT 1 FROM public.paper_campaign_retirement r
-                 WHERE r.campaign_id=%(campaign_id)s AND r.cutoff_at<=decision.at))
+      WHERE (%(week_expires)s::timestamptz IS NULL OR decision.at<%(week_expires)s)
+        AND NOT EXISTS (SELECT 1 FROM public.paper_campaign_retirement r
+                 WHERE r.campaign_id=%(campaign_id)s AND r.cutoff_at<=decision.at)
         AND CASE WHEN %(fees)s THEN
           CASE WHEN %(observed)s::timestamptz IS NULL THEN decision.at>=%(deadline_at)s
                ELSE decision.at<%(deadline_at)s AND COALESCE(decision.at<%(expires)s,true) END

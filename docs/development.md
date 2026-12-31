@@ -18,19 +18,11 @@ unmeasured operating target. Identify who can resolve each gap. Cite the
 owner decision or repository rule behind an actual approval requirement.
 Routine investigation and verification stay with engineering.
 
-For a running study, compare the selected run in Experiments with the
-current campaign, retirement and activation records. For Novig use the
-authenticated read of `/api/research/workspace/novig-week` without a
-historical selection and compare its baseline `id` with
-`paper_automation.campaign_id` from `/api/research/workspace/execution`.
-If either source is missing or the IDs disagree, record the gap and
-verify the current run before attributing any activity. Report study
-state, Paper control and Live authorization separately. Record the start
-and effective cutoff in UTC and the study's named local zone. The earlier
-of expiry and retirement governs. Recheck on or after the cutoff, on a
-Stop or if identifiers differ. Never extend a prior run's active state
-or pool its results with a replacement. Preserve unresolved exposure.
-Study timing does not govern Dashboard publication.
+Read `/api/paper-trading/state` for current authority. Inspect the precise
+older period and effective cutoff in [Support](paper-support.md). Confirm
+collection, worker freshness, signed Paper execution and Live authorization
+independently. Preserve unresolved exposure across Stop and restart.
+Markets publication is independent of the Paper Trading schedule.
 
 Keep the procedure and synthetic examples in Git. Keep live identifiers,
 private observations, exports and raw logs local. In public review notes
@@ -91,9 +83,9 @@ Follow the [README quickstart](../README.md#requirements-and-quickstart) to
 start the web app without starting a collector. Use `--role app` or
 `--role data` with the launcher to manage each process independently.
 Stopping the web app leaves collection and shared calculations running.
-Open Markets at `/`, Games at `/games`, Experiments at `/experiments` and
+Open Markets at `/`, Games at `/games`, Paper Trading at `/paper-trading` and
 Admin at `/admin`. Existing exact `/data` links continue to resolve. General
-score bookmarks open Experiments; Watchlist bookmarks open Markets. Legacy
+score bookmarks open Paper Trading and Watchlist bookmarks open Markets. Legacy
 Settings links open Admin operations, retaining their section fragments. Admin
 starts with Collection, Novig Paper, and recent issues. Investigation tools open
 quote tracing, collection diagnostics, and the bounded read-only database browser.
@@ -109,117 +101,18 @@ clusters.
 
 ## Verified paper trading
 
-### Main-first paper experiment
+Use the [owner guide](paper-trading.md) and [Support map](paper-support.md).
+The control endpoint is independent of report scope. Only explicit commands
+change the owner or prospective rules. Exact archives and the dated history
+endpoint run in read-only transactions. Keep admission, provider accounting,
+grade correction and recovery workers compatible with retained records.
 
-With migration 169 installed, choose **Experiments → Review main-first**.
-During another run this is a read-only preview. **Start main-first experiment**
-requires a separate owner decision. Deployment leaves every run in place.
-This policy never submits orders. **Stop paper experiment** prevents new
-purchases. Existing fills can still receive grades and corrections.
-
-- The Dashboard discovers exact displayed dollars at the best ask from $1.
-  A four-contract ask at 25 cents qualifies. A 3.99-contract ask does not.
-  The separate $25 model, explicit previews and historical calculations keep
-  their own sizing. Upcoming can show inventory with unavailable pricing.
-- The [sampler](../app/storage/main_sampler.py) reads the current game
-  across venues in a single database snapshot. It receives raw books after
-  [Dashboard alternate selection](configuration.md#dashboard-alternate-odds)
-  and computes its own after-fee values. Ordinary exchange and
-  sportsbook inputs must still be valid when time windows open. At the
-  earlier known start, count back 60 minutes for mains, 30 for alternates
-  and 5 for the exclusive purchase cutoff. Observe the final 24 hours.
-- Model the largest legal position costing at most $10 after fees. Require
-  all of it at the ask, then at that price or better on the independent
-  checks. Enforce win divided by risk from 1/3 through 3 before display
-  rounding. Use the existing rounded 3.00% threshold. There is no extra
-  daily or concurrent paper cap. Collection and credit controls still apply.
-- Freeze the selected book's reciprocal main and normalized exact line.
-  Verify contenders within the original five-second limit. Choose highest
-  verified net EV among mains. Otherwise choose nearest to main per market,
-  then higher EV. Across market winners prefer fair probability closest to
-  half, then higher EV and stable offer ID. Missing checks that could change
-  the winner prevent execution. A separate book check has at most five
-  seconds, subject to earlier expiry and the same game cutoff.
-- The [decision ledger](../app/storage/main_decisions.py) protects one fill
-  per run and game. A resolved failure requires new economics and a ten-second
-  cooldown spanning both five-second checks. Skip unchanged failed terms.
-  The [storage limits](main-storage.md) also bound attempts and comparisons.
-
-Use **Game decisions** to distinguish sampled opportunities from checks and
-fills. **Export study ZIP** saves one unfiltered CSV and its matching context
-in a single read. Follow [offline replay](sportsbook-close.md) on the extracted
-pair. Use the same decisive grades for actual and expected dollars. Peak risk
-uses retained grade clocks, so corrections can change its reconstruction.
-Partial windows and unverified alternatives cannot establish missed profits.
-
-### Legacy first-full policy
-
-Experiments offers **Review paper trading** when no availability run is active.
-Starting requires owner confirmation. Deployment creates an empty ledger and
-never starts a run. The Dashboard works without either experiment.
-
-1. The first full-size quote for an exchange, game, period, market, side and
-   exact line reserves that attempt inside the publication transaction.
-   Partial and repeated quotes stay visible without another verification.
-   Failure, expiry or a restart cannot give the same selection a second chance.
-2. Both independent price checks must pass within five seconds. The after-fee
-   expected value (EV) decision rounds half up to two percentage decimals.
-   For example, 2.995% passes and 2.9949% falls short. Cashflows stay exact.
-3. After the saved decision, the same guarded exchange reader requests a new
-   book and corroborates the market. Starting with that book, Predict models
-   the smallest supported quantity to win $25 net at the original price or
-   better. It applies the same EV test with the verified sportsbook probability.
-   The execution result has at most five additional seconds and must precede
-   the original expiry, kickoff and book expiry. A 27¢ limit and a new 28¢
-   ask produce an unfilled attempt even when both earlier checks passed.
-4. Each filled game can add up to five shared SportsGameOdds score requests
-   under the ordinary limits. Stop ends new requests for this run. Matching
-   scores from ordinary collection can still settle or correct a result.
-   A missing score never implies a loss. Only matching decisive grades enter
-   both expected and actual return. The denominator is total modeled cost
-   including fees for those same fills.
-
-The fill rate includes failed and outstanding first attempts. Distinct lines
-and exchanges can share game risk. This is a visible-depth simulation and
-cannot establish queue priority, actual execution, or provider settlement.
-Open a paper run in Experiments to see **Active trades**, including pending
-and unresolved purchases after Stop. Each row shows the simulated average
-price and after-fee EV at execution. Expand it for detection and verification
-values, then use **Inspect evidence** for the retained checks and grade.
-Filter by exchange or search for a game, then export the matching trades
-across pages. The observation cutoff stays fixed on export. A new grade
-or correction can change the trade's status before download.
-
-**Settled trades** shows the matching score, outcome and modeled return.
-**Performance** compares realized and expected profit in fill order on the
-same wins and losses. **Opportunities** retains observation history, failed
-attempts and CSV. **Diagnostics** shows one result per first attempt. Select
-an outcome to inspect its observations and export all matching rows. The
-headline keeps every first attempt through the selected observation cutoff,
-including open and incomplete attempts. Skips and missing attempt records
-stay separate.
-
-The CSV keeps the original paper status, primary reason and both independent
-checks. The additional `paper_outcome` explains what the evidence establishes.
-A timely, definitive exchange price or size rejection rules out a purchase
-even if the sportsbook check failed. Truncated depth alone cannot establish a
-shortage. Both checks can pass before EV falls below 3%. Conclusive verification
-includes economic rejections and verified opportunities. The execution rate
-uses all verified opportunities, including any still waiting for a new book.
-Reasons for failed checks can overlap.
-
-**Breakdowns** groups the same filtered population by exchange, game, date,
-line type and other factors. `paper_date` is the Eastern date when Predict
-saved the quote. A purchase after midnight stays with the original attempt
-for conversion rates and counts on the new date for daily purchase volume.
-Boundary days may be partial. Check Coverage for interruptions before
-interpreting a zero.
-
-Reproduce the workflow with the disposable SQL harness and these modules.
-
-- `integration_tests/test_verified_paper.py`
-- `integration_tests/test_verified_settlement.py`
-- `browser_tests/test_availability_study.py`
+For disposable PostgreSQL and Chromium, include
+`browser_tests/test_availability_study.py`,
+`browser_tests/test_paper_campaign_integration.py`,
+`integration_tests/test_paper_reviewer.py` and
+`integration_tests/test_paper_history.py`. Legacy setup belongs in the
+socket-guarded test fixtures. No production activation command is needed.
 
 ### Returning to a live view
 
@@ -229,19 +122,10 @@ last displayed market is still from the previous read. A matching unchanged
 response confirms that version. The exchange receipt age and the board
 check time answer different questions.
 
-Active trades, Settled trades and Performance read the selected paper run
-again on return. While visible they also check one minute after each
-completed read. This cadence limits repeat work on a report covering the
-whole run. It does not bound provider or grading latency. A grade or
-correction can change without a new observation ID. A failed read keeps
-the previous results and their read time visible. A pending owner command
-takes precedence over automatic reads. If its outcome is unclear, use
-Refresh to read the saved run state.
-
-An explicit `through` value pins the observation list, including on
-later pages. Refresh returns to the current first page with the same
-selection. Grading remains independent of the observation cutoff. A new
-download can include later grade corrections.
+Paper Trading checks status and dated evidence on return. A failed read
+exposes uncertainty and a retry. A stale cutoff requires a fresh selection
+before downloading changed data. Reconcile an ambiguous command by reading
+the current authority before attempting any further change.
 
 ### Reading purchase coverage
 
@@ -264,9 +148,8 @@ SGO ladders use the response byte limit and per-entry validation. A valid
 
 ## Frozen replay
 
-Open saved capture and quote bookmarks in Data. For a dated paper run, use
-Experiments to save a definition, replay retained inputs, inspect
-published results or export frozen evidence. Saved offers preserve recorded
+Open saved capture and quote bookmarks in Data. For a dated paper record, use
+Admin → Support to locate the original policy and export evidence. Saved offers preserve recorded
 prices, fee terms and before-fee payouts. Missing archives remain unavailable.
 Synthetic replay fixtures belong to development tests.
 [Workspace guide](personal-data-workspace.md) · [Calculation basis](benchmark-ev.md)
@@ -309,8 +192,8 @@ to decisions the owner makes in the app.
    and open offer details. Check sizing, Verify and the original export. Close
    details and confirm only the board keeps refreshing. Repeat with zero studies
    and a due task for a different game. In Games, find an upcoming game, change filters,
-   and reopen exact quote evidence and contextual price history. In Experiments, open a paper trade
-   and its audit or T−10 trail. In Admin, inspect collection status,
+   and reopen exact quote evidence and contextual price history. In Paper Trading, follow a simulated trade
+   to its evidence in Support. In Admin, inspect collection status,
    the distinct collection and Paper controls, and Preferences. Fill gaps in local data with the repo's
    disposable fixtures and identify fixture observations in the handoff.
 3. For each issue, record the screen, state, observed behavior, and what it
@@ -573,10 +456,10 @@ The authored frontend is under `app/dashboard/opportunity_static/current/`.
 
 - Markets (`/`) uses `dashboard.html` and `dashboard.js`. Games (`/games`)
   and exact `/data` bookmarks use `data.html`, `data-workbench.js` and `data.js`.
-- Experiments (`/experiments`) uses
-  [experiment-workspace.html](../app/dashboard/opportunity_static/current/experiment-workspace.html)
-  and [experiment-workspace.js](../app/dashboard/opportunity_static/current/experiment-workspace.js)
-  for campaign forms, saved runs and paper results.
+- [Paper Trading](../app/dashboard/opportunity_static/current/paper-trading.html)
+  loads [paper-trading.js](../app/dashboard/opportunity_static/current/paper-trading.js).
+  [Support](../app/dashboard/opportunity_static/current/support.html)
+  owns exact historical investigation.
 - Admin (`/admin`) uses `administration.html` and `administration.js`.
   Collection controls and Paper controls open `/admin?section=operations`
   at `#collection` and `#execution`. This page loads `settings.html`,

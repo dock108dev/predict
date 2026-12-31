@@ -1,0 +1,55 @@
+.support { overflow-wrap: anywhere; }
+.support :is(nav,form) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0 1.5rem;
+}
+.support a, .support summary {
+  display: inline-flex;
+  align-items: center;
+  color: var(--p-accent);
+  font-weight: 600;
+  min-height: var(--control-height);
+  text-underline-offset: .2em;
+}
+.support summary { display: list-item; align-content: center; cursor: pointer; }
+.support summary:focus-visible { outline: 2px solid var(--p-focus); }
+.support-summary {
+  padding: 1rem 1.5rem .5rem;
+  border: 1px solid var(--p-line);
+  border-radius: var(--control-radius);
+  background: var(--p-surface);
+}
+.support :is(h2,h3) { margin: 0 0 .5rem; color: var(--p-ink); }
+.support #lookup, .support #message:not(:empty) { margin-block-start: 1.5rem; }
+.support form { gap: .75rem; margin-block-end: .75rem; }
+.support label { display: grid; flex: 1 1 13rem; gap: .25rem; min-width: 0; font-weight: 600; }
+.support label:has(input) { flex-grow: 2; }
+.support article { border-block-start: 1px solid var(--p-line); padding-block: 1rem; }
+.support :is(pre,code) {
+  font-size: .86rem;
+  color: var(--p-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.support pre { margin: 0; max-height: 24rem; overflow: auto; background: var(--p-alternate); padding: .75rem; }
+.support #evidence > a { display: flex; border-block-start: 1px solid var(--p-line); padding-block: .5rem; }
+.support #evidence > nav { margin-block: .5rem; }
+.support .support-facts {
+  display: grid;
+  margin-block: .5rem;
+  grid-template-columns: minmax(7rem, 25%) 1fr;
+  gap: .25rem .75rem;
+}
+.support .support-facts dt { color: var(--p-muted); }
+.support .support-facts dd { margin: 0; color: var(--p-ink); }
+@media (max-width: 520px) {
+  .support .support-facts { grid-template-columns: 1fr; }
+  .support .support-facts dd { margin-block-end: .5rem; }
+  .support-summary { padding-inline: .75rem; }
+}
+.support .workspace-links { display: flex; flex-wrap: wrap; gap: 0 .75rem; }
+.support article :is(h3,dl) { margin-block-start: .75rem; }
+.support article > a { display: flex; }
+.support article > a + p { margin-block-start: .25rem; }

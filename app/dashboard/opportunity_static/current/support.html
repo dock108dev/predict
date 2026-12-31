@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Support · Predict</title>
+  <link rel="icon" href="/view/current/predict-icon.png">
+  <link rel="stylesheet" href="/view/current/pregame.css">
+  <link rel="stylesheet" href="/view/current/research.css">
+  <link rel="stylesheet" href="/view/current/workbench-shell.css">
+  <link rel="stylesheet" href="/view/current/decision-workspace.css">
+  <link rel="stylesheet" href="/view/current/administration.css">
+  <link rel="stylesheet" href="/view/current/support.css">
+  <script type="module" src="/view/current/workspace-nav.js"></script>
+  <script type="module" src="/view/current/support.js"></script>
+</head>
+<body class="research-page workbench-page decision-workspace">
+  <a class="skip" href="#lookup">Skip to evidence lookup</a>
+  <header class="masthead">
+    <a class="decision-brand" href="/">Predict</a>
+    <nav aria-label="Main" data-workspace-nav data-collection-status="off"></nav>
+  </header>
+  <main class="board-wrap administration support">
+    <a href="/admin">‹ Admin</a>
+    <header class="admin-title">
+      <h1>Support</h1>
+      <a id="return" href="/paper-trading">Open Paper Trading</a>
+    </header>
+    <section class="support-summary" aria-labelledby="operations">
+      <h2 id="operations">Paper Trading · Simulation</h2>
+      <p id="current" role="status">Checking current status…</p>
+      <nav aria-label="Operational tools">
+        <a href="/admin?section=operations#collection">Worker</a>
+        <a href="/admin?section=sources#sources">Sources and holds</a>
+        <a href="/admin?section=operations#credits">Credit reservations</a>
+        <a href="/admin?section=storage#storage">Storage</a>
+        <a href="/admin?section=operations#execution">Execution</a>
+        <a href="/admin?section=data-flow">Quote trace</a>
+        <a href="/admin?section=t-10">T−10 trail</a>
+      </nav>
+    </section>
+    <section id="lookup" aria-labelledby="lookup-heading">
+      <h2 id="lookup-heading">Find saved evidence</h2>
+      <form action="/admin" method="get">
+        <input type="hidden" name="section" value="support">
+        <label>Look up by
+          <select id="kind">
+            <option value="date">Observation date (UTC)</option>
+            <option value="offer">Offer ID</option>
+            <option value="trade">Trade or ticket ID</option>
+            <option value="observation">Observation ID</option>
+            <option value="revision">Offer revision ID</option>
+            <option value="run">Period or report ID</option>
+            <option value="campaign">Campaign ID</option>
+          </select>
+        </label>
+        <label><span id="prompt">Date</span>
+          <input id="identity" type="date" name="date" required maxlength="512">
+        </label>
+        <button class="control-primary">Find evidence</button>
+      </form>
+      <p>Read-only · Historical policies stay separate from current reviewer totals.</p>
+    </section>
+    <p id="message" role="status"></p>
+    <section id="evidence" aria-label="Saved evidence"></section>
+  </main>
+</body>
+</html>

@@ -3,7 +3,7 @@
 [Paper Trading](paper-trading.md) connects Markets offers to their checks,
 trigger versions, simulated purchases and incident history.
 
-The remembered owner login covers Markets, Games, Experiments, Admin, collection
+The remembered owner login covers Markets, Games, Paper Trading, Admin, collection
 controls, evidence downloads and APIs. [Open Predict](https://predict.dock108.dev/)
 
 <a id="dashboard"></a>
@@ -34,7 +34,7 @@ of contracts that would win at least $25 after fees at the posted price.
 Required capital includes entry fees. Displayed quantity is separate.
 A thin quote can have a price estimate even when you cannot buy enough
 contracts to reach the target. A custom preview leaves the shared estimate
-and study unchanged. A fee override cannot qualify a quote for the study.
+and Paper Trading unchanged. A fee override cannot qualify a quote for purchase.
 
 Choose **Ranked EV** for offers that qualify under the live thresholds and
 recently ended ranked quotes labeled **Last seen**. Expand a bet to compare
@@ -94,7 +94,7 @@ Changing the modeled stake can require a new publication. A delayed
 publication keeps the last completed board and its time visible for up to
 150 seconds from publication. Once that board expires, Dashboard waits for an
 updated board. Study schedules have no effect on ranking, valuation or refresh.
-Experiments owns the early and T−10 observations and their diagnostics.
+Use Support for earlier T−10 evidence.
 
 ## Data-flow audit
 
@@ -105,147 +105,24 @@ working rows it changed and what was rejected, missing, or still pending.
 at that revision. **Export report** downloads the report currently shown for the
 selected page. Missing receipt or browser evidence is shown as a gap.
 
-## Exchange availability
+## Paper Trading
 
-Open **Experiments → Availability study**. Choose **Start study** to begin a
-new run. It starts off, reads fresh pregame quotes until you stop it, and
-survives a restart. It cannot place an order or change a source pause.
-Choose **Refresh** for the latest evidence. **Stop study** prevents new
-checks and keeps the run available for inspection. Choose a previous run to
-inspect its original terms.
+Open **Paper Trading** at `/paper-trading`, or use **Paper history** on
+a Markets quote to keep the exact offer. Check owner status, collection,
+worker and last update before interpreting missing activity. **Enable**
+confirms future rules and possible sportsbook charges. **Stop Paper Trading**
+blocks new work. Previously purchased simulations can still grade or change.
+An active earlier policy has its own Stop. No page load starts or stops it.
 
-The study asks whether the exchange still shows enough contracts to win
-$25 after fees at the quoted price or better. A price qualifies when posted
-odds are between −500 and +500 and after-fee expected value (EV) is at
-least 3%. Both boundaries are inclusive. A quote with very little size can
-qualify because the subsequent book read is how we measure size failures.
-Each exchange and each exact selection has a separate history.
+Use **Offers** for recorded prices, checks and gaps, **Decisions** for the
+choice among lines, **Trades** for simulated fills and **Results** for
+performance. Select inclusive UTC dates across the full retained reviewer
+history. Use **Settings** to preview and apply future changes. Filters never
+change trading. See [Paper Trading](paper-trading.md) for the inclusion
+clocks, default rules and recovery procedure.
 
-| Where to look | What to check |
-| --- | --- |
-| Results | Timely confirmations divided by **all** qualifying observations, including unanswered and stopped checks |
-| Observations | Expand a selection, compare its prices and checks, or export all matching observations to CSV |
-| Breakdowns | Compare sample sizes and outcomes by exchange, league, line, price, EV, time to kickoff and latency |
-| Coverage | Check worker and source status and missing intervals separately from failed checks |
-| Rules | Check quote eligibility, rounding, timing, fee assumptions and saved settings |
-
-**Observations** shows one row per game, market, side and exact line across
-exchanges. For example, Over 140.5 stays separate from Under 140.5 and
-Over 141.5. The same team to win can appear as YES on that team or NO on
-its opponent. Both checks appear under one moneyline selection.
-
-Expand a row for the first and last sightings, highest qualifying EV and its
-time, changes in price or size, and each exchange's results. **Inspect**
-opens the saved evidence. Last and peak EV use the quotes at detection.
-The confirmation count includes every matching check, even if several
-checks used the same liquidity. Filters apply before grouping. CSV keeps
-one row per observation.
-
-For Polymarket US, **Exchange refused request (HTTP 429)** means the
-study sent a request and the exchange asked it to wait. **Local cooldown**
-means Predict withheld the next request. For example, the order book
-might arrive just before a Dashboard request starts a pause. Without the
-event listing, the study cannot verify the market or confirm the quote.
-**Inspect** shows which step stopped, the request that set the wait and
-when it expires. CSV keeps the cause in the `cooldown_*` columns separate
-from the study's own request times. Earlier **Rate limited** results keep
-their original label. A quick inconclusive result still counts as unanswered.
-
-When a contract falls below 3% and qualifies again, its history shows the
-observed drop and return times. Older records may lack a drop time. A
-missing quote, an interruption in coverage or a move outside the odds
-range alone cannot establish a below-3% interval.
-
-A change in price, displayed size, fair probability or modeled economics
-creates another observation. Identical refreshes do not. Losing eligibility
-ends a qualifying episode. Returning to the same price after that starts
-another episode. Several observations may describe the same liquidity.
-A confirmation measures what the exchange displayed. There was no trade.
-
-## Experiments
-
-For a Main-first or Markets run, start with **Decisions**. Confirm the policy,
-run ID, start time and state. A running experiment may have an overdue
-verifier. Check the warning and **Diagnostics → Coverage** before interpreting
-a quiet period. **Stop** applies to the current run. After an uncertain
-response, use **Refresh** to read back the state before acting again.
-**Study run** opens earlier runs under their saved rules. **Current study**
-returns to the latest run. Review the rules before starting a new run, which
-can consume credits. Navigation and inspection spend no sportsbook credits.
-
-| Destination | What to inspect | Saved `panel` values |
-| --- | --- | --- |
-| Decisions | Expand a game for the timeline. Use Show games for observing games. | `decisions` or omit the panel |
-| Checks | In Markets open each positive interval, then its revisions. Check history also includes contenders. | `positive` for Markets, `observations` for both |
-| Trades | Search and sort purchases, then inspect entry terms, matching close and grade. | `active`, `settled` |
-| Results | Compare graded outcomes, expand Cumulative values or follow a breakdown group. | `performance` |
-| Diagnostics | Inspect execution, discovery, timing and missing evidence. | `results`, `sampling`, `coverage`, `breakdowns` |
-
-Use `/experiments?view=availability&run=RUN_ID&panel=rules` for the selected
-policy. Substitute the saved panel values above for other views. Use Back to
-return to the originating record. **Refresh** drops pagination and the old
-cutoff. `through` bounds observation IDs while grades can change. Markets
-`cut` binds the opportunity list and its grades. Refresh a changed snapshot
-before exporting. **Full ZIP** always includes the entire run at the stated
-snapshot or download time. The CSV follows its list filters.
-See [weekly evaluation](weekly-paper.md) for file joins and coverage rates.
-
-### Reading the report
-
-Use the run settings and read time in `context.json` when checking a ZIP.
-Decisions and Discovery describe the whole run. List filters scope Checks,
-Trades and the corresponding Results. Keep these units separate.
-
-| Display | Report evidence and interpretation |
-| --- | --- |
-| In window / seen | Count each matched game in `measurements.games` once if `windows` or its source history includes main or both. Divide by `measurements.observed`. Comparison-only history supplies no window sample. |
-| Discovery | Window `screening` counts readings. A line may repeat. Expired original books, missing pairs and other gaps leave eligibility unknown. A positive peak with gaps is a lower bound. Versions in `by_version` can overlap. |
-| Markets opportunities | `market_opportunities.counts` counts positive intervals separately from revisions and attempts. Original $25 net, provisional $10 all-in risk, independent checks and execution use their own evidence. Earlier policies have no interval census. |
-| Contenders and comparisons | Sum `paper.decisions[].contenders` across distinct episodes. Each episode counts once, even if pending. For the preference finding use completed comparisons only. Require verified main and alternate candidates in that same comparison. Missing roles or verdicts leave the finding incomplete. |
-| Selection and purchase | A winner is a selection. Count only `status=filled` as purchased. Compare recorded exchange and sportsbook sends and replies on one attempt, then the combined verdict and separate execution book. A missing send or stale sample cannot establish an execution failure. |
-| Results | `paper.portfolio.performance` compares actual and expected profit on the same wins and losses, using their all-in stake for both returns. Difference is actual less expected. Pushes, voids, pending and unresolved grades remain separate. Exposure includes open positions. Closing EV uses its own eligible matches. |
-
-Entry EV bands use exact execution EV before display rounding, split at
-3%, 5% and 10% with each threshold included in the higher band. For both
-$10 policies, time from fill to the earlier recorded kickoff or sportsbook
-start uses (5, 15], (15, 30] and (30, 60] minutes. Other values fall outside
-the window. Earlier $25 runs use scheduled start and hour thresholds 1, 6
-and 24 inclusive in the higher band. Missing inputs remain unknown.
-An empty denominator has no rate. An absent independent census leaves
-discovery completeness unavailable.
-
-### Earlier campaigns
-
-Use **Earlier campaigns** or `/experiments?view=results` for T−10 history.
-
-**Results** compares actual and expected paper performance. **Switch experiment**
-changes campaigns when more than one is available. **Ledger**
-shows recorded tickets, their entry odds and stakes, and results as grades
-arrive. Paper P&L and expected P&L use the same set of priced, graded trades.
-Each game can link to its **T−10 trail** and saved capture. See the
-[early and T−10 comparison](ev-checkpoint-experiment.md) for capture timing and
-what the comparison can establish.
-
-The December 8 campaign records paper trades during the final ten minutes
-before the scheduled start. It targets $25 net win profit, requires more than
-3% EV after fees, and accepts verified main lines with odds from −300 to +300.
-The first qualifying decision picks the highest after-fee EV available at
-that read. An earlier paper trade or a linked placed bet in the retained
-journal blocks the whole game.
-
-**Games** shows first decisions, including games skipped for
-missing evidence or a missed deadline. Use **Configuration** to revise or
-end an active experiment. An ended campaign’s trades remain
-available from the experiment selector. **Create experiment** takes a name
-and date range and displays the campaign rules before starting.
-[Official liquidity rules](paper-experiments.md#win-25-official-liquidity)
-
-For **Verified paper trading**, **Performance** starts with graded trades.
-Actual and expected profit use the same wins and losses, with fees included
-in stake. The sportsbook benchmark below the chart has a different population.
-Only purchases with a qualifying close enter the EV comparison. Expand
-**How the benchmark works** for the matching rules. **Rules** covers weighted
-EV, simulated fills and the difference between skipped and unfilled quotes.
+**Admin → Support** finds exact original records, earlier policies, delivery
+faults and recovery exports. [Evidence guide](paper-support.md)
 
 ## Collection controls
 
@@ -275,10 +152,10 @@ assumption.
 ## Bookmarks and preserved capabilities
 
 EV and Opportunities open Markets. Old general history bookmarks open Games;
-old general score bookmarks open Experiments. Saved game, quote and replay links
-retain their exact evidence selection. Legacy `/research` links carrying both
-`id` and `revision` open retained checkpoint evidence. Other research links
-carrying campaign, run, result or trade context open Experiments.
+old general score bookmarks open Paper Trading. Saved game, quote and replay
+links retain their exact evidence selection. Legacy `/research` links carrying
+both `id` and `revision` open retained checkpoint evidence. Exact campaign,
+period and ticket links open Support. Unsupported actions are retired.
 
 `/admin` is the canonical operations entry. Old Settings URLs and fragments map
 to the relevant Admin section, including collection and execution controls. The

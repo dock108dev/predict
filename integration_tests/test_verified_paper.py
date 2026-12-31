@@ -8,12 +8,14 @@ from unittest.mock import patch
 
 import httpx
 
+from app.storage import paper_control
 from app.collection import availability_worker as worker
 from app.comparison import fee_mode
 from app.research.workspace import SelectionError
 from app.storage import availability, availability_checks, availability_jobs, verified_paper as paper
 from app.storage.store import stamp
 from integration_tests.test_availability_worker import lookup, now, response, transport
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture
 from tests.pregame_fixture import PregameFixture
 from tests.test_availability_sportsbook import detection, fresh_page
@@ -75,12 +77,12 @@ class VerifiedPaper(LatestBoardFixture):
     async def asyncSetUp(self):
         with self.connect() as db:
             db.execute('TRUNCATE availability_run CASCADE')
-            self.run = availability.control(db, 'start_paper', None)['run_id']
+            self.run = legacy_control(db, 'start_paper', None)['run_id']
 
     async def test_exclusive_start_exact_first_and_recovery(self):
         with self.connect() as db:
             with self.assertRaises(SelectionError):
-                availability.control(db, 'start_paper', self.run)
+                legacy_control(db, 'start_paper', self.run)
             detect(db, count=1)
             detect(db, recovery=True)
             detect(db, count=120, ticker='replacement', line='15/2')
@@ -92,8 +94,8 @@ class VerifiedPaper(LatestBoardFixture):
             assert not availability_checks.claim_event(db)
             assert not availability_jobs.claim(db, 'kalshi')
             assert not paper.claim(db, 'kalshi')
-            availability.control(db, 'stop', self.run)
-            availability.control(db, 'start', self.run)
+            paper_control.command(db, 'stop', self.run)
+            legacy_control(db, 'start', self.run)
             detect(db)
             assert db.execute('SELECT count(*) AS n FROM verified_paper_attempt').fetchone()['n'] == 1
             assert availability_jobs.claim(db, 'kalshi')
@@ -179,7 +181,7 @@ class VerifiedPaper(LatestBoardFixture):
             assert F(fill['liquidity']['modeled_win_profit_usd']) >= 25
             assert fill['reference'] == row['result']['sportsbook']['reference']
             assert not paper.claim(db, 'kalshi') and not availability_checks.claim_event(db)
-            availability.control(db, 'stop', self.run)
+            paper_control.command(db, 'stop', self.run)
             assert attempt(db) == trade
 
     async def test_price_moved_is_unfilled_and_combined_pass_stays_immutable(self):
@@ -195,7 +197,7 @@ class VerifiedPaper(LatestBoardFixture):
             await confirmed(db)
             def handler(request):
                 with self.connect() as other:
-                    availability.control(other, 'stop', self.run)
+                    paper_control.command(other, 'stop', self.run)
                 return book_response(request)
             async with transport(handler) as native:
                 await worker._verify_one(db, native, paper.claim(db, 'kalshi'))
@@ -302,7 +304,7 @@ class VerifiedPaper(LatestBoardFixture):
                     assert F(trade['execution']['liquidity']['modeled_win_profit_usd']) >= 25
                     assert len(set(calls)) == 4
                 db.execute('TRUNCATE availability_run CASCADE')
-                availability.control(db, 'start_paper', None)
+                legacy_control(db, 'start_paper', None)
 
     async def test_failed_decision_consumes_first_attempt(self):
         with self.connect() as db:
@@ -343,7 +345,7 @@ class VerifiedPaper(LatestBoardFixture):
                 await worker._verify_one(db, native, paper.claim(db, 'kalshi'))
             assert attempt(db)['reason'] == 'insufficient_depth'
             db.execute('SET ROLE predict_web')
-            availability.control(db, 'stop', self.run)
+            paper_control.command(db, 'stop', self.run)
             assert attempt(db)['status'] == 'unfilled'
             assert not db.execute("SELECT has_column_privilege('verified_paper_attempt', 'grade','UPDATE') ok").fetchone()['ok']
 
@@ -358,7 +360,7 @@ class PaperPublication(PregameFixture):
         with self.connect() as db:
             self.ingest(db, paired_page())
             _, seed = native_book(db, START)
-            run = availability.control(db, 'start_paper', None)['run_id']
+            run = legacy_control(db, 'start_paper', None)['run_id']
             db.execute('UPDATE availability_run SET started_at=%s WHERE id=%s', (START, run))
             books = [image(seed, K, 1), image(seed, P, 1, quantity=80), image(seed, K, 2, quantity=100),
                      image(seed, P, 3, quantity=90), image(seed, K, 4, quantity=120)]

@@ -1,8 +1,10 @@
 """Size to a win target from the first click on the installed Dashboard surface."""
 
+from tests import legacy_campaign_fixture
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 import json
+import os
 from unittest import skipUnless
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -53,7 +55,8 @@ class DashboardWinTarget(PregameFixture):
         from time import monotonic
 
         from app.dashboard.prepared_views import PreparedViews
-        from app.storage.availability import control
+        from app.storage.paper_control import command
+        from tests.availability_fixture import legacy_control
         from tests.test_native_trading_sql import exchange_book
 
         self.ingest_current_schedule(datetime.now(timezone.utc))
@@ -85,7 +88,9 @@ class DashboardWinTarget(PregameFixture):
         ):
             app = create_app(provider, owner(), prepared=PreparedViews(root))
             async with TestServer(app) as server, async_playwright() as runtime:
-                async with await runtime.chromium.launch() as browser:
+                async with await runtime.chromium.launch(
+                    executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+                ) as browser:
                     tabs = []
                     for width in (390, 1360):
                         tab = await browser.new_page(
@@ -164,7 +169,7 @@ class DashboardWinTarget(PregameFixture):
                     for tab in tabs:
                         await inspect(tab, first)
                     with self.connect() as db:
-                        run = control(db, "start_main", None)["run_id"]
+                        run = legacy_control(db, "start_main", None)["run_id"]
                     for quantity, sequence in (("3.99", 11), ("4.04", 12)):
                         started = monotonic()
                         latest = publish(quantity, sequence)
@@ -193,7 +198,7 @@ class DashboardWinTarget(PregameFixture):
                         await inspect(tab, latest)
                         await tab.close()
                     with self.connect() as db:
-                        control(db, "stop", run)
+                        command(db, "stop", run)
                         assert not db.execute(
                             "SELECT 1 FROM availability_observation"
                         ).fetchone()
@@ -309,7 +314,9 @@ class DashboardWinTarget(PregameFixture):
             app = create_app(provider, owner(), prepared=prepared)
             app.middlewares.insert(0, require_fixture_owner)
             async with TestServer(app) as server, async_playwright() as runtime:
-                async with await runtime.chromium.launch() as browser:
+                async with await runtime.chromium.launch(
+                    executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+                ) as browser:
                     tabs = []
                     for venue in venues:
                         for width in (390, 1360):
@@ -586,7 +593,9 @@ class DashboardWinTarget(PregameFixture):
             app = create_app(provider, owner())
 
         async with TestServer(app) as server, async_playwright() as playwright:
-            browser = await playwright.chromium.launch()
+            browser = await playwright.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
             try:
                 tab = await browser.new_page(viewport={"width": 390, "height": 844})
                 await tab.goto(
@@ -671,7 +680,9 @@ class DashboardWinTarget(PregameFixture):
         with patch("app.dashboard.research_api.connect", self.connect):
             app = create_app(provider, owner())
         async with TestServer(app) as server, async_playwright() as runtime:
-            browser = await runtime.chromium.launch()
+            browser = await runtime.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
             try:
                 for width, budget, quantity in (
                     (390, "10.25", "3125"),
@@ -804,7 +815,9 @@ class DashboardWinTarget(PregameFixture):
         amount_path = "/api/research/dashboard-liquidity"
         with_fixture = "/?board_sport=NBA&board_venue=novig&board_view=fresh"
         async with TestServer(app) as server, async_playwright() as playwright:
-            browser = await playwright.chromium.launch()
+            browser = await playwright.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
             try:
                 tab = await browser.new_page(viewport={"width": width, "height": 844})
                 checks = []
@@ -943,13 +956,15 @@ class NovigProductionQuoteJourney(WaveFixture):
             app = create_app(provider, owner())
             app.middlewares.insert(0, require_fixture_owner)
             async with TestServer(app) as server, async_playwright() as runtime:
-                async with await runtime.chromium.launch() as browser:
+                async with await runtime.chromium.launch(
+                    executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+                ) as browser:
                     tab = await browser.new_page(
                         http_credentials={"username": USERNAME, "password": PASSWORD},
                         viewport={"width": 390, "height": 844},
                     )
                     with self.connect() as db:
-                        campaign = paper_campaigns.activate_novig_week(db)["id"]
+                        campaign = legacy_campaign_fixture.activate_novig_week(db)["id"]
                         at = experiment.utc()
                         target = at - timedelta(seconds=1)
                         seed_dashboard_wave(

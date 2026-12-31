@@ -7,12 +7,14 @@ from unittest.mock import patch
 import httpx
 from psycopg.errors import UniqueViolation
 
+from app.storage import paper_control
 from app.collection import availability_worker as worker
 from app.collection.native_trading_identity import record
 from app.comparison import availability_result
-from app.storage import availability, availability_checks as checks, availability_jobs as jobs
+from app.storage import availability_checks as checks, availability_jobs as jobs
 from app.storage import main_decisions, main_sampler, native_trading, verified_paper as paper
 from integration_tests.test_availability_worker import now, transport
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture
 from tests.main_first_fixture import fresh, publish, response, verify
 from tests.test_availability_poly import level, sample
@@ -69,7 +71,7 @@ class MainContention(LatestBoardFixture):
         with self.connect() as db:
             db.execute('''TRUNCATE availability_run,native_trading_offer,native_trading_snapshot,
                           current_event,sgo_quote_revision CASCADE''')
-            self.run = availability.control(db, 'start_main', None)['run_id']
+            self.run = legacy_control(db, 'start_main', None)['run_id']
             self.kickoff = publish(db, alternate=False)
             self.game = db.execute('SELECT canonical_game_id g FROM native_trading_offer').fetchone()['g']
 
@@ -117,8 +119,8 @@ class MainContention(LatestBoardFixture):
 
         with self.connect() as db:
             handler = add_poly(db, self.kickoff)
-            availability.control(db, 'stop', self.run)
-            availability.control(db, 'start_markets', self.run)
+            paper_control.command(db, 'stop', self.run)
+            legacy_control(db, 'start_markets', self.run)
             with patch.object(native_trading, 'anchors', wraps=native_trading.anchors) as schedules:
                 market_opportunities.maintain(db)
                 assert count(db) == 2
@@ -170,8 +172,8 @@ class MainContention(LatestBoardFixture):
                                             ('sportsbook', 'exchange', False),
                                             ('exchange', 'sportsbook', True),
                                             ('sportsbook', 'sportsbook', False)]:
-                availability.control(db, 'stop', prior)
-                prior = availability.control(db, 'start_markets', prior)['run_id']
+                paper_control.command(db, 'stop', prior)
+                prior = legacy_control(db, 'start_markets', prior)['run_id']
                 market_opportunities.maintain(db)
                 job = jobs.claim(db, K)
                 sports_job, = checks.claim_event(db)
@@ -186,7 +188,7 @@ class MainContention(LatestBoardFixture):
                 claims = dict(exchange=job, sportsbook=sports_job)
                 checks.save(db, claims[first], first, values[first])
                 if stop:
-                    availability.control(db, 'stop', prior)
+                    paper_control.command(db, 'stop', prior)
                 checks.save(db, claims[second], second, values[second])
                 row = db.execute('SELECT disposition,result FROM availability_observation WHERE id=%s',
                                  (job['id'],)).fetchone()
@@ -199,7 +201,7 @@ class MainContention(LatestBoardFixture):
                 assert 'payload' not in result[oversized]
                 assert not paper.claim(db, K)
                 if stop:
-                    prior = availability.control(db, 'start_main', prior)['run_id']
+                    prior = legacy_control(db, 'start_main', prior)['run_id']
 
     async def test_lost_claim_reconciles_before_cooldown_and_changed_retry(self):
         with self.connect() as db:
@@ -283,8 +285,8 @@ class MainContention(LatestBoardFixture):
             job = paper.claim(db,K)
             def stop(request):
                 with self.connect() as other:
-                    availability.control(other,'stop',self.run)
-                    availability.control(other,'start_main',self.run)
+                    paper_control.command(other, 'stop', self.run)
+                    legacy_control(other,'start_main',self.run)
                 return response(request)
             async with transport(stop) as native:
                 await worker._verify_one(db,native,job)

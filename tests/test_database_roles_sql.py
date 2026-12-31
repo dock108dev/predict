@@ -1,4 +1,5 @@
 """Restricted SQL actors in a disposable migrated project database."""
+from tests import legacy_campaign_fixture
 from datetime import timedelta
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ from psycopg import sql
 from psycopg.errors import InsufficientPrivilege
 import pytest
 
+from app.storage import paper_control
 from app.collection.runtime_status import RuntimeState
 from app.comparison import fee_mode
 from app.dashboard.admin_database import catalog, inspection
@@ -18,6 +20,7 @@ from app.research import experiment, paper_board, paper_campaigns, paper_ledger,
 from app.storage import __main__ as storage_cli
 from app.storage import database_roles as roles, native_trading, odds_archive, odds_archive_export, storage_maintenance, store
 from app.storage.payload_codec import payload_row
+from tests.availability_fixture import legacy_control
 from tests.test_odds_archive_sql import FEED, db, quote, staged, status, usage
 from tests.pregame_fixture import PregameFixture, page
 from tests.test_native_trading_sql import native_book
@@ -70,7 +73,7 @@ def test_runtime_role_writes_and_denials(db, monkeypatch, tmp_path):
         with inspection(lambda: connection(db, roles.WEB)) as reader:
             assert any(r['schema'] == 'retained' for r in catalog(reader)['relations'])
         today = paper_campaigns.experiment.utc().astimezone(paper_campaigns.EASTERN).date().isoformat()
-        campaign = paper_campaigns.create_live(web, dict(name='Prospective fixture', start_date=today, end_date=today))
+        campaign = legacy_campaign_fixture.create_live(web, dict(name='Prospective fixture', start_date=today, end_date=today))
         assert campaign['target_profit_usd'] == '25'
         assert web.execute('SELECT count(*) n FROM paper_campaign_day').fetchone()['n'] == 0
         for table in ('paper_campaign_day', 'paper_result_job', 'paper_result_report', 'research_workspace_run'):
@@ -488,8 +491,8 @@ def test_reviewer_upgrade_and_worker_fences(db, tmp_path, monkeypatch):
     with (connection(db, roles.WEB) as web, connection(db, roles.COLLECTOR) as worker,
           connection(db, roles.MIGRATOR) as migrator):
         with pytest.raises(SelectionError):
-            availability.control(web,'start_reviewer',None)
-        prior = availability.control(web,'start_markets',None)['run_id']
+            paper_control.command(web, 'enable', None, '0')
+        prior = legacy_control(web,'start_markets',None)['run_id']
         market_opportunities.maintain(worker)
         with web.transaction():
             before = availability_report.read(web,run_id=prior)
@@ -504,9 +507,9 @@ def test_reviewer_upgrade_and_worker_fences(db, tmp_path, monkeypatch):
         with web.transaction():
             after = availability_report.read(web,run_id=prior)
             assert after['settings'] == before['settings'] and after['run']==before['run']
-        availability.control(web,'stop',prior)
+        paper_control.command(web, 'stop', prior)
         edit = paper_configuration.change(web,'apply_rules',prior,'0',dict(DEFAULTS,main_minutes=130))
-        rid = availability.control(web,'start_reviewer',prior,edit['rule_id'])['run_id']
+        rid = paper_control.command(web, 'enable', prior,edit['rule_id'])['run_id']
         market_opportunities.maintain(worker)
         assert worker.execute("SELECT count(*) n FROM availability_observation WHERE run_id=%s",(rid,)).fetchone()['n']==1
         with pytest.raises(psycopg.errors.CheckViolation,match="incompatible reviewer"):
@@ -519,5 +522,5 @@ def test_reviewer_upgrade_and_worker_fences(db, tmp_path, monkeypatch):
                 actor.execute("UPDATE paper_rule SET rules='{}'")
             with pytest.raises(InsufficientPrivilege):
                 actor.execute("DELETE FROM paper_game_claim")
-        availability.control(web,'stop',rid)
+        paper_control.command(web, 'stop', rid)
         assert not availability.active_run(worker)

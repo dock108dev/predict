@@ -397,7 +397,11 @@ def plan(root, paths, *, broad=False):
             "app/research/paper_live_results.py",
             "app/research/paper_result_worker.py",
             "app/dashboard/research_workspace_api.py",
+            "app/dashboard/paper_support.py",
+            "app/dashboard/opportunity_static/current/support-result.js",
+            "app/dashboard/opportunity_static/current/support.js",
         ) or path.startswith("app/dashboard/opportunity_static/current/experiment-"):
+            pure.add("tests/test_experiment_result_status.py")
             pure.add(PAPER_FIRST_DECISION_UNIT)
             sql.add(PAPER_FIRST_DECISION_SQL)
             browser.update(
@@ -410,7 +414,7 @@ def plan(root, paths, *, broad=False):
             "app/research/experiment_analytics.py",
             "app/research/experiment_models.py",
             "app/dashboard/research_workspace_api.py",
-            "app/dashboard/opportunity_static/current/experiment-analysis.js",
+            "app/dashboard/opportunity_static/current/paper-chart.js",
         ):
             pure.update(
                 {

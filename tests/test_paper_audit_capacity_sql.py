@@ -1,5 +1,6 @@
 """Real PostgreSQL audit-capacity rollback; no provider traffic or owner data."""
 
+from tests import legacy_campaign_fixture
 from datetime import timedelta
 from unittest import skipUnless
 from unittest.mock import patch
@@ -27,7 +28,7 @@ class PaperAuditCapacitySQL(WaveFixture):
             seed_dashboard_wave(self, db, now, target,
                 variant=('healthy-sibling', 'Denver Nuggets', 'Chicago Bulls'),
                 quotes=[('main', '.30', '10000')], main_spread='main', selected_bid='.28', production=True)
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
 
             freeze = paper_price_audit.freeze_decision
             failed = []
@@ -95,7 +96,7 @@ class PaperAuditCapacitySQL(WaveFixture):
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             seed_dashboard_wave(self, db, now, target,
                 quotes=[('main', '.30', '10000')], main_spread='main', selected_bid='.28', production=True)
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
             freeze = paper_price_audit.freeze_decision
 
             def large(connection, row, ticket, offer, **kwargs):

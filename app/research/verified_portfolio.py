@@ -229,9 +229,13 @@ def _order(row, sort):
     return _fill_time(row)
 
 
+def sort_fills(rows, sort):
+    rows.sort(key=lambda row: _order(row, sort), reverse=sort != "kickoff")
+
+
 def _page(rows, start, size, sort):
     summary, games = _summary(rows)
-    rows.sort(key=lambda row: _order(row, sort), reverse=sort != "kickoff")
+    sort_fills(rows, sort)
     visible = [
         dict(row, game_trades=games.get(row["canonical_game_id"]))
         for row in rows[start : start + size]

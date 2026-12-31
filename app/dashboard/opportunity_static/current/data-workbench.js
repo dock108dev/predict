@@ -219,14 +219,14 @@ function gameResearch(eventId, kickoff) {
       const list = node('ul');
       for (const decision of value.decisions) {
         const item = node('li');
-        const experiment = '/experiments?' + new URLSearchParams({campaign: decision.campaign_id});
+        const experiment = '/admin?section=support&' + new URLSearchParams({campaign: decision.campaign_id});
         const disposition = ['trade', 'pass'].includes(decision.state) ? decision.evaluation || decision.state : decision.state;
-        item.append(link(decision.campaign || 'Experiment', experiment),
+        item.append(link(decision.campaign || 'Saved decision', experiment),
           node('span', ' · ' + (states[disposition] || 'Decision unavailable')));
         for (const ticket of decision.tickets || []) {
           if (!ticket.id) continue;
           item.append(link(`${offerLabel(ticket, ticket.family)} · ${venue(ticket.venue)} · ${odds(ticket.posted_odds)}`,
-            experiment + '&' + new URLSearchParams({view: 'ledger', trade: ticket.id})));
+            experiment + '&' + new URLSearchParams({trade: ticket.id})));
         }
         list.append(item);
       }

@@ -167,3 +167,27 @@ With [no exchange requests available](paper/review-local-390.png), both positive
 The six summary counts remain visible. Open run faults ignore display filters. A row describes the latest matching evidence, while the counts include earlier matching revisions. A paired dispatch counts toward coverage even when there is no verdict. Only a conclusive comparison gets a checked EV in the summary. The keyboard disclosure retains the additional milestones, denominators, unknown discovery completeness, request costs and scope. Purchase-range blockers and their investigation links stay outside it.
 
 `PaperReviewer` passed 90 document-width checks across the original five widths, both themes and nine states including deferred checks and Diagnostics. The test also exercises the disclosure by keyboard. Separate synthetic API variants retain a numeric EV after an interruption and verify that neither a one-sided dispatch nor a paired inconclusive attempt shows that value as checked. This is browser and database fixture evidence. Physical Safari, screen readers and live operation remain unverified.
+
+## Permanent Paper Trading · #259
+
+Disposable PostgreSQL and Chromium with synthetic Kalshi main and alternate
+offers. The baseline is `ffe29088`. The same two lines survive the switch
+to the dated workspace. The earlier run header and snapshot controls give
+way to owner status, an explicit simulation label and a distinct red Stop.
+The fixture lacks a current worker heartbeat. The warning remains visible
+even with a successful historical purchase.
+
+| View | Before | After |
+| --- | --- | --- |
+| Desktop, light | [1280 px](paper/permanent-before-1280.png) | [1280 px](paper/permanent-after-1280.png) |
+| Phone, dark | [390 px](paper/permanent-before-390.png) | [390 px](paper/permanent-after-390.png) |
+
+[Active earlier Markets policy](paper/legacy-active-390.png) ·
+[Admin evidence lookup](paper/support-1280.png)
+
+At 320, 390, 540, 768 and 1280 CSS pixels, both themes fit without page
+overflow. On phones the five views wrap into two rows. The status and Stop
+remain above the tabs. Check keyboard activation and expansion, exact
+Markets detail on Back, stale cutoff rejection and a lost Stop response in
+`browser_tests/test_availability_study.py`. The [owner guide](../paper-trading.md)
+records why date totals can change after a correction.

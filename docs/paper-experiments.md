@@ -1,35 +1,20 @@
-# Paper portfolios and backtests
+# Earlier paper policies and offline backtests
 
-See the [Markets paper experiment](markets-experiment.md) for positive opportunities, independent checks and purchase-range coverage.
+Use [Paper Trading](paper-trading.md) for daily review. For an older decision,
+open **Admin → Support**, select the exact campaign ID and follow the ticket
+link. Compare the saved terms and sporting result. The historical record
+retains its own rules, grade and execution evidence. A dated report and its
+result version also have distinct identifiers. Preserve both for replay.
 
-Open **Experiments → Earlier campaigns** (or `/experiments?view=results`)
-to see committed T−10 paper tickets and their sporting
-grades. The ledger compares realized and expected P&L for the same graded
-tickets. Data retains protected checkpoints and original responses. Existing
-saved report and export URLs can reopen the exact published version.
-
-## Removing a retired experiment from the workspace
-
-Stopping a study preserves its reports. To remove a retired experiment from
-Experiments, an operator can archive the parent once every variant has passed
-its recorded cutoff. This operation supports standalone prospective studies.
-It rejects revision chains and studies with scheduled replay days. Verify the exact parent ID, pending work and any open
-orders during maintenance. Insert that ID into
-`public.paper_campaign_archive(campaign_id)` with the database owner role.
-Archive entries are immutable. Migration 164 creates an empty registry.
-It never chooses experiments to remove.
-
-The picker, ledger, game decisions and archived links use
-`public.visible_paper_campaign`. Administration retains the saved execution
-controls and shows archived configurations without a conversion link.
-Order reconciliation, exposure, provider allowance and Stop history still
-use the original records. Archiving does not settle an order, delete evidence,
-change capture settings or start another run. The Dashboard works with an
-empty experiment list.
+Earlier campaigns cannot be created or restarted in Predict. If work remains
+active, confirm its identity and obtain owner approval before using its
+targeted Stop. The archive registry in migration 164 records earlier
+retirements. Archiving never settled orders, changed source holds or
+released exposure. Retain the original records for reconciliation.
 
 ## Win $25 official liquidity
 
-The live after-fees campaign reads committed Dashboard offers from T−10 until
+An existing after-fees campaign reads committed Dashboard offers from T−10 until
 kickoff and records one outcome per campaign and occurrence. It requires a
 verified full-game main line, unrounded EV strictly above 3% after fees,
 American odds from −300 to +300, and enough quantity at the posted ask to win
@@ -38,7 +23,7 @@ When a retained final arrives, the grader settles the modeled outcome from the
 saved ticket terms and the matching score. The legacy short-window campaign
 uses its recorded pre-fee threshold and sizing rules.
 
-Open a game's **T−10 trail** to see any in-window screening, exclusion counts,
+Follow **Capture log** to the T−10 trail to see any in-window screening, exclusion counts,
 and the terminal decision. A closing pass after kickoff can follow a recorded
 assessment with zero qualifiers. The SportsGameOdds protected capture has its
 own T−9 deadline and outcome. The paper worker can use eligible committed
@@ -52,7 +37,7 @@ limited to the previous seven days, and the same source, quota, protected
 capture and storage checks govern the recovery. A paid attempt and an
 existing result are ineligible for this recovery.
 
-A live experiment registers its kickoff date range with the collector. Existing
+The collector honors previously registered kickoff dates. Existing
 dated replay rows and result versions remain available as historical evidence.
 The hosted app no longer schedules replay jobs or builds historical reports.
 If grading ended with an unfinished generation, the saved version and its
@@ -60,7 +45,7 @@ exports remain available under their original identities.
 
 ## Novig final-ten-minutes price audit
 
-The **Price audit** in decision detail retains the exact Novig ask, quantity,
+The **Saved price audit** for an eligible campaign ticket retains the exact Novig ask, quantity,
 revision, fees and both reference sportsbook quotes. An independent collector
 read compares the current Novig head for the same occurrence and outcome with
 the saved decision. The updated model uses the original fair probability. If
@@ -83,8 +68,9 @@ recalculated when the audit opens, preserving the original captured record.
 The audit also retains the source clocks of both original sportsbook prices
 and their skews from the capture.
 
-The collector's existing `PREDICT_SECRET_DIRECTORY` accepts the following
-configuration files with owner-only permissions:
+For existing audits, the collector reads configuration files with owner-only
+permissions from `PREDICT_SECRET_DIRECTORY`. Changes to provider access or
+request limits require separate owner approval.
 
 - Set `firecrawl_public` to `true` in `paper-price-audit.json` to use the
   keyless API for the reviewed DraftKings, FanDuel and Caesars event pages.
@@ -122,8 +108,8 @@ evidence remain available after the working quotes expire.
 
 ### Novig week report
 
-Open [Experiments · Novig paper week](https://predict.dock108.dev/experiments?view=novig-week) for
-the live summary. **Export report and original inputs** includes the frozen
+Open the original Win $25 campaign in **Admin → Support**. For an
+unarchived Novig week, **Export Novig week evidence** includes the frozen
 ticket economics, grade identities, assessment trails, original reference
 pairs, and independent comparisons. The report stops accepting decisions at
 the saved expiry or Stop cutoff. Later matching grades can still populate the
@@ -150,10 +136,9 @@ commitment and recorded queue and fill states appear separately.
 The independent reference comparison reuses a Win $25 capture for Win $5
 only when its frozen Novig contract, occurrence and named sportsbook agree
 and the comparison passes the exact market and quote clock checks again.
-One capture can support two variant comparisons. Select the original audit
-from the ledger or use the capture's campaign and ticket identities in the
-export to reopen its retained screenshot. BetMGM New Jersey remains
-unavailable. Its affected count covers retained selected occurrences where
+One capture can support two variant comparisons. Follow **Saved price audit**
+in Support or use the original campaign and ticket identities from the
+export to locate the retained screenshot. BetMGM New Jersey remains unavailable. Its affected count covers retained selected occurrences where
 BetMGM was the named reference and no eligible direct comparison was saved.
 
 ## Offline backtests
@@ -177,8 +162,8 @@ without writes. Add `--commit` to append reconstructed evidence, a separate
 definition and both portfolios. Repeating identical evidence reopens the saved
 run. The reconstruction uses the original response's prices and reference quotes
 with an explicit $0-fee replay assumption, rather than today's prices, fee
-settings or results. The UI separates original frozen captures from later
-reconstructions and exposes receipt and reconstruction clocks. These calculations
+settings or results. Retain the original capture and reconstruction clocks separately.
+These calculations
 do not establish that positive EV was displayed or saved at T−10. All ticket
 results remain unresolved in this opportunity-only record; result integration is
 deferred. Missing/untracked games and incomplete source markets remain gaps.
@@ -233,24 +218,13 @@ SportsGameOdds period results for modeled grades. A shootout adds one goal
 to the winner's official score. The report preserves the separate shootout
 tally and a link to the retained original response.
 
-Open a ticket to see the frozen price, probability, modeled commitment and
-sporting result. **Export evidence** retains the exact offer witness, sized
-calculation and checkpoint identity for the saved run. The passive legacy report
-remains revision bound; its export asks for a fresh read if the projected
-evidence changes.
+Use the exact dated report link in Support. **Export original report**
+retains the offer witnesses, sizing and checkpoint identities. Keep matching
+result exports together with that report.
 
 ## Latest odds pull
 
-**Data → Odds pulls** opens the newest covering acquisition attempt for the
-selected NCAAB game day. Select an individual retained pull to inspect or export
-its receipts and original snapshot. Positive, zero, negative and unavailable
-observations remain visible. Exact EV requires accepted receipts from the same
-pull. A newer failed attempt displays its own failure. Preview commitments apply
-the baseline ≥4% rules, and only frozen checkpoints can qualify for a saved
-paper replay.
-
-Endpoints are passive GETs: `/api/research/paper?date=2026-11-23` and
-`/api/research/paper/latest?date=2026-11-23`. Export adds `export=1&revision=HASH`
-to the first endpoint. For a terminal odds pull, add `pull=ID&export=1` to the
-second endpoint. Both use repeatable-read, read-only SQL. Workspace mutations
-register paper analysis versions and save runs over retained inputs.
+Open **Odds pulls** from the saved game in Data. Select the exact retained
+pull and compare its attempt status, receipts and original snapshot. A
+newer failed attempt can explain a gap. Only frozen checkpoints can
+qualify for an offline paper replay.

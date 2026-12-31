@@ -191,10 +191,10 @@ retained fill evidence. A rejected or timed-out check updates the status and
 preserves the fill. The production-book study uses its existing collector
 credentials and schedule.
 
-In **Admin → Paper controls → Win $25 automation**, activate the saved Win $25
-campaign to submit qualifying decisions prospectively. The campaign uses its
-existing pregame window and cutoff. **Stop Paper orders** fences fresh sends for
-this campaign, including across configuration edits. Already claimed attempts
+For an existing signed automation, **Admin → Paper controls → Win $25
+automation → Stop Paper orders** fences new submissions across configuration
+edits. This control is independent of simulated [Paper Trading](paper-trading.md)
+and Live authorization. Already claimed attempts
 remain eligible for signed reconciliation. The worker runs with the web role
 and its Paper key. The collector writes the handoff with the frozen decision.
 
@@ -203,8 +203,8 @@ It uses a fill-or-kill limit for the full number of contracts needed to win
 $25 net at the worst allowed fill price and fragmented fees. The modeled
 ticket's all-in amount caps the order. Stricter saved risk settings also
 apply. For a configured daily loss cap, this play-money path conservatively
-counts cash spent that Eastern day as at risk. Experiments shows the decision
-and the linked Paper disposition with its own evidence export.
+counts cash spent that Eastern day as at risk. **Admin → Support** links a saved campaign ticket to
+its decision and retained Paper disposition.
 
 Open exposure includes the maximum debit for unresolved submissions and the
 actual cost plus fees for ungraded fills. A current grade releases the open
@@ -213,28 +213,12 @@ can retain an earlier result. Grading the original ticket does not settle a
 different selection. A disputed result reserves the fill again. Grading does
 not restore daily capacity before Eastern midnight.
 
-When a run expires or its retirement cutoff takes effect, including on reset,
-the historical report counts waiting work that never reached dispatch as
-skipped. A dispatch claim without an acknowledgement stays on the original
-run for reconciliation. Confirmed submissions can still await reconciliation,
-so those counts can overlap. Reset preserves outstanding exposure and Stop.
+After expiry or retirement, a claimed dispatch without an acknowledgment
+stays tied to its original campaign. Preserve the order intent, outstanding
+exposure and Stop. A confirmed submission can still await reconciliation.
 
-Save a disarmed configuration in **Experiments → Convert to live**. From the
-server environment with database access, use a currently open pregame market,
-an exact outcome ID from the Paper catalog and a suitable limit on the Novig
-price grid.
-
-```sh
-python -m app.research.novig_paper_smoke \
-  --campaign <campaign-id> --market <paper-market-id> \
-  --outcome <paper-outcome-id> --price <limit-price>
-```
-
-This operator command persists and places one native contract of play money
-with a short expiry. A queued or uncertain result can be reconciled by
-rerunning the same command. It reuses the intent and reads the signed order
-and fee-bearing portfolio fills when available. For an installed check of
-a previously verified fill, use its existing intent ID.
+For a separately authorized signed check of an existing intent, use the
+original intent ID on the appropriate server. This contacts Novig.
 
 ```sh
 python -m app.research.novig_paper_smoke --reconcile-intent <saved-intent-id>

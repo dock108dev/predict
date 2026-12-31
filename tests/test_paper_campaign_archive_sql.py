@@ -1,5 +1,6 @@
 """Archiving is opt-in and must not erase the evidence behind operator controls."""
 
+from tests import legacy_campaign_fixture
 from datetime import timedelta
 from unittest import skipUnless
 
@@ -23,7 +24,7 @@ class PaperCampaignArchiveSQL(LatestBoardFixture):
     async def test_archived_family_disappears_from_ledger_reports_and_deep_links(self):
         with self.connect() as db:
             self.assertEqual(campaigns.novig_week_status(db)['state'], 'unconfigured')
-            run = campaigns.activate_novig_week(db)
+            run = legacy_campaign_fixture.activate_novig_week(db)
             parent = run['id']
             saved = execution.save_preview(db, parent)['configuration']
             campaigns.retire(db, parent, dict(cutoff_at=None))
@@ -45,9 +46,9 @@ class PaperCampaignArchiveSQL(LatestBoardFixture):
                 with self.assertRaises(workspace.UnknownSelection):
                     novig_week_report.read(db, campaign_id=variant['id'], export=True)
             with self.assertRaises(workspace.UnknownSelection):
-                campaigns.activate_novig_week(db)
+                legacy_campaign_fixture.activate_novig_week(db)
             with self.assertRaises(workspace.UnknownSelection):
-                campaigns.restart_novig_week(db, parent)
+                legacy_campaign_fixture.restart_novig_week(db, parent)
             with self.assertRaises(KeyError):
                 execution.preview(db, parent)
             self.assertIn(dict(saved, archived=True), execution.settings(db)['live_configurations'])
@@ -58,7 +59,7 @@ class PaperCampaignArchiveSQL(LatestBoardFixture):
 
     async def test_active_child_or_future_cutoff_blocks_archive(self):
         with self.connect() as db:
-            run = campaigns.activate_novig_week(db)
+            run = legacy_campaign_fixture.activate_novig_week(db)
             parent = run['id']
             with self.assertRaisesRegex(psycopg.Error, 'requires_retirement'):
                 archive(db, parent)
@@ -78,8 +79,8 @@ class PaperCampaignArchiveSQL(LatestBoardFixture):
 
     async def test_archiving_latest_does_not_reactivate_previous_or_hide_unselected_history(self):
         with self.connect() as db:
-            old = campaigns.activate_novig_week(db)
-            latest = campaigns.restart_novig_week(db, old['id'])
+            old = legacy_campaign_fixture.activate_novig_week(db)
+            latest = legacy_campaign_fixture.restart_novig_week(db, old['id'])
             campaigns.retire(db, latest['id'], dict(cutoff_at=None))
             archive(db, latest['id'])
             self.assertEqual(campaigns.novig_week_status(db)['state'], 'archived')
@@ -90,8 +91,8 @@ class PaperCampaignArchiveSQL(LatestBoardFixture):
 
     async def test_archiving_previous_removes_only_its_navigation_link(self):
         with self.connect() as db:
-            previous = campaigns.activate_novig_week(db)['id']
-            current = campaigns.restart_novig_week(db, previous)
+            previous = legacy_campaign_fixture.activate_novig_week(db)['id']
+            current = legacy_campaign_fixture.restart_novig_week(db, previous)
             self.assertEqual(current['previous_experiment_id'], previous)
             archive(db, previous)
             status = campaigns.novig_week_status(db)

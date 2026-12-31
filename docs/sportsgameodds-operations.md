@@ -51,19 +51,17 @@ every three minutes. An earlier turn between paced requests is available
 only to final-hour games with remaining working credits. [Collection timing](monitor-live.md#controls-and-scheduling)
 defines the discovery, working-refresh and frozen-capture schedules. Source
 status reports deferred, failed or partial refreshes separately from the line
-state. The Dashboard and Experiments show sportsbook evidence and account
+state. Markets and Admin show sportsbook evidence and account
 constraints separately from native venue availability. A retry clock is shown
 when the applicable guard supplies one.
 
 ## Paper experiment capture health
 
-Open **Capture health** on the active paper experiment to check the last 24
-hours or seven days. The panel refreshes while the experiment is open. The
-collector already records each scheduled T−10 attempt and its outcome, so a
-missed check remains visible after collection recovers or restarts. The JSON
-link exposes the same dated evidence for auditing. The venue table summarizes
-audited games, captured candidates and reported coverage gaps from saved
-replays in the selected range.
+Use **Admin → Support → T−10 trail** to inspect a scheduled checkpoint.
+For an existing campaign, the read-only
+`/api/research/workspace/campaigns/ID/capture-health?hours=24` returns
+the recorded checks for the last 24 hours. Substitute the retained campaign
+ID and use `hours=168` for seven days. Misses remain visible after restart.
 
 Each window is checked against the saved game schedule, the sportsbook commit
 deadline and the original venue receipt for that schedule. A missed sportsbook

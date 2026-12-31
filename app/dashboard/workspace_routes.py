@@ -18,16 +18,16 @@ CATALOG_CONTEXT = {'search', 'sport', 'provider', 'original_bookmaker_id', 'book
 DATA_PATHS = {'/browse-odds', '/odds', '/raw-odds', '/game', '/replay', '/admin/retained'}
 RETIRED_PATHS = {'/arbs', '/scanner', '/my-bets', '/about', '/trading-fees'}
 HTML_DESTINATIONS = {
-    'dashboard.html': '/', 'experiment-workspace.html': '/experiments',
+    'dashboard.html': '/', 'paper-trading.html': '/paper-trading', 'experiment-workspace.html': '/experiments',
     'experiments.html': '/experiments', 'research-workspace.html': '/research',
     'research.html': '/research', 'data.html': '/data',
-    'settings.html': '/settings', 'admin.html': '/admin', 'watchlist.html': '/watchlist',
+    'support.html': '/admin?section=support', 'settings.html': '/settings', 'admin.html': '/admin', 'watchlist.html': '/watchlist',
     'coverage.html': '/data?evidence=mens-d1', 'ev.html': '/',
     'index.html': '/', 'pregame.html': '/data', 'desk.html': '/data',
     'stored.html': '/data', 'raw-odds.html': '/data',
 }
 PAGES = {'/': 'dashboard.html', '/data': 'data.html', '/games': 'data.html',
-         '/experiments': 'experiment-workspace.html'}
+         '/paper-trading': 'paper-trading.html'}
 EXACT_EVIDENCE_KEYS = frozenset(('id', 'game', 'game_key', 'tracked_game', 'event_id',
     'source_event', 'market', 'bet', 'bet_id', 'quote_key', 'pull', 'capture',
     'revision', 'result_id', 'receipt', 'ticket', 'trade', 'upcoming_game', 'offer',
@@ -35,6 +35,44 @@ EXACT_EVIDENCE_KEYS = frozenset(('id', 'game', 'game_key', 'tracked_game', 'even
 UPCOMING_KEYS = frozenset(('search', 'sport', 'hours', 'date', 'family', 'odds_min', 'odds_max', 'offset'))
 HISTORY_KEYS = frozenset(('provider', 'original_bookmaker_id', 'sort', 'calculation_status',
                           'include_alternates', 'max_age_minutes'))
+
+
+ARCHIVE_KEYS = frozenset(('campaign', 'run', 'result', 'trade', 'ticket', 'observation', 'incident',
+                          'revision', 'definition', 'cut', 'through', 'evidence'))
+
+
+def paper_bookmark(query):
+    """Never drop an exact selector or reinterpret a retired command as a landing page."""
+    if ('action' in query or query.get('view') not in (
+            None, 'availability', 'results', 'trades', 'ledger', 'games', 'audit', 'configuration',
+            'analysis', 'definition', 'novig-week', 'weekly', 'daily')):
+        return 'retired'
+    if any(len(value) > 1024 for value in query.values()):
+        return 'retired'
+    values = {key: value for key, value in query.items() if key not in ('section', 'paper', 'view', 'panel')}
+    if 'offer_id' in values:
+        if 'offer' in values:
+            return 'retired'
+        values['offer'] = values.pop('offer_id')
+    if ARCHIVE_KEYS.intersection(query) or 'date' in query:
+        return '/admin?' + urlencode(dict(section='support', **values))
+    if query.get('view') not in (None, 'availability', 'results', 'trades', 'ledger'):
+        return 'retired'
+    panel = query.get('panel')
+    if panel in ('diagnostics', 'incidents', 'coverage', 'sampling'):
+        return '/admin?section=support' if not values else 'retired'
+    if panel:
+        panels = {'positive': 'offers', 'observations': 'decisions', 'rules': 'settings',
+                  'settings': 'settings', 'trades': 'trades', 'results': 'results'}
+        if panel not in panels:
+            return 'retired'
+        values['panel'] = panels[panel]
+    for old, new in (('since', 'start'), ('until', 'end')):
+        if old in values:
+            if new in values:
+                return 'retired'
+            values[new] = values.pop(old)
+    return '/paper-trading' + ('?' + urlencode(values) if values else '')
 
 
 def destination(request):
@@ -46,7 +84,7 @@ def destination(request):
     elif path == '/settings':
         target = '/admin?section=operations'
     elif path in ('/games', '/data') and not exact and request.query.get('evidence') == 'populations':
-        target = '/experiments'
+        return paper_bookmark({key: value for key, value in request.query.items() if key != 'evidence'})
     elif path in ('/games', '/data') and not exact and request.query.get('view') == 'captures':
         target = '/admin?section=sources#sources'
     elif path in ('/games', '/data') and not exact and (
@@ -64,22 +102,29 @@ def destination(request):
     elif path == '/research':
         if 'id' in request.query and 'revision' in request.query:
             target = '/data?evidence=checkpoints'
-        elif request.query.get('section') == 'experiments' or any(
-                request.query.get(key) for key in ('campaign', 'run', 'result', 'trade')):
-            target = '/experiments'
+        elif request.query.get('section') == 'experiments' or ARCHIVE_KEYS.intersection(request.query):
+            return paper_bookmark(request.query)
         elif set(request.query) & CATALOG_CONTEXT:
             target = '/data'
         elif request.query.get('section') in ('coverage', 'quality'):
             target = '/data'
         else:
-            target = '/experiments'
-    elif path in PAGES:
-        if path == '/experiments' and ('id' in request.query or 'context' in request.query):
+            return paper_bookmark(request.query)
+    elif path == '/experiments':
+        if ('id' in request.query or 'context' in request.query) and not ARCHIVE_KEYS.intersection(request.query):
             target = '/data?evidence=checkpoints'
-        elif request.path != path:
-            target = path
         else:
+            return paper_bookmark(request.query)
+    elif path == '/paper-trading':
+        if {'run', 'campaign', 'result', 'ticket'}.intersection(request.query):
+            return paper_bookmark(request.query)
+        if request.path == path:
             return None
+        return path + ('?' + urlencode(request.query) if request.query else '')
+    elif path in PAGES:
+        if request.path == path:
+            return None
+        target = path
     elif path in DATA_PATHS:
         target = '/data'
     elif path in ('/dashboard', '/ev', '/opportunities'):
@@ -90,6 +135,8 @@ def destination(request):
         section = request.query.get('section')
         if section is None:
             return None if request.path == path else path
+        if section == 'support':
+            return None if request.path == path else '/admin?' + urlencode(request.query)
         if section in ('operations', 'market-coverage', 'database', 'sources', 'storage',
                        'preferences', 'calculations', 'execution'):
             if request.path == path:
@@ -115,7 +162,13 @@ def destination(request):
     elif path.startswith('/view/') and (path.endswith('.html') or request.path.endswith('/')):
         name = Path(path).name
         target = '/data' if name == 'dashboard.html' and request.query.get('capture') else HTML_DESTINATIONS.get(name)
-        if target in ('/admin', '/research', '/settings', '/watchlist'):
+        if target in ('/paper-trading', '/admin?section=support'):
+            query = dict(request.query)
+            if target.startswith('/admin'):
+                query['section'] = 'support'
+                return '/admin?' + urlencode(query)
+            return '/paper-trading' + ('?' + urlencode(query) if query else '')
+        if target in ('/admin', '/experiments', '/research', '/settings', '/watchlist'):
             return destination(SimpleNamespace(path=target, query=request.query)) or target
         if target is None:
             return 'retired'
@@ -132,8 +185,6 @@ def destination(request):
             query.pop('view', None)
         if request.query.get('evidence') == 'populations':
             query.pop('evidence', None)
-    if parts.path == '/experiments' and query.get('view') == 'schedule':
-        query['view'] = 'create'
     if parts.path == '/data' and any(request.query.get(key) for key in ('original_bookmaker_id', 'book', 'venue')):
         query.setdefault('reference_scope', 'all')
         if not query.get('original_bookmaker_id'):
@@ -143,10 +194,12 @@ def destination(request):
             query['original_bookmaker_id'] = book
     back = urlsplit(request.query.get('back', ''))
     if not back.scheme and not back.netloc and back.path in (
-            DATA_PATHS | set(PAGES) | {'/research', '/ev', '/opportunities', '/settings', '/watchlist'}):
+            DATA_PATHS | set(PAGES) | {'/research', '/experiments', '/ev', '/opportunities', '/settings', '/watchlist'}):
         back_query = {key: value for key, value in parse_qsl(back.query)
                       if key in SELECTION_KEYS and len(value) <= 1024}
         adapted = destination(SimpleNamespace(path=back.path, query=back_query))
+        if adapted == 'retired':
+            return 'retired'
         query['back'] = adapted or back.path + ('?' + urlencode(back_query) if back_query else '')
     # Old links used source_event; the catalog filters exact native event IDs.
     if query.get('source_event') and not query.get('event_id'):
@@ -166,7 +219,7 @@ def compatibility_middleware():
                     raise PublicRequestError('Unknown replay dataset')
             target = destination(request)
             if target == 'retired':
-                return web.Response(status=410, content_type='text/html', headers=HEADERS, text='''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Predict · Retired page</title><link rel="stylesheet" href="/view/current/pregame.css"><script type="module" src="/view/current/workspace-nav.js"></script></head><body><header class="masthead"><a class="brand" href="/">Predict</a><nav aria-label="Main" data-workspace-nav></nav></header><main class="board-wrap"><h1>This page is retired</h1><p><a href="/">Open Dashboard</a> or <a href="/data">open Data</a>.</p></main></body></html>''')
+                return web.Response(status=410, content_type='text/html', headers=HEADERS, text='''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Predict · Retired page</title><link rel="stylesheet" href="/view/current/pregame.css"><script type="module" src="/view/current/workspace-nav.js"></script></head><body><header class="masthead"><a class="brand" href="/">Predict</a><nav aria-label="Main" data-workspace-nav></nav></header><main class="board-wrap"><h1>This page is retired</h1><p><a href="/">Open Dashboard</a>, <a href="/paper-trading">Paper Trading</a> or <a href="/data">open Data</a>.</p></main></body></html>''')
             if target:
                 raise web.HTTPFound(target)
         return await handler(request)
@@ -184,7 +237,7 @@ def mount(app, static_root):
         app.router.add_get(route, page)
 
     async def admin_page(request):
-        page_name = {'data-flow': 'receipt-audit.html', 't-10': 'paper-t10-admin.html',
+        page_name = {'support': 'support.html', 'data-flow': 'receipt-audit.html', 't-10': 'paper-t10-admin.html',
                      'database': 'admin-database.html', 'operations': 'settings.html',
                      'sources': 'settings.html', 'storage': 'settings.html',
                      'preferences': 'settings.html', 'calculations': 'settings.html',
@@ -196,6 +249,9 @@ def mount(app, static_root):
         )
 
     app.router.add_get('/admin', admin_page)
+
+    from .paper_support import mount as mount_support
+    mount_support(app)
 
     async def status(request):
         if request.query:

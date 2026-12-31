@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
 
+from app.storage import paper_control
 from app.collection import experiment_acquisition as acquisition
 from app.collection.background_work import BackgroundWork
 from app.collection.sportsgameodds_adapter import parse_page
@@ -15,6 +16,7 @@ from app.collection.sportsgameodds_ledger import ObjectLedger
 from app.collection.sportsgameodds_transport import PageResponse
 from app.research import experiment
 from app.storage.sportsgameodds_reference import prepare_page, prepare_frames, upsert_rows, upsert_frames
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import SOCKET
 from tests.pregame_fixture import PregameFixture, page
 from tests.result_scope_fixture import durable_trade
@@ -1290,12 +1292,11 @@ class ExperimentAcquisitionSQL(PregameFixture):
     def start_verified_paper(self, db, event):
         from uuid import uuid4
         from psycopg.types.json import Jsonb
-        from app.storage import availability
         from app.research import verified_grades
         from tests.test_verified_grades import execution
 
         now = datetime.now(timezone.utc)
-        run = availability.control(db, 'start_paper', None)['run_id']
+        run = legacy_control(db, 'start_paper', None)['run_id']
         link = dict(status='matched', sgo_event_id=event['source_event_id'], sgo_start=event['starts_at'],
                     roles={role: event[role] for role in ('home', 'away')})
         ticket = dict(game_link=link, row=dict(game='Away at Home', league='NBA', period='full_game',
@@ -1358,7 +1359,6 @@ class ExperimentAcquisitionSQL(PregameFixture):
             self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 1)
 
     async def test_verified_scores_skip_stale_windows_without_replaying_or_claiming_legacy(self):
-        from app.storage import availability
 
         service, worker, requests, event = self.verified_scores(hours=7)
         scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect, verified_only=True)
@@ -1377,7 +1377,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
             self.assertEqual((task['state'], task['attempts'], task['slot_index'], task['skipped_windows']),
                              ('pending', 0, 3, 3))
             self.assertEqual(task['target_at'], datetime.fromisoformat(event['starts_at'])+timedelta(hours=12))
-            availability.control(db, 'stop', run)
+            paper_control.command(db, 'stop', run)
             await scheduler.tick()
             self.assertEqual(db.execute("SELECT state FROM ev_experiment_task WHERE checkpoint='outcome'").fetchone(),
                              dict(state='excluded'))
@@ -1385,7 +1385,6 @@ class ExperimentAcquisitionSQL(PregameFixture):
             self.assertFalse(requests)
 
     async def test_verified_score_stop_before_dispatch_even_with_shared_legacy_ticket(self):
-        from app.storage import availability
 
         service, worker, requests, event = self.verified_scores(hours=3)
         scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect, verified_only=True)
@@ -1396,7 +1395,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
             usage = worker.collector.account_usage
 
             async def stop_during_usage():
-                availability.control(db, 'stop', run)
+                paper_control.command(db, 'stop', run)
                 return await usage()
 
             worker.collector.account_usage = stop_during_usage
@@ -1408,7 +1407,6 @@ class ExperimentAcquisitionSQL(PregameFixture):
             self.assertEqual((ledger['charged'], ledger['held']), (0, 0))
 
     async def test_verified_score_stop_after_dispatch_keeps_exact_receipt(self):
-        from app.storage import availability
         from app.research import verified_grades
 
         service, worker, requests, event = self.verified_scores(hours=3)
@@ -1419,7 +1417,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
             fetch = worker.transport.fetch
 
             async def stop_after_dispatch(params, key):
-                availability.control(db, 'stop', run)
+                paper_control.command(db, 'stop', run)
                 return await fetch(params, key)
 
             worker.transport.fetch = stop_after_dispatch

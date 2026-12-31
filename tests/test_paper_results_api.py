@@ -39,8 +39,7 @@ def test_analytics_reads_and_exports_remain_read_only_and_validate_the_cohort():
         mount(app)
         projection = dict(campaign={'id':left}, state='available', summary={'recorded_trades':0})
         with patch('app.dashboard.research_workspace_api.connect', side_effect=Connection), \
-                patch('app.research.experiment_analytics.read', return_value=projection), \
-                patch('app.research.experiment_analytics.compare', return_value={'state':'available'}):
+                patch('app.research.experiment_analytics.read', return_value=projection):
             async with TestClient(TestServer(app)) as client:
                 base = f'{BASE}/campaigns/{left}/analytics'
                 response = await client.get(base)
@@ -51,9 +50,8 @@ def test_analytics_reads_and_exports_remain_read_only_and_validate_the_cohort():
                 assert (await client.get(base + '?export=1&other=1')).status == 422
                 assert (await client.get(f'{BASE}/campaigns/unknown/analytics')).status == 422
                 pair = f'{BASE}/experiment-comparison?left={left}&right='
-                assert (await client.get(pair + right)).status == 200
-                assert (await client.get(pair + left)).status == 422
-                assert statements.count('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY') == 3
+                assert (await client.get(pair + right)).status == 404
+                assert statements.count('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY') == 2
 
     asyncio.run(check())
 
@@ -158,11 +156,14 @@ def test_exact_game_evidence_redirect_keeps_pinned_trade_return():
     redirected = urlsplit(destination(request))
     assert redirected.path == "/data"
     assert parse_qs(redirected.query) == dict(
-        evidence=["checkpoints"], tracked_game=["captured-game"], back=[experiment],
+        evidence=["checkpoints"], tracked_game=["captured-game"], back=[
+            '/admin?section=support&campaign=saved-campaign&date=2026-11-25&run=exact-run'
+            '&result=archive-result&trade=exact-ticket&trade_sport=NHL&trade_page=2'
+        ],
     )
 
 
-def test_direct_paper_game_and_trade_links_open_experiments():
+def test_direct_paper_game_and_trade_links_open_support():
     async def check():
         root = Path(__file__).resolve().parents[1] / "app/dashboard"
         app = web.Application(middlewares=[compatibility_middleware()])
@@ -170,10 +171,10 @@ def test_direct_paper_game_and_trade_links_open_experiments():
         query = "?section=experiments&run=paper-run&game=paper-game&trade=ticket&result=version"
         async with TestClient(TestServer(app)) as client:
             entered = await client.get("/research" + query, allow_redirects=False)
-            destination = "/experiments" + query.replace("section=experiments&", "")
+            destination = "/admin" + query.replace("section=experiments", "section=support")
             assert entered.status == 302 and entered.headers["Location"] == destination
             followed = await client.get(destination)
-            assert followed.status == 200 and 'id="experiments-main"' in await followed.text()
+            assert followed.status == 200 and 'id="evidence"' in await followed.text()
             slash = await client.get("/research/" + query, allow_redirects=False)
             assert slash.status == 302 and slash.headers["Location"] == destination
             legacy = await client.get("/research?game=legacy-catalog-game", allow_redirects=False)

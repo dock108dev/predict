@@ -1,5 +1,6 @@
 """Exercise the first-decision wave against disposable PostgreSQL and real writer locks."""
 
+from tests import legacy_campaign_fixture
 import asyncio
 import json
 import os
@@ -348,6 +349,25 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_stop_during_native_window_prevents_late_trade(self):
+        with self.connect() as db:
+            now = experiment.utc()
+            target = now - timedelta(seconds=1)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            campaign = fixture_campaign(db, target)
+            seed_dashboard_wave(self, db, now, target,
+                quotes=[('best-at-ask', '.30', '4100')], main_spread='best-at-ask', production=True)
+            # The target is already past, but its ten-second purchase window
+            # is still open. Capture the stale selection before retiring it.
+            due, = paper_board._due(db, experiment.utc())
+            assert due['campaign_id'] == campaign
+            paper_campaigns.retire(db, campaign, {'cutoff_at': None})
+            assert paper_board.publish(db) == 0
+            assert not paper_board._due(db, experiment.utc())
+            assert not paper_board._save(db, due, 'trade', 'qualified_dashboard_trade', now,
+                [dict(quote_expires_at=experiment.clock(now + timedelta(seconds=8)))])
+            assert not committed_rows(db, campaign)
+
     async def test_dispatch_checks_match_before_selecting_active_head_and_falls_back(self):
         at = experiment.utc()
         with self.connect() as db:
@@ -378,11 +398,11 @@ class FirstDecisionWaveSQL(WaveFixture):
         from app.storage.native_trading import EXACT_MARKET_LOCK
 
         with self.connect() as db:
-            previous = paper_campaigns.activate_novig_week(db)
+            previous = legacy_campaign_fixture.activate_novig_week(db)
             now = experiment.utc()
             in_progress = seed_dashboard_wave(self, db, now, now-timedelta(minutes=2),
                 quotes=[('already-open', '.30', '10000')], main_spread='already-open', production=True)
-            reset = paper_campaigns.restart_novig_week(db, previous['id'])
+            reset = legacy_campaign_fixture.restart_novig_week(db, previous['id'])
             opened = stamp(reset['activation_at'])
             now = experiment.utc()
             paper_t10_trail.record_sportsbook(db, [(in_progress['source_event_id'], stamp(in_progress['starts_at']))],
@@ -445,7 +465,7 @@ class FirstDecisionWaveSQL(WaveFixture):
         from tests.novig_paper_fixture import production_receipt
 
         with self.connect() as db:
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
             win25 = next(variant['id'] for variant in week['variants'] if variant['key'] == 'win_25')
             now = experiment.utc()
             market = 'same-window-offer'
@@ -496,7 +516,7 @@ class FirstDecisionWaveSQL(WaveFixture):
 
     async def test_win25_trail_retains_late_book_and_current_unqualified_production(self):
         with self.connect() as db:
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
             win25 = next(variant['id'] for variant in week['variants'] if variant['key'] == 'win_25')
             now = experiment.utc()
             # The window was already open when the campaign activated, as
@@ -541,9 +561,9 @@ class FirstDecisionWaveSQL(WaveFixture):
             seed = experiment.utc()
             opens = seed + timedelta(minutes=5)
             seed_dashboard_wave(self, db, seed, opens)
-            first = paper_campaigns.activate_novig_week(db)
+            first = legacy_campaign_fixture.activate_novig_week(db)
             self.assertIsNone(first['collector'])
-            self.assertEqual(paper_campaigns.activate_novig_week(db), first)
+            self.assertEqual(legacy_campaign_fixture.activate_novig_week(db), first)
             self.assertEqual(stamp(first['expires_at']) - stamp(first['activation_at']), timedelta(hours=168))
             self.assertEqual(stamp(first['activation_at_eastern']), stamp(first['activation_at']))
             self.assertEqual(first['venue_policy']['allow'], ['novig'])
@@ -557,7 +577,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             child = first['variants'][1]['id']
             self.assertEqual(paper_ledger.read_paper_trades(db, child)['campaign']['id'], child)
             self.assertEqual(paper_campaigns.retire(db, child, {'cutoff_at': None})['id'], first['id'])
-            self.assertEqual(paper_campaigns.activate_novig_week(db)['state'], 'stopped')
+            self.assertEqual(legacy_campaign_fixture.activate_novig_week(db)['state'], 'stopped')
             self.assertEqual(db.execute('SELECT count(*) n FROM paper_campaign_retirement').fetchone()['n'], 3)
 
     async def test_novig_week_uses_prospective_window_and_independent_variant_slots(self):
@@ -572,7 +592,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertEqual(paper_board.publish(db), 1)
             self.assertEqual(committed_rows(db, existing)[0]['state'], 'trade')
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=clock_timestamp()')
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
             started = stamp(week['activation_at'])
             kickoff = stamp(game['starts_at'])
             self.assertLess(target, started)
@@ -668,7 +688,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             at = experiment.utc()
             target = at - timedelta(minutes=4)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
             by_variant = {row['key']: row['id'] for row in week['variants']}
             event = ('novig-depth-comparison', 'Milwaukee Bucks', 'Orlando Magic')
             seed_dashboard_wave(self, db, at, target, variant=event,
@@ -696,7 +716,7 @@ class FirstDecisionWaveSQL(WaveFixture):
         from app.research import novig_week_report
 
         with self.connect() as db:
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
             at = experiment.utc()
             target = at - timedelta(minutes=2)
             seed_dashboard_wave(self, db, at, target,
@@ -730,7 +750,7 @@ class FirstDecisionWaveSQL(WaveFixture):
         from app.research import novig_week_report
 
         with self.connect() as db:
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
             at = experiment.utc()
             target = at - timedelta(seconds=5)
             game = fixture_game('rebound-schedule-witness', target)
@@ -799,7 +819,7 @@ class FirstDecisionWaveSQL(WaveFixture):
         source = 'novig-venue-scope'
         with self.connect() as db:
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
-            week = paper_campaigns.activate_novig_week(db)
+            week = legacy_campaign_fixture.activate_novig_week(db)
             game = seed_dashboard_wave(self, db, at, target, variant=(source, 'Boston Celtics', 'Miami Heat'),
                                 main_spread='best-at-ask', quotes=[('best-at-ask', '.30', '5000')], production=True)
             _, outsider = native_book(db, at, source_event_id=source)

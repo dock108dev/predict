@@ -1,5 +1,6 @@
 """Verify prospective Paper decisions, signed FOK dispatch and recovery."""
 
+from tests import legacy_campaign_fixture
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
@@ -395,7 +396,7 @@ class AutomationSQL(WaveFixture):
             setup_campaign(db, experiment.utc())
             if active:
                 with patch.dict('os.environ', venue.env):
-                    auto.change_control(db, 'activate')
+                    legacy_campaign_fixture.activate_orders(db)
         return venue
 
     def write(self, venue, **kwargs):
@@ -417,7 +418,7 @@ class AutomationSQL(WaveFixture):
             historic = self.write(venue, label='a-historic')
             with self.connect() as db, patch.dict('os.environ', venue.env):
                 self.assertEqual(historic['state'], 'trade')
-                self.assertEqual(auto.change_control(db,'activate')['state'], 'active')
+                self.assertEqual(legacy_campaign_fixture.activate_orders(db)['state'], 'active')
                 execution.save_preview(db, auto.CAMPAIGN, {'open_exposure_budget':'15','daily_loss_limit':'15'})
             venue.sr = 'sr:match:123457'
             fresh = self.write(venue, label='b-fresh')
@@ -805,7 +806,7 @@ class AutomationSQL(WaveFixture):
             first = self.write(venue, label='rescheduled', target=experiment.utc()-timedelta(minutes=3))
             self.run_tick(venue)
             with self.connect() as db:
-                fresh = paper_campaigns.restart_novig_week(db, auto.CAMPAIGN)
+                fresh = legacy_campaign_fixture.restart_novig_week(db, auto.CAMPAIGN)
                 venue.order, venue.fill = str(uuid4()), str(uuid4())
 
                 # The provider reuses the event ID at a new start with a new market.

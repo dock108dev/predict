@@ -15,6 +15,7 @@ from time import perf_counter
 
 from psycopg.types.json import Jsonb
 
+from app.storage import paper_control
 from app.collection import availability_worker
 from app.comparison import paper_rules
 from app.storage import (
@@ -299,7 +300,7 @@ class Admission(LatestBoardFixture):
         with self.connect() as db:
             baseline = sample(db)
             publish(db)
-            rid = availability.control(db, "start_reviewer", None)["run_id"]
+            rid = paper_control.command(db, 'enable', None, '0')["run_id"]
             template = delivery._unpack(
                 db.execute("SELECT * FROM market_delivery").fetchone()
             )
@@ -323,10 +324,10 @@ class Admission(LatestBoardFixture):
             log("baseline", **baseline)
         assert simulate(self, run, template, seed, 1, prior) is None
         with self.connect() as db:
-            availability.control(db, "stop", rid)
+            paper_control.command(db, 'stop', rid)
             market_opportunities.maintain(db)
             log("history", **sample(db))
-            rid = availability.control(db, "start_reviewer", rid)["run_id"]
+            rid = paper_control.command(db, 'enable', rid, '0')["run_id"]
             market_opportunities.maintain(db)
             run = dict(
                 availability.active_run(db), rules=paper_rules.DEFAULTS, rule_id="0"
@@ -370,7 +371,7 @@ class Admission(LatestBoardFixture):
                 "storage_pressure",
                 None,
             )
-            availability.control(db, "stop", rid)
+            paper_control.command(db, 'stop', rid)
             market_opportunities.maintain(db)
             grade(db, rid, count)
             corrected = db.execute(

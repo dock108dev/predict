@@ -389,6 +389,19 @@ class ResearchWorkspaceSQL(ResearchWorkspaceFixture):
             self.assertEqual(graded["evidence"]["sporting_result"]["data"]["home_score"], 80)
             self.assertEqual(await json_response(await client.get(path)), first)
 
+            # A ticket alone now has two equally valid histories. Support must never choose the newer one.
+            from app.dashboard import paper_support
+            with self.connect() as db, db.transaction():
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                with self.assertRaisesRegex(workspace.SelectionError, "Ambiguous ticket"):
+                    paper_support.read(db, {"ticket": ticket["id"]})
+                saved = dict(run=run["id"], ticket=ticket["id"], game=ticket["game_id"])
+                self.assertEqual(paper_support.read(db, saved)["ticket"], witness)
+                self.assertEqual(paper_support.read(db, dict(saved, run=revised["run"]["id"]))["ticket"], graded)
+                with self.assertRaisesRegex(workspace.UnknownSelection, "selected game"):
+                    paper_support.read(db, dict(saved, game="different"))
+
+
             alternate = await save(assumptions={"minimum_ev": "1/20", "kelly_multiplier": "1/8"})
             self.assertEqual(alternate["definition"]["supersedes"], workspace.PILOT_VERSION)
             self.assertEqual(alternate["definition"]["designation"], "exploratory_replay")

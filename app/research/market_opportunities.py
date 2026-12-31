@@ -22,7 +22,7 @@ INTERVAL_COLUMNS = ("run_id", "opportunity_id", "game", "offer_id", "selection_k
 GRADE_COLUMNS = ("id", "observation_id", "recorded_at", "grade")
 
 
-def revisions(db, run_id, *, full=False):
+def revisions(db, run_id, *, full=False, ids=None):
     # The export carries the original witnesses. Do not deserialize full L2 books
     # or duplicate their bytes in the ordinary report.
     columns = """a.row->>'game' AS name, a.row->>'venue' AS venue,
@@ -36,12 +36,14 @@ def revisions(db, run_id, *, full=False):
     installed = db.execute("SELECT to_regclass('public.paper_rule') IS NOT NULL AS ok").fetchone()['ok']
     source = ("evidence AS original FROM public.paper_revision_evidence" if installed
               else "original FROM public.market_opportunity_revision")
+    periods = run_id if isinstance(run_id, list) else [run_id]
     with db.cursor(name="markets_revisions") as cursor:
         cursor.execute("""SELECT id::text, run_id::text, opportunity_id::text, game, offer_id,
             selection_key, cause, observed_at, purchase_range, status, closed_at, close_reason, """
             + ("corroboration, admission_faults, " if installed else "NULL AS corroboration, NULL AS admission_faults, ")
             + (source if full else columns + " FROM public.market_opportunity_revision " + join)
-            + " WHERE run_id=%s ORDER BY id::bigint", (run_id,))
+            + " WHERE run_id=ANY(%s::uuid[]) AND (%s::bigint[] IS NULL OR id=ANY(%s)) ORDER BY id::bigint",
+            (periods, ids, ids))
         for record in cursor:
             for clock in ("observed_at", "closed_at"):
                 if record[clock]:
@@ -52,6 +54,7 @@ def revisions(db, run_id, *, full=False):
 def _page_evidence(db, run_id, rows):
     # Fetch terms for the visible page only. Exports stream complete original
     # evidence separately, without decoding it again for the summary.
+    periods = run_id if isinstance(run_id, list) else [run_id]
     wanted = {int(r["id"]): r for item in rows for r in item["revisions"]}
     if not wanted:
         return
@@ -67,8 +70,20 @@ def _page_evidence(db, run_id, rows):
         a.reference, a.classification->>'role' AS role
         FROM """ + source + """ LEFT JOIN LATERAL jsonb_to_record(original)
             a(markets jsonb,"row" jsonb,book jsonb,reference jsonb,classification jsonb) ON true
-        WHERE run_id=%s AND id=ANY(%s)""", (run_id, list(wanted))):
+        WHERE run_id=ANY(%s::uuid[]) AND id=ANY(%s)""", (periods, list(wanted))):
         wanted[record.pop("id")].update(record)
+
+
+def expand_page(db, periods, rows, *, compact):
+    """Only fetch full terms and checks for the visible offer intervals."""
+    _page_evidence(db, periods, rows)
+    if compact:
+        from .availability_report import _records
+        visible = {int(a["id"]): a for item in rows
+                   for rev in item["revisions"] for a in rev["attempts"]}
+        if visible:
+            for row in _records(db, periods, None, paper=True, ids=list(visible)):
+                visible[int(row["id"])].update(row)
 
 
 def _frontier(db, run_id, at):
@@ -354,14 +369,7 @@ def read(db, run, at, attempts, gaps, *, compact=False, **options):
     report = summarize(changes, attempts, grades, window=(run["started_at"],through), **options)
     report["incident_through"] = through.isoformat()
     if not options["full"]:
-        _page_evidence(db, run["id"], report["rows"])
-        if compact:
-            from .availability_report import _records
-            visible = {int(a["id"]): a for item in report["rows"]
-                       for rev in item["revisions"] for a in rev["attempts"]}
-            if visible:
-                for row in _records(db, run["id"], None, paper=True, ids=list(visible)):
-                    visible[int(row["id"])].update(row)
+        expand_page(db, run["id"], report["rows"], compact=compact)
     report.update(frontier=frontier, cut=cut, versions=versions)
     return report
 
@@ -450,6 +458,11 @@ def scoped_csv(db, run_id, cut, filters):
     ledger = report.get("market_opportunities")
     if not ledger or cut != ledger["cut"]:
         raise SelectionError("The report changed. Refresh before exporting matching opportunities.")
+    return interval_csv(ledger, cut, filters)
+
+
+def interval_csv(ledger, cut, filters):
+    from . import availability_report as reports
     output = StringIO()
     writer = csv.writer(output)
     writer.writerow((*INTERVAL_COLUMNS,"cut","filters"))

@@ -12,7 +12,7 @@ require('./tests/ev07_dom.cjs');
 const strip = text => text.replace(/^import .*;\n/gm, '').replace(/export /g, '');
 const context = {document, Date, Intl, URLSearchParams, Set, Map, Number, String, BigInt};
 Object.assign(context, vm.runInNewContext('(()=>{' + strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-ui.js','utf8')) + ';return {node,pairs,label,link,time};})()', context));
-Object.assign(context, vm.runInNewContext('(()=>{' + strip(fs.readFileSync('app/dashboard/opportunity_static/current/experiment-depth.js','utf8')) + ';return {resultCollection};})()', context));
+Object.assign(context, vm.runInNewContext('(()=>{' + strip(fs.readFileSync('app/dashboard/opportunity_static/current/support-result.js','utf8')) + ';return {resultCollection};})()', context));
 const source = {provider:'sportsgameodds',source_event_id:'exact-event',starts_at:'2026-12-19T23:00:00Z',state:'pending'};
 const missing = context.resultCollection({...source,reason:'sporting_result_not_yet_retained'});
 assert(missing.textContent.includes('No matching result evidence has been retained.'));
@@ -33,6 +33,8 @@ const providerCancelled = context.resultCollection({...source,reason:'sporting_r
 assert(providerCancelled.textContent.includes('game was cancelled'));
 const hostile = context.resultCollection({...source,evidence_url:'https://example.com/receipt'});
 assert.equal(hostile.querySelectorAll('a').length,0);
+const mismatch = context.resultCollection({...source,result_id:'b'.repeat(64),evidence_url:'/api/research/workspace/result-evidence/'+'a'.repeat(64)});
+assert.equal(mismatch.querySelectorAll('a').length,0);
 assert.equal(context.resultCollection(null),null);
 console.log('PASS exact result source, missing evidence, reschedule, correction and cancellation states');
 """

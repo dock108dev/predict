@@ -2,8 +2,10 @@
 from datetime import timedelta
 from fractions import Fraction as F
 
+from app.storage import paper_control
 from app.collection import availability_worker
 from app.storage import availability, availability_jobs, main_sampler, market_opportunities, verified_paper
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture
 from tests.main_first_fixture import now, publish, response, transport, verify
 
@@ -15,7 +17,7 @@ class MarketOpportunities(LatestBoardFixture):
                 native_trading_snapshot, current_event, sgo_quote_revision CASCADE""")
 
     def start(self, db):
-        self.run = availability.control(db, 'start_markets', None)['run_id']
+        self.run = legacy_control(db, 'start_markets', None)['run_id']
         assert market_opportunities.maintain(db)
 
     async def test_expired_at_start_can_receive_fresh_evidence_and_fill(self):
@@ -26,7 +28,7 @@ class MarketOpportunities(LatestBoardFixture):
             from scripts.reconcile_market_opportunities import evaluate
 
             offer = db.execute('SELECT id FROM native_trading_offer').fetchone()['id']
-            self.run = availability.control(db, 'start_markets', None)['run_id']
+            self.run = legacy_control(db, 'start_markets', None)['run_id']
             packet = db.execute('SELECT id FROM market_delivery').fetchone()['id']
             expected = dict(offer_id=offer, cause=f'start:{packet}:0', terms='48', eligible=True,
                             expected_profit='2', debit='48', purchase_range=True)
@@ -61,7 +63,7 @@ class MarketOpportunities(LatestBoardFixture):
 
         with self.connect() as db:
             publish(db, alternate=False)
-            rid = availability.control(db, 'start_markets', None)['run_id']
+            rid = legacy_control(db, 'start_markets', None)['run_id']
             packet, = db.execute('SELECT * FROM market_delivery').fetchall()
             witness = market_delivery._unpack(packet)
             head, = witness['heads']
@@ -95,7 +97,7 @@ class MarketOpportunities(LatestBoardFixture):
 
         with self.connect() as db:
             publish(db, alternate=False)
-            rid = availability.control(db, 'start_markets', None)['run_id']
+            rid = legacy_control(db, 'start_markets', None)['run_id']
             prior = db.execute('SELECT * FROM market_delivery').fetchall()
             assert len(prior) == 1
             head = db.execute('SELECT book,record,snapshot_id FROM native_trading_offer').fetchone()
@@ -132,7 +134,7 @@ class MarketOpportunities(LatestBoardFixture):
             row, = db.execute('SELECT * FROM market_opportunity_revision').fetchall()
             assert not row['purchase_range']
             assert row['status']=='checking'
-            availability.control(db, 'stop', self.run)
+            paper_control.command(db, 'stop', self.run)
             assert not availability_jobs.claim(db, 'kalshi')
             market_opportunities.maintain(db)
             assert db.execute('SELECT close_reason FROM market_opportunity_revision').fetchone()['close_reason']=='stopped'
@@ -172,7 +174,7 @@ class MarketOpportunities(LatestBoardFixture):
     async def test_recovered_headroom_uses_complete_comparison_without_a_fixed_member_cap(self):
         with self.connect() as db:
             publish(db, alternates=16)
-            availability.control(db, 'start_markets', None)
+            legacy_control(db, 'start_markets', None)
             market_opportunities.maintain(db, {'kalshi': {'requests': 3}})
             assert not db.execute('SELECT 1 FROM availability_observation').fetchone()
             revisions = db.execute('SELECT status FROM market_opportunity_revision').fetchall()
@@ -238,7 +240,7 @@ class MarketOpportunities(LatestBoardFixture):
             offers = db.execute("""SELECT id,record#>>'{selection,signed_line}' line
                 FROM native_trading_offer ORDER BY canonical_game_id,id""").fetchall()
             assert len(offers) == 20
-            run = availability.control(db, 'start_markets', None)['run_id']
+            run = legacy_control(db, 'start_markets', None)['run_id']
             packet, = db.execute('SELECT id FROM market_delivery').fetchall()
             expected = []
             for i, offer in enumerate(offers):
@@ -252,7 +254,7 @@ class MarketOpportunities(LatestBoardFixture):
                 with patch.object(availability_worker.availability_sgo, 'fetch', fresh):
                     await availability_worker.verify_event(db, native, object(), group)
                 await availability_worker.verify(db, native, availability_jobs.claim(db, 'kalshi'))
-            availability.control(db, 'stop', run)
+            paper_control.command(db, 'stop', run)
             market_opportunities.maintain(db)
             with db.transaction():
                 report = availability_report.read(db, run_id=run)['market_opportunities']
@@ -388,7 +390,7 @@ class MarketOpportunities(LatestBoardFixture):
             prior = None
             for fault, venue in [('receipt', K), ('save', P), ('pair', K), ('execution', P), ('capacity', P), ('fresh', P)]:
                 with self.subTest(fault=fault, venue=venue):
-                    run = availability.control(db,'start_markets',prior)['run_id']
+                    run = legacy_control(db,'start_markets',prior)['run_id']
                     market_opportunities.maintain(db)
                     executing = False
 
@@ -462,7 +464,7 @@ class MarketOpportunities(LatestBoardFixture):
                     assert ledger['counts']['selected']==int(fault in ('execution','capacity','fresh'))
                     assert ledger['counts']['filled']==int(fault=='fresh')
                     assert not any(verified_paper.claim(db,v) for v in (K,P))
-                    availability.control(db,'stop',run)
+                    paper_control.command(db, 'stop', run)
                     prior=run
 
     async def test_busy_venue_defers_whole_game_without_blocking_another(self):
@@ -482,7 +484,7 @@ class MarketOpportunities(LatestBoardFixture):
             other.update(sequence=201, source_at=at.isoformat(), received_at=at.isoformat(),
                          receipts=[dict(status=200, received_at=at.isoformat(),date=format_datetime(at,usegmt=True))])
             assert native_trading.publish(db, {0:other}, at=at)['published']==1
-            run = availability.control(db, 'start_markets', None)['run_id']
+            run = legacy_control(db, 'start_markets', None)['run_id']
             market_opportunities.maintain(db, {K:dict(blocked='ordinary_collection_due')})
             rows = db.execute("""SELECT original#>>'{game_link,sgo_event_id}' event,status
                                  FROM market_opportunity_revision ORDER BY status""").fetchall()
@@ -490,7 +492,7 @@ class MarketOpportunities(LatestBoardFixture):
                 dict(event='game',status='ordinary_collection_due')]*2
             assert not availability_jobs.claim(db,K)
             assert availability_jobs.claim(db,P)['original']['game_link']['sgo_event_id']=='game-1'
-            availability.control(db,'stop',run)
+            paper_control.command(db, 'stop', run)
             market_opportunities.maintain(db)
             assert not availability_jobs.claim(db,K)
 
@@ -522,7 +524,7 @@ class MarketOpportunities(LatestBoardFixture):
                          alternate_minutes=15, minimum_quantity=25)
             initial = paper_configuration.change(db, 'apply_rules', None, '0', draft)['rule_id']
             assert availability.active_run(db) is None
-            run = availability.control(db, 'start_reviewer', None, initial)['run_id']
+            run = paper_control.command(db, 'enable', None, initial)['run_id']
             market_opportunities.maintain(db)
             origin, = db.execute('SELECT * FROM market_opportunity_revision').fetchall()
             assert origin['status'] == 'main_not_open' and not origin['purchase_range']
@@ -549,11 +551,11 @@ class MarketOpportunities(LatestBoardFixture):
             cash = verified_grades._cashflows(trade['execution'])
             assert cash['cost'] == F('7.35') and cash['expected'] == F('.15')
             assert paper_game.purchased(db, [job['original']])
-            availability.control(db, 'stop', run)
+            paper_control.command(db, 'stop', run)
             market_opportunities.maintain(db)
         with self.connect() as db:
             current = paper_configuration.change(db, 'apply_rules', run, version, paper_rules.DEFAULTS)['rule_id']
-            second = availability.control(db, 'start_reviewer', run, current)['run_id']
+            second = paper_control.command(db, 'enable', run, current)['run_id']
             market_opportunities.maintain(db)
             assert db.execute('SELECT status FROM market_opportunity_revision WHERE run_id=%s',
                               (second,)).fetchone()['status'] == 'already_filled'
@@ -579,7 +581,7 @@ class MarketOpportunities(LatestBoardFixture):
 
         with self.connect() as db:
             publish(db, alternate=False)
-            run = availability.control(db, 'start_reviewer', None, '0')['run_id']
+            run = paper_control.command(db, 'enable', None, '0')['run_id']
             ids = []
             for _ in range(2):
                 market_opportunities.maintain(db)
@@ -588,9 +590,9 @@ class MarketOpportunities(LatestBoardFixture):
                 job = verified_paper.claim(db, 'kalshi')
                 assert job
                 ids.append(job['id'])
-                availability.control(db, 'stop', run)
+                paper_control.command(db, 'stop', run)
                 market_opportunities.maintain(db)
-                run = availability.control(db, 'start_reviewer', run, '0')['run_id']
+                run = paper_control.command(db, 'enable', run, '0')['run_id']
             original = job['original']
             with db.transaction():
                 paper_game.try_fill(db, job, lambda state, cause: dict(status='abstained'))

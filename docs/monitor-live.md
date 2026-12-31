@@ -5,8 +5,8 @@ kickoff. Open **Admin → Investigation tools → Collection diagnostics**.
 Under **Collection schedule and scope**, find the next discovery and its
 interval. **Sources and publication** shows provider state, and
 **API usage and holds** shows reported usage and unresolved exposure.
-Data shows received odds and their evidence. Experiments shows frozen
-checkpoints and paper results. [Workspace guide](personal-data-workspace.md)
+Data shows received odds and frozen checkpoints. Paper Trading shows
+simulated results. Admin → Support opens earlier policy evidence. [Workspace guide](personal-data-workspace.md)
 
 ## Controls and scheduling
 

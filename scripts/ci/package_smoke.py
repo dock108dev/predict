@@ -249,7 +249,8 @@ async def smoke():
             for path, script in (
                 ('/', 'dashboard.js'),
                 ('/data', 'data-workbench.js'),
-                ('/experiments', 'experiment-workspace.js'),
+                ('/paper-trading', 'paper-trading.js'),
+                ('/admin?section=support', 'support.js'),
                 ('/settings', 'settings.js'),
             ):
                 async with client.get(url+path) as response:
@@ -268,8 +269,9 @@ async def smoke():
                         source = await response.text()
                     pending.extend(re.findall(r'''(?:from\\s+|import\\s*)['"]\\./([\\w.-]+\\.js)['"]''', source))
             for path, destination in (
-                ('/research', '/experiments'),
-                ('/research?section=experiments&campaign=exact', '/experiments?campaign=exact'),
+                ('/research', '/paper-trading'),
+                ('/experiments', '/paper-trading'),
+                ('/research?section=experiments&campaign=exact', '/admin?section=support&campaign=exact'),
                 ('/opportunities', '/'),
                 ('/browse-odds', '/data'),
                 ('/game?game_key=smoke', '/data?game_key=smoke'),

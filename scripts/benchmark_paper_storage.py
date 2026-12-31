@@ -17,15 +17,16 @@ import zlib
 
 from psycopg import sql
 
+from app.storage import paper_control
 from app.collection import availability_worker
 from app.research import availability_report
 from app.storage import (
-    availability,
     main_measurements,
     market_opportunities,
     verified_paper,
 )
 from app.storage.store import encoded
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture
 from tests.main_first_fixture import publish, response, transport, verify
 
@@ -230,16 +231,16 @@ class PaperStorage(LatestBoardFixture):
     async def test_measure(self):
         with self.connect() as db:
             publish(db)
-            run = availability.control(
-                db, os.getenv("PREDICT_STORAGE_ACTION", "start_reviewer"), None
-            )["run_id"]
+            run = (legacy_control(db, 'start_markets', None)
+                   if os.getenv("PREDICT_STORAGE_ACTION") == 'start_markets'
+                   else paper_control.command(db, 'enable', None, '0'))['run_id']
             market_opportunities.maintain(db)
             async with transport(response) as native:
                 await verify(db, native)
                 job = verified_paper.claim(db, "kalshi")
                 assert job
                 await availability_worker._verify_one(db, native, job)
-            availability.control(db, "stop", run)
+            paper_control.command(db, 'stop', run)
             market_opportunities.maintain(db)
             assert (
                 db.execute(

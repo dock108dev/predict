@@ -10,8 +10,8 @@ import json
 import re
 from tempfile import SpooledTemporaryFile
 
-from app.collection.runtime_status import HEARTBEAT_SECONDS, read_quote_lanes
-from app.comparison.native_observation import PMUS_STREAM_LANE, REST_LANES
+from app.collection.runtime_status import HEARTBEAT_SECONDS
+from app.storage.paper_control import health as _health
 from app.comparison.net_win import rounded_ev
 from app.comparison.pregame_valuation import decimal_display
 from app.storage.availability import SETTINGS, WINDOW
@@ -288,7 +288,7 @@ LEFT JOIN LATERAL jsonb_to_record(c.sportsbook) s(status text,reason text,timely
                     received_at text,persisted_at text,event_id text,request_id text,receipt_sha256 text,
                     credits int,price_change text,reference jsonb,http_status int,retry_at text) ON true
 CROSS JOIN LATERAL (SELECT COALESCE(c.book,x.book) AS book,COALESCE(c.reference,s.reference) AS reference) v
-WHERE o.run_id=%s AND (%s::bigint IS NULL OR o.id<=%s)
+WHERE o.run_id=ANY(%s::uuid[]) AND (%s::bigint IS NULL OR o.id<=%s)
   AND (%s::bigint[] IS NULL OR o.id=ANY(%s))
 ORDER BY o.id DESC
 """
@@ -355,9 +355,10 @@ def _records(db, run_id, through, *, export=False, paper=False, compact=False, i
     if not run_id:
         return
     first = None if paper else set(exchange_checks.first_picks(db, run_id))
+    periods = run_id if isinstance(run_id, list) else [run_id]
     with db.cursor(name="study_report") as cursor:
         cursor.execute(_OFFER_INDEX if compact else _ROWS,
-                       (export, export, export, paper, run_id, through, through, ids, ids))
+                       (export, export, export, paper, periods, through, through, ids, ids))
         for record in cursor:
             if record["market_revision_id"] is None:
                 for key in ("market_revision_id", "markets_ev", "purchase_range", "paper_rules", "rule_id"):
@@ -423,6 +424,8 @@ def _selection_text(row):
 
 
 def _matches(row, filters):
+    if filters.get("game") and row.get("canonical_game_id") != filters["game"]:
+        return False
     if filters.get("cohort") and (
         row.get("paper_status") != "filled"
         or row.get("grade_state") not in verified_portfolio.DECISIVE
@@ -806,7 +809,7 @@ def _csv_value(value):
     return value
 
 
-def _export(records, filters, *, paper=False, origins=None):
+def _export(records, filters, *, paper=False, origins=None, scope=None):
     columns = COLUMNS
     odds = {}
     if paper:
@@ -819,11 +822,13 @@ def _export(records, filters, *, paper=False, origins=None):
         }
     if origins is not None:
         columns += market_opportunities.ATTEMPT_COLUMNS + ("rule_id", "paper_rules")
+    if scope:
+        columns += ("grade_history",)
     output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
     try:
         line = StringIO(newline="")
         writer = csv.writer(line)
-        writer.writerow((*columns, *odds))
+        writer.writerow((*columns, *odds, *(scope or {})))
         for row in records:
             if _matches(row, filters):
                 if origins is not None:
@@ -831,6 +836,7 @@ def _export(records, filters, *, paper=False, origins=None):
                 writer.writerow([
                     *(_csv_value(row[key]) for key in columns),
                     *(verified_report.american_price(row[key]) for key in odds.values()),
+                    *(_csv_value(value) for value in (scope or {}).values()),
                 ])
                 output.write(line.getvalue().encode("utf-8"))
                 line.seek(0)
@@ -841,27 +847,6 @@ def _export(records, filters, *, paper=False, origins=None):
     except BaseException:
         output.close()
         raise
-
-
-def _health(db):
-    runtime = db.execute("""SELECT global_stopped,paused_sources
-          FROM public.data_runtime WHERE singleton""").fetchone()
-    lanes = read_quote_lanes(db)
-    sources = {lane: venue for venue, lane in REST_LANES.items()}
-    sources[PMUS_STREAM_LANE] = "polymarket_us"
-    sources["sportsgameodds"] = "sportsgameodds"
-    result = {}
-    for lane, venue in sources.items():
-        if not runtime:
-            state = "unknown"
-        elif runtime["global_stopped"]:
-            state = "stopped"
-        elif venue in (runtime["paused_sources"] or ()):
-            state = "paused"
-        else:
-            state = (lanes.get(lane) or {}).get("state") or "unknown"
-        result[lane] = state
-    return result
 
 
 def read(

@@ -1,17 +1,36 @@
 # Paper Trading
 
-Open **Paper Trading** from Markets or the navigation bar. A saved link to
-`/experiments?view=availability&paper=1` follows the current study.
-**Offers** shows positive intervals. **Decisions** explains the competing
-lines. **Trades** separates open and settled simulated purchases.
-**Diagnostics** shows faults, delivery, sampling and storage. Use **Settings**
-for future triggers and **Results** for earlier performance. Review execution
-and missing evidence first. A small, selectively verified sample cannot
-establish profitability.
+Open **Paper Trading** at `/paper-trading`. The top line separates owner
+enablement, collection, worker status and readiness for new checks. Check
+the observation time. Missing or stale health leaves processing unconfirmed.
+A failed status read labels the last known state and keeps targeted Stop
+available. Refresh to reconcile an uncertain response. Enabling permits
+future simulated trades and credit-limited sportsbook checks. It grants no
+Live access. Stop blocks new work while earlier reservations reconcile and
+fills remain eligible for grading and correction.
 
 ## Population and clocks
 
-Capture runs only while the owner has started the reviewer and the
+The default range covers today and the previous six UTC days. Both dates
+are inclusive, from midnight on the first date up to midnight after the
+last. Choose up to 366 days. Each bounded input accepts up to 20,000 rows.
+A larger scope requires a shorter range. Missing coverage cannot establish
+that no opportunity existed.
+
+| View | Evidence included from all retained reviewer periods |
+| --- | --- |
+| Offers | Revisions observed in range, grouped by positive interval |
+| Decisions | Comparisons admitted in range, using their commit time |
+| Trades and Results | Fills made in range or with a grade or correction recorded in range |
+| Settings | Future rules, independent of the date filter |
+
+A purchase counts once at its latest recorded grade at the report cutoff.
+A later correction can bring an earlier purchase into a second date window.
+Do not sum overlapping populations. Select the combined range to deduplicate.
+The daily views exclude earlier policies. Use [Admin → Support](paper-support.md)
+for exact evidence, original exports and diagnostics.
+
+Capture runs only while the owner has enabled Paper Trading and the
 collector has eligible inputs. The consumer follows committed exchange,
 reference, mapping, schedule, fee and authority changes in delivery order,
 even with the browser closed. A source timestamp, receipt, accepted
@@ -23,7 +42,7 @@ earlier known game start. Keep gaps and stale warnings with any conclusion.
 | Path | Recorded population | Fresh checks and simulated purchases |
 |---|---|---|
 | Kalshi and Polymarket US | Committed supported pregame full-game moneylines, spreads and totals with exact positive Markets EV for the standard $25 net-profit target. Includes thin and previously purchased games. | Only within the saved scope and time window, with fees enabled and current authority. Economic checks use a separate risk model. |
-| Alternate lines | Same valuation within the configured Markets posted odds limit frozen at Start, normally ±500. | Same safeguards and the alternate window. |
+| Alternate lines | Same valuation within the configured Markets posted odds limit saved when Paper Trading is enabled, normally ±500. | Same safeguards and the alternate window. |
 | Fee-disabled valuations | Positive under the saved hypothetical fee mode, marked separately on the revision. | Local only. |
 | Novig | Separate stake-based Markets path without the supported native verification and execution contract. Outside reviewer denominators. | None. |
 | Custom size, display-only estimates or group winners | No separate observation. Search the underlying standard offer. | Display controls have no trading authority. |
@@ -35,9 +54,9 @@ entry and retains its origin across material **revisions**. A native ID
 replacement with the same selection records a revision. Mapping or schedule
 changes can create a new identity. A known zero, negative valuation,
 withdrawal, expiry or interruption ends continuity. Return begins a new
-interval. Stop ends this run. Restart of the worker resumes the durable
-queue. A later owner Start creates a new observation period and keeps the
-reviewer's existing game claims.
+interval. Stop ends the current observation period. Restarting the worker
+resumes the durable queue. Re-enabling Paper Trading preserves game claims
+and starts a new observation period.
 
 A price, available quantity, reference pair, role, anchor, fee basis,
 trigger version or eligibility boundary can change the saved evidence.
@@ -46,7 +65,7 @@ quantity above both the required order and configured minimum need not
 change retry eligibility. A weak-only refusal can defer a comparison.
 Every rule edit preserves a revision. Narrowing the leagues to NBA and
 restoring all leagues cannot spend again on the same failed NBA comparison.
-Admission checks prior order economics across this run. A new order or the
+Admission checks prior order economics within the current observation period. A new order or the
 first transition from weak to purchase range can justify a fresh comparison.
 Cycling back to a previously admitted qualifying state cannot. A changed
 comparison rechecks all potential winners.
@@ -87,15 +106,15 @@ for the exact line, identity, independent verification, execution, source
 holds, account reserves and one simulated purchase per occurrence remain
 mandatory.
 
-Preview evaluates up to the last 500 retained revisions at their original
+Preview evaluates up to the last 500 retained reviewer revisions across periods at their original
 clocks. The diff compares provisional screens. It cannot predict external
-availability, queue order or fills. Apply checks the displayed run and
-version under the publication lock and rejects outstanding work. On an
-active reviewer a new ordered snapshot revalues current heads prospectively.
+availability, queue order or fills. Apply checks the current owner and
+version under the publication lock and rejects outstanding work. When Paper Trading is
+enabled, a new snapshot applies the rules to current offers going forward.
 An interrupted edit either commits the version and snapshot together or
 neither. Refresh before retrying an uncertain save. Restoring prior values
-appends a version. Settings alone cannot start the reviewer. Prior studies
-keep their policy. Run settings describe startup. Use each revision's
+appends a version. Settings alone cannot enable Paper Trading. Earlier policies
+remain in force for existing work. Initial settings only describe startup. Use each revision's
 `markets.rule_id` and each attempt's `rule_id` for historical decisions.
 
 ## Investigate and reconcile
@@ -105,7 +124,7 @@ validation from the independent result. **Local only** means the saved
 inputs passed reconstruction with no independent sends recorded. **Both
 sent** can still lack a verdict. A conclusive rejection may have no usable
 checked EV. Open **Coverage, decisions and API usage** for denominators,
-unknown charges and comparison costs. Open run faults span the whole run.
+unknown charges and comparison costs. Support shows faults over the full original period.
 
 Filter Offers by UTC dates and the recorded terms. A revision must match
 the selected numeric and category filters together. Counts, peak EV,
@@ -114,14 +133,14 @@ CSV** use only those matching revisions. Each interval counts once. Both
 requests must belong to the same attempt. If version 0 received both checks
 and version 1 received neither, filtering for version 1 shows that interval
 under Missing requests. Expand it to see the full history, including earlier
-checks marked Outside filters. Times use Eastern time unless specified.
+checks marked Outside filters. The date filter uses UTC.
 
 An **incident** groups attributable failures by stage, source, cause,
 league and market. Exact-pair recovery needs the corresponding game, line,
 side and book. Grading recovery needs that game. Compare distinct affected
 intervals with those reaching the same stage and scope. Failed request IDs
-are deduplicated separately. The two equal comparison periods run from
-Start through the last evidence clock or Stop.
+are deduplicated separately. The two equal comparison periods span
+enablement through the last evidence clock or Stop.
 
 Recovery requires a later admission, timely confirmation of the failed
 leg, qualified combined result, simulated fill or resolved grade at the
@@ -135,14 +154,14 @@ Silence, an intentional hold or Stop cannot prove recovery. Admission history ke
 one clock per blocker per revision, so repeated identical refusals can be
 underrepresented. Incidents are run-scoped.
 
-Diagnostics estimates how many more fills the **decision pool** might
+Support estimates how many more fills the **decision pool** might
 support from retained history across runs. Delivery counts inside that
 pool. Larger comparisons, unresolved work, delivery or host constraints
 can refuse a new comparison earlier. The estimate needs at least ten fills
 and a day between the earliest and latest attempts. See the
 [acceptance evidence](paper-acceptance.md) for measured limits.
 
-**Filtered CSV** follows the current filters across pages. **Full ZIP**
+**Filtered CSV** follows the current filters across pages. The full period ZIP in Support
 ignores display filters. Both reject a stale cutoff. Refresh and retry if
 a receipt, grade, rule or delivery state changes. Snapshot tokens are local
 to the database and can change after restore. Keep the manifest and input
@@ -182,7 +201,15 @@ Keep unmatched entries unresolved and retain the copy privately.
 ## Upgrade and rollback
 
 1. Keep release, collection and activation under owner control. Inventory the current and stopped run IDs, settings, latest delivery cursors, pending checks and executions, outstanding charge reservations, fills and grade versions. Save a consistent export and verify an isolated restore of the coordinated backup, grants, source pauses, Stop and account ledgers. Check [space for staging and recovery](paper-capacity.md).
-2. Use the existing [maintenance and grants procedure](postgresql-roles.md) through migration 172. It adds rule history, occurrence claims, evidence links and guards. It neither starts work nor backfills or rewrites older decisions. Upgrade the reader, publisher, collector and grader together before any reviewer start. An earlier schema can still show legacy studies. A stale worker cannot safely operate the reviewer.
-3. The current workspace follows the latest run. Existing studies keep their old links, explicit controls, exports and policy. A running older study must finish or be explicitly stopped first. The reviewer does not import old study fills as new claims. Check for overlapping active games before the first transition. Future reviewer fills claim canonical, provider and schedule aliases atomically across runs. A rematch needs distinct occurrence evidence.
-4. Before a separate owner-authorized start, verify disk, SQL, backup headroom, account entitlement, reserves, source health and normal Markets cadence. Obtain the latency decision in [#215](https://github.com/dock108dev/predict/issues/215). Keep [account verification](https://github.com/dock108dev/predict/issues/204) separate. No additional paid early review is enabled.
+2. Use the existing [maintenance and grants procedure](postgresql-roles.md) through migration 172. It adds rule history, occurrence claims, evidence links and guards. It neither starts work nor backfills or rewrites older decisions. Upgrade the reader, publisher, collector and grader together before enabling Paper Trading. An earlier schema can still show legacy studies. A stale worker cannot safely operate the reviewer.
+3. This transition adds no migration. Check current authority, earlier schedules and unresolved work. Stop an earlier owner only with explicit approval. An existing immutable retirement cutoff must elapse. Keep the corresponding holds and execution safeguards in place. Verify outstanding reservations against the ledger, check unresolved overlapping games and verify worker health before a separate Enable. Retain earlier fills under their original policy. Existing occurrence claims continue across Stop and re-enable. Distinct rematches need separate occurrence evidence.
+4. Before the owner enables Paper Trading, verify disk, SQL, backup headroom, account entitlement, reserves, source health and normal Markets cadence. Obtain the latency decision in [#215](https://github.com/dock108dev/predict/issues/215). Keep [account verification](https://github.com/dock108dev/predict/issues/204) separate. No additional paid early review is enabled.
 5. To roll back, Stop, drain and reconcile outstanding work, verify that sends and fills cease, and retain compatible readers, grading and export for protected evidence. Do not drop columns, unlink proofs, restore over newer decisions or run an older collector against active reviewer work. If a chain is damaged, preserve the last contiguous cursor and gap, investigate on an isolated restore and reconcile uncertain requests before any restart.
+
+## Retirement inventory
+
+| Disposition | Scope and reason |
+| --- | --- |
+| Keep | One owner endpoint, dated history, exact offer links, preview and future settings. Keep immediate targeted Stop, pending reservation recovery, source holds, signed Paper reconciliation, fenced Live authority, ingestion and grading for outstanding obligations. Preserve migrations, receipts, decisions and corrections. |
+| Move | Admin → Support owns exact availability, $25, Main-first, Markets and campaign records, missed checks, audits, earlier tickets and original replay files. Generic old links lead to Paper Trading. Exact links require the retained identity. |
+| Delete | Experiment launcher and selectors, campaign creation, revision, scheduling, comparison and restart, old study start commands, Novig activation, placement CLI and campaign conversion UI/API. Removed pages, scripts and styles cannot reopen them. Invalid and ambiguous targets never select a newer record. Only disposable fixtures seed old policies. |

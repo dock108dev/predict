@@ -1,5 +1,6 @@
 """The real T−10 writer and a signed Paper transport with separate venue IDs."""
 
+from tests import legacy_campaign_fixture
 from datetime import timedelta
 from decimal import Decimal
 from email.utils import format_datetime
@@ -146,7 +147,7 @@ def setup_campaign(db, at):
         return hashed(value)
 
     with patch.object(paper_campaigns, 'hashed', side_effect=cid):
-        week = paper_campaigns.activate_novig_week(db)
+        week = legacy_campaign_fixture.activate_novig_week(db)
     execution.save_preview(db, auto.CAMPAIGN)
     running_sources(db, at)
     return [row['id'] for row in week['variants'] if row['id'] != week['id']]

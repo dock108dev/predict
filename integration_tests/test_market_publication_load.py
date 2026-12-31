@@ -18,6 +18,7 @@ from zipfile import ZipFile
 
 import httpx
 
+from app.storage import paper_control
 from app.collection import availability_worker as worker
 from app.collection.current_policy import DEFAULT
 from app.collection.native_trading import NativeTrading, READ_SECONDS
@@ -32,6 +33,7 @@ from app.storage.sportsgameodds_reference import prepare_page, upsert_rows
 from app.storage.store import stamp
 from integration_tests.test_main_contention import K, P, add_poly, sports
 from scripts.reconcile_market_opportunities import check_reviewer, reconcile
+from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture
 from tests.main_first_fixture import now, publish, transport
 from tests.test_availability_sportsbook import body
@@ -320,8 +322,11 @@ class MarketPublicationLoad(LatestBoardFixture):
             causes = defaultdict(list)
             try:
                 assert ready.wait(10)
-                action = 'start_reviewer' if os.getenv('PREDICT_MARKETS_REVIEWER') == '1' else 'start_markets'
-                run = availability.control(db, action, None)['run_id'] if enabled else None
+                run = None
+                if enabled:
+                    reviewer = os.getenv('PREDICT_MARKETS_REVIEWER') == '1'
+                    run = (paper_control.command(db, 'enable', None, '0') if reviewer else
+                           legacy_control(db, 'start_markets', None))['run_id']
                 if run:
                     pending_causes(db, causes)
                     assert market_opportunities.maintain(db)
@@ -339,7 +344,7 @@ class MarketPublicationLoad(LatestBoardFixture):
                 assert db.execute("SELECT count(*) AS n FROM market_opportunity_revision").fetchone()['n'] == 2
                 pending_causes(db,causes)
                 active = availability.active_run(db)
-                availability.control(db,'stop',run)
+                paper_control.command(db, 'stop', run)
                 with db.transaction(force_rollback=True):
                     market_delivery.drain(db,active,now())
                 assert market_delivery.pending(db,run)

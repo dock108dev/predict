@@ -132,6 +132,28 @@ def previous_final(db, original, grade):
     return None
 
 
+def observe_decision(decisions, row):
+    """Preserve all contenders, even when a display filter matches just one."""
+    status = row["paper_status"]
+    decision = decisions.setdefault(row["episode"], dict(
+        episode=row["episode"], game=row["canonical_game_id"], name=row["game"],
+        kickoff=row["kickoff"], cutoff=row["detected_at"], contenders=0,
+        states=Counter(), verified=0))
+    if row.get("sportsbook_delay"):
+        decision.setdefault("sportsbook_delays", {})[row["id"]] = row["sportsbook_delay"]
+    decision["contenders"] += 1
+    decision["verified"] += int(row["disposition"] == "confirmed")
+    decision["states"][row["disposition"]] += 1
+    if row.get("main_decision"):
+        decision.update(comparison=row["main_decision"], id=row["id"], status=status,
+                        reason=row["paper_reason"], grade=row["grade_state"],
+                        risk=row["execution_modeled_stake_usd"], venue=row["venue"],
+                        expected=row["execution_modeled_expected_profit_usd"],
+                        effective_odds=row["execution_effective_odds"],
+                        finished_at=row["paper_finished_at"])
+    return decision
+
+
 class PaperReport:
     """Keep the headline on all first attempts and compare grades in the filtered slice."""
 
@@ -153,24 +175,7 @@ class PaperReport:
         status = row["paper_status"]
         self.population[status] += 1
         if row.get("main_classification"):
-            # The game overview is always run-wide. A venue filter must
-            # never turn a cross-venue comparison into a single contender.
-            decision = self.decisions.setdefault(row["episode"], dict(
-                episode=row["episode"], game=row["canonical_game_id"], name=row["game"],
-                kickoff=row["kickoff"], cutoff=row["detected_at"], contenders=0,
-                states=Counter(), verified=0))
-            if row.get("sportsbook_delay"):
-                decision.setdefault("sportsbook_delays", {})[row["id"]] = row["sportsbook_delay"]
-            decision["contenders"] += 1
-            decision["verified"] += int(row["disposition"] == "confirmed")
-            decision["states"][row["disposition"]] += 1
-            if row.get("main_decision"):
-                decision.update(comparison=row["main_decision"], id=row["id"], status=status,
-                                reason=row["paper_reason"], grade=row["grade_state"],
-                                risk=row["execution_modeled_stake_usd"], venue=row["venue"],
-                                expected=row["execution_modeled_expected_profit_usd"],
-                                effective_odds=row["execution_effective_odds"],
-                                finished_at=row["paper_finished_at"])
+            observe_decision(self.decisions, row)
         if not selected:
             return
         self.statuses[status] += 1

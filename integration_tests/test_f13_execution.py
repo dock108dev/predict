@@ -14,6 +14,7 @@ from app.storage.native_trading_paper import current_paper_revision, paper_offer
 from app.storage.store import stamp
 from integration_tests.test_f13_comparison import cached_book, paired_page, read, snapshot
 from integration_tests.test_f13_reference import head, refresh
+from tests import legacy_campaign_fixture
 from tests.novig_paper_fixture import PaperVenue, fingerprint, production_receipt, running_sources, seed, setup_campaign
 from tests.pregame_fixture import AT, PregameFixture
 from tests.test_paper_first_decision_wave_sql import WaveFixture, committed_rows
@@ -87,7 +88,7 @@ class QueuedPaper(WaveFixture):
             venue = PaperVenue(folder)
             with self.connect() as db, patch.dict("os.environ", venue.env):
                 setup_campaign(db, experiment.utc())
-                auto.change_control(db, "activate")
+                legacy_campaign_fixture.activate_orders(db)
                 seed(self, db, venue, price=".45", quote_age=timedelta(seconds=25), production_fee=True)
                 saved = head(db)
                 row, = read(db, experiment.utc())["rows"]

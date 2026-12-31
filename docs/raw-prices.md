@@ -15,7 +15,7 @@ revisions the app shows.
 
 The retired `/raw-odds` bookmark redirects to Data with supported filters.
 Legacy `/research` bookmarks carrying a book or another catalog filter also
-open Data. A standalone `/research` bookmark opens Experiments.
+open Data. A standalone `/research` bookmark opens Paper Trading.
 
 Original SGO HTTP-200 responses are separately retained by
 `app/collection/original_receipts.py`, outside normalized ingress. The store

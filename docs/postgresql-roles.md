@@ -64,7 +64,7 @@ The database and its protected data remain in the existing Compose volume.
 
 6. Apply the split profile to the existing images in the authorized maintenance
    window. Exercise signed-in Dashboard reads and Novig stream reconnect, Data
-   history and exports, and reopening saved evidence and the Experiments ledger.
+   history and exports, Paper Trading history and exact evidence in Support.
    Prove collector decision and grade writes, command acknowledgment and archive
    verification through the dedicated logins in the disposable rehearsal. Use
    disposable tests for direct denied writes and for owner state changes outside

@@ -443,11 +443,10 @@ After migration 152 commits, the earlier images cannot reopen that schema.
 Recover the pre-migration cutover by restoring its verified backup and
 reconciling acquisition and accounting state before restarting earlier roles.
 
-Web also owns the `predict_prepared` volume for derived landing views. A single
-read-only preparation worker publishes complete versions for Dashboard,
-Experiments, and Market history. Experiments and By day share a version. Web
-restart and replacement can serve the last good versions from this volume.
-The worker logs build time, output size and deferrals during protected capture.
+Web owns the `predict_prepared` volume for derived Market history.
+A read-only preparation worker publishes complete versions and records
+build time, output size and failures. Web restarts can serve the last good
+version. Paper Trading reads its own consistent PostgreSQL snapshot.
 Private owner state and PostgreSQL use their existing mounts.
 
 An authorized schema maintenance run flushes its completed pre-migration dump
@@ -720,10 +719,10 @@ migrator ownership of the application objects and no write privilege for web on
 the protected accounting, source evidence, receipt tables, decisions or grades.
 Compare the saved migration ledger and control settings. Use authenticated
 Markets and open quote reads, a Novig stream reconnect, a Data history read and
-export, and the Experiments ledger and reopened evidence. Verify an authorized
+export, Paper Trading history and exact evidence in Support. Verify an authorized
 collection command and collector acknowledgment while preserving Stop and
 source pauses. Check the next normally scheduled collector receipt, archive
-acknowledgment and Win $25 decision through their original IDs and clocks.
+acknowledgment and any already-authorized paper decision through their original IDs and clocks.
 
 **Recovery in the same maintenance window.** If the split startup or smoke
 checks fail, stop the members of `active` with the split Compose inputs. If

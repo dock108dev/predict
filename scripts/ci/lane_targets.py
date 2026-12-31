@@ -29,7 +29,7 @@ PAPER_FIRST_DECISION_BROWSER = "browser_tests/test_paper_first_decision_wave.py"
 PAPER_FIRST_DECISION_SQL = "tests/test_paper_first_decision_wave_sql.py"
 NOVIG_PAPER_BROWSER = "browser_tests/test_novig_paper_week.py"
 NOVIG_PAPER_CASES = (
-    f"{NOVIG_PAPER_BROWSER}::NovigPaperWeekBrowser::test_owner_activates_and_reopens_disarmed_configuration",
+    f"{NOVIG_PAPER_BROWSER}::NovigPaperWeekBrowser::test_owner_cannot_activate_or_convert_legacy_work",
     f"{NOVIG_PAPER_BROWSER}::NovigWeekReportBrowser::test_week_report_reuses_one_capture_at_two_sizes_and_preserves_pending_grades",
     f"{NOVIG_PAPER_BROWSER}::NovigPaperWeekBrowser::test_trade_detail_reopens_frozen_price_audit",
     f"{NOVIG_PAPER_BROWSER}::NovigPaperAutomationBrowser::test_full_size_paper_order_preserves_original_and_exports_signed_fills",
@@ -502,6 +502,29 @@ def workspace_browser(path):
     targets = set()
     if path in COMPARISON_REASONS:
         targets.update(DASHBOARD_WORKSPACE_JOURNEYS)
+    if path in {
+        "app/dashboard/paper_support.py",
+        "app/dashboard/workspace_routes.py",
+        "app/dashboard/research_workspace_api.py",
+    } or path.startswith(CURRENT + "support."):
+        targets.update(
+            {
+                "browser_tests/test_paper_campaign_integration.py",
+                PAPER_FIRST_DECISION_BROWSER,
+                NOVIG_PAPER_BROWSER,
+            }
+        )
+    if path in {
+        "app/research/paper_history.py",
+        "app/storage/paper_control.py",
+        "app/dashboard/research_workspace_api.py",
+    } or path.startswith(
+        tuple(
+            CURRENT + name
+            for name in ("paper-", "market-opportunities.", "main-first.")
+        )
+    ):
+        targets.add("browser_tests/test_availability_study.py")
     if path in CLOSING_EVIDENCE:
         targets.add("browser_tests/test_availability_study.py")
     if path in ARCHIVE_STATUS | {RUNTIME_STATUS, ACTIVITY_MODE} or path in {
@@ -528,10 +551,7 @@ def workspace_browser(path):
         "app/research/paper_price_audit.py",
         CURRENT + "dashboard-verification.js",
         CURRENT + "execution-settings.js",
-        CURRENT + "novig-experiment.js",
-        CURRENT + "novig-price-audit.js",
         CURRENT + "novig-paper-result.js",
-        CURRENT + "novig-week-report.js",
     }:
         targets.add(NOVIG_PAPER_BROWSER)
     if (

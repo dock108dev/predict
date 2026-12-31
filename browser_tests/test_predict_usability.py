@@ -454,10 +454,6 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
                     ],
                 )
             )
-        elif path == "/api/research/workspace/paper-trades":
-            route.fulfill(
-                json=dict(campaign=None, campaigns=[], rows=[], has_next=False)
-            )
         elif path.startswith("/view/current/") and Path(path).name in WORKSPACE_ASSETS:
             route.fulfill(path=ASSETS / Path(path).name)
         else:
@@ -504,6 +500,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         page.get_by_role("link", name="Paper Trading", exact=True).click()
         expect(banner).to_have_count(0)
         details = page.locator(".workspace-collection")
+        expect(collection).to_have_text("Feed details")
         message = "Provider per-hour object limit blocks collection"
         expect(details).to_contain_text(message)
         expect(details.get_by_text(message, exact=False)).to_be_hidden()

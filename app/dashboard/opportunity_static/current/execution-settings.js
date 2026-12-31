@@ -1,6 +1,17 @@
 import {byId,link,node,pairs,readJSON} from './workspace-ui.js';
 import {dateTime} from './workspace-format.js';
-import {paperConnectionStatus} from './novig-experiment.js';
+function paperConnectionStatus(connection) {
+  if (connection?.state==='verified') return 'Signed Paper connection verified';
+  if (connection?.state==='saved_verification') return 'Saved Paper fill verified';
+  if (connection?.state==='accessible_unverified') return 'Paper credentials accepted · fill verification pending';
+  if (connection?.state==='configured_unverified') return 'Paper credentials configured · verification pending';
+  if (connection?.check_reason==='timeout') return 'Paper recheck timed out';
+  if (connection?.check_reason==='response_too_large') return 'Paper recheck response exceeded the limit';
+  if (connection?.check_reason==='readback_unavailable') return 'Paper recheck unavailable';
+  return 'Paper trading credentials unavailable';
+}
+
+
 
 const path='/api/research/workspace/execution';
 const root=byId('execution-state');
@@ -13,13 +24,13 @@ let saved=null;
 async function updateAutomation(action) {
   controlPending=true;
   render();
-  feedback.textContent=action==='stop' ? 'Stopping new Paper orders…' : 'Activating Novig Paper…';
+  feedback.textContent='Stopping new Paper orders…';
   try {
     const value=await readJSON(path+'/paper/control',{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action}),
     });
     saved.paper_automation=value.paper_automation;
-    feedback.textContent=action==='stop' ? 'New Paper orders are stopped.' : 'Novig Paper is active.';
+    feedback.textContent='New Paper orders are stopped.';
   } catch (error) {
     feedback.textContent=error.message || 'The Novig Paper setting could not be saved.';
   } finally {
@@ -49,7 +60,7 @@ function render() {
     const list=node('ul');
     for (const entry of entries) {
       const item=node('li');
-      const href='/experiments?'+new URLSearchParams({campaign:entry.campaign_id,view:'convert-to-live'});
+      const href='/admin?section=support&'+new URLSearchParams({campaign:entry.campaign_id});
       const label=(entry.campaign_name || entry.strategy?.name || 'Source experiment')+
         ' · Disarmed · Version '+entry.version;
       item.append(entry.archived ? label+' · Archived' : link(label,href));
@@ -68,11 +79,11 @@ function render() {
       ...(control.stopped_at ? {'Stopped':dateTime(control.stopped_at)} : {}),
       'Campaign cutoff':dateTime(control.cutoff_at),
     }));
-    if (['active','inactive'].includes(control.state)) {
-      const action=control.state==='active' ? 'stop' : 'activate';
-      const toggle=node('button',action==='stop' ? 'Stop Paper orders' : 'Activate Paper orders');
+    if (control.state==='active') {
+      const action='stop';
+      const toggle=node('button','Stop Paper orders');
       toggle.type='button';
-      toggle.disabled=controlPending || action==='activate' && paper?.state==='credentials_missing';
+      toggle.disabled=controlPending;
       toggle.addEventListener('click',()=>void updateAutomation(action));
       automation.append(toggle);
     }
