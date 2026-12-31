@@ -22,6 +22,7 @@ WEB_FILES = {
     b"deploy/managed-config.py",
     b"deploy/image-cleanup.py",
     b"app/dashboard/opportunity_board.py",
+    b"app/dashboard/paper_support.py",
     b"scripts/live_coverage_census.py",
     b"scripts/pipeline_storage_report.py",
     b"scripts/sgo_runtime_census.sql",
@@ -34,10 +35,26 @@ COLLECTOR_FILES = {
 
 def fingerprints(tree):
     hashes = {role: sha256() for role in ROLES}
-    for entry in tree.split(b"\0"):
+    entries = tree.split(b"\0")
+    excluded = set()
+    for entry in entries:
+        if not entry.endswith(b"\t.dockerignore"):
+            continue
+        # Only omit literal paths after the final inclusion. Other patterns
+        # stay conservative. Resolve the rules from the same tree for staging.
+        blob = entry.partition(b"\t")[0].split()[2]
+        rules = subprocess.check_output(["git", "cat-file", "blob", blob])
+        for rule in reversed(rules.splitlines()):
+            if rule.strip().startswith(b"!"):
+                break
+            if rule.startswith(b"app/") and not any(c in rule for c in b"*?[\\"):
+                excluded.add(rule)
+    for entry in entries:
         if not entry:
             continue
         _, path = entry.split(b"\t", 1)
+        if path in excluded:
+            continue
         if path in WEB_FILES or path.startswith((b"app/dashboard/opportunity_static/", b"deploy/offsite/")):
             targets = ("web",)
         elif path in COLLECTOR_FILES:

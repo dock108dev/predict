@@ -23,9 +23,7 @@ def release(tmp_path, monkeypatch):
     for key, value in dict(
         RELEASE_SHA=SHA,
         RELEASE_MODE="deploy",
-        RELEASE_SELECTION=json.dumps(
-            {"head": SHA, "broad": False, "plan_id": "e" * 64}
-        ),
+        RELEASE_FULL_RESULT="success",
         GITHUB_RUN_ID="42",
         GITHUB_RUN_ATTEMPT="1",
         GITHUB_REF="refs/heads/main",
@@ -66,8 +64,6 @@ def release(tmp_path, monkeypatch):
                 value = self.tips.pop(0)
             elif command == [sys.executable, "deploy/image-inputs.py"]:
                 value = "\n".join(role + " " + "b" * 64 for role in module["ROLES"])
-            elif command == ["python", "scripts/ci/fast_checks.py"]:
-                value = "focused checks passed"
             else:
                 assert (
                     command[:2] in (["docker", "login"], ["bash", "deploy/smoke.sh"])
@@ -90,13 +86,26 @@ def release(tmp_path, monkeypatch):
             key = "123"[module["ROLES"].index(image["role"])]
             return dict(image, digest=REPOSITORY + "@sha256:" + key * 64)
 
+    monkeypatch.setenv(
+        "DELIVERY_PLAN",
+        json.dumps(
+            dict(
+                action="deploy",
+                mode="deploy",
+                desired=SHA,
+                inputs=dict.fromkeys(module["ROLES"], "b" * 64),
+                expected="1" * 64,
+                target="2" * 64,
+            )
+        ),
+    )
     return Fixture()
 
 
 def test_missing_validation_stops_before_registry_login(release, monkeypatch):
-    monkeypatch.delenv("RELEASE_SELECTION")
+    monkeypatch.delenv("RELEASE_FULL_RESULT")
     monkeypatch.delenv("RELEASE_PR_PROOF", raising=False)
-    with pytest.raises(ValueError, match="PR proof or a focused selection"):
+    with pytest.raises(ValueError, match="PR proof or successful combined"):
         release.execute()
     assert release.commands == [["git", "rev-parse", "HEAD"]]
 
@@ -137,7 +146,6 @@ def test_publish_only_requires_current_main_but_no_server(release, monkeypatch):
     assert sum(command[0] == "gh" for command in release.commands) == 2
     assert release.result["publish_only"]
     assert "Published only" in release.result["reason"]
-    assert ["python", "scripts/ci/fast_checks.py"] in release.commands
 
 
 def test_current_checked_revision_hands_only_pinned_manifest_to_server(release):
@@ -147,7 +155,9 @@ def test_current_checked_revision_hands_only_pinned_manifest_to_server(release):
     assert release.result["status"] == "PASS" and release.result["deployed"]
     assert sum(command[0] == "ssh" for command in release.commands) == 1
     assert len(release.result["images"]) == 3
-    assert release.requests[0].startswith("predict-images-fast-v2\n" + SHA + "\n")
+    assert release.requests[0].startswith(
+        "predict-checked-v1 deploy " + "1" * 64 + " " + "2" * 64 + "\n" + SHA + "\n"
+    )
 
 
 PENDING = "Schema maintenance required; current services unchanged. Use the full maintenance release for backup and migration."
@@ -257,14 +267,18 @@ def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(
 ):
     monkeypatch.setenv("RELEASE_MODE", "maintenance")
     release = type(release)()
+    plan = json.loads(os.environ["DELIVERY_PLAN"])
+    monkeypatch.setenv(
+        "DELIVERY_PLAN",
+        json.dumps(plan | dict(mode="maintenance", action="maintenance")),
+    )
     release.started = int(time.time()) - 120
     release.execute()
     release.handoff(dict(release.result))
     assert release.result["status"] == "PASS" and release.result["deployed"]
-    assert ["python", "scripts/ci/fast_checks.py"] in release.commands
     (request,) = release.requests
     assert request.splitlines() == [
-        "predict-images-v2",
+        "predict-checked-v1 maintenance " + "1" * 64 + " " + "2" * 64,
         SHA,
         "fixture",
         "fixture-token",
@@ -272,85 +286,15 @@ def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(
             image["digest"] + " " + image["inputs"]
             for image in release.result["images"]
         ),
-        "predict-guard-v1 " + guard_binding(release),
     ]
 
 
-def guard_binding(release):
-    handler = Path(__file__).resolve().parents[1] / "deploy/release.sh"
-    return " ".join(
-        [
-            SHA,
-            sha256(handler.read_bytes()).hexdigest(),
-            *(i["digest"] for i in release.result["images"]),
-        ]
-    )
-
-
-@pytest.mark.parametrize(
-    "outcome",
-    [
-        "success",
-        "stale",
-        "wrong-sha",
-        "wrong-image",
-        "missing-refusal",
-        "mixed",
-        "disconnect",
-        "second-failure",
-    ],
-)
-def test_handoff_restarts_only_after_bound_guard_receipt(release, outcome):
+def test_missing_plan_cannot_fall_back_to_legacy_handoff(release, monkeypatch):
     release.execute()
-    prepared = dict(release.result)
-    release.result.update(status="FAIL", deployed=False)
-    release.tips.append("e" * 40 if outcome == "stale" else SHA)
-    original_run = release.run
-    receipt = "PREDICT_DATABASE_GUARD_INSTALLED " + guard_binding(release)
-    guard_log = release.directory / "server-guard.log"
-
-    def run(command, **kwargs):
-        result = original_run(command, **kwargs)
-        if command[0] != "ssh":
-            return result
-        if len(release.requests) > 1:
-            assert kwargs.get("check", True)
-            if outcome == "second-failure":
-                raise RuntimeError("failed after guard")
-            return result
-        assert not kwargs["check"]
-        line = receipt
-        if outcome == "wrong-sha":
-            line = receipt.replace(SHA, "b" * 40)
-        if outcome == "wrong-image":
-            line = receipt[:-1] + "d"
-        if outcome == "mixed":
-            line = "PREDICT_RELEASE_DEPLOYED another-release\n" + line
-        if outcome != "missing-refusal":
-            line += "\nManaged host configuration validation failed; no services or installed configuration changed."
-        (release.directory / "server-release.log").write_text(line + "\n")
-        return SimpleNamespace(returncode=255 if outcome == "disconnect" else 1)
-
-    release.run = run
-    if outcome in ("success", "stale"):
-        release.handoff(prepared)
-        assert release.result["status"] == (
-            "PASS" if outcome == "success" else "SKIPPED"
-        )
-        assert release.result["installed_database_guard"] in receipt
-        assert receipt in guard_log.read_text()
-    else:
-        with pytest.raises(RuntimeError, match="failed"):
-            release.handoff(prepared)
-    assert release.result["deployed"] == (outcome == "success")
-    if outcome in ("success", "second-failure"):
-        assert len(release.requests) == 2
-        assert (
-            release.requests[0]
-            == release.requests[1] + f"predict-guard-v1 {guard_binding(release)}\n"
-        )
-    else:
-        assert len(release.requests) == 1
+    monkeypatch.delenv("DELIVERY_PLAN")
+    with pytest.raises(ValueError, match="delivery plan"):
+        release.handoff(dict(release.result))
+    assert not release.requests
 
 
 @pytest.mark.parametrize("change", ["sha", "inputs", "digest", "role"])
@@ -476,23 +420,6 @@ def test_parallel_candidate_failure_never_contacts_server(release, stage):
         release.execute()
     assert not release.requests
     assert not release.result["deployed"]
-
-
-def test_failed_focused_checks_never_send_a_server_request(release):
-    original_run = release.run
-
-    def run(command, **kwargs):
-        if command == ["python", "scripts/ci/fast_checks.py"]:
-            release.commands.append(command)
-            raise RuntimeError("focused checks failed")
-        return original_run(command, **kwargs)
-
-    release.run = run
-    with pytest.raises(RuntimeError, match="focused checks failed"):
-        release.execute()
-    assert not release.requests
-    assert not release.result["deployed"]
-    assert "checks" in release.phases
 
 
 def test_budget_exhaustion_refuses_before_starting_image_work(release):
@@ -920,8 +847,10 @@ def test_burst_installs_only_current_revision(release, monkeypatch):
     ]:
         monkeypatch.setenv("RELEASE_SHA", revision)
         monkeypatch.setenv(
-            "RELEASE_SELECTION",
-            json.dumps({"head": revision, "broad": False, "plan_id": "e" * 64}),
+            "DELIVERY_PLAN",
+            json.dumps(
+                json.loads(os.environ["DELIVERY_PLAN"]) | dict(desired=revision)
+            ),
         )
         current = type(release)()
         current.checkout, current.tips = revision, tips
@@ -956,22 +885,7 @@ def test_actual_intent_guard_before_checkout(tmp_path, mode, event, ref, tip, al
     workflow = (
         Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
     ).read_text()
-    candidate, rest = workflow.split("\n  prepare:", 1)
-    prepare, rest = rest.split("\n  personal:", 1)
-    personal = rest.split("\n  advisory:", 1)[0]
-    assert "default: validate-only" in candidate
-    assert "packages: write" in prepare and "packages: write" not in candidate + rest
-    assert "outputs.mode == 'validate-only'" not in prepare + personal
-    for value in ("deploy", "maintenance", "publish-only"):
-        assert f"needs.candidate.outputs.mode == '{value}'" in prepare
-        assert (f"needs.prepare.outputs.mode == '{value}'" in personal) == (
-            value != "publish-only"
-        )
-    assert "!cancelled()" in prepare and "!cancelled()" in personal
-    assert (
-        "environment: hetzner" in personal and "environment:" not in candidate + prepare
-    )
-    assert "vars.HETZNER_DEPLOY_ENABLED == 'true'" in personal
+    candidate = workflow.split("\n  plan:", 1)[0]
     guard = candidate.split("run: |\n", 1)[1].split(
         "      - uses: actions/checkout", 1
     )[0]
@@ -999,15 +913,11 @@ def test_actual_intent_guard_before_checkout(tmp_path, mode, event, ref, tip, al
         assert not output.exists()
 
 
-@pytest.mark.parametrize("event,broad", [("workflow_dispatch", True), ("push", False)])
 @pytest.mark.parametrize("result", ["skipped", "", "failure", "cancelled", "success"])
 def test_combined_validation_required_before_registry_access(
-    release, monkeypatch, event, broad, result
+    release, monkeypatch, result
 ):
-    selection = json.loads(os.environ["RELEASE_SELECTION"])
-    monkeypatch.setenv("RELEASE_SELECTION", json.dumps(selection | {"broad": broad}))
     monkeypatch.setenv("RELEASE_FULL_RESULT", result)
-    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
     candidate = type(release)()
     if result == "success":
         candidate.execute()
@@ -1018,10 +928,10 @@ def test_combined_validation_required_before_registry_access(
         assert candidate.commands == [["git", "rev-parse", "HEAD"]]
 
 
-@pytest.mark.parametrize("stage", ["checks", "proxy"])
 def test_failed_validation_retains_failure_without_tag_or_cache_write(
-    release, registry, stage, monkeypatch, tmp_path, capsys
+    release, registry, monkeypatch, tmp_path, capsys
 ):
+    stage = "proxy"
     monkeypatch.chdir(tmp_path)
     summary = tmp_path / "summary"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
@@ -1094,7 +1004,7 @@ def test_shared_preparation_budget_includes_final_validation_and_publication(
         {"event": "push"},
         {"status": "CANCELLED"},
         {"publication": "partial_or_unconfirmed"},
-        {"plan_id": ""},
+        {"full_sha": "e" * 40},
         {"preparation_seconds": 110.5},
         {"deployed": True},
     ],
@@ -1311,3 +1221,37 @@ def test_build_failure_reports_only_role_and_category(
 )
 def test_build_failure_classification(details, expected):
     assert module["build_failure"](details) == expected
+
+
+def test_ordinary_handoff_binds_reviewed_upgrade_to_prior_installation(
+    release, monkeypatch
+):
+    release.execute()
+    expected, target = "1" * 64, "2" * 64
+    plan = dict(
+        action="upgrade",
+        mode="deploy",
+        desired=SHA,
+        inputs=release.inputs(),
+        expected=expected,
+        target=target,
+    )
+    monkeypatch.setenv("DELIVERY_PLAN", json.dumps(plan))
+    original = release.run
+
+    def measured(command, **options):
+        result = original(command, **options)
+        if command[0] == "ssh":
+            with (release.directory / "server-release.log").open("a") as log:
+                print("PREDICT_COLLECTOR_DRAIN_STARTED", file=log)
+                print(
+                    "Verified new collector owner and retained controls after 17 seconds.",
+                    file=log,
+                )
+        return result
+
+    release.run = measured
+    release.handoff(dict(release.result))
+    (request,) = release.requests
+    assert request.splitlines()[0] == f"predict-checked-v1 upgrade {expected} {target}"
+    assert release.result["collector_interruption_seconds"] == 17

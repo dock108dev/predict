@@ -1,0 +1,476 @@
+"""Exercise the checked delivery protocol without a real server or registry."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+import pytest
+
+from deploy import release_state as host
+from tests.ci_host import (
+    DIGEST_PREFIX,
+    POSTGRES_PREFIX,
+    ROOT,
+    SHA,
+    collector_permit,
+    release_host,
+)
+from tests.ci_support import load
+
+delivery = load("delivery")
+PRIOR = [("172_paper_reviewer.sql", "a" * 64)]
+NEXT = PRIOR + [("173_delivery_context.sql", "b" * 64)]
+PIN = POSTGRES_PREFIX + "1" * 64
+
+
+def installation():
+    return dict(
+        revision="f" * 40,
+        schema=host.ledger(PRIOR),
+        count=1,
+        database=PIN,
+        services=list(host.ROLES),
+        configuration="c" * 64,
+        cluster="d" * 64,
+        guard=host.digest(Path(host.__file__).read_bytes()),
+        images={
+            r: DIGEST_PREFIX + k * 64 for r, k in zip(host.ROLES, "abc", strict=True)
+        },
+        inputs={r: k * 64 for r, k in zip(host.ROLES, "123", strict=True)},
+    )
+
+
+def test_noop_revert_and_outstanding_application_or_schema():
+    old = installation()
+    inputs = old["inputs"]
+    web = inputs | dict(web="4" * 64)
+
+    def choose(rows=PRIOR, roles=inputs, db=PIN, grant=None, mode="deploy"):
+        return delivery.plan(old, rows, db, roles, mode, grant)
+
+    assert choose()["action"] == "unchanged"
+    assert choose(roles=web)["changed"] == ["web"]
+    assert choose(roles=web)["action"] == "deploy"
+    # A reverted web edit on C still requires work if A actually installed.
+    assert delivery.plan(old | dict(inputs=web), PRIOR, PIN, inputs, "deploy", None)[
+        "changed"
+    ] == ["web"]
+    key = host.batch(old["schema"], host.ledger(NEXT))
+    assert choose(NEXT, web)["action"] == "held"
+    assert choose(NEXT, web, grant=key)["action"] == "upgrade"
+    assert (
+        choose(NEXT + [("174_extra.sql", "c" * 64)], web, grant=key)["action"] == "held"
+    )
+    assert choose(NEXT, web, POSTGRES_PREFIX + "2" * 64, key)["action"] == "held"
+    assert choose(NEXT, web, mode="maintenance")["action"] == "maintenance"
+    with pytest.raises(ValueError, match="history"):
+        choose([(PRIOR[0][0], "e" * 64), NEXT[1]], web, grant=key)
+
+
+def test_expired_actions_history_never_authorizes_or_blocks_a_fresh_observation(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    state = installation()
+    monkeypatch.setattr(host, "inventory", lambda revision: state)
+    with pytest.raises(FileNotFoundError):
+        host.observe()
+    host.main("adopt", state["revision"])
+    os.utime(host.RECEIPT, (1, 1))
+    assert host.observe() == state
+    for fault in (
+        dict(configuration="0" * 64),
+        dict(schema="1" * 64),
+        dict(images=state["images"] | dict(web=DIGEST_PREFIX + "7" * 64)),
+    ):
+        monkeypatch.setattr(host, "inventory", lambda revision: state | fault)
+        with pytest.raises(ValueError, match="Reconcile"):
+            host.observe()
+    for response in (
+        dict(observed=1, state=state),
+        dict(observed=400, state=state | dict(private="secret")),
+        dict(observed=400, state=state | dict(services=[])),
+    ):
+        with pytest.raises(ValueError):
+            delivery.observation(json.dumps(response), 400)
+
+
+def test_proof_reuse_cannot_drop_outstanding_supplemental_sql(monkeypatch):
+    tool = load("fast_checks")
+    proof = dict(base="c" * 40)
+    monkeypatch.setattr(
+        delivery,
+        "release_plan",
+        lambda base: tool.plan(
+            ROOT,
+            ["docs/CI.md"]
+            if base == proof["base"]
+            else ["tests/test_latest_board_sql.py"],
+        ),
+    )
+    assert delivery.qualify("b" * 40, proof) is None
+    assert delivery.qualify(proof["base"], proof) == proof
+
+
+def test_actual_qualification_step_rejects_unexpected_skips_and_holds(tmp_path):
+    flow = (ROOT / ".github/workflows/ci.yml").read_text()
+    step = (
+        flow.split("\n  qualified:", 1)[1]
+        .split("        run: |\n", 1)[1]
+        .split("      - uses:", 1)[0]
+    )
+    for proof, full, action, accepted in [
+        ("", "skipped", "deploy", False),
+        ("", "cancelled", "deploy", False),
+        ("", "success", "upgrade", True),
+        ("verified", "skipped", "unchanged", True),
+        ("verified", "skipped", "held", False),
+        ("", "success", "", False),
+    ]:
+        result = subprocess.run(
+            ["bash", "-ec", step],
+            env=dict(
+                PROOF=proof,
+                FULL=full,
+                ACTION=action,
+                GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+            ),
+        )
+        assert (result.returncode == 0) == accepted
+
+
+@pytest.fixture
+def checked_host(release_host, monkeypatch):
+    previous, candidate, installed, _, run = release_host
+    root = installed.parent
+    monkeypatch.chdir(root)
+    permit = collector_permit(installed, "resolved")
+    permit.unlink()
+    (root / "capable").touch()
+    import sqlite3
+
+    with sqlite3.connect(
+        root / "state/predict-odds/sportsgameodds-ledger.sqlite3"
+    ) as db:
+        db.execute("CREATE TABLE sgo_working_publication(id int)")
+    state = installation()
+    host.record(state)
+    # The actual shell lock, protocol, backups, receipts, probes and drain run.
+    # Substitute only the Docker, Caddy and PostgreSQL observations.
+    source = Path(host.__file__).read_text()
+    shim = """
+def inventory(revision):
+    state = json.loads(RECEIPT.read_text())
+    state["revision"] = revision
+    refs = Path("current-images.env").read_text().splitlines()
+    for role, line in zip(ROLES, refs, strict=True):
+        ref = line.split("=")[1]
+        if ref != state["images"][role]:
+            state["inputs"][role] = "9"*64
+        state["images"][role] = ref
+    if Path("migration-committed").exists():
+        rows = [line.split() for line in Path("packaged-ledger").read_text().splitlines()]
+        state.update(schema=ledger(rows), count=len(rows))
+    return state
+"""
+    Path("release_state.py").write_text(
+        source.replace(
+            'if __name__ == "__main__":', shim + '\nif __name__ == "__main__":'
+        )
+    )
+    return run, state, candidate
+
+
+def deliver(run, plan, rows, **opts):
+    Path("packaged-ledger").write_text(
+        "".join(f"{name} {checksum}\n" for name, checksum in rows)
+    )
+    header = "predict-checked-v1 {action} {expected} {target}".format(**plan)
+    return run(
+        changed=set(plan["changed"]),
+        pending=len(plan["pending"]),
+        protocol_override=header,
+        tip_sequence=opts.pop("tips", [SHA] * 6),
+        **opts,
+    )
+
+
+def readback(run):
+    reply, commands = run(changed=set(), protocol_override="predict-observe-v1")
+    assert commands == ["lock -x 9"]
+    assert reply.returncode == 0, reply.stderr
+    return delivery.observation(reply.stdout, time.time())
+
+
+def test_selective_deployment_lost_reply_and_duplicate_delivery(
+    checked_host, monkeypatch
+):
+    run, state, images = checked_host
+    inputs = state["inputs"] | dict(web="9" * 64)
+    plan = delivery.plan(state, PRIOR, PIN, inputs, "deploy", None)
+    result, commands = deliver(run, plan, PRIOR)
+    assert result.returncode == 0, result.stderr
+    assert not any(
+        " stop " in c or (" up " in c and c.endswith("collector")) for c in commands
+    )
+    actual = readback(run)
+    assert actual["state"]["images"] == state["images"] | dict(web=images[0])
+    assert actual["state"]["revision"] == SHA
+    monkeypatch.setattr(delivery, "read_host", lambda: actual)
+    monkeypatch.setenv("HANDOFF", "failure")
+    manifest = dict(
+        sha=SHA,
+        images=[dict(role=r, digest=d) for r, d in actual["state"]["images"].items()],
+    )
+    outcome = delivery.confirm(plan | dict(desired=SHA, state=state), manifest, SHA)
+    assert outcome["action"] == "recovered"
+    # A duplicate old request is rejected by the host before any role work.
+    retry, commands = deliver(run, plan, PRIOR)
+    assert retry.returncode and commands == ["lock -x 9"]
+    assert (
+        delivery.plan(actual["state"], PRIOR, PIN, inputs, "deploy", None)["action"]
+        == "unchanged"
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "dump",
+        "after-commit",
+        "paper",
+        "controls",
+        "expired",
+        "quiet",
+        "stale",
+        "advance",
+        "drain-advance",
+        "late",
+    ],
+)
+def test_guarded_upgrade_and_recovery(checked_host, fault):
+    run, state, images = checked_host
+    inputs = dict.fromkeys(host.ROLES, "9" * 64)
+    grant = host.batch(state["schema"], host.ledger(NEXT))
+    plan = delivery.plan(state, NEXT, PIN, inputs, "deploy", grant)
+    permit = Path("automatic-migration")
+    expiry = int(time.time()) + (-1 if fault == "expired" else 3600)
+    permit.write_text(f"{grant} {expiry}\n")
+    permit.chmod(0o600)
+    tips = [SHA, SHA, SHA, "d" * 40] if fault == "advance" else [SHA] * 6
+    if fault == "drain-advance":
+        tips = [SHA, SHA, "d" * 40]
+    result, commands = deliver(
+        run,
+        plan,
+        NEXT,
+        tips=tips,
+        database_fault=fault,
+        migration_failure_after_commit=fault == "after-commit",
+    )
+    assert (result.returncode == 0) == (fault in ("", "quiet")), result.stderr
+    writes = [i for i, c in enumerate(commands) if c.endswith("app.storage migrate")]
+    if fault in ("", "quiet"):
+        assert len(writes) == 1
+        assert (
+            next(i for i, c in enumerate(commands) if " pg_restore " in c) < writes[0]
+        )
+        assert "Verified new collector owner" in result.stderr
+        current = readback(run)["state"]
+        assert current["schema"] == host.ledger(NEXT) and current["revision"] == SHA
+        assert (
+            delivery.plan(current, NEXT, PIN, inputs, "deploy", grant)["action"]
+            == "unchanged"
+        )
+    else:
+        assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
+        assert len(writes) == int(fault in ("after-commit", "stale"))
+        if fault == "after-commit":
+            assert not any(" start " in c or " up -d --no-deps " in c for c in commands)
+            assert (
+                run(changed=set(), protocol_override="predict-observe-v1")[0].returncode
+                != 0
+            )
+        if fault == "dump":
+            assert not list(Path("backups").glob("*.dump"))
+        if fault in ("expired", "paper", "drain-advance"):
+            assert not any(" stop " in c or c.startswith("stop ") for c in commands)
+
+
+def test_inventory_checks_actual_images_owner_and_disabled_services(
+    release_host, monkeypatch
+):
+    previous, _, installed, _, _ = release_host
+    monkeypatch.chdir(installed.parent)
+    monkeypatch.setattr(host, "CADDY", Path("caddy"))
+    image_id = "sha256:" + "e" * 64
+    fault = ""
+
+    def fake(*args):
+        if "config" in args:
+            return json.dumps(dict(services=dict(db=dict(image=PIN))))
+        if "ps" in args:
+            if "--status" in args:
+                return "" if fault != "unmarked" else "c" * 64
+            return "c" * 64
+        if args[1] == "image":
+            if args[-2] == "{{.Id}}":
+                return image_id
+            role = host.ROLES[previous.index(args[-1])]
+            return ("wrong" if fault == "role" else role) + " " + "e" * 64
+        if args[1] == "inspect":
+            return (
+                image_id
+                + " running "
+                + ("unhealthy" if fault == "unhealthy" else "healthy")
+            )
+        if args[0] == "runuser":
+            return "200" if fault == "unsigned" else "401"
+        if "psql" in args:
+            if "pg_control_system" in args[-1]:
+                return "99"
+            if "pg_locks" in args[-1]:
+                return (
+                    "2"
+                    if fault == "duplicate"
+                    else str(int(Path("collection-enabled").exists()))
+                )
+            return "|".join(PRIOR[0])
+        assert args[1] == "exec" and "python" in args
+        return ""
+
+    for key in host.ROLES:
+        monkeypatch.setenv(f"PREDICT_{key.upper()}_IMAGE", "fixture")
+    monkeypatch.setattr(host, "run", fake)
+    assert host.inventory(SHA)["services"] == list(host.ROLES)
+    for fault in ("unhealthy", "role", "duplicate", "unsigned"):
+        with pytest.raises(ValueError):
+            host.inventory(SHA)
+    Path("collection-enabled").unlink()
+    fault = ""
+    assert host.inventory(SHA)["services"] == ["web", "archive"]
+    fault = "unmarked"
+    with pytest.raises(ValueError, match="Unexpected writer"):
+        host.inventory(SHA)
+    fault = ""
+    Path("archive.env").write_text("secret-value")
+    with pytest.raises(ValueError, match="Environment drift"):
+        host.inventory(SHA)
+
+
+def test_noop_rechecks_actual_installation_and_latest_main(monkeypatch):
+    state = installation()
+    report = delivery.plan(state, PRIOR, PIN, state["inputs"], "deploy", None) | dict(
+        desired=SHA
+    )
+    monkeypatch.setattr(delivery, "read_host", lambda: dict(state=state))
+    monkeypatch.setattr(delivery, "current", lambda sha: True)
+    assert delivery.confirm(report, None, SHA)["action"] == "unchanged"
+    assert (
+        delivery.confirm(report | dict(action="upgrade"), {}, SHA)["action"] == "held"
+    )
+    monkeypatch.setattr(delivery, "current", lambda sha: False)
+    assert delivery.confirm(report, None, SHA)["action"] == "superseded"
+    state["revision"] = "1" * 40
+    with pytest.raises(ValueError, match="Installation changed"):
+        delivery.confirm(report, None, SHA)
+
+
+def test_staging_ownership_and_legacy_delivery_cannot_bypass_receipt(checked_host):
+    run, _, _ = checked_host
+    assert run(changed=set(), fast=True)[0].returncode
+    Path("staging-channel").mkdir()
+    Path("staging-channel/active.json").write_text("{}")
+    reply, commands = run(changed=set(), protocol_override="predict-observe-v1")
+    assert reply.returncode and "Staging evaluation" in reply.stderr
+    assert commands == ["lock -x 9"]
+
+
+def test_push_resumes_approved_batch_across_runner_host_and_readback(
+    checked_host, monkeypatch
+):
+    """Use the real runner message and host lock, substituting the transport."""
+    from runpy import run_path
+
+    run, prior, images = checked_host
+    runner = run_path(str(ROOT / "deploy/fast-release.py"))["Release"]
+    inputs = dict.fromkeys(host.ROLES, "9" * 64)
+    grant = host.batch(prior["schema"], host.ledger(NEXT))
+    for key, value in dict(
+        RELEASE_SHA=SHA,
+        RELEASE_MODE="deploy",
+        GITHUB_RUN_ID="22",
+        GITHUB_RUN_ATTEMPT="1",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_EVENT_NAME="push",
+        GITHUB_ACTOR="fixture-user",
+        GH_TOKEN="fixture-token",
+        HETZNER_DEPLOY_ENABLED="true",
+        SSH_HOST="fixture.invalid",
+        SSH_KEY="fixture-key",
+        SSH_KNOWN_HOSTS="fixture-known",
+        HANDOFF="success",
+        GITHUB_STEP_SUMMARY="summary",
+    ).items():
+        monkeypatch.setenv(key, value)
+    assert delivery.plan(prior, NEXT, PIN, inputs, "deploy", None)["action"] == "held"
+    permit = Path("automatic-migration")
+    permit.write_text(f"{grant} {int(time.time()) + 3600}\n")
+    permit.chmod(0o600)
+    plan = delivery.plan(prior, NEXT, PIN, inputs, "deploy", grant) | dict(
+        desired=SHA, state=prior, mode="deploy"
+    )
+    monkeypatch.setenv("DELIVERY_PLAN", json.dumps(plan))
+    manifest = dict(
+        sha=SHA,
+        mode="deploy",
+        event="push",
+        run_id="22",
+        run_attempt="1",
+        full_sha=SHA,
+        status="PASS",
+        publication="verified",
+        deployed=False,
+        preparation_seconds=20,
+        publish_only=False,
+        schema_maintenance=False,
+        images=[
+            dict(role=r, digest=image, inputs=inputs[r])
+            for r, image in zip(host.ROLES, images, strict=True)
+        ],
+    )
+
+    class Sender(runner):
+        def verify_checkout(self):
+            pass
+
+        def inputs(self):
+            return inputs
+
+        def current(self):
+            return True
+
+        def run(self, command, *, stdin, **kwargs):
+            assert command[0] == "ssh"
+            result, commands = deliver(run, plan, NEXT, wire_request=stdin)
+            assert result.returncode == 0, result.stderr
+            assert sum(c.endswith("app.storage migrate") for c in commands) == 1
+            (self.directory / "server-release.log").write_text(result.stderr)
+            return result
+
+    sender = Sender(Path.cwd())
+    sender.handoff(manifest)
+    assert sender.result["deployed"]
+    monkeypatch.setattr(delivery, "read_host", lambda: readback(run))
+    result = delivery.confirm(plan, manifest, SHA)
+    delivery.publish(result, "handoff")
+    report = json.loads(Path("test-results/handoff/delivery.json").read_text())
+    assert report["action"] == "installed" and report["state"]["revision"] == SHA
+    assert (
+        delivery.plan(report["state"], NEXT, PIN, inputs, "deploy", grant)["action"]
+        == "unchanged"
+    )
+    assert "fixture-token" not in json.dumps(report) + Path("summary").read_text()

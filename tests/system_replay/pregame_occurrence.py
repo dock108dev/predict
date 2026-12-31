@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from urllib.parse import urlencode
 
 from playwright.async_api import async_playwright, expect
@@ -25,7 +26,7 @@ async def replay_incident_games(backend, report_dir):
         write_screen_catalogs(db, at)
         seed_screen(db, PregameFixture().ingest, at=at)
     await backend.replace_web()
-    async with async_playwright() as pw, await pw.chromium.launch() as browser:
+    async with async_playwright() as pw, await pw.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM")) as browser:
         state = await sign_in(browser, backend.base_url)
         for width in (390, 1280):
             context = await browser.new_context(

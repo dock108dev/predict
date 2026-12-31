@@ -111,25 +111,28 @@ def pack(directory, lane):
     else:
         context = "." + lane
         sources = sorted((directory / context).glob(".coverage.*"))
-    combined = CoverageData(no_disk=True)
-    expected = expected_contexts(directory, lane)
-    witnessed = set()
-    for source in sources:
-        raw = load(source, expected)
-        roles = {name for name in raw.measured_contexts() if ":" in name}
-        if roles & witnessed:
-            raise ValueError("Duplicate process measurement")
-        witnessed.update(roles)
-        combined.update(raw)
-        raw.close()
-    if expected.keys() - combined.measured_contexts():
-        raise ValueError("Missing application execution for " + lane)
-    stored = CoverageData(basename=str(result))
-    stored.update(combined)
-    stored.write()
-    stored.close()
-    contexts = sorted(combined.measured_contexts())
-    combined.close()
+    # CoverageData.update attaches the source SQLite file. An in-memory
+    # source cannot be attached by a second connection. Publish only after
+    # all required contexts have been checked.
+    with TemporaryDirectory(dir=directory) as folder:
+        staged = Path(folder) / "combined"
+        combined = CoverageData(basename=str(staged))
+        expected = expected_contexts(directory, lane)
+        witnessed = set()
+        for source in sources:
+            raw = load(source, expected)
+            roles = {name for name in raw.measured_contexts() if ":" in name}
+            if roles & witnessed:
+                raise ValueError("Duplicate process measurement")
+            witnessed.update(roles)
+            combined.update(raw)
+            raw.close()
+        if expected.keys() - combined.measured_contexts():
+            raise ValueError("Missing application execution for " + lane)
+        contexts = sorted(combined.measured_contexts())
+        combined.write()
+        combined.close()
+        staged.replace(result)
     receipt = dict(
         identity=identity(lane, os.environ["GITHUB_RUN_ATTEMPT"]),
         contexts=contexts,

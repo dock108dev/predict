@@ -11,11 +11,6 @@ on:
         required: true
         default: validate-only
         options: [validate-only, publish-only, deploy, maintenance]
-      broaden_validation:
-        description: Run the broad focused release checks when recovering the installed revision outside CI
-        type: boolean
-        default: false
-
 permissions:
   contents: read
 
@@ -34,15 +29,8 @@ jobs:
       contents: read
     outputs:
       mode: ${{ steps.intent.outputs.mode }}
-      schema: ${{ steps.schema.outputs.schema }}
-      combined: ${{ steps.validation.outputs.combined || steps.plan.outputs.combined }}
-      superseded: ${{ steps.validation.outputs.superseded }}
       proof: ${{ steps.validation.outputs.proof }}
-      selection: ${{ steps.plan.outputs.selection }}
-      postgres: ${{ steps.plan.outputs.postgres }}
-      portable: ${{ steps.plan.outputs.portable }}
-      browser: ${{ steps.plan.outputs.browser }}
-      system_replay: ${{ steps.plan.outputs.system_replay }}
+      superseded: ${{ steps.validation.outputs.superseded }}
     steps:
       - name: Require an explicit release intent on main
         id: intent
@@ -74,129 +62,126 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/pr_validation.py
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
-        with:
-          python-version: '3.14'
-      # A validated merge skips planning. Actions can still expand skipped
-      # step env, so read scalar flags instead of parsing a missing selection.
-      - name: Compare the candidate with the installed release
-        id: plan
-        if: steps.validation.outputs.proof == '' && steps.validation.outputs.superseded != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MODE: ${{ steps.intent.outputs.mode }}
-          RELEASE_BROADEN_VALIDATION: ${{ inputs.broaden_validation || false }}
-        run: |
-          selection=$(python3 scripts/ci/fast_checks.py --ci-input)
-          # Unknown history needs Full in addition to all focused obligations.
-          broad=$(jq -er '.broad | tostring | select(. == "true" or . == "false")' <<< "$selection")
-          if [[ "$MODE" == validate-only || "$broad" == true ]]; then
-            echo 'combined=true' >> "$GITHUB_OUTPUT"
-          fi
-          printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
-          printf 'Release selection (execution pending)\n\n    %s\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
-      - name: Check ordinary deployment against installed migrations
-        id: schema
-        if: >-
-          steps.intent.outputs.mode == 'deploy' && vars.HETZNER_DEPLOY_ENABLED == 'true' &&
-          steps.validation.outputs.superseded != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/release_schema.py
       - name: Explain failed validation
-        if: failure() && steps.intent.outputs.superseded != 'true'
-        run: echo "Validation failed. Inspect checks and missing evidence before recovery. No handoff." >> "$GITHUB_STEP_SUMMARY"
-  focused:
-    name: Run focused release checks
+        if: failure()
+        run: echo "No handoff. Inspect PR readiness. After resolving missing evidence dispatch CI on current main." >> "$GITHUB_STEP_SUMMARY"
+
+  observe:
     needs: candidate
-    if: needs.candidate.outputs.superseded != 'true' && needs.candidate.outputs.proof == ''
+    if: >-
+      needs.candidate.outputs.superseded != 'true' && vars.HETZNER_DEPLOY_ENABLED == 'true' &&
+      (needs.candidate.outputs.mode == 'deploy' || needs.candidate.outputs.mode == 'maintenance')
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 15
+    environment: hetzner
     outputs:
-      verified_sha: ${{ steps.preflight.outputs.verified_sha }}
-      browser_verified_sha: ${{ steps.preflight.outputs.browser_verified_sha }}
-      portable_verified_sha: ${{ steps.preflight.outputs.portable_verified_sha }}
-      system_replay_verified_sha: ${{ steps.preflight.outputs.system_replay_verified_sha }}
+      observation: ${{ steps.read.outputs.observation }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - name: Read the locked installation
+        id: read
+        env:
+          SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}
+          SSH_HOST: ${{ vars.HETZNER_HOST }}
+        run: python3 scripts/ci/delivery.py observe
+
+  plan:
+    needs: [candidate, observe]
+    if: "!cancelled() && needs.candidate.result == 'success' && needs.candidate.outputs.superseded != 'true'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      action: ${{ steps.decide.outputs.action }}
+      base: ${{ steps.decide.outputs.base }}
+      plan: ${{ steps.decide.outputs.plan }}
+      proof: ${{ steps.decide.outputs.proof }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python: '3.14'
-          browser: ${{ needs.candidate.outputs.browser }}
-      - name: Install the focused browser engine
-        if: needs.candidate.outputs.browser == 'true'
-        run: python -m playwright install --with-deps chromium
-      - uses: ./.github/actions/replay-proxy
-        id: proxy
-        if: needs.candidate.outputs.system_replay == 'true' || needs.candidate.outputs.mode == 'validate-only'
-      - name: Verify the disposable proxy without publication
-        if: needs.candidate.outputs.mode == 'validate-only'
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Reconcile the locked installation before delivery
+        id: decide
         env:
-          CADDY_BIN: ${{ steps.proxy.outputs.binary }}
-        run: bash deploy/smoke-proxy.sh
-      - name: Run selected browser, PostgreSQL and portable tests
-        id: preflight
-        env:
-          CADDY_BIN: ${{ steps.proxy.outputs.binary }}
-          PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
-          RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
-          POSTGRES_PREFLIGHT: ${{ needs.candidate.outputs.postgres }}
-          BROWSER_PREFLIGHT: ${{ needs.candidate.outputs.browser }}
-          PORTABLE_PREFLIGHT: ${{ needs.candidate.outputs.portable }}
-          SYSTEM_REPLAY_PREFLIGHT: ${{ needs.candidate.outputs.system_replay }}
-        run: |
-          python scripts/ci/fast_checks.py --preflight
-          if [[ "$POSTGRES_PREFLIGHT" == 'true' ]]; then
-            printf 'verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          fi
-          if [[ "$BROWSER_PREFLIGHT" == 'true' ]]; then
-            printf 'browser_verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          fi
-          if [[ "$PORTABLE_PREFLIGHT" == 'true' ]]; then
-            printf 'portable_verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          fi
-          if [[ "$SYSTEM_REPLAY_PREFLIGHT" == 'true' ]]; then
-            printf 'system_replay_verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Keep focused preflight evidence
+          GH_TOKEN: ${{ github.token }}
+          ENABLED: ${{ vars.HETZNER_DEPLOY_ENABLED }}
+          MIGRATION_BATCH: ${{ vars.PREDICT_MIGRATION_BATCH }}
+          MODE: ${{ needs.candidate.outputs.mode }}
+          PROOF: ${{ needs.candidate.outputs.proof }}
+          OBSERVATION: ${{ needs.observe.outputs.observation }}
+        run: python3 scripts/ci/delivery.py plan
+      - name: Retain the delivery decision
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: personal-browser-${{ github.run_id }}-${{ github.run_attempt }}
-          path: test-results/fast-browser/
+          name: delivery-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/plan/delivery.json
           if-no-files-found: error
           retention-days: 7
-      - name: Explain failed validation
-        if: failure()
-        run: echo "Validation failed. Inspect checks and missing evidence before recovery. No handoff." >> "$GITHUB_STEP_SUMMARY"
+
   combined:
     name: Validate combined main
-    needs: candidate
-    if: needs.candidate.outputs.combined == 'true' || needs.candidate.outputs.mode == 'validate-only'
+    needs: plan
+    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action != 'superseded' && needs.plan.outputs.proof == ''"
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/full-validation.yml
     with:
       combined: true
+      release_base: ${{ needs.plan.outputs.base }}
+
+  qualified:
+    needs: [plan, combined]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.action != 'superseded'"
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require exactly one successful qualification
+        env:
+          PROOF: ${{ needs.plan.outputs.proof }}
+          FULL: ${{ needs.combined.result }}
+          ACTION: ${{ needs.plan.outputs.action }}
+        run: |
+          if [[ -n $PROOF ]]; then
+            [[ $FULL == skipped ]]
+          else
+            [[ $FULL == success ]]
+          fi
+          case "$ACTION" in
+            held|disabled) echo "Delivery held. See the delivery plan for owner action." >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+            validation|publication|unchanged|deploy|upgrade|maintenance) ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.plan.outputs.action == 'validation'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        if: needs.plan.outputs.action == 'validation'
+        with:
+          release: 'true'
+      - uses: ./.github/actions/replay-proxy
+        if: needs.plan.outputs.action == 'validation'
+        id: proxy
+      - name: Verify the disposable proxy without publication
+        if: needs.plan.outputs.action == 'validation'
+        env:
+          CADDY_BIN: ${{ steps.proxy.outputs.binary }}
+        run: bash deploy/smoke-proxy.sh
+
   prepare:
     name: Prepare checked personal release
-    needs: [candidate, focused, combined]
+    needs: [candidate, plan, qualified, combined]
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' &&
-      needs.candidate.result == 'success' && needs.candidate.outputs.superseded != 'true' &&
-      (needs.candidate.outputs.mode == 'publish-only' || needs.candidate.outputs.mode == 'deploy' ||
-       needs.candidate.outputs.mode == 'maintenance') &&
-      ((needs.candidate.outputs.proof != '' && needs.candidate.outputs.selection == '' && needs.focused.result == 'skipped') ||
-       (needs.candidate.outputs.proof == '' && needs.candidate.outputs.selection != '' && needs.focused.result == 'success')) &&
-      ((needs.candidate.outputs.combined == 'true' && needs.combined.result == 'success') ||
-       (needs.candidate.outputs.combined == '' && needs.combined.result == 'skipped'))
+      !cancelled() && github.ref == 'refs/heads/main' && needs.qualified.result == 'success' &&
+      (needs.plan.outputs.action == 'publication' || needs.plan.outputs.action == 'deploy' ||
+       needs.plan.outputs.action == 'upgrade' || needs.plan.outputs.action == 'maintenance')
     runs-on: ubuntu-24.04
     outputs:
-      mode: ${{ needs.candidate.outputs.mode }}
+      superseded: ${{ steps.newer.outputs.superseded }}
       manifest: ${{ steps.prepare.outputs.manifest }}
     permissions:
       contents: read
@@ -211,9 +196,6 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           release: 'true'
-      - name: Install checksum-pinned validators for focused checks
-        if: needs.candidate.outputs.proof == ''
-        run: python scripts/ci/install_tools.py
       - uses: ./.github/actions/replay-proxy
         id: proxy
       - uses: ./.github/actions/alpine
@@ -228,31 +210,34 @@ jobs:
           RELEASE_MODE: ${{ needs.candidate.outputs.mode }}
           RELEASE_FULL_RESULT: ${{ needs.combined.result }}
           HETZNER_DEPLOY_ENABLED: ${{ vars.HETZNER_DEPLOY_ENABLED }}
-          RELEASE_PR_PROOF: ${{ needs.candidate.outputs.proof }}
-          RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
-          RELEASE_POSTGRES_VERIFIED_SHA: ${{ needs.focused.outputs.verified_sha }}
-          RELEASE_BROWSER_VERIFIED_SHA: ${{ needs.focused.outputs.browser_verified_sha }}
-          RELEASE_PORTABLE_VERIFIED_SHA: ${{ needs.focused.outputs.portable_verified_sha }}
-          RELEASE_SYSTEM_REPLAY_VERIFIED_SHA: ${{ needs.focused.outputs.system_replay_verified_sha }}
+          RELEASE_PR_PROOF: ${{ needs.plan.outputs.proof }}
           GH_TOKEN: ${{ github.token }}
-      - name: Keep focused validation and prepared image evidence
+      - name: Require verified publication or a newer main
+        id: newer
+        if: steps.prepare.outputs.manifest == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          [[ $tip =~ ^[a-f0-9]{40}$ && $tip != "$GITHUB_SHA" ]]
+          echo "superseded=true" >> "$GITHUB_OUTPUT"
+          echo "Superseded. Follow the newest main run." >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep verified publication evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: personal-prepared-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            test-results/fast/
-            test-results/release/metrics.json
-          if-no-files-found: warn
+          path: test-results/release/metrics.json
+          if-no-files-found: error
           retention-days: 7
   personal:
     name: Personal beta checks and deploy
-    needs: [candidate, prepare]
+    needs: [candidate, plan, qualified, prepare]
     if: >-
-      !cancelled() && needs.prepare.result == 'success' && github.ref == 'refs/heads/main' &&
-      needs.prepare.outputs.manifest != '' && vars.HETZNER_DEPLOY_ENABLED == 'true' &&
-      ((needs.prepare.outputs.mode == 'deploy' && needs.candidate.outputs.schema == 'current') ||
-       needs.prepare.outputs.mode == 'maintenance')
+      !cancelled() && needs.qualified.result == 'success' && github.ref == 'refs/heads/main' &&
+      (needs.candidate.outputs.mode == 'deploy' || needs.candidate.outputs.mode == 'maintenance') &&
+      (needs.plan.outputs.action == 'unchanged' ||
+       (needs.prepare.result == 'success' && needs.prepare.outputs.superseded != 'true'))
     runs-on: ubuntu-24.04
     environment: hetzner
     permissions:
@@ -262,16 +247,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Hand off exact checked digests
+      - name: Check that deployment is still enabled and the handoff is complete
+        id: ready
         env:
+          ENABLED: ${{ vars.HETZNER_DEPLOY_ENABLED }}
+          ACTION: ${{ needs.plan.outputs.action }}
+          MANIFEST: ${{ needs.prepare.outputs.manifest }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: |
+          [[ $ENABLED == true && -n $PLAN ]]
+          [[ $ACTION == unchanged || -n $MANIFEST ]]
+      - name: Hand off exact checked digests
+        id: handoff
+        continue-on-error: true
+        if: needs.plan.outputs.action != 'unchanged'
+        env:
+          DELIVERY_PLAN: ${{ needs.plan.outputs.plan }}
           RELEASE_MANIFEST: ${{ needs.prepare.outputs.manifest }}
-          RELEASE_MODE: ${{ needs.prepare.outputs.mode }}
+          RELEASE_MODE: ${{ needs.candidate.outputs.mode }}
           GH_TOKEN: ${{ github.token }}
           SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}
           SSH_HOST: ${{ vars.HETZNER_HOST }}
           HETZNER_DEPLOY_ENABLED: ${{ vars.HETZNER_DEPLOY_ENABLED }}
         run: python3 deploy/fast-release.py --handoff
+      - name: Independently verify the installation even after a lost reply
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        env:
+          DELIVERY_PLAN: ${{ needs.plan.outputs.plan }}
+          HANDOFF: ${{ steps.handoff.outcome }}
+          RELEASE_MANIFEST: ${{ needs.prepare.outputs.manifest }}
+          GH_TOKEN: ${{ github.token }}
+          SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}
+          SSH_HOST: ${{ vars.HETZNER_HOST }}
+        run: python3 scripts/ci/delivery.py handoff
       - name: Keep production handoff evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -305,6 +315,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/image_sarif.py --publish
+      - name: Explain a failed advisory or upload
+        if: failure()
+        run: echo "Security reporting incomplete. Inspect scan freshness and retry Image security separately. Check delivery readback before any release action." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain image advisory evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

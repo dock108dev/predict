@@ -110,6 +110,10 @@ def readiness(repo, run):
         return json.loads(archive.read("metrics.json"))
 
 
+class Superseded(ValueError):
+    """A newer revision owns delivery."""
+
+
 class ChangedBase(ValueError):
     """A valid run for the same PR tested an older ancestor of main."""
 
@@ -136,9 +140,16 @@ def verify(repo, sha, before, tree, *, wait=False):
     ):
         raise ValueError("Cross-repository validation cannot qualify deployment")
     run = latest_run(repo, head)
+    started = time.monotonic()
     while wait and run["status"] != "completed":
+        if time.monotonic() - started >= 1200:
+            raise ValueError(
+                "PR proof still pending. Check readiness, then dispatch deploy on current main."
+            )
         print(f"Waiting for Full validation run {run['id']}", flush=True)
         time.sleep(30)
+        if api(f"repos/{repo}/git/ref/heads/main")["object"]["sha"] != sha:
+            raise Superseded
         run = latest_run(repo, head)
     if run["status"] != "completed" or run["conclusion"] != "success":
         raise ValueError(f"Full validation run {run['id']} has not passed")
@@ -206,17 +217,26 @@ def main():
         )
     else:
         try:
+            started = time.monotonic()
             proof = verify(repo, sha, event["before"], git("HEAD^{tree}"), wait=True)
+        except Superseded:
+            output, message = (
+                "superseded=true",
+                "Main advanced during validation. Follow the latest run.",
+            )
         except ChangedBase:
-            output = "combined=true"
-            message = "Main advanced since PR testing. Running fresh focused checks and Full validation on combined main."
+            output = ""
+            message = "Main advanced since PR testing. Running fresh Full validation with supplemental SQL on combined main."
         else:
             if proof:
                 output = "proof=" + json.dumps(proof, separators=(",", ":"))
                 message = f"Reusing Full validation run {proof['run']} attempt {proof['attempt']} for PR #{proof['number']}. Tested {proof['tested']}, merged {sha}, identical tree {proof['tree']}."
             else:
-                output = "combined=true"
-                message = "No associated pull request found. Running fresh focused checks and Full validation on main."
+                output = ""
+                message = "No associated pull request found. Running fresh Full validation with supplemental SQL on main."
+        message += (
+            f" Proof lookup including wait took {time.monotonic() - started:.1f}s."
+        )
     if output:
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
             print(output, file=stream)

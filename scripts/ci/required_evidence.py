@@ -307,7 +307,7 @@ def validate(
         ):
             raise ValueError("Required check did not pass: " + check["name"])
     if lane == "ci-quality":
-        pr = event == "pull_request"
+        pr = event == "pull_request" or pr_selection is not None
         if report.get("event", event) != event or (pr and "event" not in report):
             raise ValueError("Quality report event differs from the workflow")
         inventory = QUALITY_CHECKS | ({"affected"} if pr else set())
@@ -325,8 +325,7 @@ def validate(
         verify(path / "quality/junit.xml", policy["quality"])
     elif lane == "ci-sql":
         if (
-            event != "pull_request"
-            or report.get("event") != event
+            report.get("event") != event
             or not pr_selection
             or not pr_selection["supplemental_sql"]
             or names != ["supplemental_sql"]
@@ -430,7 +429,7 @@ def evaluate(
     ):
         return ["Required evidence candidate/run identity is unavailable"], {}
     expected = EXPECTED.copy()
-    if event == "pull_request" and pr_selection and pr_selection["supplemental_sql"]:
+    if pr_selection and pr_selection["supplemental_sql"]:
         expected[("ci-sql", None)] = "postgres"
     current = artifacts(root, sha, run, attempt, {})
     reuse = {}

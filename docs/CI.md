@@ -12,7 +12,7 @@ multiple users, onboarding, marketing or an enterprise release process.
 | --- | --- | --- |
 | Local `affected.py` | Index, worktree and untracked paths plus optional merge base | Selected local behavior. `--plan` only previews commands. |
 | [Full validation](../.github/workflows/full-validation.yml) on PRs to main | GitHub test merge with both parents verified | Source, discovery, security, package, clients, offline, Chromium, system replay and four PostgreSQL shards. `CI readiness` binds successful execution to the PR and tested tree. |
-| [CI](../.github/workflows/ci.yml) on main push | Identical PR tree or fresh combined validation | Deployment verifies the qualification, prepares images and checks the proxy. Only a positive host receipt confirms installation. |
+| [CI](../.github/workflows/ci.yml) on main push | Identical PR tree or fresh combined validation | A locked inspection determines outstanding work. Deployment requires fresh readback of the target or confirmation that no installation is due. |
 | [Image security](../.github/workflows/image-security.yml) | PRs touching image inputs or reporting, daily and manual main refresh | PRs compare changed supplier pins and show candidate runtime matches. Main refreshes high and critical alerts on published inputs without a deployment. |
 | [Checked staging](../.github/workflows/staging.yml) | Staging push, every changed path since main and a compatible installed ancestor | Full plus focused release checks and clean role archives. A separate trusted launcher requires CodeQL and verifies the host before any replacement. |
 | Manual Full validation | Dispatched SHA and run attempt | Standard suites with optional single-commit measurement. Cannot substitute for a PR run. |
@@ -128,75 +128,55 @@ disposable cluster and checks their JUnit identities against the collection.
 
 On a merge, the read-only [verifier](../scripts/ci/pr_validation.py) locates the
 merged PR and the newest Full validation run for its head. If the run is still
-in progress, the candidate job waits within its 60-minute timeout. It requires
+in progress, the candidate polls every 30 seconds for up to 20 minutes and stops waiting if main advances. It requires
 the same repository, PR event, successful workflow and readiness job, matching
 run and attempt, and passing evidence in every lane. Only JSON data is read
 from the PR readiness archive. The tested Git commit must have the previous
 main revision and PR head as parents. Its tree must match the pushed checkout.
 This allows squash commits while rejecting a changed base or merge resolution.
 
-A verified PR supplies a proof and skips focused test planning. GitHub can still
-expand the environment of a skipped step. Use the planner's scalar step
-outputs for conditional setup and receipt flags. Decoding the absent plan
-there prevents even a verified merge from reaching image preparation.
-Focused preflight still compares the complete selection and its plan ID to
-the commands regenerated from the checkout. Preparation requires exactly one
-of the PR proof and the focused selection before registry login.
+A matching proof covers Full validation. Compare the installed ancestor to
+the candidate using a complete local Git diff with deletions visible. Check
+whether the tested PR also covers any supplemental SQL required by that
+larger delta. A direct push, an older tested base or a missing SQL obligation
+runs Full on the exact main commit with the extra SQL. A failed, cancelled,
+expired or ambiguous associated proof blocks automatic handoff. Resolve the
+failure, then dispatch [CI on current main](hetzner.md#releases) for fresh
+qualification. A standalone Full run cannot authorize release.
 
-If the latest valid PR run tested an older ancestor of the push base,
-the verifier checks its original parents and tree but issues **no proof**.
-The candidate runs focused checks against the installed release. The same
-push must then pass [Full validation](../.github/workflows/full-validation.yml)
-on its exact SHA before preparation. An empty PR lookup can mean either a direct
-push or a merge that GitHub has not indexed yet. Both run the same extra
-Full check. A failed or incomplete associated PR still blocks deployment.
-Manual recovery uses the [explicit modes](hetzner.md#releases). A plain
-manual CI dispatch on main runs focused checks, the disposable proxy and Full
-without writing packages or requesting SSH. An unknown or explicitly broadened
-comparison requires focused checks including supplemental SQL and Full before
-publication. A manual Full run alone cannot supply release proof.
+Full already checks each collected identity in its required lane, including
+the signed-in system replay. The combined gate checks that ownership against
+the installed delta. Only SQL outside the standard shards needs another job.
+Two registered cases also run inside a larger selected SQL module so that
+the module stays complete. The focused selector still supports local checks
+and checked staging. Keep the optional-skip policy explicit. Missing, empty,
+incomplete, stale or unexpected reports fail readiness.
 
-The [migration check](../scripts/ci/release_schema.py) runs independently of
-test selection for enabled ordinary deployments, including verified merges.
-It compares ordered SQL filenames and Git blob IDs against the last confirmed
-installation across up to 30 completed main runs. An exact pre-rollout
-`schema_pending` refusal leaves that baseline in place. A later push still
-includes all migrations since the installation even if it changes only docs.
+### Installation decision
 
-An append-only change reports **Maintenance required** and skips the entire
-production job. Validation, publication and image advisories still run. A
-successful maintenance receipt updates the baseline for subsequent pushes.
-Missing, expired or conflicting installation evidence, incomplete trees and
-rewritten migrations fail the check. Reconcile the [release record](#release-readback)
-before recovery. This comparison predicts the need for maintenance. The host
-still verifies the live migration ledger and checksums under its lock.
+For enabled delivery the restricted command reads the host under
+`deploy.lock`. The local `installed-release.json` must match the configured
+services, live Docker identities and role labels, PostgreSQL pin, cluster,
+ordered migration checksums and applied files. The planner accepts a fresh
+observation for 90 seconds with ten seconds of clock skew. Historical
+Actions logs can help an administrator investigate a prior handoff. Their
+retention and run count have no bearing on this decision.
 
-| Result | Next action |
+| Installed state and candidate | Decision and next step |
 | --- | --- |
-| Superseded | Follow the newest main run. The runner checks main before validation, build and handoff. The host checks again under its deployment lock before replacement. |
-| Validation failed | Inspect the latest readiness and test reports. Missing, failed, cancelled, expired, unrelated or inconsistent PR evidence cannot start a handoff. Correct the failure first. |
-| Maintenance required | Schedule the [guarded maintenance procedure](hetzner.md#releases) with backup and migration. Never rerun ordinary deployment to force a schema change. |
-| Schema unverified | Check database access and the installed ledger against the migration checksums. A failed read cannot establish a pending migration. |
-| Staging owns the host | The staging guard refused main before rollout (`staging_active`). Reconcile the active study and follow the [guarded return to main](hetzner.md#returning-from-checked-staging-to-main) in an approved window. Retrying CI cannot transfer ownership. |
-| Collection continuity unavailable | Leave the collector running. Check applied Compose, role settings and the collector digest. Check for a legacy collector needing the [one-time permit](hetzner.md#collector-image-maintenance), pending controls or active execution. |
-| Installed | Read back the exact digests, migration checksums, worker heartbeat and source progress. A passing workflow alone cannot establish installation. |
-| Handoff uncertain | Reconcile the host marker, rollback logs and running digests before any retry. |
+| Same role inputs, configuration, database pin and ledger | Recheck after qualification. Skip image preparation, publication and service changes. The installed SHA can remain older than main. |
+| Web, collector or archive inputs changed | Prepare and verify immutable role digests. Reuse matching images. The host compares expanded service definitions and starts only affected enabled services. |
+| Ordinary update requires interrupting collection | Require a safe [drain](hetzner.md#automatic-collector-image-updates). Do not clear Stop or holds. A changed shared host configuration needs a maintenance decision. |
+| Append-only schema delta, including one left by a prior refusal | Require the [approved batch](hetzner.md#automatic-migration-eligibility) or hold. A docs-only merge still includes it. |
+| Changed PostgreSQL pin, even with a migration | Hold for authorized maintenance. Keep existing transition and volume checks. |
+| Divergent history, drift, stale evidence or unresolved staging | Reconcile the installation and ownership before another write. |
+| Newer main | Follow its run. The host checks main again under lock, including during drain. Finish or reconcile started work before the next observation. |
 
-A terminal pre-rollout refusal from the fast host handler with SSH exit 1
-remains a failure. A lost connection, conflicting markers or late schema
-change requires reconciliation even when an earlier line mentioned maintenance.
-Only the exact deployment receipt confirms installation.
-
-Do not cancel an active handoff. A push arriving after the last locked
-freshness check can require a second installation. With collection enabled,
-the [host guard](hetzner.md#bootstrap-the-v2-release-guard) keeps the
-existing collector for unchanged inputs. Eligible collector image updates
-use a [bounded drain and restart](hetzner.md#automatic-collector-image-updates).
-The first installation on a legacy collector requires a
-[one-time maintenance window](hetzner.md#collector-image-maintenance).
-Verify continuing source progress
-and fresh eligible comparisons separately. A stable container ID and start
-time alone cannot establish uninterrupted coverage.
+A hold fails delivery. Disabled deployment, validation and publication establish
+no installation. Never cancel a host operation to accelerate a newer push.
+A second observer waits behind the first installation. A stale request cannot
+pass the host's comparison with the exact observed state. After a failed run,
+review the readback and outstanding reason before dispatching current main.
 
 ## Offline checks
 
@@ -262,12 +242,11 @@ are outside ordinary discovery. DA separation has additional cases beyond
 the four registered shards. Its optional Chromium walkthrough requires
 `postgres.py --da-separation --da-browser` with a fresh report directory.
 
-Local unknown or deleted inputs expand to registered behavior lanes. Every
-nonempty local selection and each focused release check validates guide links,
-including when only the target changes. Local prose edits under `docs/` run
-just that check. Focused release always retains source and data/math
-checks, even for an unchanged installed SHA. Unresolved paths or an ambiguous
-base expand to all focused application rules, CI regressions and client checks.
+Local unknown or deleted inputs expand to registered behavior lanes. Each
+nonempty local selection checks guide links, including when only the target
+changes. Local prose edits under `docs/` run just that check. Full validation
+retains its source and behavior checks. Unresolved paths expand the focused
+selector to all application rules, CI regressions and client checks.
 These are curated application rules, not an exhaustive runtime dependency graph.
 For dynamic imports and subprocesses, add a named consumer or retain fallback.
 Changes to frontend assets, generated inputs and client helpers exercise
@@ -314,121 +293,11 @@ as optional. Every other reference in those files remains required. Keep
 new instructions reproducible from Git and point to a release or workflow
 for hosted proof. Keep private receipts outside Git.
 
-## Focused qualification for direct pushes and manual recovery
-
-The candidate job verifies the PR or selects tests. After selection, focused
-checks and any required Full validation run in parallel on the exact SHA.
-Preparation requires either a PR proof with focused execution skipped or
-a selection with successful focused execution. It also checks the required
-Full result independently. Keep the focused suite intact. The December 27
-maintenance selection included 96 SQL cases outside the four standard shards
-and a separate system replay. Parallel execution trades one checkout and job
-start for a shorter path when both suites pass. Both can consume time on a
-failure. Narrow recovery only runs the selected suite. The
-preparation job has 110 seconds for setup, source validation, image verification
-and publication on the fast release path. GitHub queue time, candidate
-validation and host rollout are measured separately. Failure in either job
-prevents a production handoff.
-
-After locked tool installation, independent local image builds overlap the
-proxy and remaining validation. The publisher waits for both and checks
-current main again before writing role or cache tags. An incomplete registry
-write cannot produce a deployment manifest. Every selected check, the proxy
-check and all image identities must pass before SSH handoff. A successful preparation
-emits the checked SHA, exact role digests and role input fingerprints. After
-handoff, the deployment job waits for the
-host's health checks and any rollback under the host's existing Compose wait limits.
-
-The focused job runs browser, SQL and portable checks concurrently. Larger
-SQL selections are split by estimated module cost. Each batch uses its own
-disposable cluster, 900-second process limit and report directory. At most
-two SQL batches run at once alongside the other lanes. The planner aims for
-300 seconds of standalone module work per batch to allow for contention
-with the other checks. The estimates only determine grouping. They cannot
-omit a target or change which cases must pass. When both storage maintenance
-and experiment acquisition are selected, maintenance runs separately to
-keep its process state out of the acquisition tests. The preparation
-job verifies the portable, browser, system replay and SQL proofs selected for its SHA and runs lint,
-workflow and publishable source checks before SSH handoff. Local focused
-validation runs SQL alongside portable checks.
-
-The focused portable run logs each case by name. If a case exceeds 60
-seconds, pytest dumps thread stacks to the job log and exits unsuccessfully.
-A separate 900-second process limit also covers collection and shutdown.
-The runner joins the other selected checks and records the failure in
-`metrics.json`. A list of collected cases alone cannot authorize release.
-
-The focused job checks the test reports before it emits its verified SHA.
-The planner, preflight and preparation recompute a common identifier over
-the comparison, commands and browser targets. A stale checkout, invalid
-comparison, inconsistent lane flags or missing mandatory baseline fails.
-Each selected module or node must have executed a required case. Each
-pytest process records its selected IDs before execution. Its report must
-contain each ID once, including all parameters. Client checks share the
-portable preflight proof when selected. A missing
-report or SQL shard, a malformed report, or a skipped required case fails
-preflight even when the test command exits zero. The
-[test policy](../scripts/ci/python-policy.json) records the exact optional
-cases and their skip reasons, including optional WebKit checks in the Chromium
-lane. The retained preflight metrics record report validation time separately.
-
-The source-to-screen replay starts without study capture workers. It compares
-committed price and depth revisions with visible Markets rows and open offer
-details, exercises withdrawal and expiry, and checks original export and web
-restart. Study timing and retained outcomes have separate fixture coverage.
-
-The focused contracts cover exact reference/EV/cashflow arithmetic, collection
-budget and Stop guards, checkpoint timing and persistence, lossless export, and
-the deployment paths affected by the change. Storage/migration changes add a
-small disposable PostgreSQL check. Disposable class fixtures clone a sealed empty
-schema keyed to the exact migration manifest. Fresh migrations run once; each
-class keeps its own database, validates the complete migration ledger and gets a
-distinct storage epoch. A clone-isolation regression checks data and DDL separation. Private proxy smoke verifies owner access and
-credential stripping. Current-main identity is checked before build and before
-SSH handoff. The full disposable Compose rehearsal is in Optional diagnostics.
-
-The [selector](../scripts/ci/fast_checks.py) compares the exact candidate against
-the newest same-workflow receipt whose successful SSH result confirms hosted
-deployment. It verifies the receipt's revision against the `main` workflow run
-and requires an ancestor comparison. A fixture-only follow-up therefore keeps
-the earlier failed application's changes and migration in the release plan.
-Publish-only runs and failures before SSH leave the prior base eligible. A
-missing receipt leaves it eligible only for a complete first-attempt inventory
-in a known workflow shape, with distinct jobs bound to the run, attempt and
-SHA. The one handoff must be skipped with zero steps. A cancelled handoff,
-a missing step list or a partial matrix cannot prove that. The next plan compares against the last verified installed revision and
-includes changes carried over from the failed candidate.
-Ambiguous deployments, missing receipts, divergent history and capped comparisons
-broaden the focused checks and record why. A skipped rerun leaves earlier deploy
-attempts unresolved. After an out-of-band host image
-rollback, manually dispatch CI with `broaden_validation=true` to qualify the
-candidate without relying on an older deployment receipt.
-
-The planner passes the same selection to focused checks and preparation.
-The focused job passes verified revisions to preparation. Changed Python tests run in their owning portable, disposable
-PostgreSQL or Playwright lane. Browser fixtures that need PostgreSQL use a
-disposable cluster in the browser job. Selected checks must pass before release.
-The run summary and `test-results/fast` retain the paths, commands and durations.
-Source lint, workflow syntax and secret checks remain baseline checks.
-
-The candidate preflight runs the signed-in SportsGameOdds system replay when
-covered collection, publication, role startup, or product UI paths change. A
-reprice and withdrawal cross the fixture provider, normal collector, PostgreSQL
-16, and Chromium. Evidence must identify the exact selected case and candidate
-revision. The case duration is reported separately from the 110-second release
-preparation budget.
-
-The fast path does not run public-user journeys, broad browser matrices,
-legacy-removal assertions, every historical test or every SQL shard.
-It does not assert complete regression coverage, calibrated probabilities, live
-fills or profitable trading. Do not add a test solely to prove an old feature or
-workflow was removed.
-
 ## Personal release
 
 Only current `main` deploys automatically to [the personal workspace](https://predict.dock108.dev/).
 The preparation job reuses content-identified role images and BuildKit layers
-and publishes pinned digests. Only the handoff step receives the restricted
+and publishes pinned digests. Only observation, handoff and readback receive the restricted
 `hetzner` SSH credential. Publish-only runs can write to the registry without entering that environment.
 Validate-only runs cannot start the package writer or handoff.
 
@@ -464,9 +333,7 @@ pending requests even when a superseded preparation finishes late. It verifies
 current `main` through GitHub while it holds that lock and checks the exact
 role digests. It skips a superseded candidate and rejects unavailable or invalid
 freshness evidence before rollout. Manual rescue runs use the same release
-checks. For known v2 predecessors the runner can verify a
-guard-only installation, recheck main and hand off the same candidate once.
-Other unsupported handlers require the manual
+checks. Before enabling checked delivery complete the
 [host guard bootstrap](hetzner.md#bootstrap-the-v2-release-guard).
 
 ### Release readback
@@ -478,16 +345,14 @@ Record the environment, UTC observation time and source of each fact.
    and `git ls-remote origin refs/heads/main`. Match PR head, tested tree,
    merge and the relevant Actions run IDs and attempts. Record the latest
    successful validation separately from later failures or pending work.
-2. Follow the [main workflow](../.github/workflows/ci.yml) to the
-   [handoff runner](../deploy/fast-release.py). In the matching
-   `personal-beta-<run>-<attempt>` artifact check `release/metrics.json`
-   for the expected SHA, `status=PASS`, `publish_only=false` and
-   `deployed=true`. Match the embedded run ID, attempt, mode and
-   `PREDICT_RELEASE_DEPLOYED` receipt to the SHA and ordered web, collector
-   and archive digests. For older artifacts consult the retained release
-   log privately. Check maintenance warnings even when installation passed. A passing
-   preparation, publish-only run, guard receipt or superseded handoff
-   cannot establish deployment. Keep this receipt as a point in time.
+2. Compare `delivery-plan-<run>-<attempt>/delivery.json` with
+   `personal-beta-<run>-<attempt>/delivery.json`. Match desired revision,
+   observed installation, role digests, enabled services, database, schema,
+   configuration and observation time. The latter report records **installed**,
+   **unchanged**, **recovered** after missing confirmation, **superseded**,
+   **held** or **uncertain**. Check `release/metrics.json` when a write was
+   attempted for timing, host receipt and maintenance warnings. A missing
+   upload does not undo a write. Use the locked observation before retry.
 3. On the authorized host compare the [release log](hetzner.md#releases)
    and `current-images.env` with each configured container. Inspect only
    the role, image reference, build revision, input fingerprint, state and
@@ -841,10 +706,9 @@ runner work and feedback time separately. A [successful superseded run](https://
 skipped deployment. The [next deployment](https://github.com/dock108dev/predict/actions/runs/50682094632)
 retained all seven paths since the prior verified installation.
 
-The run summary distinguishes focused validation, image cache/build, proxy
-check, publication and installed deployment. A green focused result describes its
-selected contracts. A full-validation result describes the separately executed
-suite. Keep both distinct from actual source acquisition, research coverage,
+Record proof wait, validation, image preparation, host execution and the
+collector stop-to-verified-owner interval independently. Keep these timings
+separate from actual source acquisition, research coverage,
 probability quality and trading results.
 
 Record preparation, including setup and cold downloads, against its 110-second

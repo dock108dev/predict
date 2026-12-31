@@ -3,18 +3,14 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from io import BytesIO
-import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import time
 from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile, ZipFile
 
 from selection import (
     client_consumers,
@@ -157,6 +153,7 @@ DOMAINS = {
         "tests/test_owner_remember_cookie.py",
         "tests/test_ci_image_cleanup.py",
         "tests/test_ci_fast_release.py",
+        "tests/test_ci_delivery.py",
         "tests/test_ci_image_advisories.py",
         "tests/test_ci_fast_checks.py",
         "tests/test_ci_deploy.py::test_failed_web_rolls_back_web_only",
@@ -314,6 +311,7 @@ def plan(root, paths, *, broad=False):
             pure.update(OFFSITE_TESTS)
         if path in (
             "deploy/release.sh",
+            "deploy/release_state.py",
             "deploy/compose.yml",
             "deploy/bootstrap-release.sh",
             "deploy/managed-config.py",
@@ -452,6 +450,7 @@ def plan(root, paths, *, broad=False):
             "deploy/compose.yml",
             "deploy/managed-config.py",
             "deploy/release.sh",
+            "deploy/release_state.py",
             SQL_DATABASE_ROLES,
         ):
             scopes.add("deploy")
@@ -868,278 +867,6 @@ def changed_paths(root):
     )
 
 
-def github(path):
-    return subprocess.check_output(
-        ["gh", "api", path], stderr=subprocess.PIPE, timeout=10
-    )
-
-
-HANDOFF = "Personal beta checks and deploy"
-COMBINED = "Validate combined main"
-OLD_CANDIDATE = "Select release checks and run affected browser tests"
-CANDIDATE = "Verify PR validation or run focused release checks"
-PLANNER = "Verify PR validation or plan release checks"
-FOCUSED = "Run focused release checks"
-SPLIT_RELEASE = {
-    HANDOFF,
-    "Prepare checked personal release",
-    "Exact release image advisories",
-}
-
-
-def known_release_shape(jobs):
-    """Match complete caller versions. Never infer safety from a job count."""
-    names = set(jobs)
-    if names == {OLD_CANDIDATE, HANDOFF}:
-        return jobs[OLD_CANDIDATE]["conclusion"] in {"failure", "cancelled"}
-    if names in (SPLIT_RELEASE | {OLD_CANDIDATE}, SPLIT_RELEASE | {CANDIDATE}):
-        return True
-    parallel = PLANNER in names
-    caller = SPLIT_RELEASE | ({PLANNER, FOCUSED} if parallel else {CANDIDATE})
-    if names == caller | {COMBINED}:
-        return (
-            jobs[COMBINED]["conclusion"] == "skipped"
-            and jobs[COMBINED].get("steps") == []
-        )
-    common = {
-        "Source, security and package",
-        "Ordinary browser journey",
-        "Offline checks",
-        "Combined application coverage",
-    }
-    # Combined main runs cannot execute the PR-only supplemental job.
-    extra = f"{COMBINED} / Supplemental PR SQL"
-    if parallel and extra in names:
-        if jobs[extra]["conclusion"] != "skipped" or jobs[extra].get("steps") != []:
-            return False
-        common.add("Supplemental PR SQL")
-    # The pre-diagnostics split placed these optional jobs in Full.
-    old_options = {
-        "Optional disposable deployment rehearsal",
-        "Optional source-to-screen performance baseline",
-    }
-    matrix = {
-        *(f"Offline part ({i})" for i in range(1, 13)),
-        *(f"PostgreSQL storage / SQL migrations and boards ({i})" for i in range(1, 5)),
-        "PostgreSQL storage / Storage result",
-    }
-    for options in [set()] if parallel else [old_options, set()]:
-        expected = (
-            common | options | {"CI readiness" if options else "Validation result"}
-        )
-        if names == caller | {f"{COMBINED} / {child}" for child in expected | matrix}:
-            return True
-        # When quality fails, GitHub can skip both matrix expansions.
-        skipped = {"Offline part (${{ matrix.part }})", "PostgreSQL storage"}
-        if names == caller | {f"{COMBINED} / {child}" for child in expected | skipped}:
-            return all(
-                jobs[f"{COMBINED} / {child}"]["conclusion"] == "skipped"
-                for child in skipped
-            )
-    return False
-
-
-def stopped_before_release(prefix, run):
-    """Only the unique, never-started handoff of a complete first attempt is safe."""
-    if (
-        run.get("conclusion") not in {"success", "failure", "cancelled"}
-        or type(run.get("id")) is not int
-        or run["id"] <= 0
-        or type(run.get("run_attempt")) is not int
-        or run["run_attempt"] != 1
-        or not re.fullmatch("[a-f0-9]{40}", run.get("head_sha", ""))
-    ):
-        return False
-    value = json.loads(
-        github(f"{prefix}/runs/{run['id']}/attempts/1/jobs?per_page=100")
-    )
-    rows = value.get("jobs")
-    if not isinstance(rows, list) or value.get("total_count") != len(rows):
-        return False
-    jobs = {}
-    ids = set()
-    for job in rows:
-        if (
-            not isinstance(job, dict)
-            or type(job.get("id")) is not int
-            or job["id"] <= 0
-            or job["id"] in ids
-            or not isinstance(job.get("name"), str)
-            or job["name"] in jobs
-            or job.get("status") != "completed"
-            or job.get("conclusion")
-            not in {"success", "failure", "skipped", "cancelled", "timed_out"}
-            or type(job.get("run_id")) is not int
-            or job["run_id"] != run["id"]
-            or type(job.get("run_attempt")) is not int
-            or job["run_attempt"] != 1
-            or job.get("head_sha") != run["head_sha"]
-        ):
-            return False
-        jobs[job["name"]] = job
-        ids.add(job["id"])
-    handoff = jobs.get(HANDOFF, {})
-    return (
-        handoff.get("conclusion") == "skipped"
-        and handoff.get("steps") == []
-        and known_release_shape(jobs)
-    )
-
-
-def installed_release(repository, run_id, *, for_schema=False):
-    # Environment success alone includes publish-only runs and skipped releases.
-    # Only the host receipt in the matching CI attempt proves deployment.
-    prefix = f"repos/{repository}/actions"
-    # Several pushes can be held behind one maintenance window.
-    limit = 30 if for_schema else 10
-    history = json.loads(
-        github(
-            f"{prefix}/workflows/ci.yml/runs?branch=main&status=completed&per_page={limit}"
-        )
-    )
-    for run in history["workflow_runs"]:
-        if str(run["id"]) == run_id:
-            continue
-        name = f"personal-beta-{run['id']}-{run['run_attempt']}"
-        listing = json.loads(github(f"{prefix}/runs/{run['id']}/artifacts?name={name}"))
-        artifacts = listing["artifacts"]
-        matches = [
-            item for item in artifacts if item["name"] == name and not item["expired"]
-        ]
-        if len(matches) != 1 or listing.get("total_count") != 1 or len(artifacts) != 1:
-            if (
-                not artifacts
-                and listing.get("total_count") == 0
-                and stopped_before_release(prefix, run)
-            ):
-                # Exact job evidence proves the dependent release never started.
-                continue
-            # The newest evidence is ambiguous. An older completion might omit
-            # files reverted after this release, so select the broad baseline.
-            raise ValueError(f"CI run {run['id']} has no usable deployment receipt")
-        origin = matches[0]["workflow_run"]
-        if (origin["id"], origin["head_sha"], origin["head_branch"]) != (
-            run["id"],
-            run["head_sha"],
-            "main",
-        ):
-            raise ValueError(
-                "Deployment artifact belongs to a different run or revision"
-            )
-        data = github(f"{prefix}/artifacts/{matches[0]['id']}/zip")
-        with ZipFile(BytesIO(data)) as archive:
-            if archive.namelist().count("release/metrics.json") != 1:
-                raise ValueError("Missing or ambiguous deployment receipt")
-            receipt = json.loads(archive.read("release/metrics.json"))
-        sha = run["head_sha"]
-        if not re.fullmatch(r"[a-f0-9]{40}", sha) or receipt["sha"] != sha:
-            raise ValueError("Deployment receipt revision does not match its CI run")
-        # Older handoff artifacts predate embedded run identity. Bind those
-        # by the exact Actions artifact owner, name, attempt and receipt SHA.
-        if for_schema or {"run_id", "run_attempt", "mode", "receipt"} & receipt.keys():
-            if (
-                receipt.get("run_id") != str(run["id"])
-                or receipt.get("run_attempt") != str(run["run_attempt"])
-                or receipt.get("mode") not in ("deploy", "maintenance")
-                or receipt.get("handoff_uncertain")
-            ):
-                raise ValueError("Unconfirmed or foreign handoff receipt")
-            if receipt["deployed"] is True:
-                images = receipt["images"]
-                digests = [image["digest"] for image in images]
-                if (
-                    [image["role"] for image in images]
-                    != ["web", "collector", "archive"]
-                    or len(set(digests)) != 3
-                    or not all(
-                        re.fullmatch(
-                            r"ghcr\.io/dock108dev/predict@sha256:[a-f0-9]{64}", digest
-                        )
-                        for digest in digests
-                    )
-                    or receipt.get("receipt")
-                    != " ".join(["PREDICT_RELEASE_DEPLOYED", sha, *digests])
-                ):
-                    raise ValueError("Unbound deployment receipt")
-        if (
-            receipt["status"] == "PASS"
-            and receipt["deployed"] is True
-            and receipt["publish_only"] is False
-        ):
-            if for_schema and (
-                receipt.get("handoff_uncertain") is not False
-                or receipt.get("refusal")
-                or receipt.get("maintenance_required")
-            ):
-                raise ValueError("Conflicting installation evidence")
-            return sha, run["id"]
-        # A definitive pre-rollout schema refusal (e.g. CI #819) cannot
-        # advance the installed schema. Keep focused validation conservative.
-        if (
-            for_schema
-            and receipt.get("mode") == "deploy"
-            and receipt.get("schema_maintenance") is False
-            and receipt["status"] == "FAIL"
-            and receipt["deployed"] is False
-            and receipt["publish_only"] is False
-            and receipt.get("failed_stage") == "deploy"
-            and receipt.get("handoff_uncertain") is False
-            and receipt.get("maintenance_required") is True
-            and receipt.get("refusal") == receipt.get("reason") == "schema_pending"
-            and "receipt" not in receipt
-        ):
-            continue
-        if receipt["deployed"] is not False or (
-            "deploy" in receipt["phases"]
-            and not (
-                receipt["status"] == "SKIPPED" and receipt.get("host_unchanged") is True
-            )
-        ):
-            raise ValueError(
-                f"CI run {run['id']} attempted a deployment without a confirmed result"
-            )
-    raise ValueError("No recent CI run confirmed a hosted deployment")
-
-
-def release_input(repository, head, run_id, *, force_broad=False):
-    selection = dict(head=head, paths=[], base=None, base_run=None, broad=True)
-    if force_broad:
-        return selection | {
-            "reason": "Manual dispatch requested the broad release plan"
-        }
-    try:
-        base, base_run = installed_release(repository, run_id)
-        paths = set()
-        if base != head:
-            comparison = json.loads(
-                github(f"repos/{repository}/compare/{base}...{head}?page=1&per_page=1")
-            )
-            if (
-                comparison["status"] != "ahead"
-                or comparison["merge_base_commit"]["sha"] != base
-            ):
-                raise ValueError("Installed revision is outside the candidate history")
-            if not comparison["files"]:
-                raise ValueError("Candidate comparison has no file evidence")
-            for item in comparison["files"]:
-                paths.add(item["filename"])
-                if item["status"] == "renamed":
-                    paths.add(item["previous_filename"])
-            selection["paths"] = sorted(paths)
-            if len(comparison["files"]) >= 300:
-                raise ValueError(
-                    "Candidate comparison reached GitHub's 300-file response limit"
-                )
-        selection.update(base=base, base_run=base_run, broad=False)
-    except (KeyError, TypeError, BadZipFile, OSError, subprocess.SubprocessError):
-        selection["reason"] = (
-            "Hosted deployment receipt or candidate comparison is unavailable"
-        )
-    except ValueError as error:
-        selection["reason"] = str(error)
-    return selection
-
-
 def postgres_shards(command):
     """Keep the selected SQL targets and split the larger releases by cost."""
     if "--tests" not in command or "--report-dir" not in command:
@@ -1478,127 +1205,15 @@ def checkout_sha():
     ).strip()
 
 
-def validate_comparison(decision, head):
-    if (
-        not isinstance(decision, dict)
-        or not re.fullmatch(r"[a-f0-9]{40}", head)
-        or decision.get("head") != head
-    ):
-        raise ValueError("Release validation must match the planned candidate revision")
-    paths = decision.get("paths")
-    if (
-        type(decision.get("broad")) is not bool
-        or not isinstance(paths, list)
-        or any(not isinstance(path, str) or not path or "\0" in path for path in paths)
-        or sorted(set(paths)) != paths
-    ):
-        raise ValueError("Malformed release selection")
-    if not {"base", "base_run"} <= decision.keys():
-        raise ValueError("Missing release comparison")
-    base, run = decision["base"], decision["base_run"]
-    if decision["broad"]:
-        if (
-            base is not None
-            or run is not None
-            or not isinstance(decision.get("reason"), str)
-            or not decision["reason"].strip()
-        ):
-            raise ValueError("Unexplained broad release selection")
-    elif (
-        not isinstance(base, str)
-        or not re.fullmatch(r"[a-f0-9]{40}", base)
-        or type(run) is not int
-        or run <= 0
-        or bool(paths) != (base != head)
-    ):
-        raise ValueError("Invalid installed comparison or empty change set")
-
-
-def release_contract(decision, selected):
-    # Regenerate on each checkout. Bind the complete comparison and commands,
-    # excluding the absolute interpreter path which varies between jobs.
-    commands = {name: command[1:] for name, command in selected["commands"]}
-    if not CORE <= set(commands.get("portable", [])):
-        raise ValueError("Missing required portable baseline")
-    payload = [decision, commands, selected["browser"]]
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
-    return dict(
-        browser=bool(selected["browser"]),
-        system_replay=SYSTEM_REPLAY_BROWSER in selected["browser"],
-        postgres="postgres" in commands,
-        portable=True,
-        plan_id=digest,
-    )
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true")
-    parser.add_argument("--ci-input", action="store_true")
     parser.add_argument("--browser", action="store_true")
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--paths", nargs="*")
     args = parser.parse_args(argv)
-    decision = None
-    if args.ci_input:
-        head = checkout_sha()
-        if head != os.environ["GITHUB_SHA"]:
-            raise ValueError("Release planning must use the exact candidate revision")
-        decision = release_input(
-            os.environ["GITHUB_REPOSITORY"],
-            head,
-            os.environ["GITHUB_RUN_ID"],
-            force_broad=os.environ.get("RELEASE_BROADEN_VALIDATION") == "true",
-        )
-    elif raw := os.environ.get("RELEASE_SELECTION"):
-        decision = json.loads(raw)
-        if checkout_sha() != os.environ["GITHUB_SHA"]:
-            raise ValueError("Release checkout differs from candidate revision")
-    elif os.environ.get("GITHUB_EVENT_PATH") and args.paths is None:
-        raise ValueError(
-            "GitHub release validation requires its prepared candidate selection"
-        )
-    if args.ci_input or os.environ.get("RELEASE_SELECTION"):
-        validate_comparison(decision, os.environ["GITHUB_SHA"])
-    paths = (
-        decision["paths"]
-        if decision
-        else changed_paths(ROOT)
-        if args.paths is None
-        else args.paths
-    )
-    selected = plan(ROOT, paths, broad=bool(decision and decision["broad"]))
-    if decision:
-        selected["base"] = decision["base"]
-        selected["base_run"] = decision["base_run"]
-        selected["broad"] = decision["broad"]
-        if decision["broad"]:
-            selected["notes"].append("Broadened focused checks: " + decision["reason"])
-        else:
-            selected["notes"].append(
-                f"Installed release comparison: {decision['base']} (CI run {decision['base_run']}) through {decision['head']}"
-            )
-        comparison = {
-            key: decision[key]
-            for key in ("head", "base", "base_run", "paths", "broad", "reason")
-            if key in decision
-        }
-        contract = release_contract(comparison, selected)
-        if args.ci_input:
-            # Only the focused path has a plan. Export its scalar flags for
-            # Actions while keeping the complete contract for revalidation.
-            if output_path := os.environ.get("GITHUB_OUTPUT"):
-                with Path(output_path).open("a") as stream:
-                    for lane in ("browser", "system_replay", "postgres", "portable"):
-                        print(f"{lane}={json.dumps(contract[lane])}", file=stream)
-            print(json.dumps(comparison | contract))
-            return 0
-        if any(
-            type(decision.get(key)) is not type(value) or decision[key] != value
-            for key, value in contract.items()
-        ):
-            raise ValueError("Release plan differs from required lane selection")
-        selected["plan_id"] = contract["plan_id"]
+    paths = changed_paths(ROOT) if args.paths is None else args.paths
+    selected = plan(ROOT, paths)
     if args.plan:
         print(json.dumps(selected, indent=2))
         return 0
@@ -1610,52 +1225,6 @@ def main(argv=None):
             include_sql=args.preflight,
             include_portable=args.preflight,
         )
-    for name, label, variable in (
-        ("postgres", "PostgreSQL", "RELEASE_POSTGRES_VERIFIED_SHA"),
-        ("portable", "portable", "RELEASE_PORTABLE_VERIFIED_SHA"),
-    ):
-        verified_sha = os.environ.get(variable)
-        if not verified_sha:
-            if decision and any(check == name for check, _ in selected["commands"]):
-                raise ValueError(f"Required {label} candidate preflight is missing")
-            continue
-        if (
-            not decision
-            or not re.fullmatch(r"[a-f0-9]{40}", verified_sha)
-            or verified_sha != decision["head"]
-        ):
-            raise ValueError(
-                f"{label} preflight must match the planned candidate revision"
-            )
-        selected["commands"] = [
-            item
-            for item in selected["commands"]
-            if item[0] != name and not (name == "portable" and item[0] == "clients")
-        ]
-        selected["notes"].append(
-            f"Required candidate preflight passed {label} checks for {verified_sha}"
-        )
-    if (
-        decision
-        and selected["browser"]
-        and os.environ.get("RELEASE_BROWSER_VERIFIED_SHA") != decision["head"]
-    ):
-        raise ValueError("Browser preflight must match the planned candidate revision")
-    if decision and SYSTEM_REPLAY_BROWSER in selected["browser"]:
-        verified_sha = os.environ.get("RELEASE_SYSTEM_REPLAY_VERIFIED_SHA")
-        if not verified_sha:
-            raise ValueError("Required system replay candidate preflight is missing")
-        if verified_sha and (
-            not re.fullmatch(r"[a-f0-9]{40}", verified_sha)
-            or verified_sha != decision["head"]
-        ):
-            raise ValueError(
-                "System replay preflight must match the planned candidate revision"
-            )
-        if verified_sha:
-            selected["notes"].append(
-                f"Required candidate preflight passed system replay for {verified_sha}"
-            )
     output = ROOT / "test-results/fast"
     reports = output / (
         str(time.time_ns()) + "-" + str(os.environ.get("GITHUB_RUN_ATTEMPT", "local"))
@@ -1718,7 +1287,7 @@ def main(argv=None):
     text += "\n".join(
         f"- {row['name']}: {row['status']} ({row['seconds']}s)" for row in checks
     )
-    if selected["browser"] and not decision:
+    if selected["browser"]:
         text += "\n\nBrowser targets were planned but not run. Use --preflight to include them."
     text += "\n\nAfter lint, workflow and documentation checks, secrets, portable tests and PostgreSQL fixtures run concurrently. Every selected validation process is joined."
     text += f"\n\nFocused checks took {metrics['seconds']}s. Setup, build, deployment and runner queue are measured separately.\n"

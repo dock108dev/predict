@@ -76,8 +76,8 @@ The release checks active socket authentication from each enabled service
 before rolling the changed role configuration. An absent `archive.env`
 continues to leave the archive service disabled.
 
-The normal focused release still refuses pending migrations. The full maintenance
-path checks the ledger via the web reader, backs up through cluster bootstrap,
+An [eligible upgrade](hetzner.md#automatic-migration-eligibility) or authorized
+maintenance release checks the ledger via the web reader, backs up through cluster bootstrap,
 and applies pending SQL and grants through the one-off migration login. Newly
 introduced write paths need corresponding grants and disposable PostgreSQL tests.
 

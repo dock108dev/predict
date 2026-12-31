@@ -34,10 +34,10 @@ for required passes and exact optional skip reasons. A planned browser target
 has no result until its runner and evidence validation finish.
 
 When uncertainty remains, local checks expand to the registered behavior
-lanes. Release recovery expands to the union of focused rules, including
-deployment checks and Node clients. Full validation retains the complete
-standard inventory and [adds SQL obligations](../scripts/ci/pr_sql.py) outside
-the registered shards on PRs. These scopes differ. When adding a component,
+lanes. Full validation retains the complete standard inventory and
+[adds SQL obligations](../scripts/ci/pr_sql.py) outside the registered shards
+on PRs and combined main. Manual validation and publication without host
+access use the broad supplemental selection. These scopes differ. When adding a component,
 trace direct imports, child processes, fixtures, database consumers and
 browser routes. Add a failing one-file case, confirm the affected behavior
 fails for a plausible defect, then extend shared routing and check combinations.

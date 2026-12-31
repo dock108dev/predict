@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -32,14 +33,37 @@ def supplemental_sql(commands):
     ]
 
 
+def release_plan(base):
+    if base == "broad":
+        return plan(ROOT, [], broad=True)
+    if not re.fullmatch("[a-f0-9]{40}", base):
+        raise ValueError("Missing installed release comparison")
+    subprocess.run(
+        ["git", "merge-base", "--is-ancestor", base, "HEAD"], cwd=ROOT, check=True
+    )
+    paths = git_paths(
+        ROOT, "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"
+    )
+    return plan(ROOT, sorted(paths))
+
+
+def preview(base, selected):
+    return dict(
+        comparison=base,
+        paths=selected["paths"],
+        supplemental_sql=supplemental_sql(selected["commands"]),
+    )
+
+
 def pr_plan():
-    """Derive obligations from the verified merge, never from an uploaded command."""
+    """Derive obligations from the checkout, never from an uploaded command."""
+    if base := os.environ.get("RELEASE_BASE"):
+        return preview(base, release_plan(base))
     base = pr_identity()["base"]
     paths = sorted(
         git_paths(ROOT, "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--")
     )
-    targets = supplemental_sql(plan(ROOT, paths)["commands"])
-    return dict(comparison=base, paths=paths, supplemental_sql=targets)
+    return preview(base, plan(ROOT, paths))
 
 
 def main():

@@ -167,3 +167,69 @@ def test_restore_before_upgrade_preserves_retained_evidence_and_pauses(disposabl
             store.Store(db).migrate()
             assert ledger(db) == upgraded_ledger
             assert authoritative_rows(db) == prior_rows
+
+
+def test_delivery_upgrade_preserves_controls_and_recovers_without_replaying_writes(
+    disposable_socket, tmp_path, monkeypatch
+):
+    """Replay the actual 172 -> 173 transition, then a two-file candidate."""
+    from psycopg.errors import LockNotAvailable
+    import shutil
+
+    with empty_database() as original, empty_database() as recovered, store.connect(original) as db:
+        schema = store.Store(db)
+        schema.migrate(through='172_paper_reviewer.sql')
+        db.execute("""INSERT INTO data_runtime
+            (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,
+             dispatch,status,fingerprint,paused_sources,global_stopped)
+             VALUES ('fixture',1,now(),now(),'stopped','{}','{}',false,'{}',
+                     'fixture','["kalshi"]',true)""")
+        db.execute("INSERT INTO paper_rule(rules) VALUES ('{\"limit\": 7}')")
+        before = ledger(db)
+        target = ['-h', str(disposable_socket), '-p', '55432', '-U', 'prediction_arb']
+        dump = tmp_path / 'prior.dump'
+        subprocess.run(['pg_dump', *target, '-Fc', '-Z1', '-f', dump, original],
+                       check=True, timeout=30)
+        with store.connect(original) as busy, busy.transaction():
+            busy.execute('LOCK TABLE market_delivery_gap IN ACCESS SHARE MODE')
+            db.execute("SET lock_timeout='100ms'")
+            with pytest.raises(LockNotAvailable):
+                schema.migrate(through='173_delivery_context.sql')
+            assert ledger(db) == before
+        with db.transaction(force_rollback=True):
+            schema.migrate(through='173_delivery_context.sql')
+            db.execute('SELECT context FROM market_delivery_gap')
+        assert ledger(db) == before
+        schema.migrate(through='173_delivery_context.sql')
+        db.execute('SELECT context FROM market_delivery_gap')
+        db.execute("INSERT INTO paper_rule(prior_id,rules) SELECT id,'{\"limit\": 8}' FROM paper_rule")
+        # Reopen after a lost acknowledgement. The prior image must refuse
+        # the newer ledger even though the new column is nullable.
+        packaged = Path(store.__file__).with_name('migrations')
+        fixture = tmp_path / 'migrations'
+        shutil.copytree(packaged, fixture)
+        with monkeypatch.context() as local:
+            local.setattr(store, '__file__', str(tmp_path / 'store.py'))
+            for path in fixture.glob('*.sql'):
+                if path.name > '172_paper_reviewer.sql':
+                    path.unlink()
+            with pytest.raises(ValueError, match='outside the packaged history'):
+                schema.require_current_schema()
+            shutil.copy(packaged / '173_delivery_context.sql', fixture)
+            (fixture / '174_extra.sql').write_text('CREATE TABLE upgrade_marker (id int PRIMARY KEY)')
+            (fixture / '175_extra.sql').write_text('INSERT INTO upgrade_marker VALUES (1)')
+            with store.connect(original) as reopened:
+                next_release = store.Store(reopened)
+                assert next_release.pending_migrations() == 2
+                next_release.migrate()
+                next_release.migrate()
+                assert ledger(reopened) == packaged_ledger()
+                assert reopened.execute('SELECT * FROM upgrade_marker').fetchall() == [{'id': 1}]
+        subprocess.run(['pg_restore', *target, '--single-transaction', '--exit-on-error',
+                        '-d', recovered, dump], check=True, timeout=30)
+        with store.connect(recovered) as restored:
+            assert ledger(restored) == before
+            for connection, limits in ((restored, [7]), (db, [7, 8])):
+                assert connection.execute('SELECT global_stopped, paused_sources FROM data_runtime').fetchone() == {
+                    'global_stopped': True, 'paused_sources': ['kalshi']}
+                assert [r['rules']['limit'] for r in connection.execute('SELECT rules FROM paper_rule ORDER BY id')] == limits

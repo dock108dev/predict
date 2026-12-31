@@ -213,6 +213,7 @@
     "tests/test_ci_image_reporting.py",
     "tests/test_ci_reporting.py",
     "tests/test_ci_deploy.py",
+    "tests/test_ci_delivery.py",
     "tests/test_ci_staging.py",
     "tests/test_ci_environment.py",
     "tests/test_ci_affected.py",
