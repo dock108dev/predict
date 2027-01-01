@@ -9,6 +9,7 @@ from collections import defaultdict
 from datetime import timedelta
 from hashlib import sha256
 import json
+from time import monotonic
 import zlib
 
 import psycopg
@@ -24,6 +25,7 @@ from .store import stamp
 
 BATCH = 24
 TURN = 8
+TURN_SECONDS = 2
 PACKET_LIMIT = 4 * storage.MIB
 # Part of the existing study allocation. Neither publisher waits on consumer
 # locks. Leave space for an in-flight peer batch and its fault marker.
@@ -72,8 +74,9 @@ def recovery_room(db):
 
 
 def _capacity(db, size):
-    if size > _room(db):
-        raise DeliveryFault('delivery_capacity')
+    room = _room(db)
+    if size > room:
+        raise DeliveryFault('delivery_capacity', size, room)
 
 
 def _append(db, run_id, at, source, lane, members, references, mode):
@@ -107,7 +110,7 @@ def _context(step):
         detail['lane'] = step['lane']
     if step.get('source') in SOURCES:
         detail['source'] = step['source']
-    for key in ('packet', 'predecessor', 'ordinal'):
+    for key in ('packet', 'predecessor', 'ordinal', 'requested_bytes', 'room_bytes'):
         if key in step:
             detail[key] = step[key]
     origin = step.get('timer_origin')
@@ -123,6 +126,9 @@ def _gap(db, run_id, at, error, step):
     reason = 'delivery_' + type(error).__name__
     if isinstance(error, DeliveryFault) and error.args and error.args[0] in FAULTS:
         reason = error.args[0]
+        if reason == 'delivery_capacity' and len(error.args) == 3:
+            # Measure at refusal, before the capture savepoint rolls back.
+            step.update(requested_bytes=error.args[1], room_bytes=error.args[2])
     if reason.endswith('_capacity') or isinstance(error, BudgetStop):
         step['stage'] = 'budget'
     try:
@@ -218,10 +224,21 @@ def _matching_rows(rows, heads):
 def _batch(db, run_id, at, heads, rows, mode, source, lane):
     _reasons(db, heads, at)
     by_event = defaultdict(list)
-    for head in heads:
-        if event := head['game_link'].get('sgo_event_id'):
+    for index, head in enumerate(heads):
+        # A definitive rejection can only close an interval. Keep the
+        # original deadline inputs (expiry takes precedence), order and ID,
+        # without transporting a book and reference slate we cannot value.
+        if reason := head.get('reason') or head['book'].get('reason'):
+            book = {k: v for k, v in head['book'].items() if k.endswith('_valid_until')}
+            heads[index] = dict(view=head['view'], reason=reason, book=book,
+                                game_link=dict(sgo_start=head['game_link'].get('sgo_start')))
+        elif event := head['game_link'].get('sgo_event_id'):
             by_event[event].append(head)
-    refs = {event: _matching_rows(rows[event], group) for event, group in by_event.items()}
+    refs = {}
+    for event, group in by_event.items():
+        if event not in rows and source != 'exchange':
+            rows[event] = trading.read_event(db, event, bookmakers=trading.math.BEST_BOOKS, dashboard=True)
+        refs[event] = _matching_rows(rows[event], group)
     _append(db, run_id, at, source, lane, heads, refs, mode)
 
 
@@ -267,8 +284,6 @@ def _snapshot(db, run_id, at, source, events, lane='shared'):
                 current = identities[key]
                 if any(old.get(k) != current.get(k) for k in (*trading._DASHBOARD_OCCURRENCE, 'status')):
                     head['reason'] = 'occurrence_changed'
-                if event not in cache:
-                    cache[event] = trading.read_event(db, event, bookmakers=trading.math.BEST_BOOKS, dashboard=True)
             _batch(db, run_id, at, heads, cache, mode, source, lane)
 
 
@@ -493,9 +508,11 @@ def _read(db, run, at, step):
             raise DeliveryFault('delivery_cursor_missing')
         return False
     positions = {r['lane']: r['position'] for r in cursors}
+    deadline = monotonic() + TURN_SECONDS
     packets = db.execute("""SELECT * FROM public.market_delivery
         WHERE run_id=%s ORDER BY id LIMIT %s""", (run_id, TURN)).fetchall()
-    for packet in packets:
+    yielded = False
+    for count, packet in enumerate(packets, 1):
         lane = packet['lane']
         step.clear()
         step.update(operation='packet', stage='predecessor', packet=packet['id'], lane=lane,
@@ -505,6 +522,13 @@ def _read(db, run, at, step):
         step['stage'] = 'apply'
         _apply(db, run, packet, step)
         positions[lane] = packet['id']
+        # Commit a contiguous prefix before yielding to worker maintenance.
+        # A short read is evidence of a missing predecessor only if the
+        # entire fetched prefix was applied.
+        if count < len(packets) and monotonic() >= deadline:
+            packets = packets[:count]
+            yielded = True
+            break
     step.clear()
     step.update(operation='consumer', stage='acknowledge')
     if packets:
@@ -513,8 +537,8 @@ def _read(db, run, at, step):
             db.execute("""UPDATE public.market_delivery_cursor SET position=%s
                 WHERE run_id=%s AND lane=%s AND endpoint='consumed'""", (positions[lane], run_id, lane))
     published = dict(frontier(db, run_id))
-    if positions != published:
-        if len(packets) < TURN:
+    if yielded or positions != published:
+        if not yielded and len(packets) < TURN:
             step['stage'] = 'predecessor'
             missing = [lane for lane in LANES if positions.get(lane) != published.get(lane)]
             if len(missing) == 1:
@@ -533,7 +557,11 @@ def _read(db, run, at, step):
     timers = db.execute("""SELECT * FROM public.market_delivery_timer
         WHERE run_id=%s AND (due_at<%s OR (due_at=%s AND %s)) ORDER BY due_at,offer_id LIMIT %s""",
         (run_id, at, at, not (gap or stopped), TURN * BATCH)).fetchall()
-    for timer in timers:
+    for index, timer in enumerate(timers):
+        if index and monotonic() >= deadline:
+            step['stage'] = 'budget'
+            _check_budget(db)
+            return False
         _advance(db, run, timer, at, step, inclusive=not (gap or stopped))
         if gap or stopped:
             db.execute('DELETE FROM public.market_delivery_timer WHERE run_id=%s AND offer_id=%s',

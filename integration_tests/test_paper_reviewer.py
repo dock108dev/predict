@@ -676,7 +676,9 @@ class DeliveryRecovery(LatestBoardFixture):
 
             original = delivery()
             assert original['gap']['reason'] == 'delivery_capacity'
-            assert original['gap']['context']['stage'] == 'budget'
+            context = original['gap']['context']
+            assert context['stage'] == 'budget' and context['source'] == 'sportsbook'
+            assert context['requested_bytes'] > 0 > context['room_bytes']
             assert original['gap']['packets'] == original['gap']['timers'] == 0
             assert not availability_checks.claim_event(db)
             with db.transaction(force_rollback=True):
@@ -707,6 +709,35 @@ class DeliveryRecovery(LatestBoardFixture):
             assert db.execute('SELECT id FROM market_delivery WHERE run_id=%s', (rid,)).fetchone()['id'] == packets[-1]['id']
             update_offer(db, 1, '.48', '51')
             await self.fill(db, new)
+
+    async def test_slow_turn_preserves_order_and_compact_interruption(self):
+        from unittest.mock import patch
+        from app.storage import market_delivery
+        from app.storage.current_row_state import source_status
+
+        with self.connect() as db:
+            publish(db, alternate=True, minutes=90)
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
+            source_status(db.execute, 'sportsgameodds', dict(state='unavailable',
+                          reason_code='sgo_scan_interrupted'), now().isoformat())
+            market_delivery.revalue(db, now(), 'sportsbook')
+            first, second = db.execute('SELECT id,octet_length(witness) AS bytes FROM market_delivery ORDER BY id')
+            assert second['bytes'] < first['bytes'] // 2, (first, second)
+            assert not paper_control.read(db)['delivery_delayed']
+            with db.transaction(force_rollback=True):
+                db.execute("UPDATE market_delivery SET accepted_at=now()-interval '31 seconds'")
+                assert paper_control.read(db)['delivery_delayed']
+            with patch.object(market_delivery, 'TURN_SECONDS', 0):
+                assert market_opportunities.maintain(db)
+            assert not market_delivery.blocked(db, rid)
+            assert db.execute('SELECT id FROM market_delivery').fetchall() == [dict(id=second['id'])]
+            assert db.execute('SELECT 1 FROM market_opportunity_revision WHERE closed_at IS NULL').fetchone()
+            assert not availability_checks.claim_event(db)
+            assert market_opportunities.maintain(db)
+            assert market_delivery.drained(db, rid)
+            assert not paper_control.read(db)['delivery_delayed']
+            assert {r['close_reason'] for r in db.execute('SELECT close_reason FROM market_opportunity_revision')} == {
+                'reference_interrupted'}
 
     async def test_source_outage_invalidates_in_order_without_copying_the_board(self):
         from app.storage import market_delivery

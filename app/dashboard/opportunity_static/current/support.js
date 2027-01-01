@@ -1,4 +1,4 @@
-import {paperStatus,checkStatus} from './paper-review.js';
+import {paperStatus,checkStatus,watchPaperState} from './paper-review.js';
 import {byId, label, link, money, node, pairs, pct, readJSON, recordedDetails} from './workspace-ui.js';
 import {resultCollection} from './support-result.js';
 import {paperExecution} from './novig-paper-result.js';
@@ -41,24 +41,27 @@ const selected = Array.from(kind.options).find(option => query.has(option.value)
 if (selected) kind.value = selected.value;
 choose();
 
-async function status() {
+const status = watchPaperState(s => {
   const current = byId('current');
-  try {
-    const s = await readJSON('/api/paper-trading/state');
+  const focus = current.contains(document.activeElement) ? document.activeElement.href : null;
+  if (s) {
     current.textContent = [paperStatus(s), 'Collection ' + s.collection, 'Worker ' + s.worker].join(' · ');
     if (s.enabled) current.append(' · New checks ' + checkStatus(s).toLowerCase());
     current.append(node('br'), 'Checked ' + utc(s.as_of));
     if (s.worker_at) current.append(node('br'), 'Worker update ' + utc(s.worker_at));
+    if (s.delivery_delayed) current.append(node('br'), 'Delivery is at least 30 seconds behind.');
     for (const warning of s.blockers) current.append(node('br'), warning);
     if ((s.enabled || s.legacy) && s.expected_run) {
       current.append(node('br'), lookup('Inspect current delivery and incidents', {run:s.expected_run}));
     }
     for (const entry of s.schedules) current.append(node('br'), lookup('Inspect ' + entry.name, {campaign:entry.id}));
-  } catch {
+    if (focus) [...current.querySelectorAll('a')].find(a => a.href === focus)?.focus({preventScroll:true});
+  } else {
     current.textContent = 'Current status unavailable. Open Paper Trading to check before acting.';
   }
-}
-status();
+});
+void status();
+document.addEventListener('visibilitychange', () => {if (!document.hidden) void status();});
 document.querySelector('.support-summary nav').append(lookup('Paper capacity', {storage:'1'}));
 
 function article(title, ...content) {
@@ -68,22 +71,50 @@ function article(title, ...content) {
   return box;
 }
 
-function gapSummary(gap) {
-  const loss = gap.missed == null ? 'Missed offers unknown' : gap.missed + ' missed';
-  return node('p', [gap.venue, label(gap.reason), utc(gap.started_at),
-    gap.ended_at ? utc(gap.ended_at) : 'No recovery recorded', loss].join(' · '));
+function showGaps(block, gaps, periods, halt) {
+  const byId = new Map(periods.map(p => [p.id, p]));
+  const failures = new Map(gaps.filter(g => g.delivery).map(g => [g.run_id, g.reason]));
+  if (halt) failures.set(periods[0].id, halt.reason);
+  const groups = new Map();
+  for (const gap of gaps) {
+    const period = byId.get(gap.run_id) || periods[0];
+    const failure = failures.get(period.id);
+    // A halt and its operational marker describe one interruption.
+    // Preserve independent intervals, measured losses and the raw export.
+    if (failure && !gap.delivery && !gap.ended_at && gap.venue === 'all' && gap.missed == null &&
+        (gap.reason === 'delivery_halted' || gap.reason === failure)) continue;
+    const state = gap.ended_at ? 'Recovered' : period.stopped_at ? 'Period stopped' : 'Open at cutoff';
+    const key = [state, label(gap.venue), label(gap.reason)].join(' · ');
+    if (!groups.has(key)) groups.set(key, {open:state === 'Open at cutoff', entries:[]});
+    groups.get(key).entries.push({gap, end:gap.ended_at || period.stopped_at});
+  }
+  for (const [key, {open, entries}] of groups) {
+    const details = node('details');
+    details.open = open;
+    details.append(node('summary', key + ' · ' + entries.length));
+    for (const {gap, end} of entries) {
+      const loss = gap.missed == null ? 'Missed offers unknown' : gap.missed + ' missed';
+      const line = node('p', utc(gap.started_at) + (end ? ' – ' + utc(end) : '') + ' · ' + loss);
+      if (gap.run_id) line.append(' · ', lookup('Inspect period', {run:gap.run_id}));
+      details.append(line);
+    }
+    block.append(details);
+  }
 }
 
 function deliveryEvidence(block, delivery, stopped) {
   const gap = delivery.gap;
   if (gap) {
-    block.append(node('h3', stopped ? 'Delivery halted in this stopped period' : 'Delivery halted · New checks blocked'),
+    block.append(node('h3', stopped ? 'Delivery halted in this stopped period' : 'Delivery halted at evidence cutoff'),
       node('p', utc(gap.observed_at) + ' · ' + gap.reason + ' · Missed offers unknown'));
     const step = gap.context;
     if (step) {
       block.append(node('p', 'Rolled back · ' + label(step.operation) + ' · ' + label(step.stage)),
         facts({'Source':step.source, 'Lane':step.lane, 'Packet':step.packet, 'Predecessor':step.predecessor,
           'Member (from 0)':step.ordinal, 'Timer origin':step.timer_origin}));
+      if (step.room_bytes != null) block.append(facts({
+        'Requested bytes':step.requested_bytes, 'Room after reserve at failure (bytes)':step.room_bytes,
+      }));
     } else block.append(node('p', 'Failure step unavailable. Only the original reason was recorded.'));
     block.append(node('p', 'Retained packets · ' + gap.packets + ' · Timers · ' + gap.timers),
       node('p', 'Last committed positions · These IDs do not count missed offers.'));
@@ -107,10 +138,7 @@ function showPeriod(data) {
   }
   if (data.rules) block.append(recordedDetails('Saved rules and effective dates', data.rules));
   if (delivery) deliveryEvidence(block, delivery, p.stopped_at);
-  for (const gap of data.gaps) {
-    if (delivery?.gap && gap.reason === 'delivery_halted' && gap.missed == null) continue;
-    block.append(gapSummary(gap));
-  }
+  showGaps(block, data.gaps, [p], delivery?.gap);
   if (cut) block.append(node('p', 'Snapshot · ' + cut));
   const download = new URLSearchParams(data.paper ? {run:p.id, snapshot:'1', ...(cut ? {cut} : {})} :
     {run:p.id, export:'1'});
@@ -229,10 +257,7 @@ async function lookupEvidence() {
     if (data.periods) {
       output.append(node('h2', 'Coverage · ' + data.selection.start + ' through ' + data.selection.end + ' UTC'));
       if (!data.periods.length) output.append(node('p', 'No reviewer coverage recorded in this range.'));
-      for (const g of data.gaps) {
-        output.append(gapSummary(g));
-        if (g.delivery) output.append(lookup(g.stopped_at ? 'Inspect stopped period' : 'Inspect delivery halt', {run:g.run_id}));
-      }
+      showGaps(output, data.gaps, data.periods);
       for (const p of data.periods) output.append(lookup('Inspect delivery, incidents and recovery · ' +
         utc(p.started_at) + ' – ' + (p.stopped_at ? utc(p.stopped_at) : 'No stop recorded'), {run:p.id}));
     }

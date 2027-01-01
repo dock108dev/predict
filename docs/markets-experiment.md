@@ -136,14 +136,21 @@ scheduling tradeoff and the assumptions behind each simulation. See also
    A simulation cannot guarantee enough headroom for a particular slate.
 3. The delivery consumer uses one predecessor chain per venue, shared
    source updates and authority changes. It commits progress with the
-   revisions it creates. The check clock starts in the group's deferred
+   revisions it creates. After two seconds it can yield between packets
+   or timers, preserving the next predecessor. One operation can still
+   take longer. Grading and closing evidence use a separate collector
+   connection so they can finish while delivery continues.
+   The check clock starts in the group's deferred
    commit phase. Target both outbound starts within one second. Both
    independent checks must finish within five seconds.
    Only the selected winner may obtain a separate execution book. Its own
    five seconds start at the saved verdict, subject to earlier exclusive
    expiries. One fill per run and game remains the constraint.
 4. The delivery queue and timers have a 32 MiB sublimit inside the existing
-   128 MiB study budget. A damaged packet, missing predecessor or exhausted
+   128 MiB study budget. A publication already invalidated by the source
+   carries its closure reason, identity and expiry inputs without the
+   unused book and reference prices. Positive and potentially eligible
+   inputs keep their full valuation evidence. A damaged packet, missing predecessor or exhausted
    capacity can halt delivery. Preserve the gap and evidence. Inspect the
    last contiguous input and storage runway. A restart can resume intact
    unacknowledged work. Never clear a gap to claim completeness or resend an

@@ -164,6 +164,32 @@ export function paperStatus(state) {
   return state.schedules.length?'Earlier schedule active':'Off';
 }
 
+// Refresh only the current operating state. Dated evidence, exports and
+// settings drafts keep their own snapshots. Manual reads supersede a poll.
+export function watchPaperState(render) {
+  let request, timer;
+  async function read() {
+    clearTimeout(timer);
+    request?.abort();
+    const controller=request=new AbortController();
+    const limit=setTimeout(()=>controller.abort(),12000);
+    let state=null;
+    try {
+      state=await readJSON('/api/paper-trading/state',{signal:controller.signal});
+    } catch {
+      // An unavailable read must never clear a blocker or confirm readiness.
+    } finally {
+      clearTimeout(limit);
+    }
+    if (request===controller) {
+      timer=setTimeout(()=>{if (!document.hidden) void read();},15000);
+      render(state);
+    }
+    return state;
+  }
+  return read;
+}
+
 export function checkStatus(state,failed=false) {
   if (failed) return 'Unconfirmed';
   if (state.halted_at) return 'Blocked';

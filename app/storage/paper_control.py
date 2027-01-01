@@ -115,10 +115,18 @@ def read(db):
     if pressure:
         blockers.append('Storage pressure blocks new checks.')
     halt = None
+    delayed = False
     if active and run['policy'] in ('markets-1', 'markets-2'):
         halt = db.execute('SELECT observed_at,reason FROM public.market_delivery_gap WHERE run_id=%s',
                           (run['id'],)).fetchone()
-        if halt:
+        if not halt:
+            # Queue age is independent of admission and historical gaps.
+            delayed = bool(db.execute("""SELECT 1 FROM public.market_delivery
+                WHERE run_id=%s AND accepted_at <= %s - interval '30 seconds'
+                UNION ALL SELECT 1 FROM public.market_delivery_timer
+                WHERE run_id=%s AND due_at <= %s - interval '30 seconds' LIMIT 1""",
+                (run['id'], at, run['id'], at)).fetchone())
+        else:
             blockers.append('Offer delivery halted. New checks are blocked.')
             if halt['reason'] == 'delivery_capacity' and not market_delivery.recovery_room(db):
                 blockers.append('Delivery needs more room. Check Paper capacity in Support.')
@@ -150,7 +158,7 @@ def read(db):
             blockers.append(f'{name} source {", ".join(sorted(states))}.')
     return dict(enabled=enabled, automatic=automatic, legacy=legacy, schedules=schedules,
                 expected_run=run['id'] if run else None, worker=worker, collection=collection,
-                halted_at=halt['observed_at'].isoformat() if halt else None,
+                delivery_delayed=delayed, halted_at=halt['observed_at'].isoformat() if halt else None,
                 worker_at=worker_at.isoformat() if worker_at else None, pressure=pressure,
                 health=lanes, as_of=at.isoformat(), blockers=blockers,
                 held_objects=objects.get('held'), collection_at=runtime['heartbeat_at'],

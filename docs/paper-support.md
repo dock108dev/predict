@@ -57,6 +57,12 @@ revision, scheduling, comparison and conversion pages are retired.
 A halt blocks new checks across both exchanges. The period shows the first
 recorded failure in UTC. A stopped period retains its interruption even when
 a later period is healthy. Stop ends coverage without proving recovery.
+Expand each source and reason to see intervals that recovered, remained
+open at the evidence cutoff or ended with a stopped period. The display
+combines each delivery failure with its uncounted operational marker.
+Exports preserve both records. A newer status read can supersede the
+snapshot for current operations.
+
 Published and consumed IDs identify committed positions within each lane.
 Retained packet and timer counts describe outstanding evidence. Neither the
 counts nor a difference between IDs measures missed offers.
@@ -64,7 +70,10 @@ counts nor a difference between IDs measures missed offers.
 A capture can fail before it receives a packet ID. A consumer failure can
 roll back earlier packets and members in the same turn. Read the failed
 stage, source, lane, packet, predecessor, zero-based member or timer origin
-where available. Older records may only identify a class. A missing field
+where available. New delivery capacity failures record requested bytes and
+room after the reserve at refusal. A negative value means the reserve was
+already encroached on. A later capacity read can differ after rollback or
+queue progress. Older records may only identify a class. A missing field
 cannot establish the failing input. The JSON and ZIP manifest retain the
 original counter as `recorded_missed` for operational gaps. Unmeasured
 losses appear as `missed: null`. Preserve the original files and use the
