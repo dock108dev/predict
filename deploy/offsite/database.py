@@ -156,7 +156,7 @@ def sync_directory(path: Path):
         os.close(directory)
 
 
-def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
+def spool_backup(connection, spool: Path, recipient: Path, *, now: datetime, source: Path | None,
                  source_identity: str | None, joint=None) -> bool:
     if spool.exists():
         return True
@@ -174,9 +174,9 @@ def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
     try:
         with os.fdopen(descriptor, "wb") as output:
             if joint is not None:
-                root, day, connection, objects, storage, timings = joint
+                root, objects, storage, timings = joint
                 dependencies = checkpoint.encrypt_checkpoint(
-                    root, day, connection, output, recipient, objects, timings,
+                    root, now.date(), connection, output, recipient, objects, timings,
                 )
             elif source is None:
                 encrypt_daily(output, recipient)
@@ -205,6 +205,14 @@ def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
                     "INSERT OR REPLACE INTO checkpoint_seal (object_key, sha256, bytes, dependencies) VALUES (?,?,?,?)",
                     (object_key(spool.name), digest, length, json.dumps(dependencies)),
                 )
+        if source is None:
+            # Commit the job start before publishing the spool. A transfer
+            # retry must never advance the snapshot's lower bound.
+            with connection:
+                connection.execute(
+                    "INSERT OR REPLACE INTO daily_capture VALUES (?, ?)",
+                    (object_key(spool.name), int(now.timestamp()) * 1_000_000_000),
+                )
         os.link(staging, spool)
         sync_directory(spool.parent)
     finally:
@@ -212,7 +220,7 @@ def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
     return True
 
 
-def verified(connection: sqlite3.Connection, key: str) -> bool:
+def has_receipt(connection: sqlite3.Connection, key: str) -> bool:
     return connection.execute(
         "SELECT 1 FROM offsite_database WHERE object_key = ?", (key,),
     ).fetchone() is not None
@@ -361,11 +369,56 @@ def database_receipt(row: sqlite3.Row) -> bool:
         return False
 
 
+def capture_ns(connection, key):
+    """Earliest daily snapshot time, or the validated immutable dump's final write."""
+    if key.startswith("databases/daily/"):
+        day = datetime.fromisoformat(key.split("/")[-1][:10]).replace(tzinfo=timezone.utc)
+        midnight = int(day.timestamp()) * 1_000_000_000
+        # Retention preview also runs read-only against pre-upgrade ledgers.
+        if connection.execute("PRAGMA table_info(daily_capture)").fetchone():
+            row = connection.execute("SELECT started_ns FROM daily_capture WHERE object_key=?", (key,)).fetchone()
+            if row and type(row[0]) is int and midnight <= row[0] < midnight + 86_400_000_000_000:
+                return row[0]
+        return midnight
+
+    digest = key.split("/")[-1].removesuffix(".dump.cms")
+    times = set()
+    for (identity,) in connection.execute(
+        "SELECT source_identity FROM offsite_migration_source WHERE sha256=? AND archive_valid=1", (digest,),
+    ):
+        try:
+            name, _, _, _, modified, _ = json.loads(identity)
+            if not MIGRATION_NAME.fullmatch(name) or type(modified) is not int or modified <= 0:
+                return None
+        except (TypeError, ValueError):
+            return None
+        times.add(modified)
+    return times.pop() if len(times) == 1 else None
+
+
+def superseded(connection, key, latest_ns):
+    stamp = capture_ns(connection, key)
+    if stamp is None:
+        # Even an undated dump existed by verification. This upper bound
+        # can expire it, but can never make it a replacement for another.
+        verified_at, = connection.execute(
+            "SELECT verified_at FROM offsite_database WHERE object_key=?", (key,),
+        ).fetchone()
+        try:
+            verified = datetime.fromisoformat(verified_at)
+            if verified.tzinfo is None:
+                return False
+            stamp = (int(verified.timestamp()) + 1) * 1_000_000_000
+        except (TypeError, ValueError, OverflowError):
+            return False
+    return latest_ns > stamp
+
+
 def active_backups(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     rows = connection.execute(
         """SELECT object_key, sha256, bytes, verified_at, retirement_started_at
            FROM offsite_database WHERE retired_at IS NULL
-           ORDER BY verified_at DESC, (object_key LIKE 'databases/daily/%') DESC, object_key""",
+           ORDER BY object_key DESC""",
     )
     return [row for row in rows if database_receipt(row)]
 
@@ -406,13 +459,14 @@ def latest_only(state):
     return True
 
 
-def rotate_database_backups(connection: sqlite3.Connection, storage, result: dict, *, preview=False) -> bool:
+def rotate_database_backups(connection: sqlite3.Connection, storage, result: dict, *,
+                            preview=False, root=None, migrations=()) -> bool:
     latest = result.get("latest_only", False)
     count = 1 if latest else DATABASE_BACKUPS_TO_KEEP
     receipts = active_backups(connection)
     eligible = [row for row in receipts if qualified_backup(connection, row["object_key"])]
     result["unqualified_backups"] = [row["object_key"] for row in receipts if row not in eligible]
-    result["last_verified_backup_at"] = eligible[0]["verified_at"] if eligible else None
+    result["last_verified_backup_at"] = max((row["verified_at"] for row in eligible), default=None)
     pinned = set() if latest else {row[0] for row in connection.execute("SELECT identity FROM checkpoint_baseline")}
     complete = [row for row in eligible if row["retirement_started_at"] is None and row["object_key"] not in pinned]
     # Verifying an older migration today must not push the newest daily
@@ -425,10 +479,15 @@ def rotate_database_backups(connection: sqlite3.Connection, storage, result: dic
                        key=lambda row: row["object_key"], default=None)
     if newest_joint is not None and newest_joint != newest_daily:
         kept.append(newest_joint)
-    # A newly verified rollback dump can be newer than today's checkpoint.
-    # Keep it until the next daily, without displacing that checkpoint.
-    if latest and complete and complete[0]["object_key"].startswith("databases/migrations/"):
-        kept.append(complete[0])
+    # Keep tied and uncertain migration captures until a strictly
+    # later point is complete, regardless of transfer order.
+    times = {row["object_key"]: capture_ns(connection, row["object_key"]) or 0 for row in complete}
+    latest_ns = max(times.values(), default=0)
+    complete.sort(key=lambda row: times[row["object_key"]], reverse=True)
+    for row in complete:
+        key = row["object_key"]
+        if key.startswith("databases/migrations/") and not superseded(connection, key, latest_ns):
+            kept.append(row)
     kept += [row for row in complete if row not in kept][:max(0, count - len(kept))]
     retire = [row for row in reversed(eligible) if row not in kept and row["object_key"] not in pinned]
     if preview:
@@ -443,17 +502,38 @@ def rotate_database_backups(connection: sqlite3.Connection, storage, result: dic
         retire = []
     suspect = None
     try:
-        if result["retirement_pending_reason"]:
+        if retire or result["retirement_pending_reason"]:
             for replacement in kept:
                 verify_remote_backup(storage, replacement)
-        for old in retire:
-            for newer in kept:
-                verify_remote_backup(storage, newer)
+        # Reclaim verified backfills while the remote pair still exists.
+        # If the deploy lock is busy, leave both copies for the next run.
+        if migrations:
+            receipts = {row["object_key"]: row for row in eligible if row["retirement_started_at"] is None}
+            reclaim_verified_migrations(root, storage, migrations, result, receipts)
+        pending = {entry.key for entry in migrations if entry.path.name in result["local_migrations_pending"]}
+        for index, old in enumerate(retire):
             key = old["object_key"]
+            if key in pending and old["retirement_started_at"] is None:
+                continue
+            if index:
+                for replacement in kept:
+                    verify_remote_backup(storage, replacement)
             has_dump, has_checksum = verify_remote_backup(
                 storage, old, partial=old["retirement_started_at"] is not None,
             )
 
+            # A legacy job may have recorded intent against the wrong
+            # migration. Rescue an intact pair after complete readback.
+            if (has_dump and old["retirement_started_at"] is not None
+                    and key.startswith("databases/migrations/") and not superseded(connection, key, latest_ns)):
+                if preview:
+                    result["would_keep"].append(key)
+                else:
+                    with connection:
+                        connection.execute(
+                            "UPDATE offsite_database SET retirement_started_at=NULL WHERE object_key=?", (key,),
+                        )
+                continue
             if preview:
                 result["would_retire"].append(key)
                 continue
@@ -508,19 +588,14 @@ def review_retention(state, storage, *, apply=False):
     return result
 
 
-def reclaim_verified_migrations(root, connection, storage, migrations, result):
+def reclaim_verified_migrations(root, storage, migrations, result, receipts):
     protected = migrations[:LOCAL_MIGRATION_BACKUPS_TO_KEEP]
     older = migrations[LOCAL_MIGRATION_BACKUPS_TO_KEEP:]
-    receipts = {row["object_key"]: row for row in active_backups(connection)
-                if row["object_key"] in result["kept"]}
     uploaded = {receipt["key"] for receipt in result["uploaded"]}
-    reclaimed = {item["file"] for item in result["local_migrations_reclaimed"]}
     for candidate in older:
         source = candidate.path
         key = candidate.key
-        if connection.execute("SELECT 1 FROM checkpoint_baseline WHERE identity=?", (source.name,)).fetchone():
-            continue
-        if source.name in reclaimed or key not in receipts:
+        if source.name not in result["local_migrations_pending"] or key not in receipts:
             continue
         try:
             if key not in uploaded:
@@ -536,11 +611,6 @@ def reclaim_verified_migrations(root, connection, storage, migrations, result):
                         raise ValueError("migration backup changed after validation")
                 source.unlink()
                 sync_directory(source.parent)
-        except RetentionBlocked as error:
-            result["retention_blocked"] = str(error)
-            result["deferred"].append(f"database retention: {error}")
-            result["kept"].remove(key)
-            return False
         except (OSError, ValueError):
             reason = "local migration reclaim: source changed, unavailable, or deploy lock busy"
             if reason not in result["deferred"]:
@@ -550,25 +620,28 @@ def reclaim_verified_migrations(root, connection, storage, migrations, result):
             {"file": source.name, "offsite_key": key, "bytes": details.st_size},
         )
         result["local_migrations_pending"].remove(source.name)
-    return True
 
 
 def migration_to_upload(connection, migrations, result):
     if not migrations:
         return None
     newest = migrations[0]
-    if not verified(connection, newest.key):
-        return newest
-    reclaimed = {item["file"] for item in result["local_migrations_reclaimed"]}
     older = migrations[LOCAL_MIGRATION_BACKUPS_TO_KEEP:]
     # A questionable active receipt is not a retired key. Leave its source
     # pending instead of regenerating ciphertext for an existing object.
     active = {row["object_key"] for row in connection.execute(
         "SELECT object_key FROM offsite_database WHERE retired_at IS NULL",
     )}
-    pinned = {row[0] for row in connection.execute("SELECT identity FROM checkpoint_baseline")}
+    if newest.key not in active:
+        if not has_receipt(connection, newest.key):
+            return newest
+        # A retired receipt records history only. Repair the required copy
+        # unless a complete, strictly newer recovery point covers it.
+        latest_ns = max((capture_ns(connection, key) or 0 for key in result["kept"]), default=0)
+        if not superseded(connection, newest.key, latest_ns):
+            return newest
     return next((row for row in reversed(older)
-                 if row.path.name not in reclaimed | pinned and row.key not in active), None)
+                 if row.path.name in result["local_migrations_pending"] and row.key not in active), None)
 
 
 def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict:
@@ -610,6 +683,9 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS checkpoint_seal "
                 "(object_key TEXT PRIMARY KEY, sha256 TEXT, bytes INTEGER, dependencies TEXT NOT NULL)"
+            )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS daily_capture (object_key TEXT PRIMARY KEY, started_ns INTEGER NOT NULL)"
             )
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(offsite_database)")}
             for column in ("retirement_started_at", "retired_at"):
@@ -657,7 +733,7 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
             entry.path.name for entry in migrations[LOCAL_MIGRATION_BACKUPS_TO_KEEP:] if entry.path.name not in pinned
         ]
 
-        if not rotate_database_backups(connection, storage, result):
+        if not rotate_database_backups(connection, storage, result, root=root, migrations=migrations):
             return result
         for staging in spool_directory.glob("*.dump.partial"):
             if SPOOL_NAME.fullmatch(staging.with_suffix(".cms").name):
@@ -687,11 +763,9 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                     return result
             if receipt is not None:
                 result["uploaded"].append(receipt)
-                if not rotate_database_backups(connection, storage, result):
+                if not rotate_database_backups(connection, storage, result, root=root, migrations=migrations):
                     return result
 
-        if not reclaim_verified_migrations(root, connection, storage, migrations, result):
-            return result
         migration = migration_to_upload(connection, migrations, result)
         daily = spool_directory / f"daily-{now.date()}.dump.cms"
         if migration is None:
@@ -714,9 +788,9 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                     else:
                         spool = daily
 
-                    if backup_kind == "daily" and verified(connection, object_key(joint_daily.name)):
+                    if backup_kind == "daily" and has_receipt(connection, object_key(joint_daily.name)):
                         continue
-                    plain_done = backup_kind == "daily" and verified(connection, object_key(daily.name))
+                    plain_done = backup_kind == "daily" and has_receipt(connection, object_key(daily.name))
                     if plain_done and (not coordinated.is_file() or "checkpoint_error" in result):
                         continue
                     if backup_kind == "daily" and joint_daily.exists():
@@ -730,8 +804,10 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                         try:
                             objects = checkpoint.check_budget(root, storage, object_key(joint_daily.name), 0)
                             result["checkpoint_seconds"] = {}
-                            joint = (root, now.date(), connection, objects, storage, result["checkpoint_seconds"])
-                            if not spool_backup(joint_daily, recipient, source=None, source_identity=None, joint=joint):
+                            joint = (root, objects, storage, result["checkpoint_seconds"])
+                            if not spool_backup(
+                                connection, joint_daily, recipient, now=now, source=None, source_identity=None, joint=joint,
+                            ):
                                 raise checkpoint.CapacityError("Insufficient checkpoint runway")
                             spool = joint_daily
                         except Exception as error:
@@ -743,7 +819,7 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                             if not may_start_backup(result):
                                 break
                     if spool != joint_daily and not spool_backup(
-                        spool, recipient, source=source, source_identity=identity,
+                        connection, spool, recipient, now=now, source=source, source_identity=identity,
                     ):
                         result["deferred"].append(f"{backup_kind}: insufficient disk headroom")
                         continue
@@ -758,9 +834,6 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                 return result
             if receipt is not None:
                 result["uploaded"].append(receipt)
-                if not rotate_database_backups(connection, storage, result):
+                if not rotate_database_backups(connection, storage, result, root=root, migrations=migrations):
                     return result
-                if backup_kind == "migrations":
-                    if not reclaim_verified_migrations(root, connection, storage, migrations, result):
-                        return result
     return result

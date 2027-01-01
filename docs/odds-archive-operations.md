@@ -92,10 +92,10 @@ recovery material. Bootstrap the timer once with `deploy/offsite/install.sh
 --enable` from the checked release. Disabling `predict-r2-upload.timer`
 also disables the release's upload trigger.
 
-The job uploads the newest never-verified pre-migration backup first. Once that
-copy has a receipt, each run can upload one older local dump that still needs
-off-host verification. It also keeps one consistent online PostgreSQL dump per
-UTC day. The online dump uses a PostgreSQL
+The job prioritizes the newest usable pre-migration dump if it has never
+been uploaded or its remote pair was retired while still required. Otherwise
+each run can upload one older local dump that needs off-host verification.
+It also keeps one consistent online PostgreSQL dump per UTC day. The online dump uses a PostgreSQL
 snapshot so it can proceed during an ordinary deployment. OpenSSL encrypts the dumps before upload
 using AES-256-GCM and the recovery certificate. Transfer retries use the
 same sealed bytes. The worker also uploads closed UTC days of routine odds
@@ -149,14 +149,36 @@ sudo python3 /srv/predict/r2/uploader.pyz --retire-database apply
 
 This mode can retire pre-existing offsite database pairs, including formerly
 pinned ones. It preserves the latest daily and the last coordinated point
-when a newer database-only fallback exists. A subsequently verified migration
-stays protected until the next daily or migration. A confirmed coordinated
-copy supersedes a plain daily from the same date. Every retirement requires
-a complete replacement. Interrupted deletions resume under the same checks.
+when a newer database-only fallback exists. A confirmed coordinated copy
+supersedes a plain daily from the same date. A migration stays protected until a strictly later
+qualified recovery point exists. Every retirement requires a complete
+replacement. Interrupted deletions resume under the same checks.
 Neither command creates uploads, changes the local migration rollback policy,
 nor removes original evidence, market packs, odds shards or receipt history.
 Removing the policy file restores the default for future runs. Previously
-retired remote objects remain retired.
+retired daily objects stay retired.
+
+**Recovery order.** Use the final write time in the validated immutable
+migration file identity, retained even after local reclaim. For a daily or
+coordinated dump, the uploader records the UTC job start before publishing
+the sealed spool. This is a lower bound on the snapshot time. Retries keep
+that bound. For older daily spools and receipts use midnight UTC on the
+key date. Keep ties. Conflicting or unreadable migration timestamps cannot
+displace another point. A later capture can supersede an undated, validated
+dump once it is later than even that dump's verification time. Leave
+unqualified archives for private review.
+
+**After an incorrect retirement.** Check the deployed uploader, timer,
+private `--status` report, local pair and receipts. A retired row is history.
+If the newest validated local dump lacks an active copy and no later point
+covers it, the next normal job encrypts it again and verifies both objects.
+A late backfill can be reclaimed locally after verification and retired
+in that same run. A busy deploy lock leaves the pair for retry. Compare
+the local SHA-256 to the migration key and verify the complete ciphertext
+and sidecar against the current receipt. A new encryption can change the
+ciphertext digest. Check the next run for repeated transfers. On a mismatch
+or capacity refusal preserve the sources, spool and ledger. Investigate the
+reported block without deleting objects or raising the peak allocation.
 
 ### Coordinated daily protection
 

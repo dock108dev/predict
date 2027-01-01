@@ -28,6 +28,7 @@ DAILY_BYTES = b"PGDMP\r\n\x00 encrypted daily fixture\n"
 class FakeBucket:
     def __init__(self, *, interrupt: str | None = None):
         self.values: dict[str, bytes] = {}
+        self.accepted: dict[str, bytes] = {}
         self.attempts: list[str] = []
         self.interrupt = interrupt
         self.interrupt_delete: str | None = None
@@ -37,6 +38,7 @@ class FakeBucket:
         data = source.read_bytes()
         self.attempts.append(key)
         assert self.values.setdefault(key, data) == data
+        self.accepted[key] = data
         if self.interrupt is not None and key.endswith(self.interrupt):
             self.interrupt = None
             raise OSError("readback interrupted after accepting upload")
@@ -248,6 +250,7 @@ def existing_backups(backup_root):
     backups.mkdir()
     migration = backups / "before-migration.fixture.dump"
     migration.write_bytes(b"old migration dump retained locally")
+    os.utime(migration, (1, 1))
     migration_key = f"databases/migrations/{hashlib.sha256(migration.read_bytes()).hexdigest()}.dump.cms"
     oldest_daily = "databases/daily/2026-12-01.dump.cms"
     recent_daily = "databases/daily/2026-12-02.dump.cms"
@@ -304,7 +307,7 @@ def test_migration_backlog_drains_one_per_run_without_losing_latest_daily(backup
             {"file": source.name, "offsite_key": key, "bytes": len(expected)},
         ]
         assert not source.exists()
-        assert decrypt(storage.values[key], recovery_certificate) == expected
+        assert decrypt(storage.accepted[key], recovery_certificate) == expected
         assert daily in report["kept"] and daily in storage.values
     assert database.migration_files(root) == [newest, migrations[-2][0]]
     idle = database.upload_database(root, storage, ledger, now=NOW)
@@ -383,8 +386,8 @@ def test_retired_copy_is_reverified_off_host_before_removing_local_source(backup
         {"file": old.name, "offsite_key": key, "bytes": len(original)},
     ]
     assert not old.exists()
-    assert decrypt(storage.values[key], recovery_certificate) == original
-    assert key in report["kept"]
+    assert decrypt(storage.accepted[key], recovery_certificate) == original
+    assert key in report["retired"] and key not in storage.values
     for _ in range(2):
         assert not database.upload_database(root, storage, ledger, now=at)["uploaded"]
 
@@ -1041,3 +1044,166 @@ def test_latest_only_keeps_joint_during_later_fallback_and_migration(coordinated
         result = database.upload_database(root, storage, ledger, now=current)
         assert set(result["kept"]) == {joint, f"databases/daily/{current.date()}.dump.cms"}
     assert joint not in storage.deletions
+
+
+def test_late_backfill_cannot_retire_newer_migration(backup_root, recovery_certificate):
+    root, ledger = backup_root
+    (root / "r2" / database.RETENTION).write_text("latest")
+    storage = FakeBucket()
+    daily, = database.upload_database(root, storage, ledger, now=NOW)["kept"]
+    oldest, middle, newest = [write_migration(root, int(NOW.timestamp()) + offset)
+                              for offset in (1, 2, 3)]
+    at = NOW + timedelta(minutes=1)
+    first = database.upload_database(root, storage, ledger, now=at)
+    assert set(first["kept"]) == {daily, newest[1]}
+    second = database.upload_database(root, storage, ledger, now=at)
+    assert second["local_migrations_reclaimed"][0]["file"] == oldest[0].name
+    assert not oldest[0].exists() and middle[0].exists()
+    assert set(second["kept"]) == {daily, newest[1]}
+    assert decrypt(storage.values[newest[1]], recovery_certificate) == newest[0].read_bytes()
+    assert database.upload_database(root, storage, ledger, now=at)["uploaded"] == []
+
+
+def test_retired_newest_migration_is_repaired_until_next_daily(backup_root):
+    root, ledger = backup_root
+    (root / "r2" / database.RETENTION).write_text("latest")
+    storage = FakeBucket()
+    database.upload_database(root, storage, ledger, now=NOW)
+    source, key = write_migration(root, int(NOW.timestamp()) + 1)
+    at = NOW + timedelta(minutes=1)
+    database.upload_database(root, storage, ledger, now=at)
+    with sqlite3.connect(ledger) as connection:
+        connection.execute("UPDATE offsite_database SET retired_at=verified_at WHERE object_key=?", (key,))
+    storage.values.pop(key)
+    storage.values.pop(database.checksum_key(key))
+    repaired = database.upload_database(root, storage, ledger, now=at)
+    assert [r["key"] for r in repaired["uploaded"]] == [key]
+    assert key in repaired["kept"] and source.exists()
+    later = NOW + timedelta(days=1)
+    assert key in database.upload_database(root, storage, ledger, now=later)["retired"]
+    assert not database.upload_database(root, storage, ledger, now=later)["uploaded"]
+
+
+def test_retried_daily_keeps_capture_time_and_legacy_preview_is_conservative(backup_root):
+    root, _ = backup_root
+    state = root / "r2"
+    ledger = state / "uploads.sqlite3"
+    (state / "upload.lock").touch()
+    (state / database.RETENTION).write_text("latest")
+    storage = FakeBucket(interrupt=".sha256.json")
+    with pytest.raises(OSError, match="readback interrupted"):
+        database.upload_database(root, storage, ledger, now=NOW)
+    _, key = write_migration(root, int(NOW.timestamp()) + 1)
+    at = NOW + timedelta(minutes=1)
+    result = database.upload_database(root, storage, ledger, now=at)
+    daily = "databases/daily/2026-12-03.dump.cms"
+    assert set(result["kept"]) == {daily, key}
+    with sqlite3.connect(ledger) as connection:
+        connection.execute("DROP TABLE daily_capture")
+    assert set(database.review_retention(state, storage)["would_keep"]) == {daily, key}
+    with sqlite3.connect(ledger) as connection:
+        connection.execute("UPDATE offsite_migration_source SET source_identity='unknown'")
+        connection.execute("UPDATE offsite_database SET verified_at=?", (at.isoformat(),))
+    assert set(database.review_retention(state, storage)["would_keep"]) == {daily, key}
+    assert not storage.deletions
+    later = NOW + timedelta(days=1)
+    assert key in database.upload_database(root, storage, ledger, now=later)["retired"]
+    assert database.upload_database(root, storage, ledger, now=later)["uploaded"] == []
+
+
+def test_later_joint_supersedes_migration_only_after_readback(coordinated):
+    root, storage, ledger = coordinated
+    (root / "r2" / database.RETENTION).write_text("latest")
+    source, key = write_migration(root, int(NOW.timestamp()) - 5)
+    storage.interrupt = ".joint.dump.cms.sha256.json"
+    with pytest.raises(OSError, match="readback interrupted"):
+        database.upload_database(root, storage, ledger, now=NOW)
+    assert key in storage.values and not storage.deletions
+    report = database.upload_database(root, storage, ledger, now=NOW)
+    assert report["kept"] == ["databases/daily/2026-12-03.joint.dump.cms"]
+    assert report["retired"] == [key] and source.exists()
+    assert not database.upload_database(root, storage, ledger, now=NOW)["uploaded"]
+
+
+def test_latest_cap_refusal_keeps_recovery_pair_and_retries_same_spool(coordinated):
+    root, storage, ledger = coordinated
+    (root / "r2" / database.RETENTION).write_text("latest")
+    daily, = database.upload_database(root, storage, ledger, now=NOW)["kept"]
+    old, _ = write_migration(root, int(NOW.timestamp()) + 1)
+    new, key = write_migration(root, int(NOW.timestamp()) + 2)
+    budget = root / "r2" / checkpoint.BUDGET
+    budget.write_text(str(sum(storage.inventory().values())))
+    previous = storage.values.copy()
+    at = NOW + timedelta(minutes=1)
+    result = database.upload_database(root, storage, ledger, now=at)
+    assert result["checkpoint_error"] == "peak_budget_exceeded"
+    assert database.migration_files(root) == [new, old]
+    assert storage.values == previous and not storage.deletions
+    spool, = (root / "r2/database-spool").glob("*.dump.cms")
+    sealed = spool.read_bytes()
+    budget.write_text("1000000")
+    assert set(database.upload_database(root, storage, ledger, now=at)["kept"]) == {daily, key}
+    assert storage.values[key] == sealed and not spool.exists()
+
+
+def test_interrupted_legacy_retirement_rescues_intact_newest_pair(backup_root):
+    root, ledger = backup_root
+    (root / "r2" / database.RETENTION).write_text("latest")
+    storage = FakeBucket()
+    daily, = database.upload_database(root, storage, ledger, now=NOW)["kept"]
+    _, key = write_migration(root, int(NOW.timestamp()) + 1)
+    at = NOW + timedelta(minutes=1)
+    database.upload_database(root, storage, ledger, now=at)
+    with sqlite3.connect(ledger) as connection:
+        connection.execute("UPDATE offsite_database SET retirement_started_at=verified_at WHERE object_key=?", (key,))
+    before = storage.attempts.copy()
+    report = database.upload_database(root, storage, ledger, now=at)
+    assert set(report["kept"]) == {daily, key}
+    assert not report["retirement_pending"] and not storage.deletions
+    assert storage.attempts == before
+
+
+@pytest.mark.parametrize("sidecar", [False, True])
+def test_damaged_newest_blocks_backfill_reclaim_and_retirement(backup_root, sidecar):
+    root, ledger = backup_root
+    (root / "r2" / database.RETENTION).write_text("latest")
+    storage = FakeBucket()
+    database.upload_database(root, storage, ledger, now=NOW)
+    (old, old_key), _, (_, key) = [write_migration(root, int(NOW.timestamp()) + i) for i in (1, 2, 3)]
+    at = NOW + timedelta(minutes=1)
+    database.upload_database(root, storage, ledger, now=at)
+    damaged = database.checksum_key(key) if sidecar else key
+    original = storage.values.pop(damaged)
+    blocked = database.upload_database(root, storage, ledger, now=at)
+    assert blocked["retention_blocked"] == f"{damaged}: remote checksum mismatch"
+    assert old.exists() and old_key in storage.values and not storage.deletions
+    storage.values[damaged] = original
+    resumed = database.upload_database(root, storage, ledger, now=at)
+    assert not resumed["uploaded"] and resumed["retired"] == [old_key]
+    assert not old.exists() and key in storage.values
+
+
+def test_busy_reclaim_defers_remote_retirement_without_reupload(backup_root, monkeypatch):
+    root, ledger = backup_root
+    (root / "r2" / database.RETENTION).write_text("latest")
+    storage = FakeBucket()
+    database.upload_database(root, storage, ledger, now=NOW)
+    (old, key), _, (_, newest) = [write_migration(root, int(NOW.timestamp()) + i) for i in (1, 2, 3)]
+    at = NOW + timedelta(minutes=1)
+    database.upload_database(root, storage, ledger, now=at)
+    monkeypatch.setattr(database, "DEPLOY_LOCK_WAIT_SECONDS", 0)
+    put = storage.put_verified
+    with (root / "deploy.lock").open("rb") as lock:
+        def lock_after_upload(path, object_key):
+            receipt = put(path, object_key)
+            if object_key == database.checksum_key(key):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            return receipt
+
+        monkeypatch.setattr(storage, "put_verified", lock_after_upload)
+        blocked = database.upload_database(root, storage, ledger, now=at)
+        assert blocked["local_migrations_pending"] == [old.name]
+        assert key in storage.values and old.exists() and not storage.deletions
+    resumed = database.upload_database(root, storage, ledger, now=at)
+    assert not resumed["uploaded"] and resumed["retired"] == [key]
+    assert not old.exists() and newest in storage.values
