@@ -205,14 +205,13 @@ def node_attempts(directory, attempt):
     return versions
 
 
-def measurement_base(root, sha, event_name, event):
+def measurement_base(root, sha, event_name, selection):
     base = first_parent(root, sha)
     if not base or event_name not in ("workflow_dispatch", "pull_request"):
         raise ValueError(
             "Measurement needs a PR merge or manual single commit with a parent"
         )
-    # pr_plan() independently verifies both parents and the checkout.
-    if event_name == "pull_request" and base != event["pull_request"]["base"]["sha"]:
+    if event_name == "pull_request" and base != selection["comparison"]:
         raise ValueError("Measurement parent differs from PR base")
     return base
 
@@ -223,6 +222,7 @@ def report(inputs, output):
         for name in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
     )
     event_name = os.environ["GITHUB_EVENT_NAME"]
+    selection = pr_plan() if event_name == "pull_request" else None
     errors, accepted = evaluate(
         inputs,
         sha,
@@ -230,7 +230,7 @@ def report(inputs, output):
         attempt,
         os.environ["GITHUB_REPOSITORY"],
         event=event_name,
-        pr_selection=pr_plan() if event_name == "pull_request" else None,
+        pr_selection=selection,
     )
     if errors:
         raise ValueError("Missing or failed execution evidence: " + "; ".join(errors))
@@ -260,12 +260,7 @@ def report(inputs, output):
         for field in ("num_statements", "num_branches")
     ):
         raise ValueError("Different executable application inventories")
-    base = measurement_base(
-        ROOT,
-        sha,
-        os.environ["GITHUB_EVENT_NAME"],
-        json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()),
-    )
+    base = measurement_base(ROOT, sha, event_name, selection)
     changes = patch_lines(ROOT, base, sha)
     if changes is None:
         raise ValueError("Missing measurement diff")

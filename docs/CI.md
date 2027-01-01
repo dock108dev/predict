@@ -109,7 +109,12 @@ These are replay estimates, excluding runner setup and queueing.
 Full validation replaces the separate PR discovery workflow. New commits cancel
 superseded PR runs. The quality artifact includes the default collection and
 `affected.json`, a preview of local commands for the verified PR base and
-test merge. The quality job publishes the preview. When it selects additional
+test merge. If main advanced after the event, use the actual first parent
+for SQL selection, coverage, image comparisons and readiness. The checkout
+must match GitHub’s test merge SHA and PR head. The event base must be the
+first parent or its proven ancestor. If the 32-commit fetch cannot establish
+ancestry, refresh the PR against main. A failed run cannot qualify delivery.
+The quality job publishes the preview. When it selects additional
 SQL, the **Supplemental PR SQL** job starts alongside the four storage jobs,
 browser and offline suites after quality passes. It reads the exact quality
 artifact, re-creates the plan from the merge and writes its own

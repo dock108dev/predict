@@ -25,103 +25,99 @@ class RequiredEvidenceTests(unittest.TestCase):
                 self.assertEqual(len(evidence), 7)
                 fetch.assert_not_called()
 
-    def test_missing_malformed_empty_failed_skipped_and_wrong_candidate_fail(self):
-        import shutil
+    def test_rejects_bad_artifacts_and_incomplete_execution(self):
+        from xml.etree import ElementTree as ET
 
-        for defect in (
-            "missing",
-            "malformed",
-            "zero",
-            "failed",
-            "skipped",
-            "sha",
-            "run",
-            "future",
-            "shard",
-            "missing-check",
-            "hidden-failure",
-            "missing-junit",
-            "missing-sql-browser-junit",
-            "missing-win-target-case",
-            "missing-system-replay",
-            "wrong-system-replay-sha",
-            "extra-shard",
-        ):
-            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                paths = readiness_evidence(root)
-                sql = paths[("storage", "4")]
-                metrics = sql / "metrics.json"
-                report = json.loads(metrics.read_text())
-                if defect == "missing":
-                    shutil.rmtree(sql)
-                elif defect == "malformed":
-                    metrics.write_text("{broken")
-                elif defect == "missing-sql-browser-junit":
-                    (paths[("ci-browser", None)] / "workspace-sql/junit.xml").unlink()
-                elif defect == "missing-win-target-case":
-                    from xml.etree import ElementTree
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        paths = readiness_evidence(root)
+        sql = paths[("storage", "4")]
+        browser = paths[("ci-browser", None)] / "workspace-sql"
+        offline = paths[("ci-offline", None)]
+        evaluate = load("required_evidence").evaluate
 
-                    report_path = (
-                        paths[("ci-browser", None)] / "workspace-sql/junit.xml"
-                    )
-                    report = ElementTree.parse(report_path).getroot()
-                    report.remove(
-                        report.find("testcase[@name='test_win_target_on_phone']")
-                    )
-                    report.set("tests", str(len(report)))
-                    ElementTree.ElementTree(report).write(report_path)
-                elif defect in {"missing-system-replay", "wrong-system-replay-sha"}:
-                    replay = (
-                        paths[("ci-browser", None)] / "workspace-sql/system-replay.json"
-                    )
-                    if defect == "missing-system-replay":
-                        replay.unlink()
+        def reject(path, reason, replacement=None):
+            # Corrupt exactly one file per case. Restore even on assertion failure.
+            with self.subTest(file=path.relative_to(root), reason=reason):
+                original = path.read_bytes()
+                try:
+                    if replacement is None:
+                        path.unlink()
                     else:
-                        raw = json.loads(replay.read_text())
-                        raw["revision"] = "b" * 40
-                        replay.write_text(json.dumps(raw))
-                elif defect in ("zero", "failed", "skipped"):
-                    case = (
-                        ""
-                        if defect == "zero"
-                        else '<testcase name="x">'
-                        + ("<failure/>" if defect == "failed" else "<skipped/>")
-                        + "</testcase>"
-                    )
-                    (sql / "junit.xml").write_text(
-                        "<testsuite>" + case + "</testsuite>"
-                    )
-                elif defect == "shard":
-                    (sql / "toolchain.json").write_text(
-                        '{"shard_index": 3, "shard_count": 4, "suite": "registered-sql"}'
-                    )
-                elif defect == "missing-check":
-                    offline = paths[("ci-offline", None)] / "metrics.json"
-                    data = json.loads(offline.read_text())
-                    data["checks"].pop()
-                    offline.write_text(json.dumps(data))
-                elif defect == "hidden-failure":
-                    report["checks"][0].update(required=False, status="FAIL")
-                    metrics.write_text(json.dumps(report))
-                elif defect == "missing-junit":
-                    offline = paths[("ci-offline", None)]
-                    next(offline.glob("*.xml")).unlink()
-                elif defect == "extra-shard":
-                    extra = root / "storage-10-1-5"
-                    shutil.copytree(sql, extra)
-                else:
-                    report[
-                        {"sha": "tested_sha", "run": "run_id", "future": "run_attempt"}[
-                            defect
-                        ]
-                    ] = {"sha": "b" * 40, "run": "11", "future": "2"}[defect]
-                    metrics.write_text(json.dumps(report))
-                self.assertTrue(
-                    load("required_evidence").evaluate(
-                        root, "a" * 40, "10", "1", "owner/repo"
-                    )[0]
-                )
+                        path.write_text(replacement)
+                    errors, _ = evaluate(root, "a" * 40, "10", "1", "owner/repo")
+                    self.assertTrue(any(reason in error for error in errors), errors)
+                finally:
+                    path.write_bytes(original)
+
+        inventory = "artifact/shard inventory"
+        metrics = sql / "metrics.json"
+        reject(metrics, inventory)
+        reject(metrics, inventory, "{broken")
+        report = json.loads(metrics.read_text())
+        for key, value in (
+            ("tested_sha", "b" * 40),
+            ("run_id", "11"),
+            ("run_attempt", "2"),
+        ):
+            reject(metrics, inventory, json.dumps(report | {key: value}))
+        report["checks"][0].update(required=False, status="FAIL")
+        reject(metrics, "Required check did not pass", json.dumps(report))
+        toolchain = sql / "toolchain.json"
+        reject(
+            toolchain,
+            "SQL shard identity",
+            json.dumps(json.loads(toolchain.read_text()) | dict(shard_index=3)),
+        )
+        checks = offline / "metrics.json"
+        data = json.loads(checks.read_text())
+        data["checks"].pop()
+        reject(checks, "offline check inventory", json.dumps(data))
+        replay = browser / "system-replay.json"
+        offline_case = next(offline.glob("*.xml"))
+        for path in (offline_case, browser / "junit.xml", replay):
+            reject(path, path.name)
+        reject(
+            replay,
+            "must match the candidate",
+            json.dumps(json.loads(replay.read_text()) | dict(revision="b" * 40)),
+        )
+
+        quality = paths[("ci-quality", None)] / "quality"
+        reject(quality / "collected.txt", "collection unavailable")
+        for name, reason in (
+            ("targets.json", "SQL shard targets"),
+            ("junit.nodes.json", "SQL selection differs"),
+        ):
+            reject(sql / name, reason, (paths[("storage", "2")] / name).read_text())
+
+        junit = sql / "junit.xml"
+        reject(junit, "zero test cases", "<testsuite/>")
+
+        def changed_case(path, defect, reason):
+            suite = ET.parse(path).getroot()
+            if defect == "duplicate":
+                suite.append(suite[0])
+                suite.set("tests", str(len(suite)))
+            elif defect == "wrong-case":
+                suite[0].set("name", "test_other")
+            else:
+                ET.SubElement(suite[0], defect)
+                suite.set("skipped" if defect == "skipped" else "failures", "1")
+            reject(path, reason, ET.tostring(suite, encoding="unicode"))
+
+        changed_case(junit, "failure", "failed or no executed")
+        changed_case(junit, "duplicate", "Duplicate JUnit case")
+        changed_case(offline_case, "wrong-case", "differs from pytest collection")
+        for path in (quality, browser.parent, sql):
+            changed_case(path / "junit.xml", "skipped", "Required case skipped")
+
+        extra = root / "storage-10-1-5"
+        extra.mkdir()
+        (extra / "metrics.json").write_bytes(metrics.read_bytes())
+        errors, _ = evaluate(root, "a" * 40, "10", "1", "owner/repo")
+        self.assertIn(
+            "Required artifact/shard inventory is missing or unexpected", errors
+        )
 
     def test_older_report_requires_retained_success_and_current_report_wins(self):
         from unittest.mock import Mock
@@ -170,60 +166,6 @@ class RequiredEvidenceTests(unittest.TestCase):
                 module.evaluate(root, "a" * 40, "10", "2", "owner/repo", fetch)[0]
             )
 
-    def test_green_jobs_still_require_the_collected_cases_in_the_correct_lane(self):
-        from xml.etree import ElementTree
-
-        module = load("required_evidence")
-        for defect, message in (
-            ("missing-collection", "collection unavailable"),
-            ("wrong-shard-targets", "SQL shard targets"),
-            ("wrong-shard-nodes", "SQL selection differs"),
-            ("quality-skip", "Required case skipped"),
-            ("ordinary-browser-skip", "Required case skipped"),
-            ("sql-skip", "Required case skipped"),
-            ("wrong-offline-case", "differs from pytest collection"),
-            ("duplicate-sql-case", "Duplicate JUnit case"),
-        ):
-            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                paths = readiness_evidence(root)
-                quality = paths[("ci-quality", None)] / "quality"
-                sql = paths[("storage", "1")]
-                if defect == "missing-collection":
-                    (quality / "collected.txt").unlink()
-                elif defect == "wrong-shard-nodes":
-                    (sql / "junit.nodes.json").write_text(
-                        (paths[("storage", "2")] / "junit.nodes.json").read_text()
-                    )
-                elif defect == "wrong-shard-targets":
-                    (sql / "targets.json").write_text(
-                        (paths[("storage", "2")] / "targets.json").read_text()
-                    )
-                else:
-                    path = {
-                        "quality-skip": quality / "junit.xml",
-                        "ordinary-browser-skip": paths[("ci-browser", None)]
-                        / "junit.xml",
-                        "wrong-offline-case": next(
-                            paths[("ci-offline", None)].glob("*.xml")
-                        ),
-                    }.get(defect, sql / "junit.xml")
-                    tree = ElementTree.parse(path)
-                    suite = tree.getroot()
-                    if defect.endswith("-skip"):
-                        ElementTree.SubElement(
-                            suite[0], "skipped", message="unavailable"
-                        )
-                        suite.set("skipped", "1")
-                    elif defect == "duplicate-sql-case":
-                        suite.append(suite[0])
-                        suite.set("tests", str(len(suite)))
-                    else:
-                        suite[0].set("name", "test_other")
-                    tree.write(path)
-                errors, _ = module.evaluate(root, "a" * 40, "10", "1", "owner/repo")
-                self.assertTrue(any(message in error for error in errors), errors)
-
     def test_parameterized_execution_requires_each_collected_id_once(self):
         module = load("required_evidence")
         target = "integration_tests/test_storage.py::Storage::test_write"
@@ -245,21 +187,23 @@ class RequiredEvidenceTests(unittest.TestCase):
                         path, [target], {}, collected=expected
                     )
 
-    def test_each_novig_browser_case_is_required_for_both_reports(self):
+    def test_required_browser_cases_are_checked_in_both_reports(self):
         from xml.etree import ElementTree
 
         module = load("required_evidence")
         fast = load("fast_checks")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sql = readiness_evidence(root)[("ci-browser", None)] / "workspace-sql"
+        path = sql / "junit.xml"
+        original = path.read_bytes()
         for name in (
+            "test_win_target_on_phone",
             "test_owner_cannot_activate_or_convert_legacy_work",
             "test_week_report_reuses_one_capture_at_two_sizes_and_preserves_pending_grades",
             "test_trade_detail_reopens_frozen_price_audit",
         ):
-            with self.subTest(case=name), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                sql = readiness_evidence(root)[("ci-browser", None)] / "workspace-sql"
-                path = sql / "junit.xml"
-                report = ElementTree.parse(path).getroot()
+            with self.subTest(case=name):
+                report = ElementTree.fromstring(original)
                 report.remove(report.find(f"testcase[@name='{name}']"))
                 report.set("tests", str(len(report)))
                 ElementTree.ElementTree(report).write(path)
@@ -428,6 +372,18 @@ class RequiredEvidenceTests(unittest.TestCase):
             report = json.loads(Path("test-results/readiness/metrics.json").read_text())
             self.assertEqual(report["overall"], "FAIL")
             self.assertIn("artifact/shard", report["errors"][0])
+
+            # A bad test merge used to raise again while writing the failure report.
+            os.environ["GITHUB_EVENT_NAME"] = "pull_request"
+            with patch.object(gate, "pr_identity", side_effect=ValueError("private")):
+                self.assertEqual(gate.main(), 1)
+            report = json.loads(Path("test-results/readiness/metrics.json").read_text())
+            self.assertIsNone(report["pr"])
+            self.assertEqual(report["overall"], "FAIL")
+            self.assertIn(
+                "Cannot establish the tested comparison", report["errors"][-1]
+            )
+            self.assertNotIn("private", report["errors"][-1])
 
     def test_workflow_downloads_before_gate_and_retains_four_shard_contract(self):
         root = Path(__file__).resolve().parents[1]
@@ -864,3 +820,72 @@ def test_pr_sql_download_uses_planning_attempt_only_when_targets_exist(
     targets.append("tests/test_latest_board_sql.py")
     tool.main()
     assert output.read_text().splitlines() == ["sql_preview=ci-quality-101-2"]
+
+
+class BrowserGroupTests(unittest.TestCase):
+    def test_duration_plan_keeps_every_module_including_new_inputs(self):
+        tool = load("browser_groups")
+        paths = ["test_dashboard_workspace.py", "test_sc04.py", "test_new.py"]
+        parts = tool.groups(paths)
+        self.assertEqual(parts, tool.groups(reversed(paths)))
+        self.assertCountEqual(sum(parts, []), paths)
+        self.assertNotIn(paths[1], parts[0])
+
+    def test_merge_requires_disjoint_reports_and_retains_test_failure(self):
+        tool = load("browser_groups")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def write(index, name):
+                path = root / f"group-{index}"
+                path.mkdir(exist_ok=True)
+                (path / "junit.xml").write_text(
+                    f'<testsuite><testcase classname="x" name="{name}"><failure/></testcase></testsuite>'
+                )
+
+            write(1, "one")
+            with self.assertRaises(FileNotFoundError):
+                tool.combine(root)
+            write(2, "one")
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                tool.combine(root)
+            write(2, "two")
+            (root / "group-1/desk-paint.json").write_text("sample")
+            tool.combine(root)
+            self.assertEqual((root / "desk-paint.json").read_text(), "sample")
+            (root / "group-2/desk-paint.json").write_text("another")
+            with self.assertRaisesRegex(ValueError, "Ambiguous"):
+                tool.combine(root)
+            self.assertEqual(
+                len(tool.ET.parse(root / "junit.xml").findall(".//failure")), 2
+            )
+
+
+def test_requested_coverage_must_finish_and_unrequested_coverage_must_skip():
+    gate = load("gate")
+    for flag in ("true", "false", "", None):
+        for result in ("success", "failure", "cancelled", "skipped", None):
+            needs = {k: dict(result="success") for k in gate.REQUIRED}
+            needs["quality"]["outputs"] = {"measure": flag}
+            needs["supplemental"] = {"result": "skipped"}
+            needs["measurement"] = dict(result=result)
+            assert gate.evaluate(needs)[0] == (
+                (flag, result) in {("true", "success"), ("false", "skipped")}
+            )
+
+
+def test_pr_measurement_rejects_missing_or_mismatched_base(monkeypatch):
+    import pytest
+
+    tool = load("validation_coverage")
+    selection = {"comparison": "b" * 40}
+    for parent in ("b" * 40, "c" * 40, None):
+        monkeypatch.setattr(tool, "first_parent", lambda *_: parent)
+        if parent == "b" * 40:
+            assert (
+                tool.measurement_base(".", "a" * 40, "pull_request", selection)
+                == parent
+            )
+        else:
+            with pytest.raises(ValueError):
+                tool.measurement_base(".", "a" * 40, "pull_request", selection)

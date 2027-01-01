@@ -523,30 +523,38 @@ class RestartScheduler(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=SchedulerTests.asyncSetUp
     asyncTearDown=SchedulerTests.asyncTearDown
     async def test_evidenced_restart_holds_paid_until_free_receipt(self):
-        at=[max(datetime.now(timezone.utc)-timedelta(days=1),
-                datetime.fromisoformat(self.window['starts_at'])+timedelta(seconds=1))]
-        mono=[100.0]
-        boot=[dict(id='CONTROLLED-old',started_at=(at[0]-timedelta(seconds=100)).isoformat(),uptime=100)]
-        self.q=QuotaLedger(self.root/'restart',clock=lambda:at[0].isoformat(),monotonic=lambda:mono[0],boot_loader=lambda:deepcopy(boot[0]))
-        self.scheduler.ledger=self.q;self.q.bind_window(self.window)
-        a=self.q.reserve(self.service.ownership,'c',{},0,bootstrap=True);self.q.dispatched(a,self.service.ownership);self.q.reconcile(a,quota(20))
-        at[0]=datetime.now(timezone.utc);mono[0]=60;boot[0]=dict(id='CONTROLLED-new',started_at=(at[0]-timedelta(seconds=60)).isoformat(),uptime=60)
-        original_request=self.wire.request
-        async def consistent_receipt(req,key):
-            response=await original_request(req,key)
-            new_at=datetime.fromisoformat(response['received_at'])
-            elapsed=(new_at-at[0]).total_seconds();at[0]=new_at;mono[0]+=elapsed;boot[0]['uptime']=mono[0]
-            return response
-        self.wire.request=consistent_receipt
-        self.store.subscribers.add(asyncio.Queue(maxsize=1));self.wire.hold=asyncio.Event();self.wire.entered.clear()
-        task=asyncio.create_task(self.scheduler.step())
-        for _ in range(50):
-            if self.wire.calls:break
-            await asyncio.sleep(.005)
-        self.assertEqual(len(self.wire.calls),1);self.assertEqual(self.wire.calls[0]['path'],'/v4/sports')
-        self.assertEqual(self.q.snapshot()['accounting_epoch']['state'],'awaiting_bootstrap')
-        with self.assertRaisesRegex(QuotaStop,'refresh_required'):self.q.reserve(self.service.ownership,'c',{},3)
-        self.wire.hold.set();await task
+        # Restart exactly when another free bootstrap is due, even on month boundaries.
+        self.window = WINDOW.copy()
+        at = datetime.fromisoformat(AT)
+        uptime = 100
+        boot_id = 'CONTROLLED-old'
+
+        def boot():
+            return dict(id=boot_id, started_at=(at - timedelta(seconds=uptime)).isoformat(), uptime=uptime)
+
+        self.q = QuotaLedger(self.root/'restart', clock=lambda: at.isoformat(),
+                             monotonic=lambda: uptime, boot_loader=boot)
+        self.scheduler.ledger = self.q
+        self.q.bind_window(self.window)
+        attempt = self.q.reserve(self.service.ownership, 'c', {}, 0, bootstrap=True)
+        self.q.dispatched(attempt, self.service.ownership)
+        self.q.reconcile(attempt, quota(20))
+
+        at += timedelta(hours=6)
+        uptime = 60
+        boot_id = 'CONTROLLED-new'
+        self.enterContext(patch('offline.odds_api.current_aggregate.now', side_effect=at.isoformat))
+        self.enterContext(patch(__name__ + '.utc', side_effect=at.isoformat))
+        self.store.subscribers.add(asyncio.Queue(maxsize=1))
+        self.wire.hold = asyncio.Event()
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self.scheduler.step())
+            await asyncio.wait_for(self.wire.entered.wait(), 2)
+            self.assertEqual([req['path'] for req in self.wire.calls], ['/v4/sports'])
+            self.assertEqual(self.q.snapshot()['accounting_epoch']['state'], 'awaiting_bootstrap')
+            with self.assertRaisesRegex(QuotaStop, 'refresh_required'):
+                self.q.reserve(self.service.ownership, 'c', {}, 3)
+            self.wire.hold.set()
         self.assertEqual(len(self.wire.calls),2);self.assertEqual(self.scheduler.metrics['batches'],1)
         self.assertEqual(self.q.snapshot()['accounting_epoch']['state'],'current')
         self.assertEqual(self.q.snapshot()['used'],23);self.assertEqual(self.q.snapshot()['reserved'],0)

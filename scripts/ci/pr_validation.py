@@ -20,18 +20,35 @@ def git(ref):
 def pr_identity():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr = event["pull_request"]
+    announced = pr["base"]["sha"]
+    tested, tree, base, head = subprocess.check_output(
+        ["git", "show", "-s", "--format=%H %T %P", "HEAD"], text=True
+    ).split()
     if (
         pr["base"]["ref"] != "main"
-        or git("HEAD") != os.environ["GITHUB_SHA"]
-        or git("HEAD^1") != pr["base"]["sha"]
-        or git("HEAD^2") != pr["head"]["sha"]
+        or tested != os.environ["GITHUB_SHA"]
+        or not re.fullmatch("[a-f0-9]{40}", announced)
+        or head != pr["head"]["sha"]
     ):
         raise ValueError("Full validation must run on the exact PR test merge")
+    # Main can advance between the webhook and GitHub generating the merge.
+    # Never use the older webhook base for selection or proof reuse.
+    if (
+        base != announced
+        and subprocess.run(
+            ["git", "merge-base", "--is-ancestor", announced, base],
+            timeout=15,
+        ).returncode
+    ):
+        raise ValueError(
+            "Cannot prove the PR merge base advanced from the event. "
+            "Refresh the PR and check the available history."
+        )
     return dict(
         number=event["number"],
-        base=pr["base"]["sha"],
-        head=pr["head"]["sha"],
-        tree=git("HEAD^{tree}"),
+        base=base,
+        head=head,
+        tree=tree,
     )
 
 
