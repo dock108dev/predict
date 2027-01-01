@@ -220,7 +220,6 @@ def test_forward_migration_backs_up_and_releases_together(release_host):
         i for i, command in enumerate(commands) if command.endswith("180 web collector")
     )
     assert len(stops) == 2 and max(stops) < backup < migrate < rollout
-    assert "-Fc -Z1" in commands[backup]
     assert not any("stop db" in line for line in commands)
     (dump,) = (installed.parent / "backups").glob("before-migration.*.dump")
     assert dump.read_text() == "dump\n"

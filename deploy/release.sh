@@ -66,7 +66,7 @@ publish_migration_backup() {
     local partial backup
     partial=$(mktemp backups/.before-migration.partial.XXXXXXXX) || return 1
     backup="backups/before-migration.${partial##*.}.dump"
-    if ! compose exec -T db timeout 180 pg_dump --lock-wait-timeout=5s -h /run/predict-postgres -U prediction_arb -p 55432 -Fc -Z1 -d prediction_arb > "$partial" ||
+    if ! compose exec -T db timeout 180 pg_dump --lock-wait-timeout=5s -h /run/predict-postgres -U prediction_arb -p 55432 -Fc --compress=zstd:1 -d prediction_arb > "$partial" ||
         [[ ! -s $partial ]] || ! compose exec -T db timeout 180 pg_restore --file=/dev/null < "$partial"; then
         rm -f -- "$partial"
         return 1
