@@ -222,6 +222,7 @@ jobs:
           RELEASE_FULL_RESULT: ${{ needs.combined.result }}
           HETZNER_DEPLOY_ENABLED: ${{ vars.HETZNER_DEPLOY_ENABLED }}
           RELEASE_PR_PROOF: ${{ needs.plan.outputs.proof }}
+          RELEASE_CACHE_IMAGES: ${{ needs.plan.outputs.action != 'publication' && toJSON(fromJSON(needs.plan.outputs.plan).state.images) || '' }}
           GH_TOKEN: ${{ github.token }}
       - name: Require verified publication or a newer main
         id: newer

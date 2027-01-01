@@ -329,7 +329,9 @@ an expired proof. Never broaden an ordinary refusal into maintenance by
 retrying. See the [decision table](CI.md#installation-decision).
 
 Image builds overlap the proxy and remaining checks. Only after they pass
-and current main is rechecked can the publisher write role and cache tags.
+and current main is rechecked can the publisher write role input tags.
+The installed digests can seed the builds. The publisher verifies each
+candidate independently before it can reach the host.
 Preparation includes setup and registry verification in the existing
 110-second ordinary budget. Queue time, candidate validation and host rollout
 are separate. If publication is `partial_or_unconfirmed`, inspect the per-role

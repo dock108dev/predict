@@ -37,6 +37,7 @@ def release(tmp_path, monkeypatch):
         SSH_KNOWN_HOSTS="fixture-known-host",
     ).items():
         monkeypatch.setenv(key, value)
+    monkeypatch.delenv("RELEASE_CACHE_IMAGES", raising=False)
     monkeypatch.delenv("PREDICT_CICD_STARTED", raising=False)
     monkeypatch.delenv("RELEASE_PUBLISH_ONLY", raising=False)
     monkeypatch.delenv("RELEASE_SCHEMA_MAINTENANCE", raising=False)
@@ -82,7 +83,7 @@ def release(tmp_path, monkeypatch):
         def build(self, role, fingerprint):
             return dict(role=role, tag=role, inputs=fingerprint, cache_hit=True)
 
-        def publish(self, image, target):
+        def publish(self, image):
             key = "123"[module["ROLES"].index(image["role"])]
             return dict(image, digest=REPOSITORY + "@sha256:" + key * 64)
 
@@ -461,7 +462,7 @@ def registry(release):
     release.build = base.build.__get__(release)
     release.publish = base.publish.__get__(release)
     original = release.run
-    remote, local, faults, calls = {}, {}, {}, []
+    remote, local, faults, calls, seeds = {}, {}, {}, [], {}
 
     def identity(role):
         key = "123"[module["ROLES"].index(role)]
@@ -485,16 +486,13 @@ def registry(release):
         stdout = ""
         if not error:
             if action == "build":
-                tag, cache = command[-4], command[-2]
-                local[tag] = local[cache] = identity(role)
+                if "--cache-from" in command:
+                    seeds[role] = command[command.index("--cache-from") + 1]
+                local[command[command.index("-t") + 1]] = identity(role)
             elif action == "image":
                 row = local[ref]
                 stdout = " ".join(
                     [row["id"], row["role"], row["inputs"], json.dumps(row["digests"])]
-                )
-            elif action == "tag":
-                local[ref] = next(
-                    row for row in local.values() if row["id"] == command[2]
                 )
             elif action == "push":
                 remote[ref] = dict(local[ref])
@@ -512,7 +510,12 @@ def registry(release):
 
     release.run = run
     return SimpleNamespace(
-        remote=remote, local=local, calls=calls, faults=faults, identity=identity
+        remote=remote,
+        local=local,
+        calls=calls,
+        faults=faults,
+        identity=identity,
+        seeds=seeds,
     )
 
 
@@ -530,7 +533,7 @@ def test_partial_publication_recovers_only_missing_tags_before_one_handoff(
     ]
     assert calls.index("collector-tag-readback") < calls.index("web-tag-retry")
     assert calls.index("web-tag-readback") < calls.index("archive-tag-retry")
-    assert len(registry.remote) == 6
+    assert len(registry.remote) == 3
     assert not release.requests
     for image in release.result["images"]:
         assert [image["digest"]] == registry.remote[image["tag"]]["digests"]
@@ -555,14 +558,11 @@ def test_interrupted_response_after_commit_and_existing_role_are_reused(
         return "connection reset by peer"
 
     registry.faults["web-tag-push"] = lost_reply
-    registry.faults["archive-cache-push"] = "unknown blob"
     release.execute()
     assert "web-tag-recheck" in registry.calls
     assert "web-tag-retry" not in registry.calls
     assert "collector-build" not in registry.calls
     assert "collector-tag-push" not in registry.calls
-    assert "collector-cache-push" not in registry.calls
-    assert "archive-cache-retry" in registry.calls
     assert registry.calls.count("archive-tag-push") == 1
     assert "archive-tag-retry" not in registry.calls
     assert release.result["images"][1]["cache_hit"]
@@ -581,7 +581,6 @@ def test_interrupted_response_after_commit_and_existing_role_are_reused(
         ("tag-push", "opaque error", "unknown"),
         ("tag-readback", "manifest unknown", "absent"),
         ("tag-readback", "BLOB_UNKNOWN", "missing_blob"),
-        ("cache-push", "forbidden", "authentication"),
     ],
 )
 def test_ambiguous_or_permanent_failures_block_recovery_and_handoff(
@@ -616,6 +615,9 @@ def test_changed_identity_after_lost_reply_is_never_overwritten(
     with pytest.raises(ValueError, match="identity mismatch|exactly one"):
         release.execute()
     assert "web-tag-retry" not in registry.calls
+    assert release.registry_events["web"][-1]["result"] == (
+        "invalid_repository_digest" if field == "digests" else "invalid_identity"
+    )
     assert not release.requests and release.result["status"] == "FAIL"
 
 
@@ -640,33 +642,33 @@ def test_subsecond_preparation_budget_is_not_rounded_up(release, monkeypatch):
         module["Release"].run(release, ["docker"], name="web-tag-retry")
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_cache_retry_restores_only_the_known_previous_alias(release, registry, changed):
-    cache = REPOSITORY + ":web-build-cache"
-    registry.remote[cache] = {
-        **registry.identity("web"),
-        "id": "sha256:" + "f" * 64,
-        "inputs": "a" * 64,
-        "digests": [REPOSITORY + "@sha256:" + "f" * 64],
+def test_only_installed_pins_seed_builds_and_only_candidate_tags_publish(
+    release, registry, monkeypatch
+):
+    pins = {
+        role: REPOSITORY + "@sha256:" + char * 64
+        for role, char in zip(module["ROLES"], "def", strict=True)
     }
+    monkeypatch.setenv("RELEASE_CACHE_IMAGES", json.dumps(pins))
+    release.execute()
+    assert registry.seeds == pins
+    assert set(registry.remote) == {image["tag"] for image in release.result["images"]}
+    assert all(
+        image["digest"] not in pins.values() for image in release.result["images"]
+    )
+    release.handoff(release.result)
+    assert len(release.requests) == 1 and release.result["deployed"]
 
-    def interrupted(ref):
-        if changed:
-            registry.remote[ref]["digests"] = [REPOSITORY + "@sha256:" + "e" * 64]
-        return "unknown blob"
 
-    registry.faults["web-cache-push"] = interrupted
-    if changed:
-        with pytest.raises(ValueError, match="identity mismatch"):
-            release.execute()
-        assert "web-cache-retry" not in registry.calls
-        assert not release.requests
-    else:
+def test_untrusted_build_seed_never_reaches_docker_build(
+    release, registry, monkeypatch
+):
+    pins = {role: registry.identity(role)["digests"][0] for role in module["ROLES"]}
+    pins["collector"] = REPOSITORY + ":collector-build-cache"
+    monkeypatch.setenv("RELEASE_CACHE_IMAGES", json.dumps(pins))
+    with pytest.raises(ValueError, match="installed role cache"):
         release.execute()
-        assert registry.calls.count("web-restore-cache") == 1
-        assert registry.calls.count("web-cache-retry") == 1
-        assert registry.remote[cache] == registry.identity("web")
-    assert registry.calls.count("web-tag-push") == 1
+    assert not registry.calls and not registry.remote and not release.requests
 
 
 def test_failed_login_never_echoes_registry_output(release, monkeypatch, capsys):
@@ -773,7 +775,6 @@ def test_remote_verification_cannot_be_satisfied_by_local_layers(
 
             def lost_response(ref, intended=row):
                 registry.remote[ref] = registry.local[ref] = intended
-                registry.local[REPOSITORY + ":web-build-cache"] = intended
                 return "unknown blob"
 
             registry.faults["web-tag-push"] = lost_response
@@ -928,7 +929,7 @@ def test_combined_validation_required_before_registry_access(
         assert candidate.commands == [["git", "rev-parse", "HEAD"]]
 
 
-def test_failed_validation_retains_failure_without_tag_or_cache_write(
+def test_failed_validation_retains_failure_without_tag_write(
     release, registry, monkeypatch, tmp_path, capsys
 ):
     stage = "proxy"
@@ -1148,7 +1149,7 @@ def test_parallel_misses_share_one_package_result(release, registry, result, exp
         assert not any(name.endswith("-build") for name in registry.calls)
     else:
         release.execute()
-        assert len(registry.remote) == 6
+        assert len(registry.remote) == 3
     assert release.result["alpine_packages"] == expected
     assert calls == ["alpine-packages"]
 

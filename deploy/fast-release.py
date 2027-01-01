@@ -20,7 +20,7 @@ from deploy import release_state as host_state
 REPOSITORY = "ghcr.io/dock108dev/predict"
 ROLES = host_state.ROLES
 PREPARATION_BUDGET_SECONDS = 110
-DIGEST = re.compile(re.escape(REPOSITORY) + r"@sha256:[a-f0-9]{64}")
+DIGEST = re.compile(host_state.IMAGE)
 REVISION = re.compile(host_state.REVISION)
 FINGERPRINT = re.compile(host_state.HEX)
 MAINTENANCE_WARNINGS = {
@@ -146,7 +146,7 @@ class Release:
         self.publish_only = self.mode == "publish-only"
         self.schema_maintenance = self.mode == "maintenance"
         self.phases = {}
-        self.previous_cache = {}
+        self.cache_images = {}
         self.package_lock = Lock()
         self.registry_events = {role: [] for role in ROLES}
         self.result = dict(
@@ -205,7 +205,7 @@ class Release:
         if name == "registry-login":
             self.result["registry_login"] = registry_failure(details, "")
             raise RuntimeError("Registry login failed: " + self.result["registry_login"])
-        if name.endswith(("-identity", "-restore-cache", "-build")):
+        if name.endswith(("-identity", "-build")):
             role, operation = name.split("-", 1)
             outcome = (
                 build_failure(details) if operation == "build" else registry_failure(details, "")
@@ -342,20 +342,22 @@ class Release:
             raise ValueError(role + " image identity mismatch")
         return fields[0], fields[2], json.loads(fields[3]) or []
 
-    def cache_identity(self, role, ref):
-        local_id, inputs, digests = self.identity(role, ref)
-        return local_id, inputs, image_digest(digests)
-
-    def inspect(self, image, ref, *, published=False):
+    def inspect(self, image, *, published=False):
         role = image["role"]
-        local_id, inputs, digests = self.identity(role, ref)
-        if inputs != image["inputs"] or local_id != image.get("image_id", local_id):
-            raise ValueError(role + " image identity mismatch")
-        if not published:
-            return local_id
-        digest = image_digest(digests)
-        if digest != image.get("digest", digest):
-            raise ValueError(role + " published digest mismatch")
+        failure = "invalid_identity"
+        try:
+            local_id, inputs, digests = self.identity(role, image["tag"])
+            if inputs != image["inputs"] or local_id != image.get("image_id", local_id):
+                raise ValueError(role + " image identity mismatch")
+            if not published:
+                return local_id
+            failure = "invalid_repository_digest"
+            digest = image_digest(digests)
+        except ValueError:
+            self.registry_events[role].append(
+                dict(stage="identity", operation="docker", result=failure)
+            )
+            raise
         self.registry_events[role].append(dict(stage="verified", digest=digest))
         return digest
 
@@ -378,11 +380,11 @@ class Release:
         if not FINGERPRINT.fullmatch(fingerprint):
             raise ValueError("Invalid role input fingerprint")
         tag = REPOSITORY + ":" + role + "-inputs-" + fingerprint
-        cache = REPOSITORY + ":" + role + "-build-cache"
         hit = self.lookup(role, "lookup", tag)
         if not hit:
-            if self.lookup(role, "cache", cache):
-                self.previous_cache[role] = self.cache_identity(role, cache)
+            # Only the installed role digest can seed BuildKit. No mutable
+            # alias, extra local pull or second publication is needed.
+            seed = self.cache_images.get(role)
             self.prepare_packages()
             self.run(
                 [
@@ -393,8 +395,7 @@ class Release:
                     role,
                     "--build-arg",
                     "BUILDKIT_INLINE_CACHE=1",
-                    "--cache-from",
-                    cache,
+                    *(["--cache-from", seed] if seed else []),
                     "--label",
                     "org.opencontainers.image.source=https://github.com/dock108dev/predict",
                     "--label",
@@ -405,50 +406,28 @@ class Release:
                     "dev.dock108.predict.inputs=" + fingerprint,
                     "-t",
                     tag,
-                    "-t",
-                    cache,
                     ".",
                 ],
                 name=role + "-build",
             )
-        image = dict(role=role, tag=tag, cache=cache, inputs=fingerprint, cache_hit=hit)
-        image["image_id"] = self.inspect(image, tag)
+        image = dict(role=role, tag=tag, inputs=fingerprint, cache_hit=hit)
+        image["image_id"] = self.inspect(image)
         return image
 
-    def publish(self, image, target, *, retry=False):
-        role, ref = image["role"], image[target]
+    def publish(self, image, *, retry=False):
+        role, ref = image["role"], image["tag"]
         # A lost reply may hide a committed write. Check the tag before retrying.
-        present = image["cache_hit"] or (
-            retry and self.lookup(role, target + "-recheck", ref)
-        )
-        if present and target == "cache":
-            # Pulling the old cache moved our local alias. Restore it only for
-            # the exact prior cache, never for another writer's image.
-            prior = self.previous_cache.get(role)
-            if (
-                prior
-                and prior[0] != image["image_id"]
-                and prior == self.cache_identity(role, ref)
-            ):
-                self.run(
-                    ["docker", "tag", image["image_id"], ref],
-                    name=role + "-restore-cache",
-                )
-                present = False
-        if not present:
-            self.inspect(image, ref)
-            stage = target + ("-retry" if retry else "-push")
+        if not image["cache_hit"] and not (retry and self.lookup(role, "tag-recheck", ref)):
+            self.inspect(image)
+            stage = "tag-retry" if retry else "tag-push"
             outcome = self.registry(role, stage, "push", ref)
             if not retry and outcome in ("missing_blob", "interrupted"):
                 return None
             if outcome != "ok":
                 raise RuntimeError(f"{role} {stage} failed: {outcome}")
-            if not self.lookup(role, target + "-readback", ref):
-                raise RuntimeError(
-                    f"{role} {target} absent after successful publication"
-                )
-        digest = self.inspect(image, ref, published=True)
-        return dict(image, digest=digest)
+            if not self.lookup(role, "tag-readback", ref):
+                raise RuntimeError(f"{role} tag absent after successful publication")
+        return dict(image, digest=self.inspect(image, published=True))
 
     def verify_remote(self, image):
         """Check GHCR directly. A local Docker pull can reuse every layer."""
@@ -529,17 +508,12 @@ class Release:
         event["result"] = "ok"
 
     def publish_all(self, pool, images):
-        def wave(batch, target):
-            results = list(pool.map(lambda item: self.publish(item, target), batch))
-            # Drain parallel uploads before serial recovery. A fatal error in
-            # any role ends this wave without another write.
-            for index, result in enumerate(results):
-                if result is None:
-                    results[index] = self.publish(batch[index], target, retry=True)
-            return results
-
-        published = wave(images, "tag")
-        wave([item for item in published if not item["cache_hit"]], "cache")
+        published = list(pool.map(self.publish, images))
+        # Drain parallel uploads before serial recovery. A fatal error in
+        # any role ends publication without another write.
+        for index, result in enumerate(published):
+            if result is None:
+                published[index] = self.publish(images[index], retry=True)
         check_role_digests(published)
         list(pool.map(self.verify_remote, published))
         return published
@@ -570,6 +544,15 @@ class Release:
             stdin=os.environ["GH_TOKEN"],
         )
         inputs = self.inputs()
+        if not self.publish_only and (raw := os.environ.get("RELEASE_CACHE_IMAGES")):
+            seeds = json.loads(raw)
+            if (
+                not isinstance(seeds, dict) or set(seeds) != set(ROLES)
+                or not all(isinstance(pin, str) and DIGEST.fullmatch(pin) for pin in seeds.values())
+                or len(set(seeds.values())) != len(ROLES)
+            ):
+                raise ValueError("Invalid installed role cache digests")
+            self.cache_images = seeds
         with ThreadPoolExecutor(max_workers=5) as pool:
             proxy = pool.submit(self.phase, "proxy", self.proxy)
             images = self.phase(

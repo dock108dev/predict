@@ -249,7 +249,7 @@ def test_squash_reuses_validation_and_still_checks_proxy_and_images(
     monkeypatch.setattr(
         r,
         "publish",
-        lambda image, target: dict(image, digest="verified-" + image["role"]),
+        lambda image: dict(image, digest="verified-" + image["role"]),
     )
     monkeypatch.setattr(r, "verify_remote", lambda image: calls.append(image["digest"]))
     r.execute()
