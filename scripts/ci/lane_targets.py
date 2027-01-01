@@ -525,6 +525,15 @@ def workspace_browser(path):
         )
     ):
         targets.add("browser_tests/test_availability_study.py")
+    if path.startswith(
+        (CURRENT + "settings.", CURRENT + "paper-trading.", CURRENT + "paper-review.")
+    ):
+        targets.update(
+            {
+                "browser_tests/test_paper_campaigns.py",
+                "browser_tests/test_availability_study.py",
+            }
+        )
     if path in CLOSING_EVIDENCE:
         targets.add("browser_tests/test_availability_study.py")
     if path in ARCHIVE_STATUS | {RUNTIME_STATUS, ACTIVITY_MODE} or path in {

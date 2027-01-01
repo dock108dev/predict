@@ -1,6 +1,7 @@
 """Filtered Market history through the real catalog and disposable SQL."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -411,34 +412,39 @@ class DataGameSnapshot(PregameFixture):
                     and stamp(query["start"][0]) == stamp(kickoff)
                 )
 
-            async def reload_once(**response):
-                # A background read can already be pending. Its completion
-                # alone does not prove the one-shot response was consumed.
+            @asynccontextmanager
+            async def reload_with(**response):
+                # An automatic read can race the click. Hold the simulated
+                # condition until its visible effect has been verified.
                 served = asyncio.Event()
 
                 async def respond(route):
                     await route.fulfill(**response)
                     served.set()
 
-                await page.route(match, respond, times=1)
-                results = page.locator("#data-upcoming-results")
-                await expect(results).to_have_attribute("aria-busy", "false")
-                if not served.is_set():
-                    await refresh.click()
-                await asyncio.wait_for(served.wait(), timeout=5)
-                await expect(results).to_have_attribute("aria-busy", "false")
+                await page.route(match, respond)
+                try:
+                    results = page.locator("#data-upcoming-results")
+                    await expect(results).to_have_attribute("aria-busy", "false")
+                    if not served.is_set():
+                        await page.locator("#data-upcoming-refresh").click()
+                    await asyncio.wait_for(served.wait(), timeout=5)
+                    await expect(results).to_have_attribute("aria-busy", "false")
+                    yield
+                finally:
+                    await page.unroute(match, respond)
 
-            await reload_once(json=a)
-            await expect(main_line).to_have_attribute(
-                "data-offer-revision", b_line["revision"]
-            )
-            await reload_once(status=503)
-            await expect(page.locator("#data-upcoming-status")).to_contain_text(
-                "Showing the last successful read"
-            )
-            await expect(main_line).to_have_attribute(
-                "data-offer-revision", b_line["revision"]
-            )
+            async with reload_with(json=a):
+                await expect(main_line).to_have_attribute(
+                    "data-offer-revision", b_line["revision"]
+                )
+            async with reload_with(status=503):
+                await expect(page.locator("#data-upcoming-status")).to_contain_text(
+                    "Showing the last successful read"
+                )
+                await expect(main_line).to_have_attribute(
+                    "data-offer-revision", b_line["revision"]
+                )
             async with page.expect_response(lambda r: match(r.url)) as retry:
                 await page.get_by_role("button", name="Try again").click()
             assert (await retry.value).ok

@@ -3,7 +3,7 @@ import {fairOdds,number,readable,venue} from './workspace-format.js';
 
 
 import {comparison} from './main-first.js';
-import {settingsPanel} from './paper-review.js';
+import {paperStatus,settingsPanel} from './paper-review.js';
 import {opportunities} from './market-opportunities.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
@@ -181,7 +181,7 @@ function status(state,failed=false) {
     return;
   }
   const busy=state.enabled||state.legacy;
-  const label=state.legacy?'Legacy '+state.legacy+' active':state.enabled?'Enabled':state.automatic?'Automatic start pending':state.schedules.length?'Earlier schedule active':'Off';
+  const label=paperStatus(state);
   line.append(node('strong',failed?'Last known · '+label:label),
     node('span','Collection · '+state.collection),node('span','Worker · '+state.worker),
     ...(state.enabled?[node('span','New checks · '+(failed?'Unconfirmed':state.halted_at?'Blocked':state.can_proceed?'Ready':'Unconfirmed'))]:[]),

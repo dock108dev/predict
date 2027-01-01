@@ -415,6 +415,18 @@ def test_lifecycle_and_archive_owners_follow_the_operating_paths(planner):
         } <= browser
 
 
+@pytest.mark.parametrize("planner", ["affected", "fast_checks"])
+def test_paper_control_routes_keep_legacy_and_current_stop_coverage(planner):
+    for asset in ("settings.js", "paper-trading.js", "paper-review.js"):
+        _, _, browser = targets(
+            planner, f"app/dashboard/opportunity_static/current/{asset}"
+        )
+        assert {
+            "browser_tests/test_paper_campaigns.py",
+            "browser_tests/test_availability_study.py",
+        } <= browser
+
+
 def test_shutdown_cleanup_cannot_lose_its_indirect_runtime_owner():
     unit, sql = load("lane_targets").backend_targets("app/collection/shutdown.py")
     assert "tests/test_storage_maintenance_sql.py" in sql
