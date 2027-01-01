@@ -791,8 +791,8 @@ class DatabaseIngressSink:
                         dashboard_changes.extend(event_changes)
                         dashboard_changes.extend(dashboard_lines(db, replacement_ids))
                     if row['type'] == 'sgo_status' and status_changed:
-                        from app.storage.market_delivery import revalue
-                        revalue(db, utc(), 'source')
+                        from app.storage.market_delivery import reference_status
+                        reference_status(db, utc())
                     phase('native_depth')
                     if row['type'] in ('prediction_book','prediction_books'):rows.replace_native_books([o['book'] for o in observations])
                     if row['type']=='coverage_inventory':

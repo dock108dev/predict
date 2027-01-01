@@ -116,11 +116,13 @@ def read(db):
         blockers.append('Storage pressure blocks new checks.')
     halt = None
     if active and run['policy'] in ('markets-1', 'markets-2'):
-        halt = db.execute('SELECT observed_at FROM public.market_delivery_gap WHERE run_id=%s',
+        halt = db.execute('SELECT observed_at,reason FROM public.market_delivery_gap WHERE run_id=%s',
                           (run['id'],)).fetchone()
         if halt:
             blockers.append('Offer delivery halted. New checks are blocked.')
-            if _candidate(db, run):
+            if halt['reason'] == 'delivery_capacity' and not market_delivery.recovery_room(db):
+                blockers.append('Delivery needs more room. Check Paper capacity in Support.')
+            elif _candidate(db, run):
                 blockers.append('Automatic recovery pending. Only new offers will be checked.')
             else:
                 blockers.append('Inspect this period in Support before restarting in Admin preferences.')
@@ -200,18 +202,27 @@ def _candidate(db, run):
         return True
     if run['stopped_at'] or run['policy'] != 'markets-2' or run['pressure']:
         return False
-    # A failed handler can strand the consumer even after a code fix. Never
-    # roll repeatedly or step past corruption, missing evidence or capacity faults.
-    return bool(db.execute("""SELECT 1 FROM public.market_delivery_gap g
+    # Only recover an interrupted capture after the consumer has sealed
+    # the prefix. A failed consumer, bad cursor or outstanding job must wait.
+    gap = db.execute("""SELECT g.reason FROM public.market_delivery_gap g
         JOIN public.availability_run r ON r.id=g.run_id
-        WHERE g.run_id=%s AND g.reason='delivery_AttributeError'
-          AND NOT (r.settings ? 'continued_from')
-          AND EXISTS (SELECT 1 FROM public.availability_gap a
-              WHERE a.run_id=r.id AND a.reason='delivery_halted' AND a.ended_at IS NULL)
+        JOIN public.availability_gap a ON a.run_id=r.id AND a.venue='all' AND a.ended_at IS NULL
+        WHERE g.run_id=%s AND (
+            (g.reason='delivery_AttributeError' AND a.reason='delivery_halted'
+             AND NOT (r.settings ? 'continued_from'))
+            OR (g.reason='delivery_capacity' AND a.reason=g.reason
+                AND to_jsonb(g)->'context' @> '{"operation":"capture","stage":"budget","rolled_back":true}'
+                AND NOT EXISTS (SELECT 1 FROM public.availability_gap h
+                    WHERE h.run_id=r.id AND h.reason='delivery_halted' AND h.ended_at IS NULL)))
           AND NOT EXISTS (SELECT 1 FROM public.availability_observation o
               WHERE o.run_id=r.id AND o.disposition IN ('pending','checking'))
           AND NOT EXISTS (SELECT 1 FROM public.verified_paper_attempt p
-              WHERE p.run_id=r.id AND p.status IN ('waiting','checking'))""", (run['id'],)).fetchone())
+              WHERE p.run_id=r.id AND p.status IN ('waiting','checking'))""", (run['id'],)).fetchone()
+    if not gap:
+        return False
+    if gap['reason'] == 'delivery_capacity':
+        return market_delivery.drained(db, run['id']) and market_delivery.recovery_room(db)
+    return True
 
 
 def ensure_running(db):

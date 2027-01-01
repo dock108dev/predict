@@ -648,6 +648,94 @@ class DeliveryRecovery(LatestBoardFixture):
             assert paper_control.ensure_running(db) is None
             assert str(availability.active_run(db)['id']) == new
 
+    async def test_capacity_gap_recovers_only_after_this_period_drains(self):
+        from unittest.mock import patch
+        from app.storage import market_delivery
+        from app.dashboard import paper_support
+
+        with self.connect() as db:
+            rid, packets = self.queue(db, 17)
+            # Model the first recovery. Its predecessor still owns unacknowledged
+            # evidence, which continues to count against the shared budget.
+            with patch.object(market_delivery, '_apply', side_effect=AttributeError()):
+                assert market_opportunities.maintain(db)
+            current = paper_control.ensure_running(db)
+            assert current and current != rid
+            market_delivery.revalue(db, now(), 'sportsbook')
+            with patch.object(market_delivery, 'DELIVERY_LIMIT', 1):
+                market_delivery.revalue(db, now(), 'sportsbook')
+            assert market_delivery.blocked(db, current)
+            assert not paper_control.ensure_running(db)
+            assert market_opportunities.maintain(db)
+            assert market_delivery.drained(db, current)
+
+            def delivery():
+                with db.transaction():
+                    db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                    return paper_support.read(db, dict(run=current))['delivery']
+
+            original = delivery()
+            assert original['gap']['reason'] == 'delivery_capacity'
+            assert original['gap']['context']['stage'] == 'budget'
+            assert original['gap']['packets'] == original['gap']['timers'] == 0
+            assert not availability_checks.claim_event(db)
+            with db.transaction(force_rollback=True):
+                db.execute("""UPDATE market_delivery_cursor SET position=position+1
+                    WHERE run_id=%s AND lane='shared' AND endpoint='published'""", (current,))
+                assert not paper_control.ensure_running(db)
+            with db.transaction(force_rollback=True):
+                db.execute('UPDATE data_runtime SET global_stopped=true')
+                assert not paper_control.ensure_running(db)
+            with db.transaction(force_rollback=True):
+                paper_control.command(db, 'stop', current)
+                assert not paper_control.ensure_running(db)
+            with patch.object(market_delivery, 'DELIVERY_LIMIT', 2 * market_delivery.PACKET_LIMIT):
+                assert not paper_control.ensure_running(db)
+                assert any('Delivery needs more room' in m for m in paper_control.read(db)['blockers'])
+            with db.transaction(force_rollback=True):
+                availability.gap(db, availability.active_run(db), 'all', 'delivery_halted')
+                assert not paper_control.ensure_running(db)
+            assert str(availability.active_run(db)['id']) == current
+            db.execute('UPDATE data_runtime SET heartbeat_at=now()')
+            with db.transaction():
+                db.execute('SET LOCAL ROLE predict_web')
+                new = paper_control.ensure_running(db)
+                assert new and new != current and not paper_control.ensure_running(db)
+                assert market_delivery.drained(db, new)
+            assert not availability_checks.claim_event(db)
+            assert delivery() == original
+            assert db.execute('SELECT id FROM market_delivery WHERE run_id=%s', (rid,)).fetchone()['id'] == packets[-1]['id']
+            update_offer(db, 1, '.48', '51')
+            await self.fill(db, new)
+
+    async def test_source_outage_invalidates_in_order_without_copying_the_board(self):
+        from app.storage import market_delivery
+        from app.storage.current_row_state import source_status
+
+        with self.connect() as db:
+            publish(db, alternate=True, minutes=90)
+            rid = paper_control.command(db, 'enable', None, '0')['run_id']
+            assert market_opportunities.maintain(db)
+            assert db.execute('SELECT 1 FROM market_delivery_timer').fetchone()
+            at = now()
+            source_status(db.execute, 'sportsgameodds',
+                          dict(state='unavailable', reason_code='sgo_scan_interrupted'), at.isoformat())
+            market_delivery.reference_status(db, at)
+            packet, = db.execute('SELECT * FROM market_delivery').fetchall()
+            assert packet['lane'] == 'authority' and packet['source'] == 'reference_status'
+            assert len(packet['witness']) < 256
+            assert market_delivery.pending(db, rid, 'any-offer')
+            assert market_opportunities.maintain(db)
+            assert market_delivery.drained(db, rid)
+            assert {r['close_reason'] for r in db.execute('SELECT close_reason FROM market_opportunity_revision')} == {
+                'reference_interrupted'}
+            source_status(db.execute, 'sportsgameodds', dict(state='available'), now().isoformat())
+            market_delivery.reference_status(db, now())
+            assert market_delivery.drained(db, rid)
+            assert not availability_checks.claim_event(db)
+            update_offer(db, 1, '.48', '51')
+            assert db.execute('SELECT 1 FROM market_opportunity_revision WHERE closed_at IS NULL').fetchone()
+
     async def test_rolled_back_member_survives_in_period_and_export(self):
         import json
         from unittest.mock import patch

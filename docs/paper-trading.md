@@ -16,14 +16,22 @@ source holds and credit limits apply. Only the collector performs independent
 checks. This grants no Live access. An explicitly stopped period needs Enable.
 
 **New checks · Blocked** means the current period cannot admit comparisons.
-For the known reference lookup failure the service can start one fresh period
-automatically. It preserves the original gap and waits for new publications.
+The service can start a fresh period automatically after the known
+reference lookup failure or a drained capture that hit the delivery limit.
+It preserves the original gap and waits for new publications.
 See [delivery recovery](markets-experiment.md#a-period-with-a-recorded-delivery-halt)
 for eligibility and exceptions. Open the dated halt link for the exact
 period in [Support](paper-support.md#diagnose-a-gap). Pending updates without
 a recorded halt can still drain. Earlier interruptions can remain in the
 selected dates while a new period is healthy. Zero recorded positives during
 a gap leave the total unknown.
+
+An interrupted SportsGameOdds reference closes affected offers. A status
+change alone cannot reopen them. Check **Admin → Operations → Sportsbook
+reference freshness** for the last committed quote check. A successful HTTP
+response can still leave quotes stale. After a clean restart a temporary
+reservation can delay schedule resumption. Resuming keeps the original quote
+times. A pause or outage still requires a new accepted page.
 
 ## Population and clocks
 

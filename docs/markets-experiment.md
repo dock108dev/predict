@@ -156,16 +156,25 @@ scheduling tradeoff and the assumptions behind each simulation. See also
 
 ### A period with a recorded delivery halt
 
-**Automatic continuation.** The installed web service can replace an enabled
-markets-2 period with a recorded `delivery_AttributeError` and open
-`delivery_halted` gap. This covers the earlier reference lookup failure even
-when diagnostic context is absent. It waits for checks and executions to finish,
-active collection, fee-inclusive calculations and storage headroom. It rechecks
-ownership under the publication lock and commits both changes together. The
-successor records `continued_from` and receives no snapshot of old offers.
-A failure leaves the previous period intact. A repeated halt on the successor,
-a damaged chain or a capacity fault stays visible for investigation. No step
-changes source holds, paid-request records, game claims or execution authority.
+**Automatic continuation.** The web service can continue an enabled
+markets-2 period in two cases.
+
+- The earlier reference lookup failure has a recorded `delivery_AttributeError`
+  and an open `delivery_halted` gap. This one-time recovery accepts older
+  records without diagnostic context and excludes successor periods.
+- A `delivery_capacity` gap records a rolled-back capture at the budget
+  check. The consumer must have recorded the same gap, with no consumer
+  halt. All four lanes must have matching published and consumed positions
+  and the period must have no packets or timers left. This can apply to a
+  successor. **Paper capacity** must show at least 4 MiB of delivery room
+  after the normal reserve. Older packets still count toward shared limits.
+
+Both paths wait for outstanding checks and executions to finish, active
+collection, fee-inclusive calculations and storage headroom. The service
+rechecks ownership under the publication lock and commits both changes
+together. Failure leaves the previous period intact. The successor records
+`continued_from` and waits for new publications. Gaps remain visible. Source
+holds, paid-request records, game claims and execution authority stay intact.
 
 **Read-only preflight.** Compare the owner and observation time from
 `/api/paper-trading/state` with **Offers → Inspect halted period in Support**.
