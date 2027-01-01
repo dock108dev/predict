@@ -59,12 +59,18 @@ def test_legacy_stop_and_failed_refresh_preserve_the_current_target():
                 route.fulfill(status=503)
 
         page.route("**/*", serve)
-        url = "http://predict.fixture/paper-trading?start=2026-11-01&end=2026-11-30"
+        history = "/paper-trading?start=2026-11-01&end=2026-11-30"
+        url = "http://predict.fixture" + history
         page.goto(url)
         stop = page.get_by_role("button", name="Stop legacy Markets")
         expect(page.get_by_text("Worker · unavailable")).to_be_visible()
         expect(page.locator("#authority")).to_contain_text("Kalshi source held")
-        expect(page.locator(".experiment-nav a")).to_have_count(5)
+        # Even if history fails, every view remains reachable for the selected dates.
+        navigation = page.get_by_role("navigation", name="Paper Trading", exact=True)
+        for view in ("Offers", "Audit", "Decisions", "Trades", "Results", "Settings"):
+            tab = navigation.get_by_role("link", name=view, exact=True)
+            expect(tab).to_be_visible()
+            expect(tab).to_have_attribute("href", f"{history}&panel={view.lower()}")
         expect(stop).to_have_count(0)
         assert page.url == url
         check_layout(page)
