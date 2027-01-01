@@ -87,10 +87,21 @@ jobs:
           SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}
           SSH_HOST: ${{ vars.HETZNER_HOST }}
         run: python3 scripts/ci/delivery.py observe
+      - name: Retain the original observation failure
+        if: failure() && steps.read.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: delivery-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/observe/delivery.json
+          if-no-files-found: error
+          retention-days: 7
 
   plan:
     needs: [candidate, observe]
-    if: "!cancelled() && needs.candidate.result == 'success' && needs.candidate.outputs.superseded != 'true'"
+    if: >-
+      !cancelled() && needs.candidate.result == 'success' &&
+      needs.candidate.outputs.superseded != 'true' &&
+      (needs.observe.result == 'success' || needs.observe.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

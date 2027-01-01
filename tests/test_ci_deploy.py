@@ -3,7 +3,6 @@ from runpy import run_path
 import subprocess
 import os
 import shutil
-import sqlite3
 from hashlib import sha256
 
 import pytest
@@ -667,6 +666,7 @@ def test_collector_window_is_consumed_once_after_other_roles(release_host, fault
     [
         "held",
         "overrun",
+        "publication",
         "paper",
         "missing",
         "revision",
@@ -704,10 +704,11 @@ def test_collector_window_rejects_drift(release_host, fault):
         changed=set(ROLES),
         database_change=fault == "database",
         database_fault=fault,
+        tip_sequence=[SHA] * 3,
         unhealthy_reused="collector" if fault == "unhealthy" else "",
     )
     assert result.returncode != 0
-    if fault in ("paper", "held", "overrun", "missing"):
+    if fault in ("paper", "held", "overrun", "publication", "missing"):
         assert not any(" up " in c and c.endswith(" collector") for c in commands)
         assert "Collector maintenance preconditions changed" in result.stderr
     else:
@@ -981,6 +982,7 @@ def test_managed_owner_proxy_requires_permissioned_host_paths(tmp_path, monkeypa
         "controls",
         "killed",
         "startup",
+        "startup-paid",
         "wrong-image",
         "late-health",
     ],
@@ -989,19 +991,10 @@ def test_automatic_drained_replacement(release_host, fault):
     previous, candidate, installed, image_env, run = release_host
     root = installed.parent
     permit = collector_permit(
-        installed, fault if fault in ("held", "overrun") else "resolved"
+        installed, fault if fault in ("held", "overrun", "publication") else "resolved"
     )
     permit.unlink()
     (root / "capable").touch()
-    db = sqlite3.connect(
-        root / "state/predict-odds/sportsgameodds-ledger.sqlite3", isolation_level=None
-    )
-    try:
-        db.execute("CREATE TABLE sgo_working_publication(id int)")
-        if fault == "publication":
-            db.execute("INSERT INTO sgo_working_publication VALUES (1)")
-    finally:
-        db.close()
     result, commands = run(
         changed=set(ROLES),
         fast=True,
@@ -1016,7 +1009,20 @@ def test_automatic_drained_replacement(release_host, fault):
     ]
     if fault == "no-owner":
         assert not any(" up " in c for c in commands)
-    if fault in ("", "controls", "killed", "startup", "wrong-image", "late-health"):
+    if fault in ("controls", "killed", "startup-paid"):
+        # A failed stop or newly unsettled paid work invalidates restart authority.
+        assert len(stop) == 1
+        restarts = [
+            c
+            for c in commands[stop[0] + 1 :]
+            if (" up " in c or " start " in c) and " collector" in c
+        ]
+        assert len(restarts) == int(fault == "startup-paid")
+        assert "Verified new collector owner" not in result.stderr
+        if fault != "startup-paid":
+            assert "Collector shutdown unverified" in result.stderr
+            assert any(c.endswith(" web archive") for c in commands[stop[0] :])
+    elif fault in ("", "startup", "wrong-image", "late-health"):
         assert len(stop) == (2 if fault == "late-health" else 1), result.stderr
         if fault == "wrong-image":
             assert "Inspect the affected services" in result.stderr

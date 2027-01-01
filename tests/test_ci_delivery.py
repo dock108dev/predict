@@ -149,12 +149,6 @@ def checked_host(release_host, monkeypatch):
     permit = collector_permit(installed, "resolved")
     permit.unlink()
     (root / "capable").touch()
-    import sqlite3
-
-    with sqlite3.connect(
-        root / "state/predict-odds/sportsgameodds-ledger.sqlite3"
-    ) as db:
-        db.execute("CREATE TABLE sgo_working_publication(id int)")
     state = installation()
     host.record(state)
     # The actual shell lock, protocol, backups, receipts, probes and drain run.
@@ -197,8 +191,10 @@ def deliver(run, plan, rows, **opts):
     )
 
 
-def readback(run):
-    reply, commands = run(changed=set(), protocol_override="predict-observe-v1")
+def readback(run, tip=SHA):
+    reply, commands = run(
+        changed=set(), protocol_override="predict-observe-v1", tip_sequence=[tip]
+    )
     assert commands == ["lock -x 9"]
     assert reply.returncode == 0, reply.stderr
     return delivery.observation(reply.stdout, time.time())
@@ -240,6 +236,8 @@ def test_selective_deployment_lost_reply_and_duplicate_delivery(
     [
         "",
         "dump",
+        "backup-paid",
+        "committed-paid",
         "after-commit",
         "paper",
         "controls",
@@ -287,13 +285,16 @@ def test_guarded_upgrade_and_recovery(checked_host, fault):
         )
     else:
         assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
-        assert len(writes) == int(fault in ("after-commit", "stale"))
-        if fault == "after-commit":
+        assert len(writes) == int(fault in ("after-commit", "committed-paid", "stale"))
+        if fault in ("after-commit", "committed-paid"):
             assert not any(" start " in c or " up -d --no-deps " in c for c in commands)
             assert (
                 run(changed=set(), protocol_override="predict-observe-v1")[0].returncode
                 != 0
             )
+        if fault == "backup-paid":
+            assert any(" pg_restore " in c for c in commands)
+            assert not any(" start " in c for c in commands)
         if fault == "dump":
             assert not list(Path("backups").glob("*.dump"))
         if fault in ("expired", "paper", "drain-advance"):
@@ -345,10 +346,15 @@ def test_inventory_checks_actual_images_owner_and_disabled_services(
     for key in host.ROLES:
         monkeypatch.setenv(f"PREDICT_{key.upper()}_IMAGE", "fixture")
     monkeypatch.setattr(host, "run", fake)
-    assert host.inventory(SHA)["services"] == list(host.ROLES)
+    host.main("adopt", SHA)
+    state = host.observe()
+    assert state["services"] == list(host.ROLES)
+    assert state["revision"] == SHA and state["schema"] == host.ledger(PRIOR)
+    with pytest.raises(ValueError, match="already exists"):
+        host.main("adopt", "b" * 40)
     for fault in ("unhealthy", "role", "duplicate", "unsigned"):
         with pytest.raises(ValueError):
-            host.inventory(SHA)
+            host.observe()
     Path("collection-enabled").unlink()
     fault = ""
     assert host.inventory(SHA)["services"] == ["web", "archive"]
@@ -464,6 +470,11 @@ def test_push_resumes_approved_batch_across_runner_host_and_readback(
     sender = Sender(Path.cwd())
     sender.handoff(manifest)
     assert sender.result["deployed"]
+    assert sender.result["host_lock_wait_seconds"] >= 0
+    assert (
+        sender.result["host_action_seconds"]
+        >= sender.result["collector_interruption_seconds"]
+    )
     monkeypatch.setattr(delivery, "read_host", lambda: readback(run))
     result = delivery.confirm(plan, manifest, SHA)
     delivery.publish(result, "handoff")
@@ -474,3 +485,133 @@ def test_push_resumes_approved_batch_across_runner_host_and_readback(
         == "unchanged"
     )
     assert "fixture-token" not in json.dumps(report) + Path("summary").read_text()
+
+
+def test_observation_failures_preserve_only_safe_next_steps(checked_host, monkeypatch):
+    run, _, _ = checked_host
+    monkeypatch.setenv("GITHUB_SHA", SHA)
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", "summary")
+    monkeypatch.setenv("GITHUB_OUTPUT", "outputs")
+    monkeypatch.setattr(
+        delivery.subprocess, "check_output", lambda *args, **kwargs: SHA
+    )
+    monkeypatch.setattr(host, "ssh", lambda directory: ["fixture-ssh"])
+
+    def check(reply, reason):
+        with monkeypatch.context() as patch:
+
+            def ssh(command, **kwargs):
+                assert command == ["fixture-ssh"]
+                assert kwargs["input"] == "predict-observe-v1\n"
+                reply.stderr += "\nprivate-marker"
+                return reply
+
+            patch.setattr(delivery.subprocess, "run", ssh)
+            with pytest.raises(SystemExit) as failure:
+                delivery.main("observe")
+        decision = Path("test-results/observe/delivery.json").read_text()
+        data = json.loads(decision)
+        assert data["desired"] == SHA and data["action"] == "uncertain"
+        assert data["state"] is None and not Path("outputs").exists()
+        assert reason in data["reason"] and data["reason"] in str(failure.value)
+        summary = Path("summary").read_text()
+        assert data["reason"] in summary
+        assert "private-marker" not in decision + summary + str(failure.value)
+
+    def observe():
+        return run(changed=set(), protocol_override="predict-observe-v1")[0]
+
+    Path("staging-channel").mkdir()
+    active = Path("staging-channel/active.json")
+    active.touch()
+    check(observe(), "Staging owns")
+    active.unlink()
+    host.RECEIPT.unlink()
+    check(observe(), "Missing installation receipt")
+    Path("release_state.py").unlink()
+    check(observe(), "Missing inventory guard")
+    for code, message, expected in (
+        (
+            1,
+            "Release requires the checked SHA and exact role digests (protocol v2).",
+            "Legacy release handler",
+        ),
+        (255, "", "Restricted SSH"),
+        (1, "private-marker", "Host read failed"),
+        (0, "", "Invalid inventory reply"),
+    ):
+        check(
+            subprocess.CompletedProcess([], code, "private-marker", message), expected
+        )
+
+
+def test_merge_after_commit_and_revert_before_receipt_upload(checked_host, monkeypatch):
+    """A commits under lock, B queues an edit, C reverts B before publication of A's receipt."""
+    import fcntl
+    from concurrent.futures import ThreadPoolExecutor
+
+    run, prior, images = checked_host
+    inputs = dict.fromkeys(host.ROLES, "9" * 64)
+    grant = host.batch(prior["schema"], host.ledger(NEXT))
+    permit = Path("automatic-migration")
+    permit.write_text(f"{grant} {int(time.time()) + 3600}\n")
+    permit.chmod(0o600)
+    plan = delivery.plan(prior, NEXT, PIN, inputs, "deploy", grant)
+    b, c = "b" * 40, "c" * 40
+    tips = Path("main-tips")
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        active = worker.submit(deliver, run, plan, NEXT, database_fault="overlap")
+        waiting = Path("observer-waiting")
+        try:
+            deadline = time.monotonic() + 8
+            while not Path("migration-committed").exists():
+                assert not active.done() and time.monotonic() < deadline
+                time.sleep(0.02)
+            tips.write_text(b + "\n")
+            with Path("deploy.lock").open() as lock:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                waiting.touch()
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                # B can only observe the fully committed A, never its old receipt.
+                observation = subprocess.check_output(
+                    ["python3", "-I", "release_state.py", "observe"],
+                    text=True,
+                    timeout=5,
+                )
+        finally:
+            waiting.touch()
+        result, calls = active.result()
+    assert result.returncode == 0, result.stderr
+    assert sum(call.endswith("app.storage migrate") for call in calls) == 1
+    assert sum(call.startswith("stop --timeout") for call in calls) == 1
+    observed = delivery.observation(observation, time.time())
+    assert observed["state"]["revision"] == SHA
+    assert observed["state"]["schema"] == host.ledger(NEXT)
+    assert observed["state"]["images"] == dict(zip(host.ROLES, images))
+
+    tips.write_text(c + "\n")
+    for name, value in dict(
+        MODE="deploy",
+        ENABLED="true",
+        OBSERVATION=observation,
+        PROOF="",
+        GITHUB_OUTPUT="outputs",
+    ).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        delivery, "current", lambda sha: tips.read_text().strip() == sha
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(delivery.subprocess, "run", lambda *args, **kwargs: None)
+        patch.setattr(
+            delivery, "candidate", lambda: (NEXT, PIN, inputs | dict(web="8" * 64))
+        )
+        assert delivery.prepare(b)["action"] == "superseded"
+        patch.setattr(delivery, "candidate", lambda: (NEXT, PIN, inputs))
+        latest = delivery.prepare(c)
+        assert latest["action"] == "unchanged"
+    monkeypatch.setattr(delivery, "read_host", lambda: readback(run, c))
+    final = delivery.confirm(latest, None, c)
+    assert final["action"] == "unchanged" and final["state"] == observed["state"]

@@ -30,9 +30,18 @@ def observation(data, now):
     return message
 
 
+class ObservationError(ValueError):
+    """Only fixed descriptions may cross the SSH boundary."""
+
+
 def read_host():
     with tempfile.TemporaryDirectory() as directory:
-        command = host.ssh(Path(directory))
+        try:
+            command = host.ssh(Path(directory))
+        except (KeyError, ValueError):
+            raise ObservationError(
+                "Restricted SSH configuration missing or invalid. Administrator must verify the deployment environment"
+            ) from None
         reply = subprocess.run(
             command,
             input="predict-observe-v1\n",
@@ -41,11 +50,39 @@ def read_host():
             timeout=600,
             env={"PATH": os.environ["PATH"]},
         )
-    host.require(
-        reply.returncode == 0,
-        "Reconcile the host lock, staging ownership and installed receipt",
-    )
-    return observation(reply.stdout, time.time())
+    if reply.returncode:
+        lines = reply.stderr.splitlines()
+        if reply.returncode == 255:
+            reason = "Restricted SSH failed. Administrator must verify connectivity, host key and deployment key"
+        elif (
+            "Release requires the checked SHA and exact role digests (protocol v2)."
+            in lines
+        ):
+            reason = "Legacy release handler rejected inventory. Administrator must verify both guard hashes and supervised adoption"
+        elif "Staging evaluation in progress. Main handoff refused." in lines:
+            reason = "Staging owns delivery. Wait for the staging operator to release it before replanning current main"
+        elif "Missing inventory guard." in lines:
+            reason = "Missing inventory guard. Administrator must verify and install the checked guard under supervised bootstrap"
+        elif "Missing installation receipt." in lines:
+            reason = "Missing installation receipt. Administrator must reconcile the installed revision and verify adoption under lock"
+        elif (
+            "Installation unverified. Reconcile services, configuration and ledger under deploy.lock."
+            in lines
+        ):
+            reason = "Inventory refused. Administrator must reconcile the adoption receipt, services, configuration and ledger under the host lock"
+        else:
+            reason = "Host read failed. Administrator must check the restricted handler, inventory script, host lock and adoption receipt"
+        raise ObservationError(reason)
+    try:
+        return observation(reply.stdout, time.time())
+    except (KeyError, TypeError, ValueError) as error:
+        if str(error) == "Stale host observation":
+            raise ObservationError(
+                "Stale host observation. Check host time and request fresh evidence"
+            ) from None
+        raise ObservationError(
+            "Invalid inventory reply. Verify the host protocol and adoption receipt"
+        ) from None
 
 
 def candidate():
@@ -248,6 +285,11 @@ def publish(report, stage):
             f"## Delivery {stage} · {report['action']}\n\nDesired `{report['desired']}`. {report['reason']}.\n",
             file=out,
         )
+        if report["action"] == "uncertain":
+            print(
+                "Installed revision, roles and schema unknown. Reconcile before retry.\n",
+                file=out,
+            )
         if qualification := report.get("qualification"):
             proof = (
                 "Full on main"
@@ -314,22 +356,25 @@ def main(stage):
         OSError,
         subprocess.SubprocessError,
     ) as error:
-        reason = (
-            str(error)
-            if type(error) is ValueError
-            and error.args
+        if isinstance(error, ObservationError) or (
+            type(error) is ValueError
             and str(error)
             in {
                 "Rewritten or incomplete migration history",
                 "Verify the installed inventory guard",
                 "Installation changed during qualification",
                 "Stale host observation",
-                "Reconcile the host lock, staging ownership and installed receipt",
             }
-            else "Reconcile the installed roles, controls and ledger before retry"
-        )
-        publish(dict(desired=sha, action="uncertain", reason=reason), stage)
-        raise SystemExit("Delivery unverified. No automatic retry.") from None
+        ):
+            reason = str(error)
+        elif stage == "observe" and isinstance(error, subprocess.TimeoutExpired):
+            reason = "Observation timed out. Check connectivity and active host work before requesting a fresh inventory"
+        else:
+            reason = "Reconcile the installed roles, controls and ledger before retry"
+        publish(dict(desired=sha, action="uncertain", reason=reason, state=None), stage)
+        raise SystemExit(
+            f"Installation unknown. {reason}. No automatic retry."
+        ) from None
     publish(result | dict(seconds=round(time.monotonic() - started, 2)), stage)
     if stage == "handoff" and result["action"] == "held":
         raise SystemExit(

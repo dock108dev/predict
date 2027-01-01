@@ -353,6 +353,17 @@ Record the environment, UTC observation time and source of each fact.
    **held** or **uncertain**. Check `release/metrics.json` when a write was
    attempted for timing, host receipt and maintenance warnings. A missing
    upload does not undo a write. Use the locked observation before retry.
+
+   When the first observation fails, the observer retains the decision itself
+   with stage `observe`, outcome `uncertain` and no installed state. Planning
+   and delivery stop. For an SSH failure, check the restricted connection
+   privately. For active staging, wait for the staging operator. A legacy
+   handler, missing guard or missing receipt needs the authorized
+   [bootstrap checks](hetzner.md#bootstrap-the-v2-release-guard). Both handler
+   generations advertise v2. Check the hashes and reconcile the actual
+   installation before adoption. An unknown refusal warrants private inspection.
+   Never infer a schema, repeat a write or grant maintenance from this outcome.
+
 3. On the authorized host compare the [release log](hetzner.md#releases)
    and `current-images.env` with each configured container. Inspect only
    the role, image reference, build revision, input fingerprint, state and
@@ -707,7 +718,11 @@ skipped deployment. The [next deployment](https://github.com/dock108dev/predict/
 retained all seven paths since the prior verified installation.
 
 Record proof wait, validation, image preparation, host execution and the
-collector stop-to-verified-owner interval independently. Keep these timings
+collector stop-to-verified-owner interval independently. For an acknowledged
+handoff, `host_lock_wait_seconds` precedes `host_action_seconds`. The action
+includes any `collector_interruption_seconds`. Do not add it twice. These
+whole-second host measurements exclude GitHub queue time. Use Actions job
+timestamps for scheduling delays and treat absent timing as unknown. Keep these timings
 separate from actual source acquisition, research coverage,
 probability quality and trading results.
 
