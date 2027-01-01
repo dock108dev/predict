@@ -12,7 +12,7 @@ const metricLabels={
   execution_success:'Execution success'
 };
 const outcomes={
-  pending:'Pending check',blocked:'Blocked',inconclusive:'Inconclusive',economic_skip:'Economic skip',
+  pending:'Pending check',blocked:'Checks blocked',inconclusive:'Inconclusive',economic_skip:'Economic skip',
   comparison_pending:'Decision pending',unselected:'Qualified but unselected',execution_pending:'Selected · awaiting execution',
   execution_failed:'Execution failed',filled:'Filled',already_filled:'Game already filled',
   superseded:'Superseded',stopped:'Stopped',purchase_closed:'Window closed'
@@ -24,7 +24,7 @@ const ev=value=>number(value)>0 && number(value)<.00005?'<0.01%':pct(value);
 
 function reviewFilters(ledger,{choose,navigate,url,download}) {
   const active=ledger.filters;
-  const scope={panel:'offers',cut:ledger.cut};
+  const scope={panel:ledger.panel,cut:ledger.cut};
   const form=node('form',undefined,'review-filter');
   const fields=node('div',undefined,'review-inputs');
   const detail=node('details');
@@ -52,10 +52,10 @@ function reviewFilters(ledger,{choose,navigate,url,download}) {
   };
   input('search','Game or selection','search',controls);
   select('venue','Exchange',{kalshi:'Kalshi',polymarket_us:'Polymarket US'});
-  select('outcome','Latest outcome',outcomes);
-  select('checked','Check status',{both:'Both requests sent',conclusive:'Conclusive',missing:'Missing requests'});
+  select('outcome','Latest outcome',ledger.panel==='audit'?{screened_out:'Screened out',...outcomes}:outcomes);
+  select('checked','Check status',{both:'Both requests sent',conclusive:'Conclusive',missing:'No paired requests'});
   select('gap','Coverage gap',{range:'Missing in purchase range'});
-  select('sort','Sort by',{oldest:'Oldest first',ev:'Highest EV'},'Newest first');
+  select('sort','Sort by',{oldest:'Oldest first',ev:'Highest Markets EV'},'Newest first');
   select('family','Market',{moneyline:'Moneyline',spread:'Spread',total:'Total'});
   select('role','Line',{main:'Main',alternate:'Alternate'});
   select('sport','Sport',{american_football:'Football',basketball:'Basketball',ice_hockey:'Hockey',baseball:'Baseball'});
@@ -63,7 +63,7 @@ function reviewFilters(ledger,{choose,navigate,url,download}) {
   input('book','Reference book');
   input('reason','Reason code');
   input('rule_id','Rule version','number');
-  input('min_ev','Minimum EV (%)','number');
+  input('min_ev','Minimum Markets EV (%)','number');
   input('min_odds','Minimum odds','number');
   input('max_odds','Maximum odds','number');
   input('max_minutes','Max min to start','number');
@@ -72,7 +72,7 @@ function reviewFilters(ledger,{choose,navigate,url,download}) {
   for (const key of ['offer','incident','game']) if (active[key]) extra[key]=active[key];
   const chips=Object.entries(active).filter(([,v])=>v!=null&&v!=='');
   detail.append(node('summary','Filters & sort'+(chips.length?' · '+chips.length:''),'control-disclosure'),fields,
-    note('Display only. Dates include both endpoints. Checks, counts and peak EV use matching revisions only. Expand an offer for all revisions in this range. Applying filters never changes purchase settings.'),
+    note('Display only. Dates include both endpoints. Checks, counts and peak EV use matching revisions only. Expand an offer for its revisions in this view. Applying filters never changes purchase settings.'),
     node('button','Apply filters','control-primary'));
   controls.append(node('button','Search','control-primary'));
   const exportLink=link('Filtered CSV',download(),'research-button');
@@ -91,7 +91,7 @@ function reviewFilters(ledger,{choose,navigate,url,download}) {
       const blob=await response.blob();
       if (!form.isConnected) return;
       const download=link('',URL.createObjectURL(blob));
-      download.download='paper-intervals.csv';
+      download.download='paper-'+ledger.panel+'.csv';
       download.click();
       setTimeout(()=>URL.revokeObjectURL(download.href),60000);
       message.textContent='';
@@ -125,18 +125,18 @@ function reviewFilters(ledger,{choose,navigate,url,download}) {
 function counts(data,{url}) {
   const ledger=data.market_opportunities;
   const c=ledger.counts;
-  const target={panel:'offers',...ledger.filters,cut:ledger.cut};
+  const target={panel:ledger.panel,...ledger.filters,cut:ledger.cut};
   const strip=node('nav',undefined,'review-counts');
   strip.setAttribute('aria-label','Opportunity counts in this selection');
   const item=(label,n,to,d)=>{
-    const anchor=n&&d!==0?link('',url(to)):node('div');
+    const anchor=to&&n&&d!==0?link('',url(to)):node('div');
     anchor.append(node('span',label),node('strong',d===0||n==null?'Unavailable':count(n)+(d!=null?' / '+count(d):'')));
     strip.append(anchor);
   };
-  item('Positives',c.opportunities,target);
+  item(ledger.panel==='audit'?'Positives':'Eligible',c.opportunities,target);
   item('Both sent',c.covered,{...target,checked:target.checked||'both'},c.opportunities);
   item('Conclusive',c.verified,{...target,checked:'conclusive'},c.opportunities);
-  item('Range gaps',c.purchase_range-c.range_covered,{...target,gap:'range'},c.purchase_range);
+  item('Verified',c.qualified,null,c.opportunities);
   item('Purchases',c.filled,{...target,outcome:'filled'});
   return strip;
 }
@@ -159,6 +159,36 @@ function independentCheck(a,local) {
   return evidenceCell('No sends recorded');
 }
 
+function workflow() {
+  const guide=node('details',undefined,'offer-flow');
+  const steps=node('ol');
+  for (const [stage,text] of [
+    ['Markets', 'Record positive EV at the $25 net target. Estimate EV again at the saved paper risk, including fees and available depth.'],
+    ['Screen', 'Check local inputs, market scope and the main or alternate window. An early line can be screened again at opening if still valid. The window comes before independent verification.'],
+    ['Eligibility', 'To appear in Offers, a line must pass the screen and meet the saved EV, odds and depth rules for the full order. Weaker lines stay in Audit and can still be checked inside the window.'],
+    ['Verification', 'When controls and capacity allow, get fresh exchange and sportsbook prices. Recheck EV and size against the saved rules. Both checks must be timely.'],
+    ['Selection', 'Compare verified lines for the game using the saved priority. A verified line can lose to another line.'],
+    ['Simulated fill', 'Read the exchange book again. Recheck price, depth, EV and time limits. Only a selected line can fail execution. A fill goes to Trades for grading.'],
+  ]) {
+    const step=node('li');
+    step.append(node('strong',stage+' · '),text);
+    steps.append(step);
+  }
+  guide.append(node('summary','How an offer becomes a trade','control-disclosure'),steps);
+  return guide;
+}
+
+function furthest(item,matches) {
+  if (item.filled) return 'Filled';
+  if (item.selected) return matches.some(r=>r.attempts.some(a=>a.selected&&a.execution_requested_at))?
+    'Execution attempted':'Selected for execution';
+  if (item.qualified) return 'Verified';
+  if (item.verified) return 'Verification verdict';
+  if (item.covered) return 'Both requests sent';
+  if (item.attempt_count) return 'Admitted for checks';
+  return item.purchase_range?'Eligible':'Screened';
+}
+
 function timeline(item,ledger,tools) {
   const {title,when,terms}=tools;
   const panel=node('details',undefined,'market-interval');
@@ -176,10 +206,13 @@ function timeline(item,ledger,tools) {
   const purchase=item.filled&&matches.find(change=>change.attempts.some(a=>a.paper_status==='filled'));
   if (last.markets.rule_id!=null) name.append(node('small',title(last.role)+' · Rule '+last.markets.rule_id));
   const status=node('span');
+  const excluded=item.outcome==='screened_out';
   status.dataset.outcome=item.outcome;
   const reason=item.outcome==='unselected'&&item.reason==='highest_main_ev'&&last.role==='alternate'?
     'A verified main took priority':mainLabel(item.reason,title);
-  status.append(node('strong',outcomes[item.outcome]||title(item.outcome)),node('small',reason));
+  status.append(node('strong',excluded?'Screened out':outcomes[item.outcome]||title(item.outcome)),
+    node('small',reason));
+  if (ledger.panel==='audit') status.append(node('small','Furthest stage · '+furthest(item,matches)));
   if (purchase&&last!==purchase) status.append(node('small','Purchased earlier · Latest prices shown'));
   if (ids) status.append(node('small','Showing matching revisions only'));
   if (item.range_gap_reason) status.append(node('small','Purchase-range gap'));
@@ -188,14 +221,22 @@ function timeline(item,ledger,tools) {
   const local=last.markets.local;
   const validation=last.markets.rule_id==null?null:
     local==='consistent'?'Local check passed':local==='contradiction'?'Local conflict':'Local check unknown';
-  summary.append(name,evidenceCell('Markets '+ev(last.markets.ev),validation),independentCheck(latest,local),status);
+  const observed=evidenceCell('Markets '+ev(last.markets.ev),validation);
+  const rules=last.markets.rules;
+  if (rules) observed.append(node('small','Paper EV '+ev(last.terms.modeled_net_ev)+' · Min '+pct(rules.minimum_ev_bps/10000)));
+  if (!last.purchase_range&&!last.markets.exclusion&&last.terms.reason) {
+    observed.append(node('small',mainLabel(last.terms.reason,title)));
+  }
+  summary.append(name,observed,excluded?evidenceCell('Before window','No check expected'):independentCheck(latest,local),status);
   panel.dataset.interval=item.opportunity_id;
   panel.append(summary);
   panel.ontoggle=()=>{
     if (!panel.open || panel.childElementCount>1) return;
     const body=node('div',undefined,'study-history');
-    body.append(link('Game decisions',tools.url({panel:'decisions',game:item.game})));
-    body.append(note('First positive · '+when(first.observed_at)+(ids?' · Matching the filters · ':' · ')+count(item.revision_count)+(item.revision_count===1?' revision':' revisions')+' · '+
+    const actions=node('div',undefined,'workspace-links');
+    actions.append(link('Game decisions',tools.url({panel:'decisions',game:item.game})));
+    if (ledger.panel==='offers') actions.append(link('Audit this line',tools.url({panel:'audit',offer:last.offer_id,cut:ledger.cut})));
+    body.append(actions,note((ledger.panel==='audit'?'First positive · ':'First eligible · ')+when(first.observed_at)+(ids?' · Matching the filters · ':' · ')+count(item.revision_count)+(item.revision_count===1?' revision':' revisions')+' · '+
       count(item.attempt_count)+(item.attempt_count===1?' verification attempt':' verification attempts')));
     for (const change of item.revisions) {
       const m=change.markets,r=change.reference;
@@ -209,7 +250,7 @@ function timeline(item,ledger,tools) {
       if (m.rule_id!=null) {
         body.append(node('strong','Local validation · '+title(m.local)),
           note('Reconciles saved inputs using the Markets valuation. Local checks use no independent requests.'),
-          note('Rule '+m.rule_id+' · '+(m.exclusion?mainLabel(m.exclusion,title):change.purchase_range?'Eligible for comparison':'Outside purchase range')));
+          note('Rule '+m.rule_id+' · '+(change.purchase_range?'Eligible':mainLabel(m.exclusion||change.terms.reason||'outside_purchase_range',title))));
         if (m.rules) {
           const settings=node('details');
           settings.append(node('summary','Saved triggers · Version '+m.rule_id),note(triggerSummary(m.rules)));
@@ -230,7 +271,7 @@ function timeline(item,ledger,tools) {
 
         body.append(node('strong','Purchase-range gap'+' · '+mainLabel(item.range_gap_reason,title)),
           note('No dispatch recorded for '+missing+'.'));
-      } else if (!change.attempts.length) body.append(node('p','No check recorded · '+mainLabel(change.status,title)));
+      } else if (!change.attempts.length&&!m.exclusion) body.append(node('p','No check recorded · '+mainLabel(change.status,title)));
       for (const a of change.attempts) {
         const prices=node('details');
         prices.append(node('summary','Original and verified terms'),terms(a));
@@ -287,7 +328,8 @@ export function opportunities(data,tools) {
   const {block,url}=tools;
   const ledger=data.market_opportunities;
   const c=ledger.counts;
-  const content=[counts(data,tools),reviewFilters(ledger,tools)];
+  const audit=ledger.panel==='audit';
+  const content=[counts(data,tools),workflow(),reviewFilters(ledger,tools)];
   const halt=ledger.frontier.gap;
   const links=node('div',undefined,'paper-notices');
   if (halt) {
@@ -309,15 +351,21 @@ export function opportunities(data,tools) {
   }
   if (links.childElementCount) content.push(links);
   const bar=node('div',undefined,'workspace-links');
-  const target={panel:'offers',...ledger.filters,cut:ledger.cut};
+  const target={panel:ledger.panel,...ledger.filters,cut:ledger.cut};
   if (ledger.page>1) bar.append(link('Previous',url({...target,page:ledger.page-1}),'research-button'));
   if (ledger.has_next) bar.append(link('Next',url({...target,page:ledger.page+1}),'research-button'));
 
   if (bar.childElementCount) content.push(bar);
-  if (!ledger.rows.length) content.push(node('p',ledger.filters.gap?'No purchase-range gaps recorded for these filters.':gap||ledger.frontier.pending?
+  if (!ledger.rows.length&&!audit) {
+    const empty=node('div',undefined,'paper-empty');
+    empty.append(node('strong','No eligible offers recorded in this selection'),
+      note('Offers must meet the rules saved at observation, including the EV minimum and trading window.'),
+      link('Audit all positives',url({panel:'audit',cut:ledger.cut}),'research-button'));
+    content.push(empty);
+  } else if (!ledger.rows.length) content.push(node('p',ledger.filters.gap?'No purchase-range gaps recorded for these filters.':gap||ledger.frontier.pending?
     'No positives recorded in this selection. Coverage is incomplete. The total is unknown.':
     'No positive offers recorded in this selection. Complete discovery requires an independent census.'));
-  else content.push(block('Positive offers · Page '+ledger.page,...ledger.rows.map(item=>timeline(item,ledger,tools))));
+  else content.push(block((audit?'All positive offers':'Eligible offers')+' · Page '+ledger.page,...ledger.rows.map(item=>timeline(item,ledger,tools))));
   content.push(coverage(ledger,data.settings,tools));
   if (ledger.splits.length) {
     const split=node('details');
@@ -327,19 +375,18 @@ export function opportunities(data,tools) {
         s.purchase_range?count(s.range_covered)+' / '+count(s.purchase_range):'Unavailable'])));
     content.push(split);
   }
-  if (c.range_covered<c.purchase_range) {
-    const target={panel:'offers',...ledger.filters,gap:'range',cut:ledger.cut};
+  if (audit&&c.range_covered<c.purchase_range) {
     content.push(block('Missing requests in purchase range',
       table(['Last in-range reason','Opportunities'],Object.entries(ledger.range_uncovered_reasons).map(
         ([reason,n])=>[mainLabel(reason,tools.title),count(n)])),
       note('One entry per opportunity without both sends on a single in-range attempt. A later weaker quote cannot explain this gap.'),
       ledger.filters.gap?note('Expand each opportunity above for the revision and request evidence.'):
-        link('Inspect purchase-range gaps',url(target),'research-button')));
+        link('Inspect purchase-range gaps',url({...target,gap:'range'}),'research-button')));
   }
-  if (c.covered<c.opportunities) content.push(block('Missing one or both requests across matching revisions',
+  if (audit&&c.covered<c.opportunities) content.push(block('Why offers lacked paired checks',
     table(['Latest reason','Opportunities'],Object.entries(ledger.uncovered_reasons).sort((a,b)=>b[1]-a[1]).map(
       ([k,n])=>[mainLabel(k,tools.title),count(n)])),
-    note('Expand the opportunity above for each request, its timing and any blocker.')));
+    note('Includes normal exclusions such as unopened windows. These are not failed trades. Expand an offer to inspect each revision.')));
   if (c.filled) {
     const r=ledger.results;
     content.push(block('Paper results',

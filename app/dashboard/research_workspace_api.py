@@ -134,12 +134,12 @@ def mount(app):
 
         query = request.query
         panel = query.get('panel', 'offers')
-        offers = panel == 'offers'
+        offers = panel in ('offers', 'audit')
         filters = (paper_review.FILTERS - {'since', 'until'} if offers else
                    {'game', 'search', 'venue'} if panel == 'decisions' else
                    {'game', 'search', 'venue', 'cohort', 'band', 'sort', 'portfolio'})
         export = 'export' in query
-        if (panel not in ('offers', 'decisions', 'trades', 'results')
+        if (not offers and panel not in ('decisions', 'trades', 'results')
                 or len(query) != len(set(query))
                 or set(query) - filters - {'start', 'end', 'panel', 'page', 'cut', 'export'}
                 or ('cut' in query and not workspace.HASH.fullmatch(query['cut']))
@@ -163,8 +163,7 @@ def mount(app):
                 raise PublicRequestError(str(exc)) from None
         result = await work(paper_history.read, start=query.get('start'), end=query.get('end'),
                             cut=query.get('cut'), page=int(query.get('page','1')),
-                            filters=None if offers else scope, opportunity_filters=scope if offers else None,
-                            offers_only=offers, trades=panel in ('trades', 'results'),
+                            filters=scope, panel=panel,
                             export=export, lane=study_reads)
         if export:
             return web.Response(body=result, content_type='text/csv', charset='utf-8',

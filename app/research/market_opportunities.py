@@ -167,6 +167,8 @@ def _outcome(last, attempts):
         member = last["attempts"][-1]
         return member["outcome"], member["explanation"]
     status = last["status"]
+    if status in ("alternate_not_open", "main_not_open"):
+        return "screened_out", status
     if status == "checking":
         return "inconclusive", "missing_verification_attempt"
     if status in ("queued", "comparison_pending"):
@@ -201,7 +203,7 @@ def _ratio(n, d):
     return dict(numerator=n, denominator=d)
 
 
-def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=False, window=None):
+def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=False, window=None, eligible_only=False):
     """Count each level independently before joining one-to-many evidence."""
     from .availability_report import _selection_text
     filters = filters or {}
@@ -212,7 +214,10 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
     for change in changes:
         change["attempts"] = []
         revisions_by_id[change["id"]] = change
-        intervals[change["opportunity_id"]].append(change)
+        # Use the recorded rule decision before filtering, counting or paging.
+        # Keep all members below so an excluded peer can still explain a comparison.
+        if not eligible_only or change["purchase_range"]:
+            intervals[change["opportunity_id"]].append(change)
     history = defaultdict(list)
     for grade in grades:
         history[grade["observation_id"]].append(grade)
@@ -231,7 +236,7 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
                 member["explanation"] = choice["reason"]
             else:
                 member.update(outcome="comparison_pending", explanation="comparison_pending")
-    faults = paper_review.incidents(revisions_by_id.values(),window)
+    faults = paper_review.incidents((r for changes in intervals.values() for r in changes), window)
     summaries = []
     checked = []
     peaks = {}

@@ -17,7 +17,7 @@ def resolve(url):
     ('/research?section=experiments', '/paper-trading'),
     ('/view/current/experiments.html', '/paper-trading'),
     ('/view/current/experiment-workspace.html?run=saved', '/admin?section=support&run=saved'),
-    ('/experiments?view=availability&paper=1&offer=exact&panel=positive', '/paper-trading?offer=exact&panel=offers'),
+    ('/experiments?view=availability&paper=1&offer=exact&panel=positive', '/paper-trading?offer=exact&panel=audit'),
     ('/experiments?view=availability&run=old&panel=positive&offer=exact',
      '/admin?section=support&run=old&offer=exact'),
     ('/research?section=experiments&campaign=old&view=trades&trade=exact',

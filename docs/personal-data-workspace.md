@@ -115,7 +115,8 @@ confirms future rules and possible sportsbook charges. **Stop Paper Trading**
 blocks new work. Previously purchased simulations can still grade or change.
 An active earlier policy has its own Stop. No page load starts or stops it.
 
-Use **Offers** for recorded prices, checks and gaps, **Decisions** for the
+Use **Offers** for eligible lines, **Audit** for every recorded positive and
+its progress through the checks, **Decisions** for the
 choice among lines, **Trades** for simulated fills and **Results** for
 performance. Select inclusive UTC dates across the full retained reviewer
 history. Use **Settings** to preview and apply future changes. Filters never

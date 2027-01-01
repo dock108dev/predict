@@ -119,7 +119,7 @@ def _membership(db, start, stop):
     return periods, revisions, members, grades
 
 
-def _offers(db, periods, revisions, members, grades, *, start, stop, page, filters, export, cut):
+def _offers(db, periods, revisions, members, grades, *, start, stop, page, filters, export, cut, panel):
     ids = [row["id"] for row in members if row["offered"]]
     attempts = [offers.attempt(row) for row in observations._records(
         db, periods, None, paper=True, ids=ids, compact=True)]
@@ -127,8 +127,9 @@ def _offers(db, periods, revisions, members, grades, *, start, stop, page, filte
     ledger = offers.summarize(
         offers.revisions(db, periods, ids=[row["id"] for row in revisions]),
         attempts, grades, page=page, size=observations.PAGE_SIZE, filters=filters,
-        full=export, window=(start, stop))
+        full=export, window=(start, stop), eligible_only=panel == "offers")
     ledger["cut"] = cut
+    ledger["panel"] = panel
     if not export:
         offers.expand_page(db, periods, ledger["rows"], compact=True)
     return ledger
@@ -165,8 +166,7 @@ def _decisions(rows, filters, scope, page, export):
                 decision_count=len(cards), has_next=len(cards) > offset + observations.PAGE_SIZE)
 
 
-def read(db, *, start=None, end=None, page=1, filters=None, opportunity_filters=None,
-         offers_only=False, trades=False, cut=None, export=False):
+def read(db, *, start=None, end=None, page=1, filters=None, panel="decisions", cut=None, export=False):
     if (page > 1 or export) and not cut:
         raise SelectionError("Refresh the first page before paging or exporting paper history.")
     if not paper_configuration.installed(db):
@@ -183,19 +183,19 @@ def read(db, *, start=None, end=None, page=1, filters=None, opportunity_filters=
                   has_coverage=bool(runs), gaps=gaps, measurements=True,
                   settings=dict(version="markets-2", venues=list(VENUES),
                                 alternate_odds_limit=ALTERNATE_ODDS_LIMIT))
-    if offers_only or opportunity_filters is not None:
-        filters = opportunity_filters or {}
+    filters = filters or {}
+    if panel in ("offers", "audit"):
         paper_review.validate(filters)
         ledger = _offers(db, periods, revisions, members, grades, start=first, stop=stop,
-                         page=page, filters=filters, export=export, cut=token)
+                         page=page, filters=filters, export=export, cut=token, panel=panel)
         if export:
-            return offers.interval_csv(ledger, token, dict(filters, **interval)).encode()
+            return offers.interval_csv(ledger, token, dict(filters, **interval, panel=panel)).encode()
         active = next((row for row in runs if row["stopped_at"] is None), None)
         ledger["frontier"] = (offers._frontier(db, active["id"], at) if active and first <= at < stop
                               else dict(gap=None, pending=False, lanes=[]))
         return dict(report, offers_only=True, paper=True, market_opportunities=ledger)
 
-    filters = filters or {}
+    trades = panel in ("trades", "results")
     selected = [row for row in members if row["traded" if trades else "admitted"]]
     periods = sorted({row["run_id"] for row in selected})
     history = defaultdict(list)
