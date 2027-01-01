@@ -308,6 +308,11 @@ flock() {
     echo "lock $*" >> invocations
     if command -v flock >/dev/null 2>&1; then command flock "$@"; fi
 }
+stage_publication() {
+    python3 -c 'import sqlite3
+with sqlite3.connect("state/predict-odds/sportsgameodds-ledger.sqlite3") as db:
+    db.execute("INSERT INTO sgo_working_publication VALUES (1)")'
+}
 docker() {
     printf '%s\n' "$*" >> invocations
     case "$1 $2" in
@@ -371,7 +376,7 @@ docker() {
                     if [[ $compose_path == *'.release.'* ]]; then cat candidate-compose.json; else cat previous-compose.json; fi ;;
                 ps)
                     if [[ $* == *'--status running'* ]]; then
-                        if [[ ${*: -1} == collector && -f replaced && $database_fault == startup ]]; then return 0; fi
+                        if [[ ${*: -1} == collector && -f replaced && $database_fault == startup* ]]; then return 0; fi
                         [[ ${*: -1} != collector || -f collection-enabled || $database_fault == unmarked ]] || return 0
                         [[ ${*: -1} != archive || -f archive.env ]] || return 0
                     fi
@@ -381,7 +386,7 @@ docker() {
                         phase=running
                         generation=1
                         if [[ -f stopped ]]; then phase=stopped; fi
-                        if [[ -f replaced ]]; then phase=running; generation=2; fi
+                        if [[ -f replaced && $database_fault != startup* ]]; then phase=running; generation=2; fi
                         if [[ -f reverse ]]; then phase=stopped; fi
                         if [[ -f restored ]]; then phase=running; generation=3; fi
                         if [[ $database_fault == controls && -f stopped && ! -f replaced ]]; then return 0; fi
@@ -396,6 +401,7 @@ docker() {
                         return
                     fi
                     if [[ $* == *' pg_restore '* ]]; then
+                        if [[ $database_fault == backup-paid ]]; then stage_publication; fi
                         [[ $(cat) == dump && $database_fault != dump ]]
                         return
                     elif [[ $* == *' pg_control_system()'* ]]; then
@@ -421,6 +427,7 @@ docker() {
                         return 1
                     elif [[ $* == *' app.storage migrate' ]]; then
                         touch migration-committed
+                        if [[ $database_fault == committed-paid ]]; then stage_publication; fi
                         if [[ $database_fault == overlap ]]; then
                             until [[ -e observer-waiting ]]; do
                                 (( SECONDS < 9 )) || return 1
@@ -445,7 +452,12 @@ docker() {
                         elif [[ $database_fault != rollback ]]; then db_id 1 > running-db
                         fi
                     fi
-                    if [[ $database_fault == startup && ${*: -1} == collector && $PREDICT_COLLECTOR_IMAGE == *'eeeeeeee' ]]; then return 1; fi
+                    if [[ $database_fault == startup* && ${*: -1} == collector && $PREDICT_COLLECTOR_IMAGE == *'eeeeeeee' ]]; then
+                        if [[ $database_fault == startup-paid ]]; then
+                            stage_publication
+                        fi
+                        return 1
+                    fi
                     if [[ $bad_web == 1 && $PREDICT_WEB_IMAGE == "$candidate_web" && "${*: -1}" == web ]]; then return 1; fi
                     if [[ $bad_archive == 1 && $PREDICT_ARCHIVE_IMAGE == *'ffffffff' && "${*: -1}" == archive ]]; then return 1; fi
                     ;;
@@ -496,6 +508,10 @@ def collector_permit(installed, reservation="interrupted"):
         db = sqlite3.connect(ledger, isolation_level=None)
         try:
             db.execute("CREATE TABLE sgo_object_reservation(status text)")
+            db.execute("CREATE TABLE sgo_working_publication(id int)")
+            if reservation == "publication":
+                db.execute("INSERT INTO sgo_working_publication VALUES (1)")
+                reservation = "resolved"
             db.execute("INSERT INTO sgo_object_reservation VALUES (?)", (reservation,))
         finally:
             db.close()

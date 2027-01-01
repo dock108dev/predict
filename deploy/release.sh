@@ -203,11 +203,12 @@ recovery_capacity() {
 
 safe_to_resume() {
     [[ -n $checked ]] || return 0
-    collector_idle || return 1
     if (( drained )); then
-        [[ -f collection-enabled && $(collector_state) == "$runtime|$controls|stopped|"* ]] || return 1
+        # Web can be stopped during backup and recovery. Check paid work
+        # independently of the owner socket before migrating or resuming.
+        verify_stopped_collector verify-provider
     else
-        [[ ! -f collection-enabled ]] || return 1
+        [[ ! -f collection-enabled ]] && collector_idle
     fi
 }
 
@@ -346,13 +347,19 @@ prepare_collector_stop() {
     fi
 }
 
+verify_stopped_collector() {
+    local snapshot
+    [[ -f collection-enabled && ! -e collector-replacement.once && ! -L collector-replacement.once ]] &&
+        snapshot=$(collector_state) && [[ $snapshot == "$runtime|$controls|stopped|"* ]] &&
+        collector_idle && python3 -I "$staging/managed-config.py" "${1:-verify-drain}"
+}
+
 stop_drained_collector() {
-    local id=${incumbent%% *} snapshot
+    local id=${incumbent%% *}
     gap_start=$SECONDS
     docker stop --timeout 120 "$id" >/dev/null &&
         [[ $(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id") == 'exited 0' ]] &&
-        snapshot=$(collector_state) && [[ $snapshot == "$runtime|$controls|stopped|"* ]] &&
-        collector_idle && python3 -I "$staging/managed-config.py" verify-drain
+        verify_stopped_collector
 }
 
 verify_replacement() {
@@ -407,10 +414,13 @@ rollback() (
             images[1]=$candidate
             prepare_collector_stop rollback && stop_drained_collector || return 1
             images[1]=${previous[1]}
+        else
+            # A failed Compose start does not prove the old drain is still valid.
+            verify_stopped_collector || return 1
         fi
     fi
     compose up -d --no-deps --wait --wait-timeout 180 "$@" || return 1
-    if (( automatic && stop_attempted )); then
+    if (( automatic && candidate_started )); then
         verify_replacement "${previous[1]}" || return 1
     fi
 )
@@ -488,7 +498,7 @@ release() {
     local archive_settings archive_changed=0 archive_rollout=0 unhealthy_service='unknown' fast_release=0
     local split_roles=0 profile roles_settings roles_changed=0 replace_collector=0
     local previous_db candidate_db db_changed=0 db_attempted=0 prior_cluster='' role running
-    local automatic=0 stop_attempted=0 candidate_started=0 runtime='' controls='' receiving='' gap_start=-1
+    local automatic=0 candidate_started=0 runtime='' controls='' receiving='' gap_start=-1
     local prior_roles=()
     local services=() previous=('' '' '') images=() inputs=('' '' '') db_flags=(--wait)
     local health_services=(db web)
@@ -792,13 +802,13 @@ for p in sorted(Path("app/storage/migrations").glob("*.sql")):
             return 1
         fi
         echo 'PREDICT_COLLECTOR_MAINTENANCE_STARTED'
-        services+=(collector)
-        stop_attempted=1
         if (( automatic )) && ! stop_drained_collector; then
+            # Reconcile an uncertain shutdown before any collector restart.
             (( archive_rollout == 0 )) || services+=(archive)
-            failed_release 'Collector shutdown failed.' "${services[@]}"
+            failed_release 'Collector shutdown unverified. Reconcile ownership, controls and paid work before restart.' "${services[@]-}"
             return 1
         fi
+        services+=(collector)
         candidate_started=1
         if ! compose up -d --no-deps --wait --wait-timeout 180 collector ||
             ! collector_identity "${images[1]}" >/dev/null ||

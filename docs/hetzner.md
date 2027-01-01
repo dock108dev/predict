@@ -336,8 +336,11 @@ The host checks the prior installation, packaged history, approval and free
 space on both filesystems. It requires more than twice the database size
 free on each. It drains a configured collector, checks original control
 state and settled work, stops writers and publishes a synced custom dump
-only after a complete pg_restore decode. Check authorization again before
-the transactional migrator runs. Verify zero pending migrations, role
+only after a complete pg_restore decode. Recheck the permit and main tip
+before migration. For a drained collector, recheck stopped ownership, controls
+and the paid ledger after backup and before any restart, including recovery.
+If those checks fail, keep writers stopped and reconcile the ledger, active
+orders, source holds and staged publications. Verify zero pending migrations, role
 access, configured services and owner progress before recording success.
 A decode check is separate from restoring a rehearsal database in isolation.
 
@@ -516,7 +519,7 @@ prevent automatic replacement. An invalid permit always blocks the release.
 
 1. Keep collection running while updating web and archive. Recheck main,
    the incumbent, configuration and health. At `PREDICT_COLLECTOR_DRAIN_STARTED`
-   the host starts timing the interruption. The incumbent fences new paper
+   the incumbent fences new paper
    admissions, waits for earlier transactions, checks and decisions, and
    takes the shared paid-request lock after in-flight work finishes. The
    drain budget is 30 seconds. A private 60-second lease expires if the
@@ -532,22 +535,25 @@ prevent automatic replacement. An invalid permit always blocks the release.
    If a Dashboard feed was receiving in the preceding minute, require a
    fresh Dashboard receipt after startup. Verify individual venues and
    sportsbook eligibility separately. Quiet periods can pass without a receipt.
-4. A failed shutdown or startup triggers recovery to the previous images.
-   Drain a running candidate before rolling it back. If its identity, drain
-   or recovery cannot be verified, inspect the host before intervening.
-   Only the final deployment receipt confirms success. The measured interval
-   in `last-release.log` covers drain through owner verification. Check actual
-   source clocks for the full coverage gap, including after rollback.
+4. An unverified shutdown stops automatic collector recovery. Only affected
+   web and archive images can roll back. Reconcile exit status, ownership,
+   Stop, holds, pending work and paid accounting before authorizing a restart.
+   If startup fails, drain a running candidate before rollback. If no candidate
+   is running, verify the original stopped owner, controls and settled work
+   again. Check the final receipt against a fresh locked observation.
+   The measured interval in `last-release.log` starts at the container stop
+   and ends at verified ownership. Include the earlier drain and any rollback
+   when checking source clocks for the full coverage gap.
 
 ### Collector image maintenance
 
 **First rollout from a collector without drain support.** Prepare the permit
-below before the first handoff. The automatic guard upgrade installs only the
-host script. A legacy collector cannot fence new work, so an unpermitted
+below only after the [supervised guard bootstrap](#bootstrap-the-v2-release-guard).
+A legacy collector cannot fence new work, so an unpermitted
 first handoff refuses before service rollout. No hotfix commit is needed.
 Use the checked main release with the same schema, database, role settings,
 archive settings, Compose and Caddy site. The installed handler must match
-the candidate after the guard handshake. A root operator can authorize one
+the candidate before handoff. A root operator can authorize one
 replacement during an approved window. Never automate permission on push.
 
 1. Verify the approved main SHA and the deployed collector digest, health,

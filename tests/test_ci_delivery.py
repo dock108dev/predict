@@ -149,12 +149,6 @@ def checked_host(release_host, monkeypatch):
     permit = collector_permit(installed, "resolved")
     permit.unlink()
     (root / "capable").touch()
-    import sqlite3
-
-    with sqlite3.connect(
-        root / "state/predict-odds/sportsgameodds-ledger.sqlite3"
-    ) as db:
-        db.execute("CREATE TABLE sgo_working_publication(id int)")
     state = installation()
     host.record(state)
     # The actual shell lock, protocol, backups, receipts, probes and drain run.
@@ -242,6 +236,8 @@ def test_selective_deployment_lost_reply_and_duplicate_delivery(
     [
         "",
         "dump",
+        "backup-paid",
+        "committed-paid",
         "after-commit",
         "paper",
         "controls",
@@ -289,13 +285,16 @@ def test_guarded_upgrade_and_recovery(checked_host, fault):
         )
     else:
         assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
-        assert len(writes) == int(fault in ("after-commit", "stale"))
-        if fault == "after-commit":
+        assert len(writes) == int(fault in ("after-commit", "committed-paid", "stale"))
+        if fault in ("after-commit", "committed-paid"):
             assert not any(" start " in c or " up -d --no-deps " in c for c in commands)
             assert (
                 run(changed=set(), protocol_override="predict-observe-v1")[0].returncode
                 != 0
             )
+        if fault == "backup-paid":
+            assert any(" pg_restore " in c for c in commands)
+            assert not any(" start " in c for c in commands)
         if fault == "dump":
             assert not list(Path("backups").glob("*.dump"))
         if fault in ("expired", "paper", "drain-advance"):

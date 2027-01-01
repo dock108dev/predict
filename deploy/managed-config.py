@@ -281,6 +281,16 @@ def install(directory, root, caddy_directory):
         raise
 
 
+def verify_provider_idle():
+    ledger = Path("state/predict-odds/sportsgameodds-ledger.sqlite3")
+    with closing(sqlite3.connect(ledger.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("""SELECT 1 FROM sgo_object_reservation
+                WHERE status IS NULL OR status NOT IN ('resolved','interrupted')
+                UNION ALL SELECT 1 FROM sgo_working_publication LIMIT 1""").fetchone():
+            raise ValueError("Unsettled provider work blocks collector restart")
+
+
 def collector_window(action, sha, incumbent):
     """Host-only maintenance decision, checked under the deployment lock."""
     path = Path("collector-replacement.once")
@@ -293,11 +303,7 @@ def collector_window(action, sha, incumbent):
         raise ValueError("Collector replacement requires a current owner maintenance decision")
     if action == "consume-collector-window":
         owner_proxy_probe()
-        ledger = Path("state/predict-odds/sportsgameodds-ledger.sqlite3")
-        with closing(sqlite3.connect(ledger.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            if db.execute("SELECT 1 FROM sgo_object_reservation WHERE status IN ('held','overrun') LIMIT 1").fetchone():
-                raise ValueError("Wait for provider work to settle before replacement")
+        verify_provider_idle()
         path.unlink()
         sync_directory(path.parent)
 
@@ -322,13 +328,9 @@ def main():
         collector_window(action, *args)
     elif action == "verify-drain":
         owner_proxy_probe()
-        ledger = Path("state/predict-odds/sportsgameodds-ledger.sqlite3")
-        with closing(sqlite3.connect(ledger.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            if db.execute("""SELECT 1 FROM sgo_object_reservation
-                    WHERE status IS NULL OR status NOT IN ('resolved','interrupted')
-                    UNION ALL SELECT 1 FROM sgo_working_publication LIMIT 1""").fetchone():
-                raise ValueError("Unsettled provider work blocks automatic replacement")
+        verify_provider_idle()
+    elif action == "verify-provider":
+        verify_provider_idle()
     elif action == "database-profile":
         print(database_profile(json.loads(Path(args[0]).read_text()), args[1]))
     elif action == "install":
