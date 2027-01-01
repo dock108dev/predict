@@ -155,6 +155,13 @@ export function settingsPanel(data,{api,block,navigate,when,choose}) {
     form,prior);
 }
 
+export function paperStatus(state) {
+  if (state.legacy) return 'Legacy '+state.legacy+' active';
+  if (state.enabled) return 'Enabled';
+  if (state.automatic) return 'Automatic start pending';
+  return state.schedules.length?'Earlier schedule active':'Off';
+}
+
 export function paperControls(panel,reload) {
   const actions=panel.querySelector('#paper-actions');
   const notice=panel.querySelector('#paper-notice');
@@ -181,7 +188,7 @@ export function paperControls(panel,reload) {
     actions.replaceChildren();
     if (!state) return;
     const active=state.enabled||state.legacy||state.automatic;
-    const label=state.legacy?'Legacy '+state.legacy+' active':state.enabled?'Enabled':state.automatic?'Automatic start pending':'Off';
+    const label=paperStatus(state);
     actions.append(node('strong',(stale?'Last known · ':'')+label));
     if (active) actions.append(button(state.legacy?'Stop legacy '+state.legacy:'Stop Paper Trading',
       ()=>change(state,'stop'),'paper-stop'));

@@ -3,20 +3,27 @@
 import os
 from pathlib import Path
 
-import pytest
 from playwright.sync_api import expect, sync_playwright
 
 ASSETS = Path("app/dashboard/opportunity_static/current")
 
 
-@pytest.mark.parametrize("width", [320, 390, 540, 768, 1280])
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_legacy_stop_and_failed_refresh_preserve_the_current_target(width, theme):
+def check_layout(page):
+    for theme in ("light", "dark"):
+        page.evaluate("(v)=>document.documentElement.dataset.theme=v", theme)
+        for width in (320, 390, 540, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 844})
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= innerWidth"
+            ), (theme, width)
+
+
+def test_legacy_stop_and_failed_refresh_preserve_the_current_target():
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(
             executable_path=os.getenv("PREDICT_CI_CHROMIUM")
         )
-        page = browser.new_page(viewport={"width": width, "height": 844})
+        page = browser.new_page()
         page.set_default_timeout(4000)
         writes = []
         state = dict(
@@ -38,10 +45,12 @@ def test_legacy_stop_and_failed_refresh_preserve_the_current_target(width, theme
         def serve(route):
             request = route.request
             if request.method != "GET":
-                writes.append(request.post_data_json)
+                writes.append((request.method, request.url, request.post_data_json))
                 route.fulfill(status=503)
             elif request.url.endswith("/state"):
                 route.fulfill(json=state)
+            elif "/admin?section=preferences" in request.url:
+                route.fulfill(path=ASSETS / "settings.html")
             elif "/paper-trading?" in request.url:
                 route.fulfill(path=ASSETS / "paper-trading.html")
             elif "/view/current/" in request.url:
@@ -52,21 +61,36 @@ def test_legacy_stop_and_failed_refresh_preserve_the_current_target(width, theme
         page.route("**/*", serve)
         url = "http://predict.fixture/paper-trading?start=2026-11-01&end=2026-11-30"
         page.goto(url)
-        page.evaluate("(v)=>document.documentElement.dataset.theme=v", theme)
         stop = page.get_by_role("button", name="Stop legacy Markets")
-        expect(stop).to_be_visible()
         expect(page.get_by_text("Worker · unavailable")).to_be_visible()
         expect(page.locator("#authority")).to_contain_text("Kalshi source held")
         expect(page.locator(".experiment-nav a")).to_have_count(5)
+        expect(stop).to_have_count(0)
         assert page.url == url
-        assert layout_fits(page)
+        check_layout(page)
         page.route("**/state", lambda route: route.abort(), times=1)
         page.get_by_role("button", name="Refresh", exact=True).press("Enter")
         expect(page.locator("#authority")).to_contain_text("Current state unknown")
+        expect(stop).to_have_count(0)
+
+        page.get_by_role("link", name="Paper Trading controls").press("Enter")
+        expect(stop).to_be_visible()
+        check_layout(page)
+        page.route("**/state", lambda route: route.abort(), times=1)
+        page.get_by_role("button", name="Reload settings").press("Enter")
+        notice = page.locator("#paper-notice")
+        expect(notice).to_contain_text("Current state unknown")
         assert not writes
-        stop.click()
-        expect(page.locator("#feedback")).to_contain_text("unconfirmed")
-        assert writes == [dict(action="stop", expected_run=state["expected_run"])]
+        stop.press("Enter")
+        expect(notice).to_contain_text("Command unconfirmed")
+        expect(notice).to_contain_text("Kalshi source held")
+        assert writes == [
+            (
+                "POST",
+                "http://predict.fixture/api/admin/paper-trading",
+                dict(action="stop", expected_run=state["expected_run"]),
+            )
+        ]
         expect(page.get_by_role("button", name="Enable")).to_have_count(0)
         state.update(
             legacy=None,
@@ -74,14 +98,16 @@ def test_legacy_stop_and_failed_refresh_preserve_the_current_target(width, theme
             blockers=["A recorded cutoff cannot change."],
         )
         page.reload()
-        expect(page.locator("#authority")).to_contain_text("Earlier schedule active")
-        expect(page.get_by_role("button", name="Enable")).to_have_count(0)
+        expect(page.locator("#paper-actions")).to_contain_text(
+            "Earlier schedule active"
+        )
+        expect(page.locator("#paper-actions button")).to_have_count(0)
         expect(page.get_by_role("link", name="Collection controls")).to_have_attribute(
             "href", "/admin?section=operations#collection"
         )
+        check_layout(page)
+        page.goto(url)
+        expect(page.locator("#authority")).to_contain_text("Earlier schedule active")
+        expect(page.locator("#authority button")).to_have_count(0)
         assert len(writes) == 1
         browser.close()
-
-
-def layout_fits(page):
-    return page.evaluate("document.documentElement.scrollWidth <= innerWidth")
