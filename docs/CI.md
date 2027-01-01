@@ -312,12 +312,16 @@ for web, collector and archive in the preparation artifact's
 errors, unavailable registries, throttling and ambiguous failures stop the
 release. Keep raw registry output out of the artifact.
 
-Each role publishes its input tag before the cache aliases are updated.
+Each role publishes only its input tag. On a miss, BuildKit can reuse
+layers from that role's installed image, pinned by digest in the delivery
+plan. Publish-only runs have no installation observation and build misses
+without this hint. No release reads or updates mutable build-cache tags.
+
 After an interrupted upload or a missing-blob error, the runner waits for the
 parallel uploads to finish and checks the affected tags again. It accepts a
 matching published image and retries a missing write once, serially, using
-the original local image ID. An older cache alias can be replaced on retry only
-if it still matches the identity observed before the build.
+the original local image ID. An unexpected identity or ambiguous repository
+digest blocks publication. Check the role's identity event in the summary.
 
 A Docker pull can use local layers. Before emitting a deployment manifest the
 runner also reads each pinned single-platform manifest from GitHub Container
