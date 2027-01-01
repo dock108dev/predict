@@ -154,7 +154,7 @@ DOMAINS = {
         "tests/test_ci_image_cleanup.py",
         "tests/test_ci_fast_release.py",
         "tests/test_ci_delivery.py",
-        "tests/test_ci_image_advisories.py",
+        "tests/test_ci_image_updates.py",
         "tests/test_ci_fast_checks.py",
         "tests/test_ci_deploy.py::test_failed_web_rolls_back_web_only",
         "tests/test_ci_deploy.py::test_forward_migration_backs_up_and_releases_together",

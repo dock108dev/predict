@@ -270,7 +270,7 @@ after its promotion through #205. Select the current main tip and its main
 CI and CodeQL push runs. For a merged PR, require validation of the exact
 merged tree. For a direct push, require successful combined Full validation
 and focused checks on the same revision and attempt, with a matching plan
-in the prepared release. Both paths require the image advisory check.
+in the prepared release.
 Inspect the failed handoff log to confirm the staging refusal. Any other failure requires separate investigation.
 Changes to the deployment contract, storage policy or migrations require
 a new compatibility review. Verify backup and disk headroom first.

@@ -5,7 +5,47 @@ from pathlib import Path
 import re
 import subprocess
 
-import image_advisories as scan
+PIN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}")
+ROLES = ("web", "collector", "archive")
+# Buildx 0.31 prints the entire manifest for the bare .Manifest.Digest template.
+DIGEST_FORMAT = '{{printf "%s" .Manifest.Digest}}'
+
+
+def external_images(dockerfile, compose):
+    stages = {}
+    for line in dockerfile.splitlines():
+        if not re.match(r"^\s*FROM\b", line, re.IGNORECASE):
+            continue
+        match = re.fullmatch(
+            r"\s*FROM\s+(?:--platform=linux/amd64\s+)?(\S+)\s+AS\s+([\w-]+)\s*",
+            line,
+            re.IGNORECASE,
+        )
+        if not match or match[2] in stages:
+            raise ValueError("Unsupported or duplicate Dockerfile stage")
+        stages[match[2]] = match[1]
+    if (
+        set(stages) != {"uv", "base", "dependencies", "runtime", *ROLES}
+        or stages["runtime"] != "base"
+        or stages["dependencies"] != "base"
+        or any(stages[role] != "runtime" for role in ROLES)
+    ):
+        raise ValueError("Review changed build stages")
+    (db,) = re.findall(r"^\s+image:\s+(postgres:\S+)$", compose, re.MULTILINE)
+    bases = {
+        "base-uv": stages["uv"],
+        "base-dependencies": stages["base"],
+        "postgres": db,
+    }
+    if not all(PIN.fullmatch(ref) for ref in bases.values()):
+        raise ValueError("Dockerfile external stages and PostgreSQL must all be pinned")
+    return bases
+
+
+def run(*args):
+    return subprocess.run(
+        args, capture_output=True, check=True, text=True, timeout=60
+    ).stdout.strip()
 
 
 def check(images, inspect):
@@ -21,7 +61,7 @@ def check(images, inspect):
                 "inspect",
                 tag,
                 "--format",
-                scan.DIGEST_FORMAT,
+                DIGEST_FORMAT,
             )
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", latest):
                 raise ValueError("Invalid digest")
@@ -34,11 +74,9 @@ def check(images, inspect):
             lines.append(f"- `{tag}` matches the pin.")
         else:
             print(
-                f"::warning::{owner} engineering should qualify the new {tag} digest and rescan."
+                f"::warning::{owner} engineering should qualify the new {tag} digest."
             )
-            lines.append(
-                f"- {owner} engineering should qualify `{tag}@{latest}` and rescan."
-            )
+            lines.append(f"- {owner} engineering should qualify `{tag}@{latest}`.")
     lines.extend(
         [
             "",
@@ -49,10 +87,10 @@ def check(images, inspect):
 
 
 if __name__ == "__main__":
-    images = scan.external_images(
+    images = external_images(
         Path("Dockerfile").read_text(), Path("deploy/compose.yml").read_text()
     )
-    summary, failed = check(images, scan.run)
+    summary, failed = check(images, run)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as file:
             file.write(summary)

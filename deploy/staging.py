@@ -263,7 +263,6 @@ def verify_blocked_handoff(jobs):
     expected = {
         "Verify PR validation or plan release checks": "success",
         "Prepare checked personal release": "success",
-        "Exact release image advisories": "success",
         deploy: "failure",
     }
     focused = "Run focused release checks"

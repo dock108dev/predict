@@ -65,15 +65,8 @@ gh api --paginate "$repo/commits/$head_sha/check-runs?per_page=100" \
   and the digest-pinned replay proxy replace reusable extracted binaries in
   the package-write job. Retain platform-managed security scanning and caches.
 * Full, Diagnostics and the CI candidate have no package-write or SSH scope.
-  Only preparation can publish. Advisory scanning reads packages without
-  production credentials. Handoff has read access and receives the restricted
+  Only preparation can publish. Handoff has read access and receives the restricted
   SSH key only in the handoff step. Current main is checked again under the
   host lock. Do not add cancellation to that path.
-* Retain only [sanitized release receipts](../hetzner.md#releases) and
-  aggregate advisory metrics publicly. Keep detailed scanner inventories,
-  private installation logs and operational evidence restricted. A scanner
-  outage is unknown coverage. Findings remain advisory pending an explicit
-  decision on thresholds, reachable inputs, available fixes and exceptions.
-  Reassess each exact image and advisory database under the
-  [release procedure](../CI.md#personal-release) before relying on any
-  prior risk decision.
+* Retain only [sanitized release receipts](../hetzner.md#releases) publicly.
+  Keep private installation logs and operational evidence restricted.
