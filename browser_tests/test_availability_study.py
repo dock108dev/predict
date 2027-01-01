@@ -116,8 +116,10 @@ class PaperReviewer(LatestBoardFixture):
                                 )
 
                 await page.goto(home)
-                await expect(page.get_by_text("Off", exact=True)).to_be_visible()
-                await capture("off")
+                await expect(
+                    page.get_by_text("Automatic start pending", exact=True)
+                ).to_be_visible()
+                await capture("pending")
                 from tests.availability_fixture import legacy_control
 
                 with self.connect() as db:
@@ -127,10 +129,17 @@ class PaperReviewer(LatestBoardFixture):
                 await expect(authority).to_contain_text("Legacy Markets active")
                 await expect(authority).to_contain_text("Worker · unavailable")
                 await capture("legacy")
-                await authority.get_by_role(
-                    "button", name="Stop legacy Markets"
-                ).click()
-                await expect(authority.get_by_text("Off", exact=True)).to_be_visible()
+
+                async def controls():
+                    await expect(authority.get_by_role("button")).to_have_count(0)
+                    await page.get_by_role(
+                        "link", name="Paper Trading controls"
+                    ).click()
+                    await expect(page.locator("#paper-control")).to_be_visible()
+
+                await controls()
+                await page.get_by_role("button", name="Stop legacy Markets").click()
+                await expect(page.locator("#paper-actions")).to_contain_text("Off")
                 await capture("stopped")
                 # A page loaded before the upgrade can still submit a stale command.
                 assert (
@@ -146,6 +155,10 @@ class PaperReviewer(LatestBoardFixture):
                 dialog = page.get_by_role("dialog")
                 await expect(dialog).to_contain_text("sportsbook credits")
                 await dialog.get_by_role("button", name="Enable Paper Trading").click()
+                await expect(
+                    page.get_by_role("button", name="Stop Paper Trading")
+                ).to_be_visible()
+                await page.get_by_role("link", name="View Paper Trading").click()
                 await expect(
                     page.get_by_text("No positive offers recorded", exact=False)
                 ).to_be_visible()
@@ -316,11 +329,16 @@ class PaperReviewer(LatestBoardFixture):
                     assert response.ok
                     await route.abort()
 
-                await page.route("**/api/paper-trading/state", lose_stop_reply, times=1)
+                await controls()
+                await page.route("**/api/admin/paper-trading", lose_stop_reply, times=1)
                 await page.get_by_role("button", name="Stop Paper Trading").click()
                 await expect(
                     page.get_by_role("button", name="Enable", exact=True)
                 ).to_be_visible()
+                await expect(page.locator("#paper-notice")).to_contain_text(
+                    "Command unconfirmed"
+                )
+                await page.get_by_role("link", name="View Paper Trading").click()
                 await page.get_by_role("link", name="Purchases").click()
                 await expect(rows).to_have_count(1)
                 with self.connect() as db:
@@ -363,6 +381,7 @@ class PaperReviewer(LatestBoardFixture):
                 assert page.url == settled_url
                 await expect(page.locator(".portfolio-trade")).to_contain_text("Loss")
                 await page.get_by_role("link", name="Results", exact=True).click()
+                await controls()
                 await page.get_by_role("button", name="Enable", exact=True).click()
                 await (
                     page.get_by_role("dialog")
@@ -372,6 +391,7 @@ class PaperReviewer(LatestBoardFixture):
                 await expect(
                     page.get_by_role("button", name="Stop Paper Trading")
                 ).to_be_visible()
+                await page.goto(home + "?panel=results")
                 await expect(page.locator("#report")).to_contain_text("-$10.00")
                 await self.check_dispatch_labels(page, api, home)
                 assert not errors
@@ -522,24 +542,33 @@ class DeliveryJourney(LatestBoardFixture):
                     ).click()
                     await expect(page).to_have_url(home)
                     await expect(report).to_contain_text("Missed offers are unknown")
+                    await expect(authority.get_by_role("button")).to_have_count(0)
+                    await page.get_by_role(
+                        "link", name="Paper Trading controls"
+                    ).click()
+                    controls = page.locator("#paper-control")
+                    await expect(controls).to_contain_text("Enabled")
                     await page.route(
                         "**/api/paper-trading/state",
                         lambda route: route.abort(),
                         times=1,
                     )
-                    await page.get_by_role("button", name="Refresh").click()
-                    await expect(authority).to_contain_text("Current state unknown")
+                    await page.get_by_role("button", name="Reload settings").click()
+                    await expect(controls).to_contain_text("Current state unknown")
                     async with page.expect_request(
-                        lambda req: req.method == "POST" and req.url.endswith("/state")
+                        lambda req: (
+                            req.method == "POST"
+                            and req.url.endswith("/api/admin/paper-trading")
+                        )
                     ) as stop:
-                        await authority.get_by_role(
+                        await controls.get_by_role(
                             "button", name="Stop Paper Trading"
                         ).click()
                     assert (await stop.value).post_data_json == {
                         "action": "stop",
                         "expected_run": rid,
                     }
-                    await expect(authority).to_contain_text("Off")
+                    await expect(controls).to_contain_text("Off")
                     with self.connect() as db:
                         rid = paper_control.command(db, "enable", rid, "0")["run_id"]
                         db.execute(

@@ -32,7 +32,7 @@ export function triggerSummary(rules) {
     .map(key=>caption(key)+' · '+display(key,rules[key])).join('  /  ');
 }
 
-export function reviewTerms(reviewer) {
+function reviewTerms(reviewer) {
   return [
     'Capture positive pregame Markets offers before purchase filters. The posted model targets $25 net. Novig, custom sizing and display-only calculations are outside the automated trading model.',
     'Future paper triggers · Version '+reviewer.rule_id+' · '+triggerSummary(reviewer.rules),
@@ -153,4 +153,72 @@ export function settingsPanel(data,{api,block,navigate,when,choose}) {
     note('Full games only. Fees included. Full legal quantity, two complete trusted pairs on the exact line, both independent checks and separate execution remain required. One fill per game.'),
     note('Main first takes the highest verified EV among mains. Otherwise choose the nearest alternate per market, then fair probability closest to 50%. Ties favor higher EV, then offer ID.'),
     form,prior);
+}
+
+export function paperControls(panel,reload) {
+  const actions=panel.querySelector('#paper-actions');
+  const notice=panel.querySelector('#paper-notice');
+  panel.hidden=false;
+  let latest, busy=false;
+
+  function confirmEnable(state) {
+    const dialog=node('dialog',undefined,'paper-confirm');
+    const heading=node('h2','Enable Paper Trading?');
+    heading.id='confirm-title';
+    dialog.setAttribute('aria-labelledby',heading.id);
+    const buttons=node('div',undefined,'workspace-links');
+    buttons.append(button('Cancel',()=>dialog.close()),button('Enable Paper Trading',()=>{
+      dialog.close();
+      void change(state,'enable');
+    },'control-primary'));
+    dialog.append(heading,...reviewTerms(state).map(note),buttons);
+    dialog.onclose=()=>dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  function render(state,stale) {
+    actions.replaceChildren();
+    if (!state) return;
+    const active=state.enabled||state.legacy||state.automatic;
+    const label=state.legacy?'Legacy '+state.legacy+' active':state.enabled?'Enabled':state.automatic?'Automatic start pending':'Off';
+    actions.append(node('strong',(stale?'Last known · ':'')+label));
+    if (active) actions.append(button(state.legacy?'Stop legacy '+state.legacy:'Stop Paper Trading',
+      ()=>change(state,'stop'),'paper-stop'));
+    else if (!stale && state.can_enable) actions.append(button('Enable',()=>confirmEnable(state),'control-primary'));
+    for (const item of state.schedules) {
+      actions.append(node('strong',item.name),item.cutoff_at?note('Ends '+item.cutoff_at):
+        button('Stop schedule',()=>change(state,'stop',item),'paper-stop'));
+      if (item.cutoff_at) actions.append(link('Collection controls','/admin?section=operations#collection'),
+        link('Order controls','/admin?section=operations#execution'));
+    }
+  }
+
+  async function change(state,action,schedule) {
+    if (busy) return;
+    busy=true;
+    for (const el of actions.querySelectorAll('button')) el.disabled=true;
+    let message='';
+    if (action) {
+      notice.textContent='Checking the change…';
+      const endpoint=schedule?'/api/research/workspace/campaigns/'+schedule.id+'/retire':'/api/admin/paper-trading';
+      const payload=schedule?{cutoff_at:null}:{action,expected_run:state.expected_run};
+      if (action==='enable') payload.rule_id=state.rule_id;
+      try {
+        await readJSON(endpoint,{signal:AbortSignal.timeout(15000),method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      } catch (error) { message='Command unconfirmed. '+error.message+' Check current status. '; }
+    }
+    try {
+      latest=await readJSON('/api/paper-trading/state',{signal:AbortSignal.timeout(12000)});
+      render(latest,false);
+      notice.textContent=message+latest.blockers.join(' ');
+    } catch {
+      render(latest,true);
+      notice.textContent=message+'Current state unknown. Reload settings to check. Stop targets only the last known work.';
+    } finally { busy=false; }
+  }
+  reload.addEventListener('click',()=>change());
+  window.addEventListener('pageshow',event=>{if (event.persisted) void change();});
+  void change();
 }

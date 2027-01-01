@@ -498,13 +498,9 @@
 .paper-state { padding-block:4px; }
 .paper-header button,.paper-state button { margin-inline-start:auto; }
 .paper-state strong { font-size:1.1rem; }
-.paper-state button.paper-stop { color:white; background:#a52a30; border:1px solid #dd6870; font-weight:650; }
-.paper-state button.paper-stop:hover { background:#88232c; }
 #authority p { margin-block:4px; }
 #feedback:empty { display:none; }
 #feedback { overflow-wrap:anywhere; }
-.paper-confirm { width:min(38rem,94vw); color:var(--ink); background:var(--p-surface); border:1px solid var(--line); border-radius:8px; }
-.paper-confirm::backdrop { background:#0b172966; }
 .paper-dates { align-items:end; font-size:.9rem; gap:8px; }
 .paper-dates label { display:grid; gap:4px; min-width:0; }
 .paper-dates input { padding:4px 8px; }

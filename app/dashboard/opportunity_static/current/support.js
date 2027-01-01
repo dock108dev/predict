@@ -45,7 +45,7 @@ async function status() {
   try {
     const s = await readJSON('/api/paper-trading/state');
     const owner = s.legacy ? 'Legacy ' + s.legacy + ' active' : s.enabled ? 'Enabled' :
-      s.schedules.length ? 'Earlier schedule active' : 'Current Paper Trading off';
+      s.automatic ? 'Automatic start pending' : s.schedules.length ? 'Earlier schedule active' : 'Current Paper Trading off';
     current.textContent = [owner, 'Collection ' + s.collection, 'Worker ' + s.worker].join(' · ');
     if (s.enabled) current.append(' · New checks ' + (s.halted_at ? 'blocked' : s.can_proceed ? 'ready' : 'unconfirmed'));
     current.append(node('br'), 'Checked ' + utc(s.as_of));
@@ -90,9 +90,9 @@ function deliveryEvidence(block, delivery, stopped) {
       node('p', 'Last committed positions · These IDs do not count missed offers.'));
     for (const lane of delivery.lanes) block.append(node('p', label(lane.lane) +
       ' · Published ' + lane.published + ' · Consumed ' + lane.consumed));
-    block.append(node('p', stopped ? 'Stop ended this period. No recovery of missing evidence is proven.' :
-      'Restart cannot restore delivery. Preserve a backup. Only the owner can Stop this period in Paper Trading.'),
-      node('p', 'Reconcile outstanding checks, reservations and purchases. Check capacity and source holds before a separate Enable. Never replay old requests.'));
+    block.append(node('p', stopped ? 'This period ended. Missed offers remain unknown.' :
+      'Missed offers cannot be restored. Check current delivery in Paper Trading and manage it in Admin preferences.'),
+      node('p', 'Reconcile outstanding checks, reservations and purchases. Check capacity and source holds. Never replay old requests.'));
   } else block.append(node('p', 'Delivery · ' + (delivery.pending ? 'Pending' : 'No recorded backlog')));
   block.append(recordedDetails('Delivery positions and gaps', delivery));
 }

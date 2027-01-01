@@ -266,7 +266,7 @@ def revalue(db, at, source, events=None):
     _capture(db, availability.active_run(db), at, _snapshot, source=source, lane='shared', events=events)
 
 
-def start(db, run_id, at):
+def start(db, run_id, at, *, fresh_only=False):
     """Called inside Start under exclusive publication admission."""
     from app.collection.runtime_status import AUTHORITY_LOCK
     db.execute("SELECT pg_advisory_xact_lock_shared(%s)", (AUTHORITY_LOCK,))
@@ -274,7 +274,8 @@ def start(db, run_id, at):
         SELECT %s,lane,endpoint,0 FROM unnest(%s::text[]) lanes(lane)
         CROSS JOIN unnest(ARRAY['published','consumed']) endpoints(endpoint)""", (run_id, list(LANES)))
     try:
-        _snapshot(db, run_id, stamp(at), 'start', None)
+        if not fresh_only:
+            _snapshot(db, run_id, stamp(at), 'start', None)
         _check_budget(db)
     except (DeliveryFault, BudgetStop, ValueError, OSError) as error:
         from app.research.workspace import SelectionError
