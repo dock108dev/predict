@@ -54,8 +54,10 @@ def main():
             raise SystemExit("Unexpected response on port 22")
         print("SSH reachable. Host and account still unverified.")
         return
-    if cmd not in (["status"], ["observe"], ["adopt-818"]):
-        raise SystemExit("Usage: predict-cloud check-route|status|observe|adopt-818")
+    if cmd not in (["status"], ["observe"], ["preflight"], ["adopt-818"]):
+        raise SystemExit(
+            "Usage: predict-cloud check-route|status|observe|preflight|adopt-818"
+        )
     try:
         ip, pin, private = (
             base64.b64decode(os.environ.pop("PREDICT_CLOUD_SSH"), validate=True)
@@ -100,11 +102,17 @@ def main():
         safe_env = dict(
             PATH="/usr/bin:/bin", HOME=td, DOCK108_CONTABO_STATUS_URL="https://" + host
         )
-        raise SystemExit(
-            subprocess.run(
-                args + ["predict-cloud@" + host, *cmd], env=safe_env
-            ).returncode
-        )
+        try:
+            result = subprocess.run(
+                args + ["predict-cloud@" + host, *cmd],
+                env=safe_env,
+                timeout=75 if cmd == ["preflight"] else None,
+            )
+        except subprocess.TimeoutExpired:
+            raise SystemExit(
+                "Preflight timed out. Discard incomplete evidence."
+            ) from None
+        raise SystemExit(result.returncode)
 
 
 if __name__ == "__main__":
