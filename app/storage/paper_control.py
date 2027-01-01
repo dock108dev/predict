@@ -107,6 +107,9 @@ def read(db):
             blockers.append('A recorded cutoff cannot change. Check collection and order controls in Admin.')
     if not installed:
         blockers.append('Paper Trading needs a database upgrade before it can be enabled.')
+    automatic = installed and run is None and not schedules
+    if automatic:
+        blockers.append('Automatic start pending. Check active collection, fee settings and storage.')
     if active and worker != 'fresh':
         blockers.append(f'Worker {worker}. New checks and fills are unconfirmed.')
     if pressure:
@@ -117,6 +120,10 @@ def read(db):
                           (run['id'],)).fetchone()
         if halt:
             blockers.append('Offer delivery halted. New checks are blocked.')
+            if _candidate(db, run):
+                blockers.append('Automatic recovery pending. Only new offers will be checked.')
+            else:
+                blockers.append('Inspect this period in Support before restarting in Admin preferences.')
     if not fee_mode.read(db)['enabled']:
         blockers.append('Paper Trading requires fee-inclusive calculations.')
     if collection != 'active' and active:
@@ -139,7 +146,7 @@ def read(db):
         states = {lanes[lane] for lane, source in QUOTE_LANE_PROVIDERS.items() if source == provider}
         if provider not in ready and (collection == 'active' or states & {'paused', 'held'}):
             blockers.append(f'{name} source {", ".join(sorted(states))}.')
-    return dict(enabled=enabled, legacy=legacy, schedules=schedules,
+    return dict(enabled=enabled, automatic=automatic, legacy=legacy, schedules=schedules,
                 expected_run=run['id'] if run else None, worker=worker, collection=collection,
                 halted_at=halt['observed_at'].isoformat() if halt else None,
                 worker_at=worker_at.isoformat() if worker_at else None, pressure=pressure,
@@ -152,12 +159,12 @@ def read(db):
                 rule_id=versions[-1]['id'] if versions else None)
 
 
-def _enable(db, rule_id):
+def _new_period(db, *, expected_rule=None, continued_from=None, opt_out=False):
     from .main_sampler import SURPLUS_RETRY
     from .native_trading_dashboard import ALTERNATE_ODDS_LIMIT
 
     version, rules = paper_configuration.latest(db)
-    if rule_id != version:
+    if expected_rule is not None and expected_rule != version:
         raise SelectionError('Paper rules changed. Refresh before enabling.')
     if _schedules(db):
         raise SelectionError('Stop earlier paper schedules before enabling Paper Trading.')
@@ -172,11 +179,63 @@ def _enable(db, rule_id):
                     minimum_ev=str(Fraction(rules['minimum_ev_bps'], 10000)),
                     odds=[rules['min_odds'], rules['max_odds']], main_minutes=rules['main_minutes'],
                     alternate_minutes=rules['alternate_minutes'], stop_minutes=rules['stop_minutes'])
+    if continued_from:
+        settings['continued_from'] = continued_from
+    if opt_out:
+        # Record the first owner decision without ever opening capture.
+        settings['disabled_before_start'] = True
+        db.execute("""INSERT INTO public.availability_run(id,settings,current_rule_id,started_at,stopped_at)
+            VALUES (%s,%s,%s,statement_timestamp(),statement_timestamp())""",
+            (run, Jsonb(settings), None if version == '0' else version))
+        return run
     created = db.execute("""INSERT INTO public.availability_run(id,settings,current_rule_id)
         VALUES (%s,%s,%s) RETURNING started_at""",
         (run, Jsonb(settings), None if version == '0' else version)).fetchone()
-    market_delivery.start(db, run, created['started_at'])
+    market_delivery.start(db, run, created['started_at'], fresh_only=bool(continued_from))
     return run
+
+
+def _candidate(db, run):
+    if not run:
+        return True
+    if run['stopped_at'] or run['policy'] != 'markets-2' or run['pressure']:
+        return False
+    # A failed handler can strand the consumer even after a code fix. Never
+    # roll repeatedly or step past corruption, missing evidence or capacity faults.
+    return bool(db.execute("""SELECT 1 FROM public.market_delivery_gap g
+        JOIN public.availability_run r ON r.id=g.run_id
+        WHERE g.run_id=%s AND g.reason='delivery_AttributeError'
+          AND NOT (r.settings ? 'continued_from')
+          AND EXISTS (SELECT 1 FROM public.availability_gap a
+              WHERE a.run_id=r.id AND a.reason='delivery_halted' AND a.ended_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM public.availability_observation o
+              WHERE o.run_id=r.id AND o.disposition IN ('pending','checking'))
+          AND NOT EXISTS (SELECT 1 FROM public.verified_paper_attempt p
+              WHERE p.run_id=r.id AND p.status IN ('waiting','checking'))""", (run['id'],)).fetchone())
+
+
+def ensure_running(db):
+    """Default on at first installation. A stopped owner is a durable opt-out."""
+    if not paper_configuration.installed(db) or not _candidate(db, paper_configuration.current(db)):
+        return
+    with db.transaction():
+        if not db.execute('SELECT pg_try_advisory_xact_lock(%s) AS ok',
+                          (native_trading.PUBLICATION_LOCK,)).fetchone()['ok']:
+            return
+        prior = paper_configuration.current(db, lock=True)
+        if not _candidate(db, prior) or _schedules(db):
+            return
+        db.execute('SELECT pg_advisory_xact_lock_shared(%s)', (runtime_status.AUTHORITY_LOCK,))
+        if _collection(runtime_status.read_runtime(db)) != 'active' or not fee_mode.read(db)['enabled']:
+            return
+        # End and replace atomically. Preserve all old cursors, gaps, checks
+        # and purchases. Failure to reserve space rolls back the entire change.
+        previous = prior['id'] if prior else None
+        if previous:
+            db.execute('UPDATE public.availability_run SET stopped_at=clock_timestamp() WHERE id=%s', (previous,))
+        run = _new_period(db, continued_from=previous)
+        db.execute("SELECT pg_notify('predict_availability','control')")
+        return run
 
 
 def command(db, action, expected_run, rule_id=None):
@@ -187,8 +246,10 @@ def command(db, action, expected_run, rule_id=None):
         if (prior and prior['id']) != expected_run:
             raise SelectionError('Paper Trading changed. Refresh before trying again.')
         active = prior and prior['stopped_at'] is None
-        if action == 'enable' and not active:
-            run = _enable(db, rule_id)
+        if action == 'enable' and not active and rule_id is not None:
+            run = _new_period(db, expected_rule=rule_id)
+        elif action == 'stop' and prior is None and rule_id is None:
+            run = _new_period(db, opt_out=True)
         elif action == 'stop' and active and rule_id is None:
             run = prior['id']
             db.execute('UPDATE public.availability_run SET stopped_at=clock_timestamp() WHERE id=%s', (run,))

@@ -68,6 +68,8 @@ def main():
     if a.owner_socket is None:
         web.run_app(application,host=a.host,port=a.port,access_log=None,handler_cancellation=True)
         return
+    from .research_workspace_api import continuous_paper
+    application.cleanup_ctx.append(continuous_paper)
     from .owner_session import OwnerSessions, remember_session, crypt
     from .prepared_views import prepared_root
 

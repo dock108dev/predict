@@ -7,10 +7,11 @@ import re
 from aiohttp import web
 
 from app.collection.odds_http import BudgetStop
+from app.diagnostics import failure
 from app.owned_work import joined_thread
 from app.research import paper_review
 from app.research import availability_report, experiment_analytics, verified_portfolio, workspace
-from app.storage import availability, paper_configuration
+from app.storage import availability, paper_configuration, paper_control
 from app.research import novig_week_report, paper_campaigns, paper_capture_health, paper_ledger
 from app.storage.store import connect, encoded
 from . import paper_results_view
@@ -62,6 +63,26 @@ def workspace_work():
     return work
 
 
+async def continuous_paper(app):
+    """Use the installed web role. No browser, extra collector or paid work here."""
+    work = workspace_work()
+
+    async def monitor():
+        while True:
+            try:
+                await work(paper_control.ensure_running, read_only=False)
+            except Exception as exc:
+                failure(__name__, 'paper_reconciliation', exc)
+            await asyncio.sleep(30)
+
+    async with asyncio.TaskGroup() as tasks:
+        task = tasks.create_task(monitor())
+        try:
+            yield
+        finally:
+            task.cancel()
+
+
 def mount(app):
     work = workspace_work()
     study_reads = asyncio.Semaphore(1)
@@ -79,9 +100,9 @@ def mount(app):
             raise PublicRequestError('Choose an existing study run.')
         return value
 
-    async def owner_state(request):
-        from app.storage import paper_control
+    controls = '/api/admin/paper-trading'
 
+    async def owner_state(request):
         if request.query:
             raise PublicRequestError('Paper controls take no filters.')
         if request.method == 'GET':
@@ -89,8 +110,10 @@ def mount(app):
         body = await read_json(request)
         if isinstance(body, dict) and 'expected_run' in body:
             action = body.get('action')
+            if (request.path == controls) != (action in ('stop', 'enable')):
+                raise PublicRequestError('Use Admin preferences for Paper Trading controls.')
             expected = study_run(body['expected_run'])
-            if action == 'stop' and set(body) == {'action', 'expected_run'} and expected:
+            if action == 'stop' and set(body) == {'action', 'expected_run'}:
                 return _response(await work(paper_control.command, action, expected,
                                             read_only=False, lane=study_controls))
             version = body.get('rule_id')
@@ -150,6 +173,7 @@ def mount(app):
 
     app.router.add_get('/api/paper-trading/state', owner_state, allow_head=False)
     app.router.add_post('/api/paper-trading/state', owner_state)
+    app.router.add_post(controls, owner_state)
     app.router.add_get('/api/paper-trading/history', history)
 
     async def study(request):

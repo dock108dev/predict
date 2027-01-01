@@ -62,31 +62,14 @@ def test_role_inputs_follow_literal_exclusions_and_later_reinclusion(monkeypatch
     assert fingerprints(base)["web"] != fingerprints(changed)["web"]
 
 
-def test_advisory_targets_follow_checked_role_and_base_digests():
-    module = load("image_advisories")
-    manifest = dict(
-        sha=SHA,
-        status="PASS",
-        images=[
-            dict(role=role, digest=DIGEST_PREFIX + ch * 64)
-            for role, ch in zip(ROLES, "abc", strict=True)
-        ],
-    )
-    sources = (
-        (ROOT / "Dockerfile").read_text(),
-        (ROOT / "deploy/compose.yml").read_text(),
-    )
-    targets = module.targets(manifest, SHA, *sources)
-    assert tuple(targets) == (*ROLES, "base-uv", "base-dependencies", "postgres")
-    assert all(module.PIN.fullmatch(ref) for ref in targets.values())
-    assert [targets[role] for role in ROLES] == [
-        entry["digest"] for entry in manifest["images"]
-    ]
-    with pytest.raises(ValueError, match="checked revision"):
-        module.targets(manifest, "b" * 40, *sources)
-    mutable = sources[0].replace(targets["base-uv"], "ghcr.io/astral-sh/uv:latest")
+def test_external_stages_must_be_pinned():
+    module = load("image_updates")
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    compose = (ROOT / "deploy/compose.yml").read_text()
+    targets = module.external_images(dockerfile, compose)
+    mutable = dockerfile.replace(targets["base-uv"], "ghcr.io/astral-sh/uv:latest")
     with pytest.raises(ValueError, match="all be pinned"):
-        module.targets(manifest, SHA, mutable, sources[1])
+        module.external_images(mutable, compose)
 
 
 @pytest.mark.parametrize(

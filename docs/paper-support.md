@@ -2,7 +2,7 @@
 
 Open **Admin → Support** or follow a Paper Trading evidence link. The status
 comes from the same current owner read as [Paper Trading](paper-trading.md).
-A saved record never determines today's status. Use **Open Paper Trading** for
+A saved record never determines today's status. Use **Admin → Preferences** for
 the owner controls. From a filtered list, **Return to Paper Trading** retains
 the list address. Browser Back also preserves the earlier history entry.
 

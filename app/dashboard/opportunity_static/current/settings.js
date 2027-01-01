@@ -1,3 +1,4 @@
+import {paperControls} from './paper-review.js';
 import {accountingFacts,accountingEvidence} from './settings-accounting.js';
 import {applyTheme, readPreference, savePreference, timezone} from './desk-preferences.js';
 import {groupOperatingIssues, operatingIssueTitle} from './operating-issues.js';
@@ -616,3 +617,7 @@ window.addEventListener('hashchange',revealDiagnostic);
 revealDiagnostic();
 for(const zone of [...new Set(['UTC',Intl.DateTimeFormat().resolvedOptions().timeZone,...(Intl.supportedValuesOf?.('timeZone')||[])])].sort())$('timezone').append(new Option(zone.replaceAll('_',' '),zone));for(const key of ['theme','timezone']){$(key).value=readPreference(key);$(key).onchange=()=>{savePreference(key,$(key).value);applyTheme();};}$('display-form').onsubmit=event=>event.preventDefault();
 refresh();setInterval(()=>{if(!document.hidden&&!$('settings-operations').hidden)refresh();},15000);
+
+if(location.pathname==='/admin' && new URLSearchParams(location.search).get('section')==='preferences'){
+ paperControls($('paper-control'),$('settings-refresh'));
+}

@@ -686,7 +686,6 @@ def test_only_checked_main_with_one_handoff_failure_is_admissible():
         for name, result in [
             ("Verify PR validation or plan release checks", "success"),
             ("Prepare checked personal release", "success"),
-            ("Exact release image advisories", "success"),
             ("Run focused release checks", "skipped"),
             ("Validate combined main", "skipped"),
             ("Personal beta checks and deploy", "failure"),
@@ -696,8 +695,8 @@ def test_only_checked_main_with_one_handoff_failure_is_admissible():
         dict(name="Hand off exact checked digests", conclusion="failure")
     )
     launcher.verify_blocked_handoff(jobs)
-    direct = deepcopy(jobs[:4] + jobs[-1:])
-    direct[3]["conclusion"] = "success"
+    direct = deepcopy(jobs[:3] + jobs[-1:])
+    direct[2]["conclusion"] = "success"
     direct.extend(
         dict(name=name, conclusion="success", steps=[])
         for name in launcher.full_jobs("Validate combined main")

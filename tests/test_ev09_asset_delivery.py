@@ -286,6 +286,10 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                         payload["rule_id"] = "0"
                     self.assertEqual((await client.post(base+"/availability", json=payload, headers=origin)).status,405)
                     self.assertEqual((await client.post("/api/paper-trading/state", json=payload, headers=origin)).status,422)
+                for payload in (dict(action="enable", expected_run=None, rule_id="0"),
+                                dict(action="stop", expected_run="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")):
+                    response = await client.post("/api/paper-trading/state", json=payload, headers=origin)
+                    self.assertEqual(response.status, 422)
                 for path in ("/campaigns", "/novig-week", "/novig-week/restart", "/campaigns/old/convert-to-live"):
                     self.assertIn((await client.post(base+path,json={},headers=origin)).status,(404,405))
                 future = {"cutoff_at":"2099-01-01T00:00:00Z"}

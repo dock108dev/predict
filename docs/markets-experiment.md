@@ -133,8 +133,6 @@ scheduling tradeoff and the assumptions behind each simulation. See also
    Compare publication delays, oldest pending input, ordinary starts and
    purchase-range coverage per venue and game against the same ordinary-only
    workload.
-   New Paper Trading requires owner review of the measured residual
-   publication delay and a decision on [#215](https://github.com/dock108dev/predict/issues/215).
    A simulation cannot guarantee enough headroom for a particular slate.
 3. The delivery consumer uses one predecessor chain per venue, shared
    source updates and authority changes. It commits progress with the
@@ -157,6 +155,17 @@ scheduling tradeoff and the assumptions behind each simulation. See also
    the implementation PR. Account review remains separate.
 
 ### A period with a recorded delivery halt
+
+**Automatic continuation.** The installed web service can replace an enabled
+markets-2 period with a recorded `delivery_AttributeError` and open
+`delivery_halted` gap. This covers the earlier reference lookup failure even
+when diagnostic context is absent. It waits for checks and executions to finish,
+active collection, fee-inclusive calculations and storage headroom. It rechecks
+ownership under the publication lock and commits both changes together. The
+successor records `continued_from` and receives no snapshot of old offers.
+A failure leaves the previous period intact. A repeated halt on the successor,
+a damaged chain or a capacity fault stays visible for investigation. No step
+changes source holds, paid-request records, game claims or execution authority.
 
 **Read-only preflight.** Compare the owner and observation time from
 `/api/paper-trading/state` with **Offers → Inspect halted period in Support**.
@@ -187,7 +196,7 @@ The first retained packet can precede the failure in a rolled-back turn.
 Never change cursors, clear gaps, skip predecessors or dispatch a saved input.
 Even a complete retained chain cannot reveal uncaptured offers.
 
-**Owner decisions.** Follow [upgrade and rollback](paper-trading.md#upgrade-and-rollback).
+**Other halts.** Follow [upgrade and rollback](paper-trading.md#upgrade-and-rollback).
 With explicit approval, target Stop at the affected period and confirm its end
 and absence of further sends or fills. On a lost response or changed owner,
 read current authority again. Reconcile pending checks and signed Paper orders,
@@ -196,8 +205,9 @@ charges held. Never retry a paid request to resolve uncertainty. Verify shared
 capacity including old packets and timers, late-result reserves and backup
 space. A refusal leaves the reviewer off. Keep holds and limits intact.
 
-Only a separate owner decision can Enable a new period under the corrected
-worker. Verify the new identity and policy, then follow a fresh accepted input
+Use Admin → Preferences to enable after a manual Stop.
+
+**Verification.** Verify the new identity and policy, then follow a fresh accepted input
 through its lane to committed consumption and a corresponding new revision.
 For a qualifying offer confirm independent request and response clocks, verdict
 and any eligible simulated execution. Check ordinary publication, no duplicate

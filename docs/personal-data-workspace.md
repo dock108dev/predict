@@ -109,7 +109,9 @@ selected page. Missing receipt or browser evidence is shown as a gap.
 
 Open **Paper Trading** at `/paper-trading`, or use **Paper history** on
 a Markets quote to keep the exact offer. Check owner status, collection,
-worker and last update before interpreting missing activity. **Enable**
+worker and last update before interpreting missing activity. Simulation starts
+automatically on a new installation with active collection. Use **Admin →
+Preferences** for the persistent switch. **Enable**
 confirms future rules and possible sportsbook charges. **Stop Paper Trading**
 blocks new work. Previously purchased simulations can still grade or change.
 An active earlier policy has its own Stop. No page load starts or stops it.

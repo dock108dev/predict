@@ -3,7 +3,7 @@ import {fairOdds,number,readable,venue} from './workspace-format.js';
 
 
 import {comparison} from './main-first.js';
-import {reviewTerms,settingsPanel} from './paper-review.js';
+import {settingsPanel} from './paper-review.js';
 import {opportunities} from './market-opportunities.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
@@ -145,7 +145,7 @@ const query=new URLSearchParams(location.search);
 const panel=query.get('panel')||'offers';
 const scope=Object.fromEntries(query);
 for (const key of ['start','end','page','panel','cut','status']) delete scope[key];
-let dates={}, reading=0, saving=false, latest, chart;
+let dates={}, reading=0, latest, chart;
 const note=text=>node('p',text,'experiment-note');
 const support=(label,params={},style)=>link(label,'/admin?'+new URLSearchParams({
   section:'support',...params,back:location.pathname+location.search,
@@ -171,22 +171,6 @@ function tabs() {
   }));
 }
 
-function confirmEnable(state) {
-  const dialog=node('dialog',undefined,'paper-confirm');
-  const heading=node('h2','Enable Paper Trading?');
-  heading.id='confirm-title';
-  dialog.setAttribute('aria-labelledby',heading.id);
-  const buttons=node('div',undefined,'workspace-links');
-  buttons.append(action('Cancel',()=>dialog.close()),action('Enable Paper Trading',()=>{
-    dialog.close();
-    void change(state,'enable');
-  },'control-primary'));
-  dialog.append(heading,...reviewTerms(state).map(note),buttons);
-  dialog.onclose=()=>dialog.remove();
-  document.body.append(dialog);
-  dialog.showModal();
-}
-
 function status(state,failed=false) {
   // Authority and history refresh independently. A stale backlog must
   // never override a confirmed halt, including on a failed history read.
@@ -197,45 +181,17 @@ function status(state,failed=false) {
     return;
   }
   const busy=state.enabled||state.legacy;
-  const label=state.legacy?'Legacy '+state.legacy+' active':state.enabled?'Enabled':state.schedules.length?'Earlier schedule active':'Off';
+  const label=state.legacy?'Legacy '+state.legacy+' active':state.enabled?'Enabled':state.automatic?'Automatic start pending':state.schedules.length?'Earlier schedule active':'Off';
   line.append(node('strong',failed?'Last known · '+label:label),
     node('span','Collection · '+state.collection),node('span','Worker · '+state.worker),
     ...(state.enabled?[node('span','New checks · '+(failed?'Unconfirmed':state.halted_at?'Blocked':state.can_proceed?'Ready':'Unconfirmed'))]:[]),
     state.halted_at?support('Inspect halt in Support',{run:state.expected_run},'research-button'):support('Support'));
-  if (busy) line.append(action(state.legacy?'Stop legacy '+state.legacy:'Stop Paper Trading',
-    ()=>change(state,'stop'),'paper-stop'));
-  else if (!failed && state.can_enable) line.append(action('Enable',()=>confirmEnable(state),'control-primary'));
+  line.append(link('Paper Trading controls','/admin?section=preferences#paper-control'));
   const stamp=note('Status read '+when(state.as_of)+(busy?' · Last worker update '+when(state.worker_at):''));
   authority.replaceChildren(line,stamp);
-  if (failed) authority.prepend(node('strong','Current state unknown. Stop targets only the last known work.','study-warning'));
+  if (failed) authority.prepend(node('strong','Current state unknown. Refresh to verify status.','study-warning'));
   if (state.blockers.length) authority.append(node('p',state.blockers.join(' '),'study-warning'));
   if (state.halted_at) stamp.append(' · Delivery halted '+when(state.halted_at));
-  for (const item of state.schedules) {
-    const row=node('div',undefined,'paper-state');
-    row.append(node('strong',item.name),item.cutoff_at?note('Ends '+when(item.cutoff_at)):
-      action('Stop schedule',()=>change(state,'stop',item),'paper-stop'));
-    if (item.cutoff_at) row.append(link('Collection controls','/admin?section=operations#collection'),
-      link('Order controls','/admin?section=operations#execution'));
-    authority.append(row);
-  }
-}
-async function change(state,actionName,schedule) {
-  if (saving) return;
-  saving=true;
-  // A control change invalidates the report cutoff. Retire old links immediately.
-  report.replaceChildren();
-  reading++;
-  for (const el of authority.querySelectorAll('button')) el.disabled=true;
-  feedback.textContent='Checking the change…';
-  const endpoint=schedule?'/api/research/workspace/campaigns/'+schedule.id+'/retire':stateApi;
-  const payload=schedule?{cutoff_at:null}:{action:actionName,expected_run:state.expected_run};
-  if (actionName==='enable') payload.rule_id=state.rule_id;
-  let error;
-  try {
-    await readJSON(endpoint,{signal:AbortSignal.timeout(15000),method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-  } catch (e) { error=e; }
-  saving=false;
-  await refresh(true,error?'Command unconfirmed. '+error.message+' Check current status.':'');
 }
 
 function dateBar(data) {
@@ -346,8 +302,7 @@ function restore(saved) {
   }
   requestAnimationFrame(()=>scrollTo(0,saved.y));
 }
-async function refresh(reset=false,message='') {
-  if (saving) return;
+async function refresh(reset=false) {
   const id=++reading;
   const saved=report.hasChildNodes()?position():history.state;
   if (reset) {
@@ -355,7 +310,7 @@ async function refresh(reset=false,message='') {
     query.delete('page');
     history.replaceState(saved,'',location.pathname+(query.size?'?'+query:''));
   }
-  feedback.textContent=message||'Reading Paper Trading…';
+  feedback.textContent='Reading Paper Trading…';
   const state=readJSON(stateApi,{signal:AbortSignal.timeout(12000)}).then(value=>{
     if (reading===id) status(latest=value);
     return value;
@@ -381,17 +336,17 @@ async function refresh(reset=false,message='') {
       render(data);
       restore(saved);
     }
-    if (id===reading) feedback.textContent=message;
+    if (id===reading) feedback.textContent='';
   } catch (error) {
     if (id!==reading) return;
-    feedback.textContent=message+' History refresh failed. '+error.message+(report.childElementCount?' Previous data may be stale. ':' ');
+    feedback.textContent='History refresh failed. '+error.message+(report.childElementCount?' Previous data may be stale. ':' ');
     feedback.append(action('Retry Paper Trading',()=>refresh(true)));
   }
 }
 window.addEventListener('pagehide',()=>history.replaceState(position(),''));
 window.addEventListener('pageshow',event=>{if (event.persisted) void refresh();});
 document.addEventListener('visibilitychange',()=>{
-  if (!document.hidden&&!saving) {
+  if (!document.hidden) {
     if (panel!=='settings') void refresh();
     else {
       const id=++reading;

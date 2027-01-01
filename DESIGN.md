@@ -15,7 +15,7 @@ Predict is a research workspace for comparing recorded odds and studying paper t
 ## Markets and Paper Trading
 
 - Open `/paper-trading` from navigation or a selected Markets offer. Keep Offers, Decisions, Trades, Results and Settings available when empty, stopped or blocked. Never add a study identifier or launch choice. Keep exact quote selection, dates, filters and return focus.
-- Put simulation, owner state, collection, worker and the time checked above the views. Show the specific block and targeted Stop for active earlier work. A stale read must say what is unknown. Enable explains credit use and future rules. Live remains separate.
+- Put simulation, owner state, collection, worker and the time checked above the views. Show the specific block and link to Admin → Preferences. Keep targeted Stop and Enable there only. A stale read must say what is unknown. Enable explains credit use and future rules. Live remains separate.
 - Show UTC date bounds on history. Keep daily results across periods separate from earlier policies. Route exact archived evidence, persistent delivery gaps, replay exports and technical identifiers to Admin → Support. Keep owner controls out of archived records.
 - Label ordinary corroboration separately from independent checks, qualification and execution. In the offer list align observed and checked EV on desktop and retain both labels at phone widths.
 

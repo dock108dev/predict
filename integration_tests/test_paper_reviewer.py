@@ -376,7 +376,9 @@ class PaperControls(LatestBoardFixture):
 
 class DeliveryRecovery(LatestBoardFixture):
     async def asyncSetUp(self):
+        from app.storage import database_roles
         with self.connect() as db:
+            database_roles.enable(db)
             db.execute("""TRUNCATE availability_run, paper_rule, ev_experiment_game, native_trading_offer,
                 native_trading_snapshot, current_event, sgo_quote_revision, data_runtime, current_row_state CASCADE""")
 
@@ -518,7 +520,58 @@ class DeliveryRecovery(LatestBoardFixture):
                     assert not market_delivery.blocked(db, rid)
                     assert bool(db.execute('SELECT 1 FROM market_opportunity_revision').fetchone()) == allowed
 
-    async def test_pre_fix_halt_requires_targeted_stop_then_separate_enable(self):
+    async def test_installed_default_respects_collection_and_durable_stop(self):
+        import asyncio
+        from unittest.mock import patch
+        from aiohttp import web
+        from app.dashboard import research_workspace_api
+
+        def web_connection():
+            conn = self.connect()
+            conn.execute('SET ROLE predict_web')
+            return conn
+
+        with self.connect() as db:
+            assert paper_control.ensure_running(db) is None
+            db.execute("""INSERT INTO data_runtime
+                (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,status,
+                 fingerprint,global_stopped)
+                VALUES ('paper',1,now(),now(),'running','{}','{}',true,'{}','fixture',true)""")
+            assert paper_control.ensure_running(db) is None
+            with db.transaction(force_rollback=True):
+                db.execute('SET LOCAL ROLE predict_web')
+                assert paper_control.read(db)['automatic']
+                paper_control.command(db, 'stop', None)
+                assert not paper_control.read(db)['automatic']
+                assert not availability.active_run(db)
+                assert not db.execute('SELECT 1 FROM market_delivery').fetchone()
+            db.execute('UPDATE data_runtime SET global_stopped=false')
+            with self.connect() as writer, writer.transaction():
+                writer.execute('SELECT pg_advisory_xact_lock_shared(%s)', (native_trading.PUBLICATION_LOCK,))
+                assert paper_control.ensure_running(db) is None
+            # Start and shut down the actual installed task without opening a browser.
+            app = web.Application()
+            app.cleanup_ctx.append(research_workspace_api.continuous_paper)
+            app.freeze()
+            with patch.object(research_workspace_api, 'connect', web_connection):
+                await app.startup()
+                try:
+                    async with asyncio.timeout(5):
+                        while not (run := availability.active_run(db)):
+                            await asyncio.sleep(0.02)
+                finally:
+                    await app.cleanup()
+            with db.transaction():
+                db.execute('SET LOCAL ROLE predict_web')
+                rid = str(run['id'])
+                assert paper_control.ensure_running(db) is None
+                self.assertRaises(SelectionError, paper_control.command, db, 'stop', None)
+                paper_control.command(db, 'stop', rid)
+        with self.connect() as db:
+            assert paper_control.ensure_running(db) is None
+            assert not availability.active_run(db)
+
+    async def test_pre_fix_halt_continues_once_from_fresh_offers(self):
         from unittest.mock import patch
         from app.storage import main_measurements, market_delivery, verified_paper
         from app.dashboard import paper_support
@@ -549,18 +602,20 @@ class DeliveryRecovery(LatestBoardFixture):
             db.execute('UPDATE availability_run SET worker_at=now()')
             state = paper_control.read(db)
             assert state['enabled'] and state['worker'] == 'fresh' and state['halted_at'] and not state['can_proceed']
-            paper_control.command(db, 'stop', rid)
-            assert not availability.active_run(db)
             assert main_measurements.reviewer_storage(db)['reservations'] == 0
             for guard in (patch.object(market_delivery, 'DELIVERY_LIMIT', 1),
                           patch.object(main_measurements, 'BUDGET', main_measurements.WINDOW_POOL)):
                 with guard, self.assertRaises(SelectionError):
-                    paper_control.command(db, 'enable', rid, '0')
-                assert not availability.active_run(db)
+                    paper_control.ensure_running(db)
+                assert str(availability.active_run(db)['id']) == rid
                 assert retained(db) == original
-            # A held start cannot re-admit a saved offer. Only a fresh publication after release can.
-            db.execute("""UPDATE data_runtime SET paused_sources='["kalshi"]'""")
-            new = paper_control.command(db, 'enable', rid, '0')['run_id']
+            db.execute("""UPDATE data_runtime SET paused_sources='["kalshi"]',heartbeat_at=now()""")
+            with db.transaction():
+                db.execute('SET LOCAL ROLE predict_web')
+                new = paper_control.ensure_running(db)
+                assert new and new != rid
+                assert paper_control.ensure_running(db) is None
+                assert not db.execute('SELECT 1 FROM market_delivery WHERE run_id=%s', (new,)).fetchone()
             self.assertRaises(SelectionError, paper_control.command, db, 'stop', rid)
             assert market_opportunities.maintain(db)
             assert not availability_checks.claim_event(db)
@@ -587,6 +642,11 @@ class DeliveryRecovery(LatestBoardFixture):
                 assert saved['gaps'][0]['missed'] is None and saved['gaps'][0]['recorded_missed'] == 0
                 assert not paper_support.read(db, dict(run=new))['delivery']['gap']
             assert not availability_checks.claim_event(db) and not verified_paper.claim(db, 'kalshi')
+            market_delivery._gap(db, new, now(), AttributeError(), dict(operation='consumer', stage='read'))
+            availability.gap(db, availability.active_run(db), 'all', 'delivery_halted')
+            db.execute('UPDATE data_runtime SET heartbeat_at=clock_timestamp()')
+            assert paper_control.ensure_running(db) is None
+            assert str(availability.active_run(db)['id']) == new
 
     async def test_rolled_back_member_survives_in_period_and_export(self):
         import json
@@ -635,6 +695,7 @@ class DeliveryRecovery(LatestBoardFixture):
                 assert not market_delivery.drain(db, availability.active_run(db), kickoff)
             gap = db.execute('SELECT * FROM market_delivery_gap').fetchone()
             assert gap['reason'] == 'delivery_damaged'
+            assert paper_control.ensure_running(db) is None
             assert gap['context'] == dict(operation='timer', stage='decode', source='start',
                                           timer_origin=timer['origin'], rolled_back=True)
             paper_control.command(db, 'stop', rid)
