@@ -57,29 +57,37 @@ function render() {
     'Novig Live':entries.length ? 'Disarmed' : 'No configuration saved',
   }));
   if (entries.length) {
-    const list=node('ul');
+    const list=node('ul'), archived=node('ul');
     for (const entry of entries) {
       const item=node('li');
       const href='/admin?section=support&'+new URLSearchParams({campaign:entry.campaign_id});
       const label=(entry.campaign_name || entry.strategy?.name || 'Source experiment')+
         ' · Disarmed · Version '+entry.version;
       item.append(entry.archived ? label+' · Archived' : link(label,href));
-      list.append(item);
+      (entry.archived?archived:list).append(item);
     }
-    root.append(list);
+    if (list.childElementCount) root.append(list);
+    if (archived.childElementCount) {
+      const history=node('details');
+      history.append(node('summary','Archived configurations · '+archived.childElementCount),archived);
+      root.append(history);
+    }
   }
   button.disabled=rechecking || paper?.state==='credentials_missing';
   automation.replaceChildren();
   const control=saved.paper_automation;
   if (control) {
     const states={active:'Active',inactive:'Inactive',stopped:'Stopped',expired:'Expired'};
-    automation.append(node('h3','Win $25 automation'),pairs({
+    const active=control.state==='active';
+    const group=node(active?'div':'details');
+    group.append(active?node('h3','Win $25 automation'):node('summary','Win $25 automation · '+(states[control.state]||'Unknown')),pairs({
       'Novig Paper orders':states[control.state],
       ...(control.activated_at ? {'Activated':dateTime(control.activated_at)} : {}),
       ...(control.stopped_at ? {'Stopped':dateTime(control.stopped_at)} : {}),
       'Campaign cutoff':dateTime(control.cutoff_at),
     }));
-    if (control.state==='active') {
+    automation.append(group);
+    if (active) {
       const action='stop';
       const toggle=node('button','Stop Paper orders');
       toggle.type='button';

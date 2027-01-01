@@ -109,8 +109,12 @@ export function settingsPanel(data,{api,block,navigate,when,choose}) {
   const preview=node('button','Preview changes','control-primary');
   controls.append(preview,button('Preview defaults',()=>{ load(r.defaults);form.requestSubmit(); }),
     button('Discard draft',()=>load(r.rules)));
-  form.append(settings,note('Use American odds from −300 to −101 or +100 to +300. Windows count back from kickoff. Close is exclusive and at least five minutes before start. EV rounds half up to two decimals. Main first prefers verified mains, then the nearest alternate in each market. Highest EV compares all eligible lines.'),
-    groups,controls,status,result);
+  const guide=node('details',undefined,'review-guide');
+  guide.append(node('summary','How selections work','control-disclosure'),
+    note('Full games only. Fees count toward risk. Each fill needs the full legal quantity, two complete trusted pairs on the exact line, both independent checks and separate execution. One fill per game.'),
+    note('Main first chooses the main with the highest verified EV. Otherwise it compares the nearest alternate per market by fair probability closest to 50%. Ties favor higher EV, then offer ID. Highest EV compares all eligible lines.'),
+    note('Use American odds from −300 to −101 or +100 to +300. EV rounds half up to two decimals. Windows count back from kickoff. Close is exclusive and at least five minutes before start.'));
+  form.append(node('h4','Price, risk and timing'),settings,node('h4','Eligible offers'),groups,guide,controls,status,result);
   form.oninput=invalidate;
   form.onsubmit=async event=>{
     event.preventDefault();
@@ -149,9 +153,7 @@ export function settingsPanel(data,{api,block,navigate,when,choose}) {
   };
   prior.append(...r.history.map(row=>ruleDetails(row,when,load)));
   return block('Future triggers · Version '+r.rule_id,
-    note('Applies prospectively to Paper Trading. Apply when delivery and checks are idle. Saving never enables trading or changes a saved decision. Filters on other pages only change the display.'),
-    note('Full games only. Fees included. Full legal quantity, two complete trusted pairs on the exact line, both independent checks and separate execution remain required. One fill per game.'),
-    note('Main first takes the highest verified EV among mains. Otherwise choose the nearest alternate per market, then fair probability closest to 50%. Ties favor higher EV, then offer ID.'),
+    note('Changes apply to future offers only. Preview before applying. Wait for delivery and checks to finish. Saving keeps existing decisions and never enables trading.'),
     form,prior);
 }
 
@@ -160,6 +162,12 @@ export function paperStatus(state) {
   if (state.enabled) return 'Enabled';
   if (state.automatic) return 'Automatic start pending';
   return state.schedules.length?'Earlier schedule active':'Off';
+}
+
+export function checkStatus(state,failed=false) {
+  if (failed) return 'Unconfirmed';
+  if (state.halted_at) return 'Blocked';
+  return state.can_proceed?'Ready':'Unconfirmed';
 }
 
 export function paperControls(panel,reload) {

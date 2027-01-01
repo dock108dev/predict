@@ -201,6 +201,12 @@ class PaperReviewer(LatestBoardFixture):
                 await expect(first_check).to_contain_text("Independently verified")
                 await expect(first_check).not_to_contain_text("Local only")
                 await capture("offers")
+                # The capture ends at desktop width. The first offer must
+                # fit without scrolling through the status and filters.
+                await expect(first_check).to_be_in_viewport(ratio=1)
+                await expect(
+                    page.get_by_role("searchbox", name="Game or selection")
+                ).to_be_visible()
                 with self.connect() as db:
                     exact = db.execute(
                         "SELECT offer_id FROM market_opportunity_revision ORDER BY id LIMIT 1"
@@ -525,6 +531,12 @@ class DeliveryJourney(LatestBoardFixture):
                     await expect(evidence).to_contain_text("Consumed 0")
                     await expect(evidence).to_contain_text("UTC")
                     await check_layout(page, f"halt-support-{width}")
+                    trail = page.get_by_role("link", name="T−10 trail", exact=True)
+                    await expect(trail).to_be_hidden()
+                    await page.get_by_text("Earlier paper policies", exact=True).press(
+                        "Enter"
+                    )
+                    await expect(trail).to_have_attribute("href", "/admin?section=t-10")
                     direct = page.url
                     async with page.expect_download() as download:
                         await page.get_by_role(

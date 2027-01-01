@@ -29,7 +29,7 @@ See the workspace cleanup entry in `docs/engineering/phase2-20261122/queue.md`.
 
 ### Admin overview follow-up
 
-Admin shows Collection and Novig Paper status, with distinct control links and
+Admin shows Collection, Paper Trading and any active Novig Paper orders, with distinct control links and
 up to three operating issues. Repeated issue codes from the same source share a
 row. Investigation tools open quote tracing, the read-only database browser,
 and on-demand collection diagnostics. Active usage omits retired The Odds API

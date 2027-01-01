@@ -57,7 +57,7 @@ when the applicable guard supplies one.
 
 ## Paper experiment capture health
 
-Use **Admin → Support → T−10 trail** to inspect a scheduled checkpoint.
+Use **Admin → Support → Earlier paper policies → T−10 trail** to inspect a scheduled checkpoint.
 For an existing campaign, the read-only
 `/api/research/workspace/campaigns/ID/capture-health?hours=24` returns
 the recorded checks for the last 24 hours. Substitute the retained campaign

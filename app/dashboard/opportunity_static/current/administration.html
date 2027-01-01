@@ -38,13 +38,22 @@
         <a class="admin-text-action" href="/admin?section=operations#collection">Collection controls <span aria-hidden="true">→</span></a>
         <a class="admin-text-action" href="/admin?section=operations#storage">Archive queue and gaps <span aria-hidden="true">→</span></a>
       </article>
-      <article class="admin-system" aria-labelledby="admin-paper">
+      <article class="admin-system" aria-labelledby="admin-trading">
+        <div class="admin-system-heading">
+          <h2 id="admin-trading">Paper Trading</h2>
+          <span class="admin-state" id="admin-trading-state" role="status">Checking…</span>
+        </div>
+        <p id="admin-trading-note"></p>
+        <a class="admin-text-action" href="/paper-trading">Review offers <span aria-hidden="true">→</span></a>
+        <a class="admin-text-action" href="/admin?section=preferences#paper-control">Paper Trading controls <span aria-hidden="true">→</span></a>
+      </article>
+      <article class="admin-system" id="novig-status" aria-labelledby="admin-paper" hidden>
         <div class="admin-system-heading">
           <h2 id="admin-paper">Novig Paper</h2>
           <span class="admin-state" id="admin-paper-state" role="status">Checking…</span>
         </div>
         <p id="admin-paper-note"></p>
-        <a class="admin-text-action" href="/admin?section=operations#execution">Paper controls <span aria-hidden="true">→</span></a>
+        <a class="admin-text-action" href="/admin?section=operations#execution">Novig Paper controls <span aria-hidden="true">→</span></a>
       </article>
     </section>
 
@@ -62,6 +71,7 @@
       <div class="admin-investigation-links">
         <a href="/admin?section=data-flow">Quote trace</a>
         <a href="/admin?section=database">Database</a>
+        <a href="/admin?section=operations#execution">Novig execution and history</a>
         <a href="/admin?section=operations#diagnostics">Collection diagnostics</a>
       </div>
     </details>

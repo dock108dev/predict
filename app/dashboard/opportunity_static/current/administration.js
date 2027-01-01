@@ -1,3 +1,4 @@
+import {paperStatus, checkStatus} from './paper-review.js';
 import {clock} from './desk-preferences.js';
 import {groupOperatingIssues, operatingIssueTitle} from './operating-issues.js';
 import {byId, node, readJSON} from './workspace-ui.js';
@@ -68,20 +69,27 @@ function renderIssues(value) {
   issuePanel.replaceChildren(list);
 }
 
+function renderTrading(state) {
+  const note = state.enabled ? 'New checks · ' + checkStatus(state) + ' · Worker ' + state.worker : 'Simulation only';
+  const tone = state.enabled && state.can_proceed && !state.halted_at ? 'positive'
+    : state.enabled || state.legacy ? 'warning' : 'neutral';
+  setStatus('trading', paperStatus(state), [note, ...state.blockers].join(' '), tone);
+}
+
 function renderPaper(value) {
   const paper = value.paper_automation;
-  const states = {active: 'Active', inactive: 'Inactive', stopped: 'Stopped', expired: 'Ended'};
-  if (!Object.hasOwn(states, paper?.state)) {
-    const unconfigured = Object.hasOwn(value, 'paper_automation') && paper === null;
-    setStatus('paper', unconfigured ? 'Not configured' : 'Unavailable', '');
+  // Ended campaigns stay in Operations. Keep active orders and failed reads visible.
+  byId('novig-status').hidden = paper === null || ['expired','inactive','stopped'].includes(paper?.state);
+  if (byId('novig-status').hidden) return;
+  if (paper?.state !== 'active') {
+    setStatus('paper', 'Unavailable', 'Check Novig execution in Operations.', 'warning');
     return;
   }
   const credentialsMissing = value.paper_connection?.state === 'credentials_missing';
   const cutoff = paper.cutoff_at && Number.isFinite(Date.parse(paper.cutoff_at)) ? clock(paper.cutoff_at) : null;
   const note = credentialsMissing ? 'Paper credentials are missing.'
-    : paper.state === 'active' && cutoff ? `Campaign cutoff ${cutoff}.` : '';
-  const tone = credentialsMissing ? 'warning' : paper.state === 'active' ? 'positive' : 'neutral';
-  setStatus('paper', states[paper.state], note, tone);
+    : cutoff ? `Campaign cutoff ${cutoff}.` : '';
+  setStatus('paper', 'Active', note, credentialsMissing ? 'warning' : 'positive');
 }
 
 async function loadStatus() {
@@ -97,7 +105,11 @@ async function loadStatus() {
       setStatus('collection', 'Unavailable', 'Collection status could not be read.', 'warning');
       issuePanel.replaceChildren(node('p', 'Issue records could not be read.'));
     }),
+    readJSON('/api/paper-trading/state', options).then(renderTrading).catch(() => {
+      setStatus('trading', 'Unavailable', 'Unable to confirm simulation status. Refresh to retry.', 'warning');
+    }),
     readJSON('/api/research/workspace/execution', options).then(renderPaper).catch(() => {
+      byId('novig-status').hidden = false;
       setStatus('paper', 'Unavailable', 'Paper status could not be read.', 'warning');
     }),
   ]);

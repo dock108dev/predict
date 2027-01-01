@@ -48,7 +48,7 @@ revision, scheduling, comparison and conversion pages are retired.
    stage can establish recovery. Silence or a response alone cannot.
 3. Follow **Inspect affected offers** and open an observation. Compare the
    request and save clocks with the saved prices and checks. Use **Quote
-   trace**, **T−10 trail** and **Credit reservations** for original receipts
+   trace**, **Earlier paper policies → T−10 trail** and **Credit reservations** for original receipts
    and unresolved charges. Keep unresolved work protected through recovery.
 
 ### Delivery evidence
