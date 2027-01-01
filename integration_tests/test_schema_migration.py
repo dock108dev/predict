@@ -187,9 +187,25 @@ def test_delivery_upgrade_preserves_controls_and_recovers_without_replaying_writ
         db.execute("INSERT INTO paper_rule(rules) VALUES ('{\"limit\": 7}')")
         before = ledger(db)
         target = ['-h', str(disposable_socket), '-p', '55432', '-U', 'prediction_arb']
-        dump = tmp_path / 'prior.dump'
-        subprocess.run(['pg_dump', *target, '-Fc', '-Z1', '-f', dump, original],
-                       check=True, timeout=30)
+        # Exercise the release backup and its read-through before restoring it below.
+        # Replace only Compose transport and the container's socket/database.
+        (tmp_path / 'backups').mkdir()
+        release = Path(__file__).resolve().parents[1] / 'deploy/release.sh'
+        subprocess.run(['bash', '-c', r"""
+            source "$1"
+            socket=$2 database=$3
+            compose() {
+                [[ $1 == exec && $2 == -T && $3 == db && $4 == timeout ]] || return 1
+                shift 5
+                case "$1" in
+                    pg_dump) "$@" -h "$socket" -d "$database" ;;
+                    pg_restore) "$@" ;;
+                    *) return 1 ;;
+                esac
+            }
+            publish_migration_backup
+        """, 'backup', release, disposable_socket, original], cwd=tmp_path, check=True, timeout=30)
+        dump, = (tmp_path / 'backups').glob('before-migration.*.dump')
         with store.connect(original) as busy, busy.transaction():
             busy.execute('LOCK TABLE market_delivery_gap IN ACCESS SHARE MODE')
             db.execute("SET lock_timeout='100ms'")

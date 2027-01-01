@@ -362,9 +362,12 @@ The host checks the prior installation, packaged history, approval and free
 space on both filesystems. It requires more than twice the database size
 free on each. It drains a configured collector, checks original control
 state and settled work, stops writers and publishes a synced custom dump
-only after a complete pg_restore decode. Recheck the permit and main tip
-before migration. For a drained collector, recheck stopped ownership, controls
-and the paid ledger after backup and before any restart, including recovery.
+only after a complete pg_restore decode. Migration backups use Zstandard
+level 1 to shorten the pause. Use the pinned PostgreSQL 16 image or a
+Zstandard-enabled PostgreSQL 16 client to restore them.
+Recheck the permit and main tip before migration. For a drained collector,
+recheck stopped ownership, controls and the paid ledger after backup and
+before any restart, including recovery.
 If those checks fail, keep writers stopped and reconcile the ledger, active
 orders, source holds and staged publications. Verify zero pending migrations, role
 access, configured services and owner progress before recording success.

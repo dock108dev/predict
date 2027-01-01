@@ -89,7 +89,7 @@ def rehearse(previous):
             pg.query(run, db, DECISION)
             before = pg.query(run, db, SNAPSHOT)
             verify(run, db, old, passwords, before)
-            run("exec", db, "pg_dump", *pg.ACCESS, "-Fc", "-Z1", stdout=dump)
+            run("exec", db, "pg_dump", *pg.ACCESS, "-Fc", "--compress=zstd:1", stdout=dump)
 
         # Rollback must keep the command written after the dump.
         with server(run, candidate, socket, data) as (db, cluster):
