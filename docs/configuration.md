@@ -185,7 +185,7 @@ Set `NOVIG_PAPER_TRADING_KEY_ID` there from the matching private connection
 metadata and set `NOVIG_PAPER_TRADING_KEY_FILE=/run/predict-novig-paper/trading.pem`.
 Compose passes these settings and mounts the PEM directory read-only on web.
 Stage changes through a private stream or file transfer, then apply via the
-guarded release. **Admin → Investigation tools → Novig execution and history → Recheck Novig Paper** runs one bounded signed
+guarded release. **Admin → Investigation tools → Novig connection → Recheck Novig Paper** runs one bounded signed
 read. Ordinary Paper controls show the saved status, last successful check and
 retained fill evidence. A rejected or timed-out check updates the status and
 preserves the fill. The production-book study uses its existing collector

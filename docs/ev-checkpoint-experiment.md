@@ -1,6 +1,6 @@
 # First observation versus ten minutes before start
 
-Use **Admin → Support → Earlier paper policies → T−10 trail** for a saved decision.
+Use the retained trail at `/admin?section=t-10` for a saved decision.
 See [earlier paper policies](paper-experiments.md) for the original sizing rules.
 An exact legacy
 `/research?id=…&revision=…` link opens **Data → Checkpoints** with the captured

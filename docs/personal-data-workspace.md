@@ -94,7 +94,6 @@ Changing the modeled stake can require a new publication. A delayed
 publication keeps the last completed board and its time visible for up to
 150 seconds from publication. Once that board expires, Dashboard waits for an
 updated board. Study schedules have no effect on ranking, valuation or refresh.
-Use Support for earlier T−10 evidence.
 
 ## Data-flow audit
 

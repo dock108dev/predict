@@ -151,7 +151,7 @@ accounting recovery, or paper writes.
 **Admin → Investigation tools → Quote trace** opens
 `/admin?section=data-flow`. The incoming view summarizes the current page,
 and each receipt shows its response, parse, admission, and publication
-evidence. Open **Support → Earlier paper policies → T−10 trail** for earlier decisions by game. An exact Dashboard
+evidence. Existing `/admin?section=t-10` bookmarks retain earlier decisions by game. An exact Dashboard
 offer can open the audit at `/admin?section=data-flow&revision=<offer-revision>`.
 
 `GET /api/admin/data-flow` returns `predict-receipt-audit-1`. It shares the

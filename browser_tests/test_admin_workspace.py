@@ -336,7 +336,7 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             )
             await expect(page.locator("#novig-status")).to_be_hidden()
             await expect(
-                page.get_by_role("link", name="Novig execution and history")
+                page.get_by_role("link", name="Novig connection")
             ).to_be_visible()
             paper["state"] = "active"
             unavailable.clear()
@@ -473,18 +473,9 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 "https://predict.fixture/admin?section=operations#collection"
             )
             settings = page.locator("#execution-state")
-            archived = settings.get_by_text(
-                "Old week · Disarmed · Version 1 · Archived"
-            )
-            await expect(archived).to_be_hidden()
-            await settings.get_by_text("Archived configurations", exact=False).press(
-                "Enter"
-            )
-            await expect(archived).to_be_visible()
-            await expect(settings.get_by_role("link")).to_have_count(1)
-            await expect(settings.get_by_role("link")).to_have_attribute(
-                "href", "/admin?section=support&campaign=" + "b" * 64
-            )
+            await expect(settings).to_contain_text("Disarmed")
+            await expect(settings).not_to_contain_text("Old week")
+            await expect(settings).not_to_contain_text("Current study")
             await page.get_by_role(
                 "button", name="Stop Paper orders", exact=True
             ).click()
@@ -499,7 +490,7 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 "button", name="Resume collection", exact=True
             ).click()
             await expect(page.locator("#collection-state")).to_have_text("Running")
-            await expect(page.locator("#paper-automation")).to_contain_text("Stopped")
+            await expect(page.locator("#paper-automation")).to_be_empty()
             assert writes == [
                 ("/api/research/workspace/execution/paper/control", {"action": "stop"}),
                 ("/api/admin/current", {"action": "stop"}),

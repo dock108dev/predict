@@ -531,12 +531,12 @@ class DeliveryJourney(LatestBoardFixture):
                     await expect(evidence).to_contain_text("Consumed 0")
                     await expect(evidence).to_contain_text("UTC")
                     await check_layout(page, f"halt-support-{width}")
-                    trail = page.get_by_role("link", name="T−10 trail", exact=True)
-                    await expect(trail).to_be_hidden()
-                    await page.get_by_text("Earlier paper policies", exact=True).press(
-                        "Enter"
-                    )
-                    await expect(trail).to_have_attribute("href", "/admin?section=t-10")
+                    await expect(
+                        page.get_by_role("link", name="T−10 trail")
+                    ).to_have_count(0)
+                    await expect(
+                        page.get_by_role("option", name="Campaign ID")
+                    ).to_have_count(0)
                     direct = page.url
                     async with page.expect_download() as download:
                         await page.get_by_role(

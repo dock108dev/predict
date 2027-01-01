@@ -89,7 +89,9 @@ score bookmarks open Paper Trading and Watchlist bookmarks open Markets. Legacy
 Settings links open Admin operations, retaining their section fragments. Admin
 starts with Collection, Paper Trading and recent issues. Active Novig orders and
 unavailable Novig status stay visible. Investigation tools open
-quote tracing, collection diagnostics, and the bounded read-only database browser.
+quote tracing, the Novig connection, collection diagnostics and the bounded
+read-only database browser. Operations shows the Live safety state without listing
+old configurations or ended campaigns.
 A successful Stop confirms collector cleanup.
 Restarting either role preserves explicit pauses and accounting holds.
 [Operation](configuration.md#start-and-stop) ·

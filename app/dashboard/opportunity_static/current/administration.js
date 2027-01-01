@@ -78,7 +78,7 @@ function renderTrading(state) {
 
 function renderPaper(value) {
   const paper = value.paper_automation;
-  // Ended campaigns stay in Operations. Keep active orders and failed reads visible.
+  // Keep active orders and failed reads visible.
   byId('novig-status').hidden = paper === null || ['expired','inactive','stopped'].includes(paper?.state);
   if (byId('novig-status').hidden) return;
   if (paper?.state !== 'active') {
