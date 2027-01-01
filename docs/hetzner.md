@@ -7,6 +7,17 @@ so the deployment keeps its branch protections and restricted SSH key.
 At cutover, set the environment host and pinned host key together while
 deployments are paused. Verify both against the new server before resuming.
 
+From Dock108 Cloud, run `scripts/predict-cloud status` from the repository
+root to check the release guard and receipt. Use `scripts/predict-cloud observe`
+for a locked comparison of the receipt with the running installation after
+adoption. Both commands are read-only. The restricted SSH username is
+`predict-cloud`. The client uses `DOCK108_CONTABO_STATUS_URL` for the
+Tailscale destination and the personal `PREDICT_CLOUD_SSH` binding for the
+pinned host key and client identity. Keep the binding out of logs and Git.
+`scripts/predict-cloud check-route` checks reachability only.
+The optional `adopt-818` operation writes host state and requires separate
+authorization. Never use it to diagnose a failed login.
+
 On this VPS, `/srv/predict-storage/odds-archive` is a local bind mount at
 `/srv/predict/odds-archive`. Confirm the mount with `findmnt`, compare its
 `.predict-archive-id` with `archive.env`, and verify `predict-r2-upload.timer`

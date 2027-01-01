@@ -1,0 +1,111 @@
+#!/usr/bin/python3 -I
+"""Dock108 Cloud only. No local SSH agent, other keys or host-key learning."""
+
+import base64
+import http.client
+import ipaddress
+import os
+from pathlib import Path
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+
+def destination():
+    try:
+        target = urlsplit(os.environ["DOCK108_CONTABO_STATUS_URL"])
+        addr = ipaddress.ip_address(target.hostname)
+    except (KeyError, ValueError):
+        raise SystemExit("Missing or invalid DOCK108_CONTABO_STATUS_URL") from None
+    if target.scheme != "https" or addr not in ipaddress.ip_network("100.64.0.0/10"):
+        raise SystemExit("Unexpected Contabo status destination")
+    return str(addr)
+
+
+def tunnel(host):
+    conn = http.client.HTTPConnection("proxy", 8088, timeout=12)
+    conn.set_tunnel(host, 22)
+    try:
+        conn.connect()
+    except OSError as exc:
+        raise SystemExit(
+            "Tailnet SSH unavailable. Check the source tag, grant, firewall and SSH listener. "
+            + str(exc)
+        ) from None
+    conn.sock.setblocking(True)
+    return conn
+
+
+def main():
+    cmd = sys.argv[1:]
+    host = destination()
+    if cmd == ["--proxy"]:
+        conn = tunnel(host)
+        with socket.socket(fileno=1) as channel:
+            socket.send_fds(channel, [b"x"], [conn.sock.fileno()])
+        return
+    if cmd == ["check-route"]:
+        conn = tunnel(host)
+        conn.sock.settimeout(7)
+        if not conn.sock.recv(256).startswith(b"SSH-2.0-"):
+            raise SystemExit("Unexpected response on port 22")
+        print("SSH reachable. Host and account still unverified.")
+        return
+    if cmd not in (["status"], ["observe"], ["adopt-818"]):
+        raise SystemExit("Usage: predict-cloud check-route|status|observe|adopt-818")
+    try:
+        ip, pin, private = (
+            base64.b64decode(os.environ.pop("PREDICT_CLOUD_SSH"), validate=True)
+            .decode("ascii")
+            .split("\n", 2)
+        )
+        if ip != host or not pin.startswith("ssh-ed25519 ") or len(pin.split()) != 2:
+            raise ValueError
+        key = private.encode("ascii")
+    except (KeyError, ValueError):
+        raise SystemExit(
+            "Missing or invalid PREDICT_CLOUD_SSH personal variable or wrong server"
+        ) from None
+    with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="predict-") as td:
+        identity, known = Path(td) / "identity", Path(td) / "known_hosts"
+        identity.touch(mode=0o600, exist_ok=False)
+        identity.write_bytes(key)
+        known.write_text(host + " " + pin + "\n")
+        proxy = (
+            "/usr/bin/python3 -I -B "
+            + shlex.quote(str(Path(__file__).resolve()))
+            + " --proxy"
+        )
+        opts = [
+            "BatchMode=yes",
+            "IdentitiesOnly=yes",
+            "IdentityAgent=none",
+            "ClearAllForwardings=yes",
+            "ForwardAgent=no",
+            "StrictHostKeyChecking=yes",
+            "HostKeyAlgorithms=ssh-ed25519",
+            "GlobalKnownHostsFile=/dev/null",
+            "UpdateHostKeys=no",
+            "ConnectTimeout=15",
+            "UserKnownHostsFile=" + str(known),
+            "ProxyUseFdpass=yes",
+            "ProxyCommand=" + proxy,
+        ]
+        args = ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-n", "-i", str(identity)]
+        for opt in opts:
+            args.extend(["-o", opt])
+        safe_env = dict(
+            PATH="/usr/bin:/bin", HOME=td, DOCK108_CONTABO_STATUS_URL="https://" + host
+        )
+        raise SystemExit(
+            subprocess.run(
+                args + ["predict-cloud@" + host, *cmd], env=safe_env
+            ).returncode
+        )
+
+
+if __name__ == "__main__":
+    main()
