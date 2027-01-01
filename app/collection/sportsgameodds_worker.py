@@ -572,10 +572,10 @@ class SportsGameOddsWorker:
         }
         reason = plan['reason']
         previous = self.metrics.get('reason_code')
-        # Only the first ordinary plan after a clean start may release the
-        # connecting status. Never issue a receipt or advance a quote clock.
+        # A temporary reservation defers the first plan until it settles.
+        # A pause, outage or blocked plan still needs an accepted page.
         if (previous == 'sgo_connecting' and self.metrics.get('retained_schedule_events')
-                and not self.metrics.get('resume_checked')):
+                and not self.metrics.get('resume_checked') and reason != 'sgo_account_reservation_pending'):
             self.metrics['resume_checked'] = True
             if (not reason and plan['available'] and plan['working_objects_per_day']
                     and not self.pending_publication and self.metrics.get('account_admission', {}).get('state') != 'blocked'
@@ -1713,6 +1713,8 @@ class SportsGameOddsWorker:
         yield (dict(type='sgo_status', source='sportsgameodds', state=state, reason_code=code, reason=reason), deepcopy(self.service.states))
 
     async def state(self, state, code, reason, *, provider_committed=False):
+        if code == 'sgo_connecting':
+            self.metrics.pop('resume_checked', None)
         self.metrics.update(state=state, reason_code=code)
         if self.service.database_mode and not provider_committed:
             await call(self.service, self.provider_status, state, code, reason)

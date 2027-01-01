@@ -234,7 +234,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         async def startup(**changes):
             await worker.state('connecting', 'sgo_connecting', 'Initializing')
             self.assertTrue(interrupted())
-            worker.metrics.update(retained_schedule_events=2, resume_checked=False)
+            worker.metrics['retained_schedule_events'] = 2
             plan = dict(reason=None, available=2, working_objects_per_day=2400)
             plan.update(changes)
             await worker.publish_ordinary_plan_status(plan)
@@ -245,6 +245,12 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         await startup()
         self.assertFalse(interrupted())
         await startup(available=0, reason='sgo_account_reservation_pending')
+        self.assertTrue(interrupted())
+        available = dict(reason=None, available=2, working_objects_per_day=2400)
+        await worker.publish_ordinary_plan_status(available)
+        self.assertFalse(interrupted())
+        await startup(available=0, reason='sgo_provider_rate_limited')
+        await worker.publish_ordinary_plan_status(available)
         self.assertTrue(interrupted())
         for state, code in [('unavailable', 'sgo_scan_interrupted'), ('stopped', 'aggregate_paused'),
                             ('budget_delayed', 'sgo_provider_rate_limited')]:

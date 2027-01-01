@@ -29,7 +29,7 @@ PACKET_LIMIT = 4 * storage.MIB
 # locks. Leave space for an in-flight peer batch and its fault marker.
 DELIVERY_LIMIT = 32 * storage.MIB
 LANES = (*availability.VENUES, 'shared', 'authority')
-SOURCES = ('start', 'exchange', 'sportsbook', 'fee', 'rules', 'reference_rejected', 'paused')
+SOURCES = ('start', 'exchange', 'sportsbook', 'fee', 'rules', 'reference_rejected', 'paused', 'reference_status')
 FAULTS = ('delivery_damaged', 'delivery_missing_predecessor', 'delivery_cursor_missing',
           'delivery_record_capacity', 'delivery_capacity', 'decision_capacity')
 
@@ -59,10 +59,20 @@ def _unpack(row):
     return json.loads(zlib.decompress(row['witness']))
 
 
-def _capacity(db, size):
+def _room(db):
     used = db.execute("""SELECT pg_total_relation_size('public.market_delivery')
         +pg_total_relation_size('public.market_delivery_timer') AS n""").fetchone()['n']
-    if used + size + PACKET_LIMIT > DELIVERY_LIMIT:
+    return DELIVERY_LIMIT - used - PACKET_LIMIT
+
+
+def recovery_room(db):
+    # Leave room for a full packet above the publisher reserve. Avoid
+    # cycling through new periods while the queue is still near its limit.
+    return _room(db) >= PACKET_LIMIT
+
+
+def _capacity(db, size):
+    if size > _room(db):
         raise DeliveryFault('delivery_capacity')
 
 
@@ -262,6 +272,18 @@ def _snapshot(db, run_id, at, source, events, lane='shared'):
             _batch(db, run_id, at, heads, cache, mode, source, lane)
 
 
+def _source_change(db, run_id, at, source, lane):
+    # A status message carries no new prices. Invalidate both venues in
+    # order, without copying every book and reference at collector restart.
+    # A return to service waits for an actual price publication.
+    if availability.health(db, at)[2]['interrupted']:
+        _append(db, run_id, at, source, lane, [], dict(venues=list(availability.VENUES)), None)
+
+
+def reference_status(db, at):
+    _capture(db, availability.active_run(db), at, _source_change, source='reference_status', lane='authority')
+
+
 def revalue(db, at, source, events=None):
     _capture(db, availability.active_run(db), at, _snapshot, source=source, lane='shared', events=events)
 
@@ -285,6 +307,17 @@ def start(db, run_id, at, *, fresh_only=False):
 def frontier(db, run_id):
     return [(r['lane'], r['position']) for r in db.execute("""SELECT lane,position
         FROM public.market_delivery_cursor WHERE run_id=%s AND endpoint='published' ORDER BY lane""", (run_id,))]
+
+
+def drained(db, run_id):
+    """Require both endpoints of every lane and no remaining work in this period."""
+    pairs = db.execute("""SELECT lane FROM public.market_delivery_cursor WHERE run_id=%s
+        GROUP BY lane HAVING count(*)=2 AND min(position)=max(position)""", (run_id,))
+    if {r['lane'] for r in pairs} != set(LANES):
+        return False
+    return not db.execute("""SELECT 1 FROM public.market_delivery WHERE run_id=%s
+        UNION ALL SELECT 1 FROM public.market_delivery_timer WHERE run_id=%s LIMIT 1""",
+        (run_id, run_id)).fetchone()
 
 
 def pending(db, run_id, offer_id=None):
@@ -417,11 +450,12 @@ def _apply(db, run, packet, step):
     if packet['lane'] == 'authority':
         from .market_opportunities import observe
         venues = rows['venues']
+        reason = 'reference_interrupted' if packet['source'] == 'reference_status' else 'source_paused'
         for t in db.execute("""SELECT * FROM public.market_delivery_timer
                 WHERE run_id=%s AND venue=ANY(%s) ORDER BY offer_id""", (run['id'], venues)):
             _advance(db, run, t, packet['accepted_at'], step, inclusive=False)
             observe(db, run, dict(view=dict(id=t['offer_id'])), None, packet['accepted_at'],
-                    None, f"paused:{packet['id']}", reason='source_paused')
+                    None, f"{packet['source']}:{packet['id']}", reason=reason)
         db.execute("DELETE FROM public.market_delivery_timer WHERE run_id=%s AND venue=ANY(%s)",
                    (run['id'], venues))
         return
