@@ -15,6 +15,18 @@ adoption. Both commands are read-only. The restricted SSH username is
 Tailscale destination and the personal `PREDICT_CLOUD_SSH` binding for the
 pinned host key and client identity. Keep the binding out of logs and Git.
 `scripts/predict-cloud check-route` checks reachability only.
+
+From a fresh Dock108 Desktop Cloud task, run
+`~/.local/bin/predict-cloud preflight` for a private read-only comparison
+before adoption. The installed client should match `scripts/predict-cloud`.
+The host accepts only the literal operation, takes the deployment lock
+without waiting and checks staging, service images, applied configuration,
+the ordered migration ledger, recovery space, controls and unfinished work.
+Keep the JSON private. A nonzero exit, incomplete report or unknown field
+requires reconciliation. A complete sample is a point-in-time observation.
+It cannot authorize a release, identify the installation from reused images,
+or replace the receipt and Actions inventory check.
+
 The optional `adopt-818` operation writes host state and requires separate
 authorization. Never use it to diagnose a failed login. A status response
 without a guard or receipt cannot establish the installed revision or schema.
