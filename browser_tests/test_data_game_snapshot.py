@@ -411,23 +411,37 @@ class DataGameSnapshot(PregameFixture):
                     and stamp(query["start"][0]) == stamp(kickoff)
                 )
 
-            await page.route(match, lambda route: route.fulfill(json=a), times=1)
-            await refresh.click()
-            await expect(page.locator("#data-upcoming-results")).to_have_attribute(
-                "aria-busy", "false"
-            )
+            async def reload_once(**response):
+                # A background read can already be pending. Its completion
+                # alone does not prove the one-shot response was consumed.
+                served = asyncio.Event()
+
+                async def respond(route):
+                    await route.fulfill(**response)
+                    served.set()
+
+                await page.route(match, respond, times=1)
+                results = page.locator("#data-upcoming-results")
+                await expect(results).to_have_attribute("aria-busy", "false")
+                if not served.is_set():
+                    await refresh.click()
+                await asyncio.wait_for(served.wait(), timeout=5)
+                await expect(results).to_have_attribute("aria-busy", "false")
+
+            await reload_once(json=a)
             await expect(main_line).to_have_attribute(
                 "data-offer-revision", b_line["revision"]
             )
-            await page.route(match, lambda route: route.fulfill(status=503), times=1)
-            await refresh.click()
+            await reload_once(status=503)
             await expect(page.locator("#data-upcoming-status")).to_contain_text(
                 "Showing the last successful read"
             )
             await expect(main_line).to_have_attribute(
                 "data-offer-revision", b_line["revision"]
             )
-            await page.get_by_role("button", name="Try again").click()
+            async with page.expect_response(lambda r: match(r.url)) as retry:
+                await page.get_by_role("button", name="Try again").click()
+            assert (await retry.value).ok
             await expect(refresh).to_be_visible()
             await expect(main_line).to_have_attribute(
                 "data-offer-revision", b_line["revision"]
