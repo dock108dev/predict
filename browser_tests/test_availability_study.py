@@ -481,6 +481,7 @@ class PaperReviewer(LatestBoardFixture):
 class DeliveryJourney(LatestBoardFixture):
     async def test_delivery_halt_and_historical_return(self):
         import json
+        from app.collection.runtime_work import QUOTE_LANE_PROVIDERS
         from app.storage import market_delivery, market_opportunities, paper_control
         from tests.main_first_fixture import now, publish
 
@@ -510,7 +511,7 @@ class DeliveryJourney(LatestBoardFixture):
                     side_effect=partial(connect, self.name),
                 ),
             ):
-                for width in (1280, 360):
+                for stopped, width in enumerate((1280, 360), start=1):
                     page = await browser.new_page(
                         viewport=dict(width=width, height=844)
                     )
@@ -521,10 +522,34 @@ class DeliveryJourney(LatestBoardFixture):
                     )
                     authority = page.locator("#authority")
                     report = page.locator("#report")
+                    await page.clock.install()
                     await page.goto(home)
-                    await expect(report).to_contain_text(
-                        "Markets updates are still being processed"
+                    await expect(report).to_contain_text("No eligible offers recorded")
+                    await expect(report.locator(".review-counts strong")).to_have_text(
+                        ["0", "—", "—", "—", "0"]
                     )
+                    await expect(report).not_to_contain_text("still being processed")
+                    await expect(authority).to_contain_text("Worker ·")
+                    await expect(authority).not_to_contain_text("seconds behind")
+                    # An aged packet alerts and clears without a history read
+                    # or a reload of an unsent search.
+                    search = report.locator('input[type="search"]')
+                    await search.fill("draft")
+                    with self.connect() as db:
+                        db.execute(
+                            "UPDATE market_delivery SET accepted_at=now()-interval '35 seconds' WHERE run_id=%s",
+                            (rid,),
+                        )
+                    await page.clock.fast_forward(16000)
+                    await expect(authority).to_contain_text("seconds behind")
+                    with self.connect() as db:
+                        db.execute(
+                            "UPDATE market_delivery SET accepted_at=now() WHERE run_id=%s",
+                            (rid,),
+                        )
+                    await page.clock.fast_forward(16000)
+                    await expect(authority).not_to_contain_text("seconds behind")
+                    await expect(search).to_have_value("draft")
                     with self.connect() as db:
                         db.execute(
                             "UPDATE availability_run SET worker_at=now() WHERE id=%s",
@@ -547,21 +572,13 @@ class DeliveryJourney(LatestBoardFixture):
                     )
                     await expect(authority).to_contain_text("Worker · fresh")
                     await expect(authority).to_contain_text("New checks · Blocked")
-                    await expect(
-                        report.get_by_text(
-                            "Markets updates are still being processed", exact=False
-                        )
-                    ).not_to_be_visible()
+                    await expect(authority).to_contain_text("Offer delivery halted")
                     await page.get_by_role("button", name="Retry Paper Trading").click()
-                    await expect(report).to_contain_text("Missed offers are unknown")
-                    await expect(
-                        report.get_by_text(
-                            "Markets updates are still being processed", exact=False
-                        )
-                    ).not_to_be_visible()
+                    await expect(report).to_contain_text("Coverage gaps in this range")
+                    await expect(report).not_to_contain_text("Delivery halted")
                     await check_layout(page, f"halt-{width}")
-                    await report.get_by_role(
-                        "link", name="Inspect halted period in Support"
+                    await authority.get_by_role(
+                        "link", name="Inspect halt in Support"
                     ).press("Enter")
                     evidence = page.locator("#evidence")
                     await expect(evidence).to_contain_text(rid)
@@ -593,7 +610,7 @@ class DeliveryJourney(LatestBoardFixture):
                         "link", name="Return to Paper Trading"
                     ).click()
                     await expect(page).to_have_url(home)
-                    await expect(report).to_contain_text("Missed offers are unknown")
+                    await expect(authority).to_contain_text("Offer delivery halted")
                     await expect(authority.get_by_role("button")).to_have_count(0)
                     await page.get_by_role(
                         "link", name="Paper Trading controls"
@@ -622,6 +639,16 @@ class DeliveryJourney(LatestBoardFixture):
                     }
                     await expect(controls).to_contain_text("Off")
                     with self.connect() as db:
+                        lanes = {
+                            name: dict(state="receiving")
+                            for name in QUOTE_LANE_PROVIDERS
+                        }
+                        db.execute(
+                            "UPDATE data_runtime SET heartbeat_at=now(),status=%s",
+                            (Jsonb(dict(worker_health=dict(quote_lanes=lanes))),),
+                        )
+                        # Align the fixture runtime clock with this heartbeat.
+                        self.at = now()
                         rid = paper_control.command(db, "enable", rid, "0")["run_id"]
                         db.execute(
                             "UPDATE availability_run SET worker_at=%s WHERE id=%s",
@@ -637,11 +664,22 @@ class DeliveryJourney(LatestBoardFixture):
                     await page.get_by_role(
                         "link", name="Return to Paper Trading"
                     ).click()
-                    await expect(report).to_contain_text("Earlier delivery halted")
-                    await expect(report).to_contain_text(
-                        "Markets updates are still being processed"
+                    await expect(report).to_contain_text("Coverage gaps in this range")
+                    await expect(report).not_to_contain_text("delivery halted")
+                    await expect(authority).to_contain_text("Worker · fresh")
+                    await expect(authority).to_contain_text("New checks · Ready")
+                    await expect(page.locator(".study-warning")).to_have_count(0)
+                    await check_layout(page, f"recovered-{width}")
+                    await report.get_by_role("link", name="Coverage gaps").click()
+                    group = evidence.locator("details").filter(
+                        has_text="Period stopped"
                     )
-                    await expect(authority).not_to_contain_text("New checks · Blocked")
+                    await expect(group).to_have_count(1)
+                    await expect(group.locator("summary")).to_contain_text(
+                        "delivery AttributeError"
+                    )
+                    await expect(group.locator("p")).to_have_count(stopped)
+                    await expect(evidence).not_to_contain_text("No recovery recorded")
                     await page.close()
             await browser.close()
         assert not errors

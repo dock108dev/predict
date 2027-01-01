@@ -21,10 +21,18 @@ reference lookup failure or a drained capture that hit the delivery limit.
 It preserves the original gap and waits for new publications.
 See [delivery recovery](markets-experiment.md#a-period-with-a-recorded-delivery-halt)
 for eligibility and exceptions. Open the dated halt link for the exact
-period in [Support](paper-support.md#diagnose-a-gap). Pending updates without
-a recorded halt can still drain. Earlier interruptions can remain in the
-selected dates while a new period is healthy. Zero recorded positives during
-a gap leave the total unknown.
+period in [Support](paper-support.md#diagnose-a-gap).
+
+Paper Trading and Support check current status again 15 seconds after each
+read while visible. A failed read leaves readiness unconfirmed. A pending
+packet or overdue timer triggers a delay notice at 30 seconds. The notice
+clears on the next successful status read after the delay resolves.
+The worker and admission deadlines stay independent of this display rule.
+
+Use **Refresh** for a newer history snapshot. Audit notes work pending at
+the snapshot. **Coverage gaps in this range** links to the dated evidence
+even after recovery. Zero recorded positives during a gap leave the total
+unknown. With zero recorded offers, a dash means the ratio has no denominator.
 
 An interrupted SportsGameOdds reference closes affected offers. A status
 change alone cannot reopen them. Check **Admin → Operations → Sportsbook

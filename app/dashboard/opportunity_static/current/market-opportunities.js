@@ -130,7 +130,9 @@ function counts(data,{url}) {
   strip.setAttribute('aria-label','Opportunity counts in this selection');
   const item=(label,n,to,d)=>{
     const anchor=to&&n&&d!==0?link('',url(to)):node('div');
-    anchor.append(node('span',label),node('strong',d===0||n==null?'Unavailable':count(n)+(d!=null?' / '+count(d):'')));
+    const value=node('strong',n==null?'Unavailable':d===0?'—':count(n)+(d!=null?' / '+count(d):''));
+    if (d===0 && n!=null) value.title='No offers in this selection';
+    anchor.append(node('span',label),value);
     strip.append(anchor);
   };
   item(ledger.panel==='audit'?'Positives':'Eligible',c.opportunities,target);
@@ -330,26 +332,11 @@ export function opportunities(data,tools) {
   const c=ledger.counts;
   const audit=ledger.panel==='audit';
   const content=[counts(data,tools),workflow(),reviewFilters(ledger,tools)];
-  const halt=ledger.frontier.gap;
-  const links=node('div',undefined,'paper-notices');
-  if (halt) {
-    content.unshift(node('p','Delivery halted · '+tools.when(halt.observed_at)+
-      '. New checks are blocked. Missed offers are unknown.','study-warning'));
-    links.append(tools.support('Inspect halted period in Support',{run:halt.run_id},'research-button'));
+  const gap=ledger.frontier.gap||data.gaps.length;
+  if (audit && gap) content.push(note('Coverage gaps in this range. Missed offers are unknown.'));
+  if (audit && ledger.frontier.pending && !ledger.frontier.gap) {
+    content.push(note('Updates were pending at this snapshot. Counts may change on refresh.'));
   }
-  else if (ledger.frontier.pending) {
-    const backlog=note('Markets updates are still being processed. Counts may increase.');
-    backlog.dataset.backlog='';
-    links.append(backlog);
-  }
-  if (data.gaps.some(g=>g.delivery&&g.run_id!==halt?.run_id)) {
-    links.append(note('Earlier delivery halted during this range. Missed offers are unknown.'));
-  }
-  const gap=halt||data.gaps.length;
-  if (data.gaps.some(g=>!halt||g.run_id!==halt.run_id||(!g.delivery&&g.reason!=='delivery_halted'))) {
-    links.append(tools.support('Coverage incomplete · Inspect gaps',{start:data.start,end:data.end}));
-  }
-  if (links.childElementCount) content.push(links);
   const bar=node('div',undefined,'workspace-links');
   const target={panel:ledger.panel,...ledger.filters,cut:ledger.cut};
   if (ledger.page>1) bar.append(link('Previous',url({...target,page:ledger.page-1}),'research-button'));

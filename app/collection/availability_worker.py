@@ -549,7 +549,7 @@ class AvailabilityWorker:
 
     def start(self):
         self.tasks = [asyncio.create_task(self.run(venue), name=f'predict-availability-{venue}')
-                      for venue in (*VENUES, 'sportsgameodds', 'maintenance')]
+                      for venue in (*VENUES, 'sportsgameodds', 'maintenance', 'grading')]
 
     async def run(self, venue):
         while True:
@@ -558,28 +558,36 @@ class AvailabilityWorker:
                 db = await owned_thread(self.connector)
                 try:
                     from app.storage import main_sampler
-                    last_grade = None
                     sampled = {}
                     # Keep CPU-heavy game snapshots off the verifier's Python
                     # runtime. Custom connectors own their own session setup.
                     if venue == 'maintenance' and self.connector is connect:
                         pool = ProcessPoolExecutor(max_workers=2, mp_context=get_context('spawn'))
-                    if venue != 'maintenance':
+                    if venue not in ('maintenance', 'grading'):
                         await owned_thread(db.execute, 'LISTEN predict_availability')
                     while True:
-                        if venue == 'maintenance':
+                        if venue == 'grading':
+                            # Result binding and closing receipts can block on
+                            # historical reads. Never put them ahead of the
+                            # heartbeat or ordered delivery on its connection.
+                            from app.research.verified_grades import grade_batch
+                            from app.storage.main_measurements import retain_close
+                            started = monotonic()
+                            await owned_thread(grade_batch, db)
+                            await owned_thread(retain_close, db)
+                            await asyncio.sleep(max(0, 10 - (monotonic() - started)))
+                        elif venue == 'maintenance':
+                            from app.storage import market_delivery, market_opportunities
+                            started = monotonic()
                             await owned_thread(jobs.maintain, db)
-                            if last_grade is None or monotonic() - last_grade >= 10:
-                                from app.research.verified_grades import grade_batch
-                                last_grade = monotonic()
-                                await owned_thread(grade_batch, db)
-                                from app.storage.main_measurements import retain_close
-                                await owned_thread(retain_close, db)
-                            from app.storage import market_opportunities
                             capacity = capacity_snapshot(self.native)
                             if availability_sgo.defer_weak(self.service):
                                 capacity['sportsgameodds'] = dict(defer_weak=True)
                             active = await owned_thread(market_opportunities.maintain, db, capacity)
+                            # Do not stack a slow delivery turn and a game
+                            # snapshot into a single heartbeat interval.
+                            if monotonic() - started >= market_delivery.TURN_SECONDS:
+                                await owned_thread(jobs.maintain, db)
                             await owned_thread(main_sampler.sample, db, sampled,
                                                connector=self.connector, maintain=jobs.maintain, pool=pool)
                             await asyncio.sleep(.2 if active else 1)

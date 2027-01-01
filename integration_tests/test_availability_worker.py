@@ -82,6 +82,28 @@ class AvailabilityWorkerTest(LatestBoardFixture):
             db.execute('TRUNCATE availability_run CASCADE')
             self.run_id = legacy_control(db, 'start', None)['run_id']
 
+    async def test_heartbeat_advances_while_grading_is_blocked(self):
+        from threading import Event
+
+        started, release = Event(), Event()
+
+        def slow_grade(db):
+            started.set()
+            release.wait(10)
+
+        with self.connect() as db, patch('app.research.verified_grades.grade_batch', slow_grade):
+            worker = AvailabilityWorker(None, connector=self.connect)
+            worker.start()
+            try:
+                assert await asyncio.to_thread(started.wait, 4)
+                cutoff = now()
+                async with asyncio.timeout(4):
+                    while not db.execute('SELECT 1 FROM availability_run WHERE worker_at>%s', (cutoff,)).fetchone():
+                        await asyncio.sleep(.05)
+            finally:
+                release.set()
+                await worker.close()
+
     async def test_pmus_burst_shares_only_post_commit_reads_and_keeps_each_limit(self):
         from app.collection.native_trading_identity import native_event, record
         from tests.test_availability_poly import level, sample

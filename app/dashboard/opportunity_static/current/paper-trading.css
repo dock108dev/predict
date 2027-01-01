@@ -373,7 +373,7 @@
 
 /* The live status and dated evidence are independent reads. */
 .review-workspace .paper-header,.paper-state,.paper-signals,.paper-tools,.paper-dates,
-.decision-search,.paper-decision > summary,.paper-notices,.review-scope {
+.decision-search,.paper-decision > summary,.review-scope {
   display:flex;
   align-items:center;
   flex-wrap:wrap;
@@ -406,7 +406,7 @@
   font-weight:600;
 }
 .review-workspace :is(a,summary,button,label:has(input[type=checkbox])) { cursor:pointer; }
-.paper-state,.paper-notices,.paper-empty,.review-counts,.experiment-nav {
+.paper-state,.paper-empty,.review-counts,.experiment-nav {
   background:var(--p-surface);
   border:1px solid var(--line);
   border-radius:8px;
@@ -428,7 +428,7 @@
 .paper-badge[data-tone=warning] { color:var(--decision-warning); }
 .paper-badge[data-tone] { background:color-mix(in srgb,currentColor 10%,var(--p-surface)); }
 #feedback:empty { display:none; }
-.review-workspace .study-warning,.review-workspace .paper-notices,.review-workspace .paper-gap {
+.review-workspace .study-warning {
   padding:8px 12px;
   font-size:.9rem;
   border-inline-start:3px solid var(--decision-warning);
@@ -436,9 +436,7 @@
 }
 .review-workspace .study-warning { display:block; margin:8px 0 0; }
 .review-workspace .experiment-note { margin:0; }
-.paper-notices .experiment-note { color:var(--decision-warning); flex:1 1 16rem; }
-.paper-notices a,.paper-gap,.review-scope a,.decision-search a { display:inline-flex; min-height:44px; align-items:center; }
-.paper-notices:has(> [hidden]:only-child) { display:none; }
+.paper-gap,.review-scope a,.decision-search a { display:inline-flex; min-height:44px; align-items:center; }
 .paper-empty { padding:24px; text-align:center; }
 .paper-empty .experiment-note { margin:4px 0 12px; }
 .paper-decision { border-top:1px solid var(--line); padding-block:8px; }
@@ -475,7 +473,7 @@
 }
 .review-workspace .market-interval > summary { width:100%; max-inline-size:none; padding-inline:12px; }
 .market-interval > summary > :first-child strong { color:var(--p-accent); }
-.market-interval > summary [data-outcome=blocked] strong { color:var(--decision-warning); }
+.market-interval > summary :is([data-outcome=blocked],[data-outcome=execution_failed]) strong { color:var(--decision-warning); }
 .market-interval > summary [data-outcome=filled] strong { color:var(--decision-positive); }
 .review-workspace .market-interval[open] > summary { background:var(--p-alternate); }
 .review-workspace :is(.market-interval,.paper-decision) { background:var(--p-surface); }
@@ -558,7 +556,6 @@
   .review-filter { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .review-filter .review-search { grid-column:1/-1; }
   .review-filter summary.control-disclosure { width:100%; padding-inline:4px; }
-  .paper-notices { gap:4px; }
   .paper-dates input { padding-inline:3px; font-size:.85rem; }
   .paper-dates p { font-size:.8rem; }
   .review-filter details[open],.review-editor { padding:10px; }

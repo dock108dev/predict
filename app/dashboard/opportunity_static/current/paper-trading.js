@@ -3,7 +3,7 @@ import {fairOdds,number,readable,venue} from './workspace-format.js';
 
 
 import {comparison} from './main-first.js';
-import {paperStatus,checkStatus,settingsPanel} from './paper-review.js';
+import {paperStatus,checkStatus,settingsPanel,watchPaperState} from './paper-review.js';
 import {opportunities} from './market-opportunities.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
@@ -186,10 +186,11 @@ function tabs() {
   }));
 }
 
-function status(state,failed=false) {
-  // Authority and history refresh independently. A stale backlog must
-  // never override a confirmed halt, including on a failed history read.
-  report.querySelector('[data-backlog]')?.toggleAttribute('hidden',Boolean(state?.halted_at));
+const readStatus=watchPaperState(value=>{
+  const failed=!value;
+  if (value) latest=value;
+  const state=latest;
+  const focus=authority.contains(document.activeElement)?document.activeElement.href:null;
   const line=node('div',undefined,'paper-state');
   if (!state) {
     authority.replaceChildren(node('strong','Current state unknown · Refresh to check controls.','study-warning'));
@@ -213,7 +214,13 @@ function status(state,failed=false) {
   if (failed) authority.prepend(node('strong','Current state unknown. Refresh to verify status.','study-warning'));
   if (state.blockers.length) authority.append(node('p',state.blockers.join(' '),'study-warning'));
   if (state.halted_at) stamp.append(' · Delivery halted '+when(state.halted_at));
-}
+  if (state.delivery_delayed) {
+    const delay=node('p','Delivery is at least 30 seconds behind. ','study-warning');
+    delay.append(support('Inspect delivery in Support',{run:state.expected_run}));
+    authority.append(delay);
+  }
+  if (focus) ([...authority.querySelectorAll('a')].find(a=>a.href===focus)||actions.firstChild).focus({preventScroll:true});
+});
 
 function dateBar(data) {
   const form=node('form',undefined,'paper-dates');
@@ -292,7 +299,6 @@ function render(data) {
   const tools={url,download,block,title,when,choose,measures,navigate,terms,support};
   const parts=[dateBar(data)];
   if (!data.has_coverage) parts.push(note('No recorded coverage in this range. Earlier trades can still receive grades. See Support for older policies.'));
-  if (data.gaps.length && !offerView) parts.push(support('Coverage gaps · Inspect in Support',dates,'paper-gap'));
   if (offerView) parts.push(...opportunities(data,tools));
   else if (panel==='decisions') parts.push(...decisions(data,tools));
   else {
@@ -311,9 +317,12 @@ function render(data) {
       parts.push(links,...performanceReport(data,chart.signal,tools,pinned));
     } else parts.push(links,...tradeList(data,current,pinned,scope.sort,tools));
   }
-  parts.push(note('History updated '+when(data.as_of)));
+  const history=note('History updated '+when(data.as_of));
+  if (data.gaps.length || data.market_opportunities?.frontier.gap) {
+    history.append(' · ',support('Coverage gaps in this range',dates,'paper-gap'));
+  }
+  parts.push(history);
   report.replaceChildren(...parts);
-  report.querySelector('[data-backlog]')?.toggleAttribute('hidden',Boolean(latest?.halted_at));
 }
 
 // Keep the exact expanded record and focus through refresh and browser Back.
@@ -341,13 +350,7 @@ async function refresh(reset=false) {
     history.replaceState(saved,'',location.pathname+(query.size?'?'+query:''));
   }
   feedback.textContent='Reading Paper Trading…';
-  const state=readJSON(stateApi,{signal:AbortSignal.timeout(12000)}).then(value=>{
-    if (reading===id) status(latest=value);
-    return value;
-  }).catch(()=>{
-    if (reading===id) status(latest,true);
-    return null;
-  });
+  const state=readStatus();
   try {
     if (!Object.hasOwn(panels,panel)||query.has('export')||query.has('portfolio')||
         ![null,'active','settled'].includes(query.get('status'))) throw Error('Unsupported selection. Open Paper Trading from navigation.');
@@ -379,12 +382,7 @@ window.addEventListener('pageshow',event=>{if (event.persisted) void refresh();}
 document.addEventListener('visibilitychange',()=>{
   if (!document.hidden) {
     if (panel!=='settings') void refresh();
-    else {
-      const id=++reading;
-      void readJSON(stateApi,{signal:AbortSignal.timeout(12000)}).then(value=>{
-        if (id===reading) status(latest=value);
-      }).catch(()=>{if (id===reading) status(latest,true);});
-    }
+    else void readStatus();
   }
 });
 document.querySelector('#refresh').onclick=()=>refresh(true);
