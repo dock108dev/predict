@@ -31,7 +31,12 @@ function reviewFilters(ledger,{choose,navigate,url,download}) {
   const controls=node('div',undefined,'review-search');
   const selectors=new Map();
   const input=(key,text,type='text',parent=fields)=>{
-    const wrapper=node('label',text), el=node('input');
+    const wrapper=node('label'), el=node('input');
+    if (type==='search') {
+      wrapper.className='control-search';
+      el.placeholder='Search by game or selection';
+      el.setAttribute('aria-label',text);
+    } else wrapper.append(text);
     el.type=type;
     if (type==='number') el.step='any';
     if (type==='search'||type==='text') el.maxLength=200;
@@ -66,7 +71,7 @@ function reviewFilters(ledger,{choose,navigate,url,download}) {
   const extra={};
   for (const key of ['offer','incident','game']) if (active[key]) extra[key]=active[key];
   const chips=Object.entries(active).filter(([,v])=>v!=null&&v!=='');
-  detail.append(node('summary','Filters & sort'+(chips.length?' · '+chips.length:'')),fields,
+  detail.append(node('summary','Filters & sort'+(chips.length?' · '+chips.length:''),'control-disclosure'),fields,
     note('Display only. Dates include both endpoints. Checks, counts and peak EV use matching revisions only. Expand an offer for all revisions in this range. Applying filters never changes purchase settings.'),
     node('button','Apply filters','control-primary'));
   controls.append(node('button','Search','control-primary'));
@@ -94,14 +99,12 @@ function reviewFilters(ledger,{choose,navigate,url,download}) {
       message.textContent='CSV unavailable. Refresh to check the latest snapshot and retry.';
     } finally { exportLink.removeAttribute('aria-busy'); }
   };
-  const actions=node('div',undefined,'review-actions');
-  actions.append(detail,exportLink);
-  form.append(controls,actions,message);
+  form.append(controls,detail,exportLink,message);
   if (chips.length) {
     const selected=node('div',undefined,'review-scope');
     for (const [key,value] of chips) {
       const el=selectors.get(key);
-      const label=el?.closest('label')?.firstChild.textContent||({game:'Selected game',offer:'Markets line',incident:'Incident'})[key]||key;
+      const label=el?.getAttribute('aria-label')||el?.closest('label')?.firstChild.textContent||({game:'Selected game',offer:'Markets line',incident:'Incident'})[key]||key;
       const text=el?.selectedOptions?.[0]?.textContent||(el?value:'');
       const target={...active};
       delete target[key];
@@ -173,6 +176,7 @@ function timeline(item,ledger,tools) {
   const purchase=item.filled&&matches.find(change=>change.attempts.some(a=>a.paper_status==='filled'));
   if (last.markets.rule_id!=null) name.append(node('small',title(last.role)+' · Rule '+last.markets.rule_id));
   const status=node('span');
+  status.dataset.outcome=item.outcome;
   const reason=item.outcome==='unselected'&&item.reason==='highest_main_ev'&&last.role==='alternate'?
     'A verified main took priority':mainLabel(item.reason,title);
   status.append(node('strong',outcomes[item.outcome]||title(item.outcome)),node('small',reason));
@@ -285,7 +289,7 @@ export function opportunities(data,tools) {
   const c=ledger.counts;
   const content=[counts(data,tools),reviewFilters(ledger,tools)];
   const halt=ledger.frontier.gap;
-  const links=node('div',undefined,'workspace-links');
+  const links=node('div',undefined,'paper-notices');
   if (halt) {
     content.unshift(node('p','Delivery halted · '+tools.when(halt.observed_at)+
       '. New checks are blocked. Missed offers are unknown.','study-warning'));
@@ -294,14 +298,14 @@ export function opportunities(data,tools) {
   else if (ledger.frontier.pending) {
     const backlog=note('Markets updates are still being processed. Counts may increase.');
     backlog.dataset.backlog='';
-    content.push(backlog);
+    links.append(backlog);
   }
   if (data.gaps.some(g=>g.delivery&&g.run_id!==halt?.run_id)) {
-    content.push(note('Earlier delivery halted during this range. Missed offers are unknown.'));
+    links.append(note('Earlier delivery halted during this range. Missed offers are unknown.'));
   }
   const gap=halt||data.gaps.length;
   if (data.gaps.some(g=>!halt||g.run_id!==halt.run_id||(!g.delivery&&g.reason!=='delivery_halted'))) {
-    links.append(tools.support('Coverage incomplete · Inspect gaps',{start:data.start,end:data.end},'research-button'));
+    links.append(tools.support('Coverage incomplete · Inspect gaps',{start:data.start,end:data.end}));
   }
   if (links.childElementCount) content.push(links);
   const bar=node('div',undefined,'workspace-links');

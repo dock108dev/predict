@@ -17,7 +17,8 @@ the list address. Browser Back also preserves the earlier history entry.
   decision, simulated execution, applicable grade and retained correction
   history. Numeric trade IDs use the same observation identity. Open the
   related period for delivery evidence and replay exports.
-- **Campaign ID** opens the saved policy and decisions. A campaign bookmark
+- Exact campaign bookmarks still open the saved policy and decisions.
+  Campaigns are absent from the lookup menu. A bookmark
   with a date keeps the original Eastern game day. Follow the capture log
   for the event, game, schedule and target time. Support can read an
   archived family by exact ID without restoring it to discovery. Signed
@@ -48,7 +49,7 @@ revision, scheduling, comparison and conversion pages are retired.
    stage can establish recovery. Silence or a response alone cannot.
 3. Follow **Inspect affected offers** and open an observation. Compare the
    request and save clocks with the saved prices and checks. Use **Quote
-   trace**, **T−10 trail** and **Credit reservations** for original receipts
+   trace** and **Credit reservations** for original receipts
    and unresolved charges. Keep unresolved work protected through recovery.
 
 ### Delivery evidence

@@ -374,9 +374,16 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                     await expect(
                         settings.get_by_role("button", name="Activate Paper orders")
                     ).to_have_count(0)
-                    await settings.get_by_role(
-                        "link", name="Disarmed", exact=False
-                    ).click()
+                    await expect(
+                        settings.locator('a[href*="campaign="]')
+                    ).to_have_count(0)
+                    await page.goto(
+                        str(
+                            server.make_url(
+                                f"/admin?section=support&campaign={campaign}"
+                            )
+                        )
+                    )
                     await expect(
                         page.get_by_role("heading", name="Support")
                     ).to_be_visible()
@@ -721,9 +728,10 @@ class NovigPaperAutomationBrowser(WaveFixture):
                     )
                 await tab.goto(str(server.make_url("/settings")))
                 await tab.get_by_role("button", name="Stop Paper orders").click()
-                await expect(tab.locator("#paper-automation")).to_contain_text(
-                    "Stopped"
+                await expect(tab.locator("#paper-recheck-status")).to_have_text(
+                    "New Paper orders are stopped."
                 )
+                await expect(tab.locator("#paper-automation")).to_be_empty()
                 await browser.close()
 
 

@@ -1,3 +1,4 @@
+import {paperStatus,checkStatus} from './paper-review.js';
 import {byId, label, link, money, node, pairs, pct, readJSON, recordedDetails} from './workspace-ui.js';
 import {resultCollection} from './support-result.js';
 import {paperExecution} from './novig-paper-result.js';
@@ -44,10 +45,8 @@ async function status() {
   const current = byId('current');
   try {
     const s = await readJSON('/api/paper-trading/state');
-    const owner = s.legacy ? 'Legacy ' + s.legacy + ' active' : s.enabled ? 'Enabled' :
-      s.automatic ? 'Automatic start pending' : s.schedules.length ? 'Earlier schedule active' : 'Current Paper Trading off';
-    current.textContent = [owner, 'Collection ' + s.collection, 'Worker ' + s.worker].join(' · ');
-    if (s.enabled) current.append(' · New checks ' + (s.halted_at ? 'blocked' : s.can_proceed ? 'ready' : 'unconfirmed'));
+    current.textContent = [paperStatus(s), 'Collection ' + s.collection, 'Worker ' + s.worker].join(' · ');
+    if (s.enabled) current.append(' · New checks ' + checkStatus(s).toLowerCase());
     current.append(node('br'), 'Checked ' + utc(s.as_of));
     if (s.worker_at) current.append(node('br'), 'Worker update ' + utc(s.worker_at));
     for (const warning of s.blockers) current.append(node('br'), warning);

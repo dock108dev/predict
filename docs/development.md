@@ -87,8 +87,11 @@ Open Markets at `/`, Games at `/games`, Paper Trading at `/paper-trading` and
 Admin at `/admin`. Existing exact `/data` links continue to resolve. General
 score bookmarks open Paper Trading and Watchlist bookmarks open Markets. Legacy
 Settings links open Admin operations, retaining their section fragments. Admin
-starts with Collection, Novig Paper, and recent issues. Investigation tools open
-quote tracing, collection diagnostics, and the bounded read-only database browser.
+starts with Collection, Paper Trading and recent issues. Active Novig orders and
+unavailable Novig status stay visible. Investigation tools open
+quote tracing, the Novig connection, collection diagnostics and the bounded
+read-only database browser. Operations shows the Live safety state without listing
+old configurations or ended campaigns.
 A successful Stop confirms collector cleanup.
 Restarting either role preserves explicit pauses and accounting holds.
 [Operation](configuration.md#start-and-stop) ·
@@ -461,7 +464,7 @@ The authored frontend is under `app/dashboard/opportunity_static/current/`.
   [Support](../app/dashboard/opportunity_static/current/support.html)
   owns exact historical investigation.
 - Admin (`/admin`) uses `administration.html` and `administration.js`.
-  Collection controls and Paper controls open `/admin?section=operations`
+  Collection controls and Novig Paper controls open `/admin?section=operations`
   at `#collection` and `#execution`. This page loads `settings.html`,
   `settings.js` and `execution-settings.js`. Use `/admin?section=calculations`
   for fee assumptions. Old `/settings` links redirect to operations.

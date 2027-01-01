@@ -1,6 +1,6 @@
 .workbench-page .administration {
   max-width: 1080px;
-  padding-block: clamp(1.25rem, 4vw, 3rem) 3rem;
+  padding-block: 24px 48px;
 }
 
 .admin-title,.admin-system-heading,.admin-activity-heading {
@@ -15,7 +15,21 @@
 .administration :is(h1,h2,p) { margin: 0; }
 .administration h2 { font-size: 1.15rem; font-weight: 650; line-height: 1.25; }
 .administration p { color: var(--p-muted); font-size: .95rem; }
-.administration a:hover { color: var(--p-accent); }
+.administration a:not(.research-button) {
+  color:var(--p-accent);
+  text-decoration:underline;
+  text-underline-offset:.2em;
+}
+.administration a:hover { background:var(--p-hover); }
+.admin-title .admin-text-action {
+  padding-inline:16px;
+  background:var(--p-surface);
+  border:1px solid var(--p-controlLine);
+  border-radius:var(--control-radius);
+}
+.admin-title .admin-text-action:hover { background:var(--p-hover); }
+.admin-title .admin-activity-heading { margin:0; }
+.admin-monitor:has(#novig-status:not([hidden])) { grid-template-columns:repeat(3,minmax(0,1fr)); }
 
 .admin-monitor {
   display: grid;
@@ -76,7 +90,8 @@
 
 .admin-activity { margin-block-start: clamp(1.35rem, 4vw, 2.5rem); }
 .admin-activity-heading { margin-block-end: .45rem; }
-.admin-activity-heading button { padding-inline: .65rem; }
+.admin-activity-heading button.control-quiet { padding-inline:12px; border:1px solid var(--p-controlLine); color:var(--p-accent); background:var(--p-surface); }
+.admin-activity-heading button.control-quiet:hover { background:var(--p-hover); }
 #admin-issues { color: var(--p-muted); }
 #admin-issues > p { padding-block: .5rem; }
 
@@ -123,13 +138,12 @@
   min-block-size: var(--control-height);
   padding: .5rem 0;
   border-block-start: 1px solid var(--p-line);
-  text-decoration: none;
 }
 
-.admin-investigation-links a:hover { text-decoration: underline; }
+
 .administration a:focus-visible { outline: 2px solid var(--p-focus); outline-offset: 2px; }
 
-@media (max-width: 600px) {
-  .admin-monitor { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 800px) {
+  .admin-monitor,.admin-monitor:has(#novig-status:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
   .admin-system + .admin-system { border-inline-start: 0; border-block-start: 1px solid var(--p-line); }
 }

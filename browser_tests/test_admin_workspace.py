@@ -110,6 +110,16 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 await route.fulfill(path=ASSETS / name)
             elif url.path.startswith("/view/current/"):
                 await route.fulfill(path=ASSETS / Path(url.path).name)
+            elif url.path == "/api/paper-trading/state":
+                await route.fulfill(
+                    json=dict(
+                        enabled=True,
+                        can_proceed=True,
+                        worker="fresh",
+                        blockers=[],
+                        schedules=[],
+                    )
+                )
             elif url.path == "/api/admin/status":
                 await route.fulfill(json=status)
             elif url.path == "/api/admin/sgo-refresh":
@@ -257,7 +267,12 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             await expect(
                 page.get_by_role("heading", name="Admin", exact=True)
             ).to_be_visible()
-            for group in ("Collection", "Novig Paper", "Recent issues"):
+            for group in (
+                "Collection",
+                "Paper Trading",
+                "Novig Paper",
+                "Recent issues",
+            ):
                 await expect(
                     page.get_by_role("heading", name=group, exact=True)
                 ).to_be_visible()
@@ -265,6 +280,12 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 "Running"
             )
             await expect(page.locator("#admin-paper-state")).to_have_text("Active")
+            await expect(page.locator("#admin-trading-note")).to_contain_text(
+                "New checks · Ready"
+            )
+            await expect(
+                page.get_by_role("link", name="Paper Trading controls")
+            ).to_have_attribute("href", "/admin?section=preferences#paper-control")
             await expect(page.locator("#admin-issues li")).to_have_count(3)
             await expect(page.locator("#admin-issues")).to_contain_text(
                 "Database maintenance needed"
@@ -282,6 +303,7 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 await expect(page.get_by_role("link", name=name)).to_have_count(0)
             assert set(reads) == {
                 "/api/admin/status",
+                "/api/paper-trading/state",
                 "/api/research/workspace/execution",
             }
             assert await page.evaluate(
@@ -305,6 +327,18 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 "Unavailable"
             )
             await expect(page.locator("#admin-paper-state")).to_have_text("Active")
+            unavailable.clear()
+            unavailable.add("/api/paper-trading/state")
+            paper["state"] = "expired"
+            await refresh.click()
+            await expect(page.locator("#admin-trading-state")).to_have_text(
+                "Unavailable"
+            )
+            await expect(page.locator("#novig-status")).to_be_hidden()
+            await expect(
+                page.get_by_role("link", name="Novig connection")
+            ).to_be_visible()
+            paper["state"] = "active"
             unavailable.clear()
             unavailable.add("/api/research/workspace/execution")
             existing_issues = status.pop("issues")
@@ -439,13 +473,9 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 "https://predict.fixture/admin?section=operations#collection"
             )
             settings = page.locator("#execution-state")
-            await expect(settings).to_contain_text(
-                "Old week · Disarmed · Version 1 · Archived"
-            )
-            await expect(settings.get_by_role("link")).to_have_count(1)
-            await expect(settings.get_by_role("link")).to_have_attribute(
-                "href", "/admin?section=support&campaign=" + "b" * 64
-            )
+            await expect(settings).to_contain_text("Disarmed")
+            await expect(settings).not_to_contain_text("Old week")
+            await expect(settings).not_to_contain_text("Current study")
             await page.get_by_role(
                 "button", name="Stop Paper orders", exact=True
             ).click()
@@ -460,7 +490,7 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 "button", name="Resume collection", exact=True
             ).click()
             await expect(page.locator("#collection-state")).to_have_text("Running")
-            await expect(page.locator("#paper-automation")).to_contain_text("Stopped")
+            await expect(page.locator("#paper-automation")).to_be_empty()
             assert writes == [
                 ("/api/research/workspace/execution/paper/control", {"action": "stop"}),
                 ("/api/admin/current", {"action": "stop"}),

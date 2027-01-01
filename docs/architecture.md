@@ -23,7 +23,7 @@ observations through their own workflows. Scanner previews run in checkout fixtu
   The offer inspector opens exact revisions, source receipts, historical pulls
   and saved evidence. A newer covering attempt can withhold a numeric headline
   while the previous complete capture remains in History.
-- **Admin** (`/admin`) opens Administration. Use Collection controls, Paper
+- **Admin** (`/admin`) opens Administration. Use Collection controls, Paper Trading
   controls or Investigation tools for diagnostics, Quote trace and Database.
   Stop, Resume, source pauses and fee edits use protected commands.
 
@@ -268,7 +268,7 @@ See the [regression checks](development.md#markets-delivery-under-concurrent-wri
 | `/admin?section=support`, `GET /api/paper-trading/support` | Diagnostics and exact retained evidence |
 | `/games`, `/data` | Saved markets, exact offers, original receipts and retained evidence |
 | `/admin` | Administration overview and investigation tools |
-| `/admin?section=operations` | Collection, Paper controls, sources, usage, holds and storage |
+| `/admin?section=operations` | Collection, Novig Paper controls, sources, usage, holds and storage |
 | `/admin?section=calculations` | Fee assumptions |
 | `/api/research/dashboard`, `/api/research/dashboard-updates`, `/api/research/dashboard-liquidity` | Committed Dashboard reads, Novig publication notices and scoped amount evaluation |
 | `/api/research/workspace/availability` and retained campaign and report readers | Exact historical observations, policy-specific exports and saved results |

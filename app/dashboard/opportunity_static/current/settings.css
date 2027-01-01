@@ -14,6 +14,10 @@
   color: var(--p-accent);
 }
 .settings-back { margin-block-start: 12px; }
+.settings-workspace a[href] { color:var(--p-accent); text-decoration:underline; text-underline-offset:.2em; }
+.settings-workspace a[href]:hover { background:var(--p-hover); }
+.settings-workspace button:not(.control-primary) { border-color:var(--p-controlLine); }
+.settings-workspace summary { color:var(--p-accent); }
 .settings-workspace :target { scroll-margin-top: 24px; }
 
 .operations-controls {

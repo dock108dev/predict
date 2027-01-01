@@ -94,7 +94,6 @@ Changing the modeled stake can require a new publication. A delayed
 publication keeps the last completed board and its time visible for up to
 150 seconds from publication. Once that board expires, Dashboard waits for an
 updated board. Study schedules have no effect on ranking, valuation or refresh.
-Use Support for earlier T−10 evidence.
 
 ## Data-flow audit
 
@@ -131,8 +130,9 @@ faults and recovery exports. [Evidence guide](paper-support.md)
 Open the collection status in the top bar to see the last odds receipt, next
 scheduled pull, a current problem if one exists, and the link to controls.
 Stop, Resume and source Pause use committed authority and accounting guards.
-**Admin** shows Collection, Novig Paper, and up to three distinct recent issues.
-**Collection controls** and **Paper controls** open their respective Stop actions.
+**Admin** shows Collection, Paper Trading and up to three distinct recent issues.
+Open **Paper Trading controls** for simulation settings and Stop.
+**Collection controls** and active **Novig Paper controls** open their separate Stop actions.
 Operations keeps the acknowledged collection state until a fresh read replaces it.
 If that read fails, Operations dates the last known state and disables its controls.
 Open **View issue log** to review recorded failures and trace links.

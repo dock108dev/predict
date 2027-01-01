@@ -1,4 +1,4 @@
-import {byId,link,node,pairs,readJSON} from './workspace-ui.js';
+import {byId,node,pairs,readJSON} from './workspace-ui.js';
 import {dateTime} from './workspace-format.js';
 function paperConnectionStatus(connection) {
   if (connection?.state==='verified') return 'Signed Paper connection verified';
@@ -21,13 +21,13 @@ const automation=byId('paper-automation');
 let controlPending=false;
 let saved=null;
 
-async function updateAutomation(action) {
+async function updateAutomation() {
   controlPending=true;
   render();
   feedback.textContent='Stopping new Paper orders…';
   try {
     const value=await readJSON(path+'/paper/control',{
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action}),
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'stop'}),
     });
     saved.paper_automation=value.paper_automation;
     feedback.textContent='New Paper orders are stopped.';
@@ -41,7 +41,6 @@ async function updateAutomation(action) {
 let rechecking=false;
 
 function render() {
-  const entries=saved.live_configurations || [];
   const paper=saved.paper_connection;
   const verifiedAt=paper?.last_verified_at || paper?.verified_at;
   root.replaceChildren(pairs({
@@ -54,40 +53,21 @@ function render() {
       'Paper fill cost':'$'+paper.actual_cost,
       'Paper fee':'$'+paper.actual_fee,
     } : {}),
-    'Novig Live':entries.length ? 'Disarmed' : 'No configuration saved',
+    'Novig Live':saved.live_configurations?.length ? 'Disarmed' : 'No configuration saved',
   }));
-  if (entries.length) {
-    const list=node('ul');
-    for (const entry of entries) {
-      const item=node('li');
-      const href='/admin?section=support&'+new URLSearchParams({campaign:entry.campaign_id});
-      const label=(entry.campaign_name || entry.strategy?.name || 'Source experiment')+
-        ' · Disarmed · Version '+entry.version;
-      item.append(entry.archived ? label+' · Archived' : link(label,href));
-      list.append(item);
-    }
-    root.append(list);
-  }
   button.disabled=rechecking || paper?.state==='credentials_missing';
   automation.replaceChildren();
   const control=saved.paper_automation;
-  if (control) {
-    const states={active:'Active',inactive:'Inactive',stopped:'Stopped',expired:'Expired'};
-    automation.append(node('h3','Win $25 automation'),pairs({
-      'Novig Paper orders':states[control.state],
-      ...(control.activated_at ? {'Activated':dateTime(control.activated_at)} : {}),
-      ...(control.stopped_at ? {'Stopped':dateTime(control.stopped_at)} : {}),
-      'Campaign cutoff':dateTime(control.cutoff_at),
-    }));
-    if (control.state==='active') {
-      const action='stop';
-      const toggle=node('button','Stop Paper orders');
-      toggle.type='button';
-      toggle.disabled=controlPending;
-      toggle.addEventListener('click',()=>void updateAutomation(action));
-      automation.append(toggle);
-    }
-  }
+  if (control?.state!=='active') return;
+  const toggle=node('button','Stop Paper orders');
+  toggle.type='button';
+  toggle.disabled=controlPending;
+  toggle.addEventListener('click',()=>void updateAutomation());
+  automation.append(node('h3','Win $25 automation'),pairs({
+    'Novig Paper orders':'Active',
+    ...(control.activated_at ? {'Activated':dateTime(control.activated_at)} : {}),
+    'Campaign cutoff':dateTime(control.cutoff_at),
+  }),toggle);
 }
 
 async function loadExecutionSettings() {
