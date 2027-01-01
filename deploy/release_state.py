@@ -304,13 +304,20 @@ def observe():
     return saved
 
 
-def record(state):
+def record(state, *, create=False):
     validate(state)
     with tempfile.NamedTemporaryFile(dir=".", mode="w", delete=False) as stream:
         json.dump(state, stream, sort_keys=True)
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(stream.name, RECEIPT)
+    if create:
+        # Adoption must never replace a conflicting receipt, even after inspection.
+        try:
+            os.link(stream.name, RECEIPT)
+        finally:
+            os.unlink(stream.name)
+    else:
+        os.replace(stream.name, RECEIPT)
     directory = os.open(".", os.O_DIRECTORY)
     try:
         os.fsync(directory)
@@ -373,11 +380,29 @@ def main(action, *args):
             "Postcondition failed",
         )
         record(state)
-    elif action == "adopt":
-        # Local administrator only, with the forced command paused and deploy.lock held.
-        (sha,) = args
-        require(not RECEIPT.exists(), "An installed receipt already exists")
-        record(inventory(sha))
+    elif action in ("inspect", "adopt"):
+        # Local administrator only, with forced commands paused and deploy.lock held.
+        require(not os.path.lexists(RECEIPT), "An installed receipt already exists")
+        require(
+            not os.path.lexists("staging-channel/active.json"), "Staging owns delivery"
+        )
+        if action == "inspect":
+            (sha,) = args
+            state = inventory(sha)
+            print(
+                json.dumps(
+                    dict(
+                        state=state, expected=identity(state), observed=int(time.time())
+                    )
+                )
+            )
+        else:
+            sha, expected = args
+            state = inventory(sha)
+            require(
+                identity(state) == expected, "Installation changed since inspection"
+            )
+            record(state, create=True)
     else:
         raise ValueError("Unknown inventory operation")
 

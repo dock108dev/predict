@@ -640,7 +640,6 @@ def test_only_trusted_main_jobs_publish_and_public_artifacts_keep_counts_only():
         '--local --compare-base "$BASE_SHA"' in preview
         and "github.token" not in preview
     )
-    assert "github.event.pull_request.base.sha" in preview and "HEAD^1" in preview
     assert "--published-inputs" in refresh and "secrets." not in refresh
     for job in (release, refresh):
         assert "github.ref == 'refs/heads/main'" in job

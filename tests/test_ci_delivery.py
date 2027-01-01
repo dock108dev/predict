@@ -1,8 +1,10 @@
 """Exercise the checked delivery protocol without a real server or registry."""
 
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 
@@ -12,6 +14,7 @@ from deploy import release_state as host
 from tests.ci_host import (
     DIGEST_PREFIX,
     POSTGRES_PREFIX,
+    RELEASE,
     ROOT,
     SHA,
     collector_permit,
@@ -23,6 +26,138 @@ delivery = load("delivery")
 PRIOR = [("172_paper_reviewer.sql", "a" * 64)]
 NEXT = PRIOR + [("173_delivery_context.sql", "b" * 64)]
 PIN = POSTGRES_PREFIX + "1" * 64
+
+
+def bootstrap_release(live, checked, digest):
+    env = dict(
+        os.environ, PATH=str(live.parent / "bin") + os.pathsep + os.environ["PATH"]
+    )
+    return subprocess.run(
+        [
+            "bash",
+            str(ROOT / "deploy/bootstrap-release.sh"),
+            str(live.parent),
+            str(checked),
+            digest,
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+def test_bootstrap_retries_after_old_script_is_restored(release_host):
+    previous, _, installed, image_env, run = release_host
+    live = installed.with_name("release.sh")
+    # The old parser accepts only v1. This parser is also rehearsed against
+    # the exact retained script locally (see the host runbook).
+    legacy = (
+        "run_release() { read -r header; "
+        "[[ $header == predict-images-fast-v1 || $header == predict-images-v1 ]]; }\n"
+    )
+    if exact_legacy := os.environ.get("PREDICT_PRE_V2_RELEASE"):
+        legacy = Path(exact_legacy).read_text()
+    live.write_text(legacy)
+    result, commands = run(changed={"web"}, release_script=live)
+    assert result.returncode != 0
+    assert not any(" up " in line or " stop " in line for line in commands)
+    assert installed.read_text() == image_env(previous)
+
+    checked = RELEASE
+    if built_web := os.environ.get("PREDICT_RELEASE_CANDIDATE_IMAGE"):
+        checked = live.with_name("built-release.sh")
+        container = subprocess.check_output(
+            [
+                "docker",
+                "create",
+                "--network",
+                "none",
+                "--read-only",
+                "--cap-drop",
+                "ALL",
+                "--entrypoint",
+                "/bin/true",
+                built_web,
+            ],
+            text=True,
+            timeout=30,
+        ).strip()
+        try:
+            subprocess.run(
+                [
+                    "docker",
+                    "cp",
+                    container + ":/predict/deploy/managed/release.sh",
+                    str(checked),
+                ],
+                check=True,
+                timeout=30,
+            )
+        finally:
+            subprocess.run(["docker", "rm", container], check=True, timeout=30)
+        assert checked.read_bytes() == RELEASE.read_bytes()
+        shutil.copyfile(checked, live.parent / "bundle/release.sh")
+
+    def bootstrap(digest):
+        return bootstrap_release(live, checked, digest)
+
+    assert bootstrap("f" * 64).returncode != 0
+    assert live.read_text() == legacy
+    digest = sha256(checked.read_bytes()).hexdigest()
+    for name in ("staging-channel/active.json", "installed-release.json"):
+        marker = live.parent / name
+        marker.parent.mkdir(exist_ok=True)
+        marker.write_text("preserve")
+        assert bootstrap(digest).returncode != 0
+        assert marker.read_text() == "preserve" and live.read_text() == legacy
+        marker.unlink()
+    assert bootstrap(digest).returncode == 0
+    assert live.read_text() == RELEASE.read_text()
+    assert installed.read_text() == image_env(previous)
+    failed, _ = run(changed={"web"}, bad_web=True, release_script=live)
+    assert failed.returncode != 0
+    assert "Restored the previous images" in failed.stderr
+    assert live.read_text() == RELEASE.read_text()
+
+    live.write_text(legacy)
+    assert "RELEASE_PROTOCOL_VERSION" not in live.read_text()
+    assert bootstrap(digest).returncode == 0
+    healthy, _ = run(changed={"web"}, release_script=live)
+    assert healthy.returncode == 0, healthy.stderr
+    assert "PREDICT_RELEASE_DEPLOYED" in healthy.stderr
+
+
+def test_database_pin_requires_updated_host_handler_before_service_changes(
+    release_host,
+):
+    _, _, installed, _, run = release_host
+    old = installed.with_name("release.sh")
+    # Reproduce the earlier protocol v2 invocation of the incoming validator.
+    old.write_text(
+        RELEASE.read_text().replace(
+            'prepare "$CADDY_DIRECTORY/Caddyfile"', "validate-compose"
+        )
+    )
+    result, commands = run(changed={"web"}, database_change=True, release_script=old)
+    assert result.returncode != 0
+    assert "bootstrap-release.sh" in result.stderr
+    assert not any(" up " in c or " stop " in c or " pg_dump " in c for c in commands)
+
+    # Require the database guard even if the old parser already accepts v2.
+    old.write_text("RELEASE_PROTOCOL_VERSION=2\n")
+    assert (
+        bootstrap_release(old, old, sha256(old.read_bytes()).hexdigest()).returncode
+        != 0
+    )
+    assert (
+        bootstrap_release(
+            old, RELEASE, sha256(RELEASE.read_bytes()).hexdigest()
+        ).returncode
+        == 0
+    )
+    result, _ = run(changed={"web"}, database_change=True, release_script=old)
+    assert result.returncode == 0, result.stderr
 
 
 def installation():
@@ -77,7 +212,7 @@ def test_expired_actions_history_never_authorizes_or_blocks_a_fresh_observation(
     monkeypatch.setattr(host, "inventory", lambda revision: state)
     with pytest.raises(FileNotFoundError):
         host.observe()
-    host.main("adopt", state["revision"])
+    host.record(state)
     os.utime(host.RECEIPT, (1, 1))
     assert host.observe() == state
     for fault in (
@@ -222,6 +357,13 @@ def test_selective_deployment_lost_reply_and_duplicate_delivery(
     )
     outcome = delivery.confirm(plan | dict(desired=SHA, state=state), manifest, SHA)
     assert outcome["action"] == "recovered"
+    monkeypatch.setattr(
+        delivery,
+        "read_host",
+        lambda: dict(state=actual["state"] | dict(guard="0" * 64)),
+    )
+    with pytest.raises(ValueError, match="Unverified installation"):
+        delivery.confirm(plan | dict(desired=SHA, state=state), manifest, SHA)
     # A duplicate old request is rejected by the host before any role work.
     retry, commands = deliver(run, plan, PRIOR)
     assert retry.returncode and commands == ["lock -x 9"]
@@ -234,7 +376,6 @@ def test_selective_deployment_lost_reply_and_duplicate_delivery(
 @pytest.mark.parametrize(
     "fault",
     [
-        "",
         "dump",
         "backup-paid",
         "committed-paid",
@@ -269,9 +410,9 @@ def test_guarded_upgrade_and_recovery(checked_host, fault):
         database_fault=fault,
         migration_failure_after_commit=fault == "after-commit",
     )
-    assert (result.returncode == 0) == (fault in ("", "quiet")), result.stderr
+    assert (result.returncode == 0) == (fault == "quiet"), result.stderr
     writes = [i for i, c in enumerate(commands) if c.endswith("app.storage migrate")]
-    if fault in ("", "quiet"):
+    if fault == "quiet":
         assert len(writes) == 1
         assert (
             next(i for i, c in enumerate(commands) if " pg_restore " in c) < writes[0]
@@ -302,7 +443,7 @@ def test_guarded_upgrade_and_recovery(checked_host, fault):
 
 
 def test_inventory_checks_actual_images_owner_and_disabled_services(
-    release_host, monkeypatch
+    release_host, monkeypatch, capsys
 ):
     previous, _, installed, _, _ = release_host
     monkeypatch.chdir(installed.parent)
@@ -346,12 +487,44 @@ def test_inventory_checks_actual_images_owner_and_disabled_services(
     for key in host.ROLES:
         monkeypatch.setenv(f"PREDICT_{key.upper()}_IMAGE", "fixture")
     monkeypatch.setattr(host, "run", fake)
-    host.main("adopt", SHA)
+    host.main("inspect", SHA)
+    preview = json.loads(capsys.readouterr().out)
+    assert not host.RECEIPT.exists()
+    expected = host.identity(preview["state"])
+    assert preview["expected"] == expected
+    Path("staging-channel").mkdir()
+    active = Path("staging-channel/active.json")
+    active.touch()
+    with pytest.raises(ValueError, match="Staging"):
+        host.main("adopt", SHA, expected)
+    active.unlink()
+    with pytest.raises(ValueError, match="changed since inspection"):
+        host.main("adopt", "b" * 40, expected)
+    proxy = Path("caddy/predict.Caddyfile")
+    original = proxy.read_bytes()
+    proxy.write_text("configuration drift")
+    with pytest.raises(ValueError, match="changed since inspection"):
+        host.main("adopt", SHA, expected)
+    proxy.write_bytes(original)
+    assert not host.RECEIPT.exists()
+    # Simulate a receipt appearing after the initial absence check.
+    with monkeypatch.context() as patch:
+
+        def conflict(revision):
+            host.RECEIPT.write_text("competing receipt")
+            return preview["state"]
+
+        patch.setattr(host, "inventory", conflict)
+        with pytest.raises(FileExistsError):
+            host.main("adopt", SHA, expected)
+        assert host.RECEIPT.read_text() == "competing receipt"
+        host.RECEIPT.unlink()
+    host.main("adopt", SHA, expected)
     state = host.observe()
     assert state["services"] == list(host.ROLES)
     assert state["revision"] == SHA and state["schema"] == host.ledger(PRIOR)
     with pytest.raises(ValueError, match="already exists"):
-        host.main("adopt", "b" * 40)
+        host.main("adopt", "b" * 40, expected)
     for fault in ("unhealthy", "role", "duplicate", "unsigned"):
         with pytest.raises(ValueError):
             host.observe()
@@ -383,16 +556,6 @@ def test_noop_rechecks_actual_installation_and_latest_main(monkeypatch):
     state["revision"] = "1" * 40
     with pytest.raises(ValueError, match="Installation changed"):
         delivery.confirm(report, None, SHA)
-
-
-def test_staging_ownership_and_legacy_delivery_cannot_bypass_receipt(checked_host):
-    run, _, _ = checked_host
-    assert run(changed=set(), fast=True)[0].returncode
-    Path("staging-channel").mkdir()
-    Path("staging-channel/active.json").write_text("{}")
-    reply, commands = run(changed=set(), protocol_override="predict-observe-v1")
-    assert reply.returncode and "Staging evaluation" in reply.stderr
-    assert commands == ["lock -x 9"]
 
 
 def test_push_resumes_approved_batch_across_runner_host_and_readback(
@@ -463,7 +626,13 @@ def test_push_resumes_approved_batch_across_runner_host_and_readback(
             assert command[0] == "ssh"
             result, commands = deliver(run, plan, NEXT, wire_request=stdin)
             assert result.returncode == 0, result.stderr
-            assert sum(c.endswith("app.storage migrate") for c in commands) == 1
+            (write,) = [
+                i for i, c in enumerate(commands) if c.endswith("app.storage migrate")
+            ]
+            assert (
+                next(i for i, c in enumerate(commands) if " pg_restore " in c) < write
+            )
+            assert "Verified new collector owner" in result.stderr
             (self.directory / "server-release.log").write_text(result.stderr)
             return result
 
@@ -520,7 +689,14 @@ def test_observation_failures_preserve_only_safe_next_steps(checked_host, monkey
         assert "private-marker" not in decision + summary + str(failure.value)
 
     def observe():
-        return run(changed=set(), protocol_override="predict-observe-v1")[0]
+        reply, commands = run(changed=set(), protocol_override="predict-observe-v1")
+        assert commands == ["lock -x 9"]
+        return reply
+
+    # A legacy write cannot bypass an adopted installation either.
+    legacy, commands = run(changed=set(), fast=True)
+    assert legacy.returncode and "checked delivery protocol" in legacy.stderr
+    assert commands == ["lock -x 9"]
 
     Path("staging-channel").mkdir()
     active = Path("staging-channel/active.json")

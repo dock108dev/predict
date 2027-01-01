@@ -248,7 +248,7 @@ def confirm(report, manifest, sha):
     else:
         host.require(
             manifest["sha"] == sha
-            and actual["revision"] == sha
+            and actual["guard"] == report["state"]["guard"]
             and actual["images"] == {i["role"]: i["digest"] for i in manifest["images"]}
             and actual["inputs"] == report["inputs"]
             and actual["schema"] == report["target"]

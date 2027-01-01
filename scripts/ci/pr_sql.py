@@ -55,11 +55,11 @@ def preview(base, selected):
     )
 
 
-def pr_plan():
+def pr_plan(identity=None):
     """Derive obligations from the checkout, never from an uploaded command."""
     if base := os.environ.get("RELEASE_BASE"):
         return preview(base, release_plan(base))
-    base = pr_identity()["base"]
+    base = (pr_identity() if identity is None else identity)["base"]
     paths = sorted(
         git_paths(ROOT, "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--")
     )

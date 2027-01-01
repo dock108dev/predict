@@ -423,7 +423,7 @@ def evaluate(
     event=None,
     pr_selection=None,
 ):
-    errors, selected = [], {}
+    errors = []
     if not re.fullmatch(r"[0-9a-f]{40}", sha or "") or not all(
         re.fullmatch(r"[1-9][0-9]*", str(value or "")) for value in (run, attempt)
     ):
@@ -451,7 +451,7 @@ def evaluate(
             for newer in range(version + 1, int(attempt) + 1)
         ):
             reuse.pop((lane, shard), None)
-    selected = artifacts(root, sha, run, attempt, reuse)
+    selected = artifacts(root, sha, run, attempt, reuse) if reuse else current
     if set(selected) != set(expected):
         errors.append("Required artifact/shard inventory is missing or unexpected")
     collection = defaultdict(list)

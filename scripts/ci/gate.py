@@ -65,20 +65,23 @@ def evaluate(needs, *, supplemental=False):
 def main():
     event = os.environ.get("GITHUB_EVENT_NAME")
     base = os.environ.get("RELEASE_BASE")
-    selection = None
+    identity = selection = None
     comparison_error = None
     try:
+        if base and event == "pull_request":
+            raise ValueError("PR validation requires the test merge")
         if base:
             selected = release_plan(base)
             selection = preview(base, selected)
         elif event == "pull_request":
-            selection = pr_plan()
+            identity = pr_identity()
+            selection = pr_plan(identity)
         elif (
             os.getenv("CI_COMBINED") == "true"
             and os.getenv("GITHUB_REF") == "refs/heads/main"
         ):
             comparison_error = "Missing installed release comparison"
-    except (ValueError, OSError, KeyError, subprocess.CalledProcessError):
+    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
         comparison_error = "Cannot establish the tested comparison and supplemental SQL"
     supplemental = bool(selection and selection["supplemental_sql"])
     try:
@@ -153,9 +156,7 @@ def main():
         timestamp=datetime.now(timezone.utc).isoformat(),
         tested_sha=os.environ.get("GITHUB_SHA"),
         run_id=os.environ.get("GITHUB_RUN_ID"),
-        pr=pr_identity()
-        if os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
-        else None,
+        pr=identity,
         pr_head_sha=os.environ.get("PR_HEAD_SHA"),
         event=os.environ.get("GITHUB_EVENT_NAME"),
         ref=os.environ.get("GITHUB_REF"),

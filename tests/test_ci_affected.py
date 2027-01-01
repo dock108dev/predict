@@ -188,146 +188,6 @@ class AffectedSelection(unittest.TestCase):
                 self.assertIn("tests/test_sportsgameodds_reference_sql.py", sql)
                 self.assertIn("tests/test_sgo_monitor_admission_sql.py", sql)
 
-    def test_registered_dated_export_runs_in_the_portable_lane(self):
-        root = Path(__file__).resolve().parents[1]
-        path = "tests/test_research_offer_export_api.py"
-        selected = self.module.plan(root, [path])
-        self.assertFalse(selected["fallback"])
-        self.assertEqual(selected["commands"][0][1:], ["-m", "pytest", "-q", path])
-
-    def test_native_trading_selects_dashboard_focus_in_disposable_sql(self):
-        root = Path(__file__).resolve().parents[1]
-        target = "tests/test_dashboard_focus_sql.py"
-        for path in ("app/storage/native_trading.py", target):
-            selected = self.module.plan(root, [path])
-            self.assertFalse(selected["fallback"])
-            owners = [command for command in selected["commands"] if target in command]
-            self.assertEqual(len(owners), 1)
-            self.assertIn("scripts/ci/postgres.py", owners[0])
-
-    def test_receipt_audit_backend_selects_the_api_storage_and_browser(self):
-        root = Path(__file__).resolve().parents[1]
-        selected = self.module.plan(root, ["app/dashboard/receipt_audit_api.py"])
-        self.assertFalse(selected["fallback"])
-        portable, storage, browser, docs = selected["commands"]
-        self.assertEqual(docs[1:], ["scripts/ci/docs.py"])
-        self.assertIn("tests/test_data_flow_audit.py", portable)
-        self.assertIn("tests/test_receipt_audit_api.py", portable)
-        self.assertIn("scripts/ci/postgres.py", storage)
-        self.assertIn("tests/test_receipt_audit_sql.py", storage)
-        self.assertIn("scripts/ci/postgres.py", browser)
-        self.assertIn("browser_tests/test_receipt_audit.py", browser)
-
-    def test_shared_market_reader_selects_web_and_paper_with_postgres(self):
-        root = Path(__file__).resolve().parents[1]
-        selected = self.module.plan(root, ["app/storage/native_trading_dashboard.py"])
-        self.assertFalse(selected["fallback"])
-        for path in (
-            "tests/test_sgo_delivery_sql.py",
-            "tests/test_paper_first_decision_wave_sql.py",
-            "browser_tests/test_data_game_snapshot.py",
-            "browser_tests/test_dashboard_workspace_sql.py",
-            "browser_tests/test_paper_first_decision_wave.py",
-            "browser_tests/test_sgo_dashboard_delivery.py",
-        ):
-            with self.subTest(path=path):
-                owners = [
-                    command for command in selected["commands"] if path in command
-                ]
-                self.assertEqual(len(owners), 1)
-                self.assertIn("scripts/ci/postgres.py", owners[0])
-        self.assertIn(
-            "browser_tests/test_dashboard_workspace.py", selected["commands"][-2]
-        )
-        self.assertNotIn("scripts/ci/postgres.py", selected["commands"][-2])
-
-    def test_dashboard_browser_helpers_select_both_owning_lanes(self):
-        root = Path(__file__).resolve().parents[1]
-        selected = self.module.plan(
-            root, ["browser_tests/dashboard_workspace_support.py"]
-        )
-        self.assertFalse(selected["fallback"])
-        sql, routed, docs = selected["commands"]
-        self.assertEqual(docs[1:], ["scripts/ci/docs.py"])
-        self.assertIn("scripts/ci/postgres.py", sql)
-        self.assertIn("browser_tests/test_dashboard_workspace_sql.py", sql)
-        self.assertIn("browser_tests/test_dashboard_workspace.py", routed)
-        self.assertNotIn("scripts/ci/postgres.py", routed)
-
-    def test_paper_reader_selects_ledger_sql_and_browser_contracts(self):
-        root = Path(__file__).resolve().parents[1]
-        selected = self.module.plan(root, ["app/storage/native_trading_paper.py"])
-        self.assertFalse(selected["fallback"])
-        for path in (
-            "tests/test_paper_first_decision_wave_sql.py",
-            "browser_tests/test_paper_first_decision_wave.py",
-        ):
-            owners = [command for command in selected["commands"] if path in command]
-            self.assertEqual(len(owners), 1)
-            self.assertIn("scripts/ci/postgres.py", owners[0])
-
-    def test_data_javascript_selects_both_runnable_browser_journeys(self):
-        plan = self.module.plan(
-            Path(__file__).resolve().parents[1],
-            ["app/dashboard/opportunity_static/current/data-market.js"],
-        )
-        self.assertFalse(plan["fallback"])
-        sql_case = "browser_tests/test_data_game_snapshot.py"
-        sql = next(command for command in plan["commands"] if sql_case in command)
-        self.assertIn("scripts/ci/postgres.py", sql)
-        self.assertTrue(
-            any(
-                "browser_tests/test_personal_data_workspace.py" in c
-                for c in plan["commands"]
-            )
-        )
-
-    def test_browser_lock_selects_chromium_and_sql_system_replays(self):
-        plan = self.module.plan(
-            Path(__file__).resolve().parents[1], ["requirements-browser.txt"]
-        )
-        self.assertFalse(plan["fallback"])
-        self.assertEqual(
-            [c[1:] for c in plan["commands"]],
-            [
-                [
-                    "scripts/ci/postgres.py",
-                    "--tests",
-                    "browser_tests/test_system_replay.py",
-                ],
-                ["-m", "pytest", "-q", "browser_tests/test_dashboard_pair.py"],
-                ["scripts/ci/docs.py"],
-            ],
-        )
-
-    def test_current_ui_and_request_guard_select_the_signed_in_replay(self):
-        root = Path(__file__).resolve().parents[1]
-        target = "browser_tests/test_system_replay.py"
-        for path in (
-            "app/dashboard/opportunity_static/current/pregame-liquidity.js",
-            "app/dashboard/opportunity_static/current/price-math.js",
-            "app/dashboard/opportunity_static/current/board-elements.js",
-            "app/dashboard/request_guard.py",
-            "app/dashboard/web_runtime.py",
-        ):
-            with self.subTest(path=path):
-                plan = self.module.plan(root, [path])
-                self.assertTrue(
-                    any(
-                        "scripts/ci/postgres.py" in cmd and target in cmd
-                        for cmd in plan["commands"]
-                    )
-                )
-                if path.endswith("request_guard.py"):
-                    self.assertTrue(
-                        any(
-                            "tests/test_dashboard_security.py" in cmd
-                            for cmd in plan["commands"]
-                        )
-                    )
-        plan = self.module.plan(root, ["docs/development.md"])
-        self.assertFalse(any(target in cmd for cmd in plan["commands"]))
-
     def test_replay_helper_runs_its_disposable_browser_without_broad_fallback(self):
         fixture = "tests/system_replay/fixture.py"
         target = "browser_tests/test_system_replay.py"
@@ -476,3 +336,143 @@ class AffectedSelection(unittest.TestCase):
         self.assertFalse((self.root / "must-not-run").exists())
         self.write("tests/test_journal_leaf.py", "# No cases\n")
         self.assertEqual(self.module.execute(selected["commands"], self.root), 5)
+
+
+class RepositorySelection(unittest.TestCase):
+    """Inspect real owners without constructing a throwaway Git repository."""
+
+    root = Path(__file__).resolve().parents[1]
+    module = load("affected")
+
+    def test_registered_dated_export_runs_in_the_portable_lane(self):
+        path = "tests/test_research_offer_export_api.py"
+        selected = self.module.plan(self.root, [path])
+        self.assertFalse(selected["fallback"])
+        self.assertEqual(selected["commands"][0][1:], ["-m", "pytest", "-q", path])
+
+    def test_native_trading_selects_dashboard_focus_in_disposable_sql(self):
+        target = "tests/test_dashboard_focus_sql.py"
+        for path in ("app/storage/native_trading.py", target):
+            selected = self.module.plan(self.root, [path])
+            self.assertFalse(selected["fallback"])
+            owners = [command for command in selected["commands"] if target in command]
+            self.assertEqual(len(owners), 1)
+            self.assertIn("scripts/ci/postgres.py", owners[0])
+
+    def test_receipt_audit_backend_selects_the_api_storage_and_browser(self):
+        selected = self.module.plan(self.root, ["app/dashboard/receipt_audit_api.py"])
+        self.assertFalse(selected["fallback"])
+        portable, storage, browser, docs = selected["commands"]
+        self.assertEqual(docs[1:], ["scripts/ci/docs.py"])
+        self.assertIn("tests/test_data_flow_audit.py", portable)
+        self.assertIn("tests/test_receipt_audit_api.py", portable)
+        self.assertIn("scripts/ci/postgres.py", storage)
+        self.assertIn("tests/test_receipt_audit_sql.py", storage)
+        self.assertIn("scripts/ci/postgres.py", browser)
+        self.assertIn("browser_tests/test_receipt_audit.py", browser)
+
+    def test_shared_market_reader_selects_web_and_paper_with_postgres(self):
+        selected = self.module.plan(
+            self.root, ["app/storage/native_trading_dashboard.py"]
+        )
+        self.assertFalse(selected["fallback"])
+        for path in (
+            "tests/test_sgo_delivery_sql.py",
+            "tests/test_paper_first_decision_wave_sql.py",
+            "browser_tests/test_data_game_snapshot.py",
+            "browser_tests/test_dashboard_workspace_sql.py",
+            "browser_tests/test_paper_first_decision_wave.py",
+            "browser_tests/test_sgo_dashboard_delivery.py",
+        ):
+            with self.subTest(path=path):
+                owners = [
+                    command for command in selected["commands"] if path in command
+                ]
+                self.assertEqual(len(owners), 1)
+                self.assertIn("scripts/ci/postgres.py", owners[0])
+        self.assertIn(
+            "browser_tests/test_dashboard_workspace.py", selected["commands"][-2]
+        )
+        self.assertNotIn("scripts/ci/postgres.py", selected["commands"][-2])
+
+    def test_dashboard_browser_helpers_select_both_owning_lanes(self):
+        selected = self.module.plan(
+            self.root, ["browser_tests/dashboard_workspace_support.py"]
+        )
+        self.assertFalse(selected["fallback"])
+        sql, routed, docs = selected["commands"]
+        self.assertEqual(docs[1:], ["scripts/ci/docs.py"])
+        self.assertIn("scripts/ci/postgres.py", sql)
+        self.assertIn("browser_tests/test_dashboard_workspace_sql.py", sql)
+        self.assertIn("browser_tests/test_dashboard_workspace.py", routed)
+        self.assertNotIn("scripts/ci/postgres.py", routed)
+
+    def test_paper_reader_selects_ledger_sql_and_browser_contracts(self):
+        selected = self.module.plan(self.root, ["app/storage/native_trading_paper.py"])
+        self.assertFalse(selected["fallback"])
+        for path in (
+            "tests/test_paper_first_decision_wave_sql.py",
+            "browser_tests/test_paper_first_decision_wave.py",
+        ):
+            owners = [command for command in selected["commands"] if path in command]
+            self.assertEqual(len(owners), 1)
+            self.assertIn("scripts/ci/postgres.py", owners[0])
+
+    def test_data_javascript_selects_both_runnable_browser_journeys(self):
+        plan = self.module.plan(
+            self.root,
+            ["app/dashboard/opportunity_static/current/data-market.js"],
+        )
+        self.assertFalse(plan["fallback"])
+        sql_case = "browser_tests/test_data_game_snapshot.py"
+        sql = next(command for command in plan["commands"] if sql_case in command)
+        self.assertIn("scripts/ci/postgres.py", sql)
+        self.assertTrue(
+            any(
+                "browser_tests/test_personal_data_workspace.py" in c
+                for c in plan["commands"]
+            )
+        )
+
+    def test_browser_lock_selects_chromium_and_sql_system_replays(self):
+        plan = self.module.plan(self.root, ["requirements-browser.txt"])
+        self.assertFalse(plan["fallback"])
+        self.assertEqual(
+            [c[1:] for c in plan["commands"]],
+            [
+                [
+                    "scripts/ci/postgres.py",
+                    "--tests",
+                    "browser_tests/test_system_replay.py",
+                ],
+                ["-m", "pytest", "-q", "browser_tests/test_dashboard_pair.py"],
+                ["scripts/ci/docs.py"],
+            ],
+        )
+
+    def test_current_ui_and_request_guard_select_the_signed_in_replay(self):
+        target = "browser_tests/test_system_replay.py"
+        for path in (
+            "app/dashboard/opportunity_static/current/pregame-liquidity.js",
+            "app/dashboard/opportunity_static/current/price-math.js",
+            "app/dashboard/opportunity_static/current/board-elements.js",
+            "app/dashboard/request_guard.py",
+            "app/dashboard/web_runtime.py",
+        ):
+            with self.subTest(path=path):
+                plan = self.module.plan(self.root, [path])
+                self.assertTrue(
+                    any(
+                        "scripts/ci/postgres.py" in cmd and target in cmd
+                        for cmd in plan["commands"]
+                    )
+                )
+                if path.endswith("request_guard.py"):
+                    self.assertTrue(
+                        any(
+                            "tests/test_dashboard_security.py" in cmd
+                            for cmd in plan["commands"]
+                        )
+                    )
+        plan = self.module.plan(self.root, ["docs/development.md"])
+        self.assertFalse(any(target in cmd for cmd in plan["commands"]))

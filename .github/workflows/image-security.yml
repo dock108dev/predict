@@ -16,6 +16,7 @@ on:
       - deploy/image-inputs.py
       - pyproject.toml
       - uv.lock
+      - scripts/ci/pr_validation.py
       - scripts/ci/image_advisories.py
       - scripts/ci/image_sarif.py
       - scripts/ci/image_review.py
@@ -34,8 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 32
           persist-credentials: false
+      - name: Verify the PR test merge before building
+        run: |
+          base=$(python3 -c 'from scripts.ci.pr_validation import pr_identity; print(pr_identity()["base"])')
+          echo "BASE_SHA=$base" >> "$GITHUB_ENV"
       - uses: ./.github/actions/alpine
       - name: Build candidate images without publishing
         run: |
@@ -51,12 +56,10 @@ jobs:
           done < "$RUNNER_TEMP/inputs"
       - name: Verify all six targets and summarize high and critical findings
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PREDICT_WEB_IMAGE: predict-preview:web
           PREDICT_COLLECTOR_IMAGE: predict-preview:collector
           PREDICT_ARCHIVE_IMAGE: predict-preview:archive
         run: |
-          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
           python3 scripts/ci/image_advisories.py --local --compare-base "$BASE_SHA"
           python3 scripts/ci/image_sarif.py
 

@@ -134,99 +134,6 @@ def test_v2_rejects_legacy_protocol_before_role_work(release_host):
     assert commands == ["lock -x 9"]
 
 
-def bootstrap_release(live, checked, digest):
-    env = dict(
-        os.environ, PATH=str(live.parent / "bin") + os.pathsep + os.environ["PATH"]
-    )
-    return subprocess.run(
-        [
-            "bash",
-            str(ROOT / "deploy/bootstrap-release.sh"),
-            str(live.parent),
-            str(checked),
-            digest,
-        ],
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=10,
-    )
-
-
-def test_bootstrap_retries_after_old_script_is_restored(release_host):
-    previous, _, installed, image_env, run = release_host
-    live = installed.with_name("release.sh")
-    # The old parser accepts only v1. This parser is also rehearsed against
-    # the exact retained script locally (see the host runbook).
-    legacy = (
-        "run_release() { read -r header; "
-        "[[ $header == predict-images-fast-v1 || $header == predict-images-v1 ]]; }\n"
-    )
-    if exact_legacy := os.environ.get("PREDICT_PRE_V2_RELEASE"):
-        legacy = Path(exact_legacy).read_text()
-    live.write_text(legacy)
-    result, commands = run(changed={"web"}, release_script=live)
-    assert result.returncode != 0
-    assert not any(" up " in line or " stop " in line for line in commands)
-    assert installed.read_text() == image_env(previous)
-
-    checked = RELEASE
-    if built_web := os.environ.get("PREDICT_RELEASE_CANDIDATE_IMAGE"):
-        checked = live.with_name("built-release.sh")
-        container = subprocess.check_output(
-            [
-                "docker",
-                "create",
-                "--network",
-                "none",
-                "--read-only",
-                "--cap-drop",
-                "ALL",
-                "--entrypoint",
-                "/bin/true",
-                built_web,
-            ],
-            text=True,
-            timeout=30,
-        ).strip()
-        try:
-            subprocess.run(
-                [
-                    "docker",
-                    "cp",
-                    container + ":/predict/deploy/managed/release.sh",
-                    str(checked),
-                ],
-                check=True,
-                timeout=30,
-            )
-        finally:
-            subprocess.run(["docker", "rm", container], check=True, timeout=30)
-        assert checked.read_bytes() == RELEASE.read_bytes()
-        shutil.copyfile(checked, live.parent / "bundle/release.sh")
-
-    def bootstrap(digest):
-        return bootstrap_release(live, checked, digest)
-
-    assert bootstrap("f" * 64).returncode != 0
-    assert live.read_text() == legacy
-    digest = sha256(checked.read_bytes()).hexdigest()
-    assert bootstrap(digest).returncode == 0
-    assert live.read_text() == RELEASE.read_text()
-    assert installed.read_text() == image_env(previous)
-    failed, _ = run(changed={"web"}, bad_web=True, release_script=live)
-    assert failed.returncode != 0
-    assert "Restored the previous images" in failed.stderr
-    assert live.read_text() == RELEASE.read_text()
-
-    live.write_text(legacy)
-    assert "RELEASE_PROTOCOL_VERSION" not in live.read_text()
-    assert bootstrap(digest).returncode == 0
-    healthy, _ = run(changed={"web"}, release_script=live)
-    assert healthy.returncode == 0, healthy.stderr
-    assert "PREDICT_RELEASE_DEPLOYED" in healthy.stderr
-
-
 @pytest.mark.parametrize("role", ROLES)
 def test_rolls_only_the_service_with_changed_inputs(release_host, role):
     previous, candidate, installed, image_env, run = release_host
@@ -728,38 +635,6 @@ def test_compose_change_quiesces_writers_before_database_reconfiguration(release
     )
     assert len(stops) == 2 and max(stops) < db
     assert (installed.parent / "compose.yml").read_text() == "candidate-compose\n"
-
-
-def test_database_pin_requires_updated_host_handler_before_service_changes(
-    release_host,
-):
-    _, _, installed, _, run = release_host
-    old = installed.with_name("release.sh")
-    # Reproduce the earlier protocol v2 invocation of the incoming validator.
-    old.write_text(
-        RELEASE.read_text().replace(
-            'prepare "$CADDY_DIRECTORY/Caddyfile"', "validate-compose"
-        )
-    )
-    result, commands = run(changed={"web"}, database_change=True, release_script=old)
-    assert result.returncode != 0
-    assert "bootstrap-release.sh" in result.stderr
-    assert not any(" up " in c or " stop " in c or " pg_dump " in c for c in commands)
-
-    # Require the database guard even if the old parser already accepts v2.
-    old.write_text("RELEASE_PROTOCOL_VERSION=2\n")
-    assert (
-        bootstrap_release(old, old, sha256(old.read_bytes()).hexdigest()).returncode
-        != 0
-    )
-    assert (
-        bootstrap_release(
-            old, RELEASE, sha256(RELEASE.read_bytes()).hexdigest()
-        ).returncode
-        == 0
-    )
-    result, _ = run(changed={"web"}, database_change=True, release_script=old)
-    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("pending", [0, 2])

@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import json
+import subprocess
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
@@ -107,17 +108,42 @@ def candidate(monkeypatch):
     )
 
 
-def test_pr_records_real_parents_and_tree(candidate, monkeypatch, tmp_path):
+def test_pr_records_real_parents_and_tree(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.org", *args],
+            text=True,
+        ).strip()
+
+    git("init", "-q")
+    tree = git("write-tree")
+    old = git("commit-tree", tree, "-m", "event")
+    base = git("commit-tree", tree, "-p", old, "-m", "main advanced")
+    head = git("commit-tree", tree, "-p", old, "-m", "PR")
+    merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", "test merge")
+    git("update-ref", "HEAD", merge)
     event = tmp_path / "event"
-    event.write_text(json.dumps(dict(number=31, pull_request=candidate.pr)))
-    monkeypatch.setenv("GITHUB_SHA", TESTED)
+    monkeypatch.setenv("GITHUB_SHA", merge)
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
-    refs = {"HEAD": TESTED, "HEAD^1": BASE, "HEAD^2": HEAD, "HEAD^{tree}": TREE}
-    monkeypatch.setattr(candidate.tool, "git", refs.__getitem__)
-    assert candidate.tool.pr_identity() == candidate.report["pr"]
-    refs["HEAD^1"] = SHA
-    with pytest.raises(ValueError):
-        candidate.tool.pr_identity()
+    tool = load("pr_validation")
+
+    def identify(announced, revision=head):
+        pr = dict(base=dict(ref="main", sha=announced), head=dict(sha=revision))
+        event.write_text(json.dumps(dict(number=31, pull_request=pr)))
+        return tool.pr_identity()
+
+    expected = dict(number=31, base=base, head=head, tree=tree)
+    assert identify(base) == identify(old) == expected
+    for invalid in (head, "0" * 40):
+        with pytest.raises(ValueError, match="Cannot prove"):
+            identify(invalid)
+    with pytest.raises(ValueError, match="exact PR"):
+        identify(old, base)
+    monkeypatch.setenv("GITHUB_SHA", head)
+    with pytest.raises(ValueError, match="exact PR"):
+        identify(base)
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,10 @@ Tailscale destination and the personal `PREDICT_CLOUD_SSH` binding for the
 pinned host key and client identity. Keep the binding out of logs and Git.
 `scripts/predict-cloud check-route` checks reachability only.
 The optional `adopt-818` operation writes host state and requires separate
-authorization. Never use it to diagnose a failed login.
+authorization. Never use it to diagnose a failed login. A status response
+without a guard or receipt cannot establish the installed revision or schema.
+Do not invoke a staged procedure unless the administrator verifies its expiry,
+both exact guard hashes and the adoption interface against the approved version.
 
 On this VPS, `/srv/predict-storage/odds-archive` is a local bind mount at
 `/srv/predict/odds-archive`. Confirm the mount with `findmnt`, compare its
@@ -445,7 +448,8 @@ root-owned.
    record the active role digests while the command is paused.
 2. Run `bash /path/to/bootstrap-release.sh /srv/predict /path/to/checked/release.sh CHECKED_SHA256`
    as root. It holds `deploy.lock`, verifies the staged script checksum and
-   syntax, and atomically replaces only the forced-command script. Verify
+   syntax and guard markers, and atomically replaces only the forced-command
+   script. It refuses staging ownership or an existing receipt. Verify
    both `RELEASE_PROTOCOL_VERSION=2` and `DATABASE_TRANSITION_VERSION=1` in
    `/srv/predict/release.sh`.
 3. With the key still paused, install the checked `release_state.py` in
@@ -454,11 +458,19 @@ root-owned.
    original release checkout, historical receipts, running roles, applied
    configuration and actual ordered schema. Reuse can leave older build
    revisions. Do not guess the installed commit from a tag or green run.
-4. From that directory run
-   `flock -x deploy.lock python3 -I release_state.py adopt VERIFIED_INSTALLED_SHA`
-   once, then `flock -x deploy.lock python3 -I release_state.py observe`.
-   Adoption refuses an existing record. Preserve conflicting records for
-   investigation. Never delete one to clear a refusal.
+4. With the key paused, run the read-only administrator command
+   `flock -x deploy.lock python3 -I release_state.py inspect VERIFIED_INSTALLED_SHA`
+   in that directory. The revision is your input. Compare the returned state
+   with the independent evidence above, including the database pin, cluster,
+   enabled services, ownership and exact migration checksums. Keep the result
+   private. Only after an exact match and separate authorization, use the
+   reviewed `expected` digest as the last argument to
+   `flock -x deploy.lock python3 -I release_state.py adopt VERIFIED_INSTALLED_SHA EXPECTED_DIGEST`.
+   Adoption reads the state again and refuses drift, staging or an existing
+   record. Run `flock -x deploy.lock python3 -I release_state.py observe`
+   and compare the state with the inspection. On an interrupted reply, read
+   back first. Preserve conflicting records and keep delivery paused. Never
+   delete a receipt to clear a refusal.
 5. Restore the key only after verification. Start with validation, then
    an approved ordinary deploy on current main. Check role and cluster
    continuity, Stop, holds, paid work, signed-in reads and fresh eligible
