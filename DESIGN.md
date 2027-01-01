@@ -14,10 +14,10 @@ Predict is a research workspace for comparing recorded odds and studying paper t
 
 ## Markets and Paper Trading
 
-- Open `/paper-trading` from navigation or a selected Markets offer. Keep Offers, Decisions, Trades, Results and Settings available when empty, stopped or blocked. Never add a study identifier or launch choice. Keep exact quote selection, dates, filters and return focus.
+- Open `/paper-trading` from navigation or a selected Markets offer. Keep Offers, Audit, Decisions, Trades, Results and Settings available when empty, stopped or blocked. Never add a study identifier or launch choice. Keep exact quote selection, dates, filters and return focus.
 - Put simulation, owner state, collection, worker and the time checked above the views. Show the specific block and link to Admin → Preferences. Keep targeted Stop and Enable there only. A stale read must say what is unknown. Enable explains credit use and future rules. Live remains separate.
 - Show UTC date bounds on history. Keep daily results across periods separate from earlier policies. Route exact archived evidence, persistent delivery gaps, replay exports and technical identifiers to Admin → Support. Keep owner controls out of archived records.
-- Label ordinary corroboration separately from independent checks, qualification and execution. In the offer list align observed and checked EV on desktop and retain both labels at phone widths.
+- Open Offers on eligible revisions and Audit on all recorded positives. Distinguish routine screening from a failed execution. Label ordinary corroboration separately from independent checks, qualification and execution. In the offer list align observed and checked EV on desktop and retain both labels at phone widths.
 
 - Align Posted, After fees, Fair and Net EV in a single comparison strip. Show the selected sportsbook beside fair odds. Associate every modeled after-fee number with its sizing assumption and make the original observed price reachable. Use the actual observation clock for quote age and label any separate board build clock.
 - Prefer a single reading pane for detailed investigation. Keep the original row or a back link reachable and restore its position and focus. Make the two original sportsbook sides and selection policy reviewable in-place. Retain exact evidence locations in the admin links.

@@ -52,14 +52,14 @@ class PaperHistory(LatestBoardFixture):
 
     async def test_disabled_and_empty_with_busy_range_paging(self):
         with self.connect() as db:
-            empty = read(db, offers_only=True)
+            empty = read(db, panel="audit")
             assert stamp(empty["as_of"]).astimezone(timezone.utc).date().isoformat() == empty["end"]
             assert (datetime.fromisoformat(empty["end"]) - datetime.fromisoformat(empty["start"])).days == 6
             assert not empty["has_coverage"]
             ledger = empty["market_opportunities"]
             assert ledger["counts"]["opportunities"] == 0
             assert ledger["metrics"]["discovery_completeness"]["denominator"] is None
-            assert read(db, trades=True)["paper"]["portfolio"]["performance"]["pnl_usd"] is None
+            assert read(db, panel="trades")["paper"]["portfolio"]["performance"]["pnl_usd"] is None
             for dates in ({"start": "2026-02-29"}, {"end": "20260601"},
                           {"start": "2026-01-01", "end": "2027-01-02"},
                           {"start": "2026-01-02", "end": "2026-01-01"}):
@@ -79,22 +79,28 @@ class PaperHistory(LatestBoardFixture):
             db.execute("""INSERT INTO availability_gap(run_id,venue,reason,started_at)
                 SELECT id,'kalshi','source_paused',started_at FROM availability_run""")
             with patch.object(paper_history, "MAX_ROWS", 50):
-                self.assertRaisesRegex(SelectionError, "shorter date range", read, db, offers_only=True)
-            first = read(db, offers_only=True)
+                self.assertRaisesRegex(SelectionError, "shorter date range", read, db, panel="audit")
+            first = read(db, panel="audit")
+            assert first["market_opportunities"]["outcomes"] == {"screened_out": 51}
+            assert first["market_opportunities"]["counts"]["blocked"] == 0
             assert first["has_coverage"] and first["gaps"][0]["reason"] == "source_paused"
             cut = first["cut"]
-            self.assertRaises(SelectionError, read, db, offers_only=True, page=2)
-            pages = [first] + [read(db, offers_only=True, cut=cut, page=i) for i in (2, 3)]
+            # Every positive here is two hours before kickoff. No paper window has opened.
+            eligible = read(db, panel="offers", cut=cut)["market_opportunities"]
+            assert eligible["counts"]["opportunities"] == 0 and not eligible["has_next"]
+            assert not read(db, panel="offers", cut=cut, export=True)
+            self.assertRaises(SelectionError, read, db, panel="audit", page=2)
+            pages = [first] + [read(db, panel="audit", cut=cut, page=i) for i in (2, 3)]
             ledgers = [p["market_opportunities"] for p in pages]
             assert [len(v["rows"]) for v in ledgers] == [25, 25, 1]
             assert [v["has_next"] for v in ledgers] == [True, True, False]
             assert all(v["counts"]["opportunities"] == 51 for v in ledgers)
             ids = [r["opportunity_id"] for view in ledgers for r in view["rows"]]
             assert len(set(ids)) == 51
-            assert [item["opportunity_id"] for item in read(db, offers_only=True, export=True, cut=cut)] == ids
+            assert [item["opportunity_id"] for item in read(db, panel="audit", export=True, cut=cut)] == ids
             db.execute("UPDATE market_opportunity_revision SET status='superseded' WHERE cause='extra-1'")
-            self.assertRaises(SelectionError, read, db, offers_only=True, cut=cut, page=2)
-            self.assertRaises(SelectionError, read, db, offers_only=True, cut=cut, export=True)
+            self.assertRaises(SelectionError, read, db, panel="audit", cut=cut, page=2)
+            self.assertRaises(SelectionError, read, db, panel="audit", cut=cut, export=True)
 
     async def test_alternate_search_retains_whole_comparison_and_one_csv_row(self):
         with self.connect() as db:
@@ -124,7 +130,7 @@ class PaperHistory(LatestBoardFixture):
             command(db, "stop", legacy)
             market_opportunities.maintain(db)
             assert db.execute("SELECT count(*) n FROM market_opportunity_revision").fetchone()["n"] == 1
-            assert not read(db, offers_only=True)["market_opportunities"]["rows"]
+            assert not read(db, panel="audit")["market_opportunities"]["rows"]
             first = command(db, "enable", legacy, "0")["run_id"]
             market_opportunities.maintain(db)
             async with transport(response) as native:
@@ -151,23 +157,23 @@ class PaperHistory(LatestBoardFixture):
                 preview = paper_configuration.change(db, "preview_rules", second, version, DEFAULTS)
             assert preview["evaluated"] == 2  # both reviewer periods, no legacy offer
             score(db, kickoff, 95, "5")
-            prior = read(db, trades=True)
+            prior = read(db, panel="trades")
             assert prior["paper"]["results"]["overall"]["pnl_usd"] == "10.8316"
             score(db, kickoff, 96, "2")
-            self.assertRaises(SelectionError, read, db, trades=True, cut=prior["cut"], export=True)
+            self.assertRaises(SelectionError, read, db, panel="trades", cut=prior["cut"], export=True)
             # Give the correction its own UTC day with the first score just
             # before midnight. The real grader already published both proofs.
             midnight = datetime.combine(kickoff.date() + timedelta(days=2), datetime.min.time(), timezone.utc)
             db.execute("""UPDATE market_grade_history SET recorded_at=CASE WHEN grade->>'state'='loss'
                 THEN %s ELSE %s END""", (midnight, midnight - timedelta(microseconds=1)))
-            current = read(db, opportunity_filters={"offer": offer})
+            current = read(db, panel="offers", filters={"offer": offer})
             ledger = current["market_opportunities"]
             assert {r["run_id"] for r in ledger["rows"]} == {first, second}
             assert {r["revisions"][0]["rule_id"] for r in ledger["rows"]} == {"0", version}
             assert ledger["counts"]["filled"] == ledger["counts"]["known_credits"] == 1
             assert ledger["counts"]["attempts"] == ledger["counts"]["sportsbook_requests"] == 1
             cut = current["cut"]
-            before, = read(db, opportunity_filters={"rule_id": "0"}, export=True, cut=cut)
+            before, = read(db, panel="offers", filters={"rule_id": "0"}, export=True, cut=cut)
             assert before["run_id"] == first and before["offer_id"] == offer
             decision, = read(db, cut=cut)["paper"]["decisions"]
             assert decision["rule_id"] == "0" and decision["offer_id"] == offer
@@ -180,19 +186,19 @@ class PaperHistory(LatestBoardFixture):
                 assert original["opportunity_id"] == before["opportunity_id"]
             for day in (midnight - timedelta(days=1), midnight):
                 date = day.date().isoformat()
-                view = read(db, trades=True, start=date, end=date, filters={"search": decision["episode"]})
+                view = read(db, panel="trades", start=date, end=date, filters={"search": decision["episode"]})
                 settled, = view["paper"]["portfolio"]["settled"]["rows"]
                 assert [g["grade"]["state"] for g in settled["grade_history"]] == ["win", "loss"]
                 stats = view["paper"]["results"]["overall"]
                 assert stats["filled"] == stats["graded"] == stats["losses"] == 1
                 assert stats["staked_usd"] == "9.9984" and stats["expected_usd"] == "0.4166"
                 assert stats["pnl_usd"] == "-9.9984"
-                trade, = read(db, trades=True, start=date, end=date, cut=view["cut"], export=True,
+                trade, = read(db, panel="trades", start=date, end=date, cut=view["cut"], export=True,
                               filters={"portfolio": "settled"})
                 assert trade["id"] == ticket["id"] and Fraction(trade["grade_pnl_usd"]) == Fraction("-9.9984")
                 assert json.loads(trade["grade_history"]) == settled["grade_history"]
                 assert not read(db, start=date, end=date, cut=view["cut"])["paper"]["decisions"]
-            across = read(db, trades=True, start=current["start"], end=midnight.date().isoformat())
+            across = read(db, panel="trades", start=current["start"], end=midnight.date().isoformat())
             totals = across["paper"]["portfolio"]["performance"]
             assert totals["count"] == totals["losses"] == 1
             assert Fraction(totals["pnl_usd"]) == Fraction("-9.9984")
@@ -215,8 +221,8 @@ class PaperHistory(LatestBoardFixture):
             for reason, count in (("delivery_halted", 0), ("counted", 0), ("storage_pressure", 2)):
                 availability.gap(db, dict(id=rid), "all", reason, count=count, since=midnight)
             for day in ("2025-01-01", "2025-01-03"):
-                assert not read(db, start=day, end=day, offers_only=True)["gaps"]
-            report = read(db, start="2025-01-02", end="2025-01-02", offers_only=True)
+                assert not read(db, start=day, end=day, panel="audit")["gaps"]
+            report = read(db, start="2025-01-02", end="2025-01-02", panel="audit")
             assert not report["market_opportunities"]["frontier"]["gap"]
             assert {g["reason"]:g["missed"] for g in report["gaps"]} == {
                 "delivery_halted":None, "delivery_AttributeError":None, "counted":0, "storage_pressure":2}

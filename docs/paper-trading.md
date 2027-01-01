@@ -43,7 +43,8 @@ that no opportunity existed.
 
 | View | Evidence included from all retained reviewer periods |
 | --- | --- |
-| Offers | Revisions observed in range, grouped by positive interval |
+| Offers (default) | Positive revisions that passed the paper rules saved at observation |
+| Audit | All recorded positive revisions in range, including exclusions, grouped by positive interval |
 | Decisions | Comparisons admitted in range, using their commit time |
 | Trades and Results | Fills made in range or with a grade or correction recorded in range |
 | Settings | Future rules, independent of the date filter |
@@ -94,11 +95,36 @@ first transition from weak to purchase range can justify a fresh comparison.
 Cycling back to a previously admitted qualifying state cannot. A changed
 comparison rechecks all potential winners.
 
+### How an offer becomes a trade
+
+1. **Markets** records a supported positive at the standard $25 net target.
+   Paper Trading estimates the full order at its own saved risk and fees.
+   These two EVs can differ.
+2. **Screening** checks the saved inputs, scope, role and window. An unopened
+   window excludes the line before new independent requests. If the quote
+   remains valid, the opening boundary triggers another screen.
+3. **Eligibility** combines that screen with the provisional paper EV,
+   odds, quantity and depth checks. The saved `purchase_range` flag decides
+   which revisions appear in Offers. Changing settings cannot reclassify
+   an earlier observation.
+4. **Verification** requires admission under the current controls and budgets.
+   An in-window comparison can include weaker lines too. Fresh exchange and
+   sportsbook evidence must pass together, including a new EV calculation.
+5. **Selection** applies the saved priority among verified contenders.
+6. **Execution** checks a separate fresh book against the limit, depth,
+   fees, EV and deadline. Only a selected offer can fail here. Trades and
+   Results follow the actual simulated fills.
+
+Use **How an offer becomes a trade** on either page. Audit shows the furthest
+stage across matching revisions alongside the latest terms. Expand any row
+for its history. A retained fill takes precedence over subsequent exclusions.
+**Paper history** from Markets opens Audit for that exact line.
+
 ### Read an example
 
-- At T−120 a main shows +1.8%. It enters Offers immediately. Local validation shares Markets pricing and rebuilds the reciprocal pairs for the same event, side and strike from the saved inputs. It checks the distinct trusted books, each de-vigged probability, the lowest probability and tie-break, then reconciles timestamps, identity, quantity, fee, debit and exact EV. A contradiction or unknown blocks purchase. This cannot independently confirm a provider's inputs.
+- At T−120 a main shows +1.8%. It enters Audit immediately. Local validation shares Markets pricing and rebuilds the reciprocal pairs for the same event, side and strike from the saved inputs. It checks the distinct trusted books, each de-vigged probability, the lowest probability and tie-break, then reconciles timestamps, identity, quantity, fee, debit and exact EV. A contradiction or unknown blocks purchase. This cannot independently confirm a provider's inputs.
 - An identical later receipt can supply one corroborating observation. An exchange-only renewal establishes the same displayed price and size. It cannot establish that the reference survived. No renewal extends an execution clock.
-- At T−60 an unchanged main is screened again. An in-window weak line can receive fresh checks under existing capacity rules. If +1.8% improves to +4%, both requests must be sent again on a qualifying revision to count toward purchase-range coverage. An EV of +0.004% is positive even if a two-decimal rendering rounds to zero.
+- At T−60 an unchanged main is screened again. An in-window weak line can receive fresh checks under existing capacity rules. If paper EV improves from +1.8% to +4% and the other rules pass, the qualifying revision appears in Offers. Both requests must be sent again on a qualifying revision to count toward purchase-range coverage. An EV of +0.004% is positive even if a two-decimal rendering rounds to zero.
 - A **comparison** freezes the competing members for one game and rule. Each member **attempt** needs its own exchange evidence and an eligible post-admission SportsGameOdds request. Compatible members can share a fresh event page. Both checks must finish within five seconds and before earlier expiry. Keep valid individual legs even when the combined save is late.
 - A verified +4.17% main can beat a verified +11.23% alternate under main-first. A **fill** requires another book with enough legal quantity at the original price or better within five seconds after selection and before any earlier cutoff. Losing depth leaves a selected, unfilled decision. The displayed purchase is a simulation.
 
@@ -143,21 +169,21 @@ remain in force for existing work. Initial settings only describe startup. Use e
 
 ## Investigate and reconcile
 
-Each Offers row separates the latest matching **Markets** price and local
+Each Offers or Audit row separates the latest matching **Markets** price and local
 validation from the independent result. **Local only** means the saved
 inputs passed reconstruction with no independent sends recorded. **Both
 sent** can still lack a verdict. A conclusive rejection may have no usable
 checked EV. Open **Coverage, decisions and API usage** for denominators,
 unknown charges and comparison costs. Support shows faults over the full original period.
 
-Filter Offers by UTC dates and the recorded terms. A revision must match
+Filter Offers or Audit by UTC dates and the recorded terms. A revision must match
 the selected numeric and category filters together. Counts, peak EV,
 purchase-range gaps, the latest outcome or retained purchase and **Filtered
 CSV** use only those matching revisions. Each interval counts once. Both
 requests must belong to the same attempt. If version 0 received both checks
 and version 1 received neither, filtering for version 1 shows that interval
-under Missing requests. Expand it to see the full history, including earlier
-checks marked Outside filters. The date filter uses UTC.
+under Missing requests. Expand it to see earlier checks marked Outside filters within that view.
+Audit includes revisions that never met the paper rules. The date filter uses UTC.
 
 An **incident** groups attributable failures by stage, source, cause,
 league and market. Exact-pair recovery needs the corresponding game, line,

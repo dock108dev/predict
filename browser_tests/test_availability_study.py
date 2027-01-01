@@ -160,7 +160,7 @@ class PaperReviewer(LatestBoardFixture):
                 ).to_be_visible()
                 await page.get_by_role("link", name="View Paper Trading").click()
                 await expect(
-                    page.get_by_text("No positive offers recorded", exact=False)
+                    page.get_by_text("No eligible offers recorded", exact=False)
                 ).to_be_visible()
                 await capture("empty")
                 with self.connect() as db:
@@ -172,14 +172,21 @@ class PaperReviewer(LatestBoardFixture):
                 await page.get_by_role("button", name="Refresh").click()
                 rows = page.locator(".market-interval")
                 await expect(rows).to_have_count(2)
+                await expect(page.locator(".review-counts")).to_contain_text("Eligible")
                 await expect(
                     page.get_by_role("link", name="Inspect purchase-range gaps")
-                ).to_be_visible()
+                ).to_have_count(0)
                 first_check = rows.first.locator(":scope > summary")
                 await expect(first_check).to_contain_text("Local check passed")
                 await expect(first_check).to_contain_text("Local only")
                 await expect(first_check).not_to_contain_text("Independently verified")
                 await capture("deferred")
+                await page.get_by_role("link", name="Audit", exact=True).click()
+                await expect(
+                    page.get_by_role("link", name="Inspect purchase-range gaps")
+                ).to_be_visible()
+                await page.get_by_role("link", name="Offers", exact=True).click()
+                await expect(rows).to_have_count(2)
                 with self.connect() as db:
                     market_opportunities.maintain(db)
                     async with transport(response) as native:
@@ -219,7 +226,8 @@ class PaperReviewer(LatestBoardFixture):
                 assert href.startswith("/paper-trading?offer=")
                 await history_link.click()
                 await expect(rows).to_have_count(1)
-                assert "run=" not in page.url
+                assert "run=" not in page.url and "panel=audit" in page.url
+                await expect(rows).to_contain_text("Furthest stage")
                 await page.go_back()
                 await expect(history_link).to_have_attribute("href", href)
                 await page.goto(home + "?offer=" + exact)
@@ -277,7 +285,8 @@ class PaperReviewer(LatestBoardFixture):
                     page.locator(".review-editor [role=status]")
                 ).to_contain_text("Preview unavailable")
                 await page.get_by_role("button", name="Discard draft").click()
-                await page.get_by_label("Minimum EV (%)").fill("5.00")
+                await page.get_by_label("Minimum EV (%)").fill("99.00")
+                await page.get_by_label("Alternate opens (min)").fill("10")
                 await page.get_by_role("button", name="Preview changes").click()
                 await expect(page.locator(".review-preview")).to_contain_text(
                     "2 retained revisions"
@@ -292,7 +301,26 @@ class PaperReviewer(LatestBoardFixture):
                 # retains the interval without reopening the purchased game.
                 with self.connect() as db:
                     market_opportunities.maintain(db)
-                scope = home + "?panel=offers&rule_id=1&checked="
+                # Version 1 excludes the main on EV and the alternate on time.
+                # The default list retains only eligible version 0 observations.
+                await page.goto(home)
+                await expect(rows).to_have_count(2)
+                await expect(rows.filter(has_text="Rule 1")).to_have_count(0)
+                await page.goto(home + "?rule_id=1")
+                await expect(
+                    page.get_by_text("No eligible offers recorded", exact=False)
+                ).to_be_visible()
+                await page.get_by_role("link", name="Audit all positives").click()
+                await expect(rows).to_have_count(2)
+                await expect(
+                    page.locator(".experiment-nav [aria-current]")
+                ).to_have_text("Audit")
+                await page.get_by_text("How an offer becomes a trade").press("Enter")
+                await expect(page.locator(".offer-flow")).to_contain_text(
+                    "window comes before independent verification"
+                )
+                await capture("workflow")
+                scope = home + "?panel=audit&rule_id=1&checked="
                 await page.goto(scope + "both")
                 # Taking screenshots can outlast the fixture's verifier heartbeat.
                 # Check membership independently of the coverage warning.
@@ -304,7 +332,14 @@ class PaperReviewer(LatestBoardFixture):
                 await expect(rows).to_have_count(2)
                 await expect(page.locator(".review-counts")).to_contain_text("0 / 2")
                 await expect(rows.first.locator("summary")).to_contain_text("Rule 1")
-                await expect(first_check).to_contain_text("No sends recorded")
+                early = rows.filter(has_text="Alternate window had not opened")
+                await expect(early).to_contain_text("Screened out")
+                await expect(early).to_contain_text("No check expected")
+                await expect(early).not_to_contain_text("Execution failed")
+                await expect(rows.filter(has_text="Main · Rule 1")).to_contain_text(
+                    "EV below the trigger"
+                )
+                await capture("audit")
                 await expect(first_check).not_to_contain_text(
                     "Earlier conclusive check"
                 )
@@ -316,6 +351,11 @@ class PaperReviewer(LatestBoardFixture):
                 path = await (await download.value).path()
                 matches = list(csv.DictReader(StringIO(path.read_text())))
                 assert len(matches) == 2
+                assert any(
+                    record["outcome"] == "screened_out"
+                    and record["reason"] == "alternate_not_open"
+                    for record in matches
+                )
                 for record in matches:
                     assert (
                         record["covered"]

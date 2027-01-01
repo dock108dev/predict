@@ -1610,7 +1610,7 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
   const game = gameId ? link('View game', '/games?' + new URLSearchParams({upcoming_game:gameId,
     upcoming_start:row.member_start || row.kickoff, sport:row.league})) : null;
   const paper = row.id && ['kalshi','polymarket_us'].includes(row.venue) ?
-    link('Paper history', '/paper-trading?' + new URLSearchParams({offer:row.id})) : null;
+    link('Paper history', '/paper-trading?' + new URLSearchParams({offer:row.id,panel:'audit'})) : null;
   inspectorActions.replaceChildren(...[selected.verification && inspectorVerify, game, paper].filter(Boolean));
   if (!inspector.open) {
     inspector.show();

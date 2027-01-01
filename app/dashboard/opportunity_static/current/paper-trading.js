@@ -142,13 +142,15 @@ const feedback=document.querySelector('#feedback');
 const nav=document.querySelector('.experiment-nav');
 const panels={
   offers:'M3 4h9l9 9-8 8-10-10z M8 8h.1',
+  audit:'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6M7 8h6M7 12h4',
   decisions:'M9 5h11M9 12h11M9 19h11M2 5l1.5 1.5L6.5 3M2 12l1.5 1.5L6.5 10M2 19h4',
   trades:'M3 7h18l-4-4M21 17H3l4 4',
   results:'M3 3v18h18M8 16v-5M13 16V5M18 16V9',
   settings:'M3 7h4m5 0h9M3 17h10m5 0h3M7 5h5v4H7zM13 15h5v4h-5z',
 };
 const query=new URLSearchParams(location.search);
-const panel=query.get('panel')||'offers';
+const panel=query.get('panel')||(query.has('offer')?'audit':'offers');
+const offerView=panel==='offers'||panel==='audit';
 const scope=Object.fromEntries(query);
 for (const key of ['start','end','page','panel','cut','status']) delete scope[key];
 let dates={}, reading=0, latest, chart;
@@ -222,7 +224,7 @@ function dateBar(data) {
     label.append(field);
     form.append(label);
   }
-  const basis=panel==='offers'?'Observation date':panel==='decisions'?'Admission date':'Fill or grade date · Each trade counted once';
+  const basis=offerView?'Observation date':panel==='decisions'?'Admission date':'Fill or grade date · Each trade counted once';
   form.append(node('button','Apply dates','control-primary'),note(basis));
   form.onsubmit=event=>{
     event.preventDefault();
@@ -269,7 +271,7 @@ function decisions(data,tools) {
     card.append(heading,note(count(d.contenders)+' compared · '+count(d.verified)+' confirmed · Rule '+d.rule_id));
     if (d.comparison) card.append(comparison(d.comparison,tools,d.sportsbook_delays));
     const links=node('div',undefined,'workspace-links');
-    links.append(link('Game offers',url({panel:'offers',game:d.game,cut:data.cut})),support('Decision evidence',{observation:d.id}));
+    links.append(link('Game audit',url({panel:'audit',game:d.game,cut:data.cut})),support('Decision evidence',{observation:d.id}));
     if (d.status==='filled') {
       const settled=['win','loss','push','void'].includes(d.grade);
       links.append(link('View trade',url({panel:settled?'settled':'active',game:d.game,cut:data.cut})));
@@ -290,8 +292,8 @@ function render(data) {
   const tools={url,download,block,title,when,choose,measures,navigate,terms,support};
   const parts=[dateBar(data)];
   if (!data.has_coverage) parts.push(note('No recorded coverage in this range. Earlier trades can still receive grades. See Support for older policies.'));
-  if (data.gaps.length && panel!=='offers') parts.push(support('Coverage gaps · Inspect in Support',dates,'paper-gap'));
-  if (panel==='offers') parts.push(...opportunities(data,tools));
+  if (data.gaps.length && !offerView) parts.push(support('Coverage gaps · Inspect in Support',dates,'paper-gap'));
+  if (offerView) parts.push(...opportunities(data,tools));
   else if (panel==='decisions') parts.push(...decisions(data,tools));
   else {
     const portfolio=data.paper.portfolio;
@@ -357,6 +359,7 @@ async function refresh(reset=false) {
     } else {
       const request=new URLSearchParams(query);
       request.delete('status');
+      if (!request.has('panel')) request.set('panel',panel);
       const data=await readJSON(historyApi+'?'+request);
       if (id!==reading) return;
       chart?.abort();

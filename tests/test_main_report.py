@@ -236,6 +236,12 @@ def test_all_positive_coverage_includes_blocked_and_requires_both_sends_on_the_s
     assert result["range_uncovered_reasons"] == {"sgo_ordinary_busy": 1}
     # A later weak revision must neither displace nor explain the earlier gap.
     rows.append(revision(22, opportunity_id="1", status="stopped"))
+    eligible = report.summarize(rows, attempts, [], eligible_only=True, size=1)
+    strong, = eligible["rows"]
+    assert [r["id"] for r in strong["revisions"]] == ["21"]
+    assert not eligible["has_next"] and eligible["counts"]["opportunities"] == 1
+    assert strong["reason"] == "sgo_ordinary_busy" and not strong["covered"]
+    assert not report.summarize(rows, attempts, [], eligible_only=True, filters={"checked": "both"})["rows"]
     filtered = report.summarize(rows, attempts, [], filters={"gap": "range", "venue": "kalshi"})
     item, = filtered["rows"]
     assert item["outcome"] == "stopped" and item["range_gap_missing"] == "sportsbook"

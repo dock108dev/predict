@@ -62,7 +62,7 @@ def paper_bookmark(query):
     if panel in ('diagnostics', 'incidents', 'coverage', 'sampling'):
         return '/admin?section=support' if not values else 'retired'
     if panel:
-        panels = {'positive': 'offers', 'observations': 'decisions', 'rules': 'settings',
+        panels = {'positive': 'audit', 'observations': 'decisions', 'rules': 'settings',
                   'settings': 'settings', 'trades': 'trades', 'results': 'results'}
         if panel not in panels:
             return 'retired'
