@@ -210,25 +210,30 @@ def _candidate(db, run):
         return True
     if run['stopped_at'] or run['policy'] != 'markets-2' or run['pressure']:
         return False
-    # Only recover an interrupted capture after the consumer has sealed
-    # the prefix. A failed consumer, bad cursor or outstanding job must wait.
+    # A rolled-back consumer can seal the prefix without sending any
+    # requests. Keep its original halt and require matching endpoints.
     gap = db.execute("""SELECT g.reason FROM public.market_delivery_gap g
         JOIN public.availability_run r ON r.id=g.run_id
         JOIN public.availability_gap a ON a.run_id=r.id AND a.venue='all' AND a.ended_at IS NULL
         WHERE g.run_id=%s AND (
             (g.reason='delivery_AttributeError' AND a.reason='delivery_halted'
              AND NOT (r.settings ? 'continued_from'))
-            OR (g.reason='delivery_capacity' AND a.reason=g.reason
-                AND to_jsonb(g)->'context' @> '{"operation":"capture","stage":"budget","rolled_back":true}'
-                AND NOT EXISTS (SELECT 1 FROM public.availability_gap h
-                    WHERE h.run_id=r.id AND h.reason='delivery_halted' AND h.ended_at IS NULL)))
+            OR (g.reason IN ('delivery_capacity','decision_capacity')
+                AND a.reason IN (g.reason,'delivery_halted')
+                AND g.context @> '{"stage":"budget","rolled_back":true}'
+                AND ((g.context->>'operation'='consumer' AND a.reason='delivery_halted')
+                  OR (g.context->>'operation'='capture' AND a.reason=g.reason AND NOT EXISTS (
+                    SELECT 1 FROM public.availability_gap h WHERE h.run_id=r.id AND h.reason='delivery_halted'
+                        AND h.ended_at IS NULL)))))
+          AND NOT EXISTS (SELECT 1 FROM public.availability_gap h WHERE h.run_id=r.id
+              AND h.reason='delivery_recovery_failed' AND h.ended_at IS NULL)
           AND NOT EXISTS (SELECT 1 FROM public.availability_observation o
               WHERE o.run_id=r.id AND o.disposition IN ('pending','checking'))
           AND NOT EXISTS (SELECT 1 FROM public.verified_paper_attempt p
               WHERE p.run_id=r.id AND p.status IN ('waiting','checking'))""", (run['id'],)).fetchone()
     if not gap:
         return False
-    if gap['reason'] == 'delivery_capacity':
+    if gap['reason'] in ('delivery_capacity', 'decision_capacity'):
         return market_delivery.drained(db, run['id']) and market_delivery.recovery_room(db)
     return True
 

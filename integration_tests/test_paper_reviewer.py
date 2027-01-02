@@ -122,7 +122,7 @@ class PaperReviewer(LatestBoardFixture):
             first, = db.execute('SELECT * FROM market_opportunity_revision').fetchall()
             assert first['corroboration'] and not first['purchase_range']
             assert first['original']['markets']['local']=='consistent'
-            bad = first['original']
+            bad = db.execute('SELECT evidence FROM paper_revision_evidence').fetchone()['evidence']
             bad['markets']['fee']='100'
             assert local_check(bad,first['observed_at'])=='contradiction'
             update_offer(db,2,'.50','1')
@@ -647,6 +647,46 @@ class DeliveryRecovery(LatestBoardFixture):
             db.execute('UPDATE data_runtime SET heartbeat_at=clock_timestamp()')
             assert paper_control.ensure_running(db) is None
             assert str(availability.active_run(db)['id']) == new
+
+    async def test_budget_rollback_retries_prefix_before_reopening(self):
+        from unittest.mock import patch
+        from app.storage import market_delivery, main_measurements
+
+        with self.connect() as db:
+            rid, packets = self.queue(db, 19)
+            with patch.object(main_measurements, 'BUDGET', 1):
+                for _ in range(2):
+                    assert market_opportunities.maintain(db)
+                    assert self.positions(db, rid) == (packets[15]['id'], packets[-1]['id'])
+                    assert not paper_control.ensure_running(db)
+                gap = db.execute('SELECT * FROM market_delivery_gap').fetchone()
+                assert gap['reason'] == 'decision_capacity'
+                assert gap['context'] == dict(operation='consumer', stage='budget', rolled_back=True)
+        with self.connect() as db:
+            with db.transaction(force_rollback=True):
+                db.execute("UPDATE market_delivery SET digest=sha256('bad'::bytea) WHERE id=%s", (packets[-1]['id'],))
+                assert not market_delivery.drain(db, dict(availability.active_run(db), rules=DEFAULTS, rule_id="0"), now())
+                assert self.positions(db, rid)[0] == packets[15]['id']
+                assert not paper_control.ensure_running(db)
+                assert not market_delivery.retryable(db, rid)
+            with db.transaction(force_rollback=True):
+                availability_run = dict(availability.active_run(db), rules=DEFAULTS, rule_id="0")
+                paper_control.command(db, 'stop', rid)
+                market_delivery.drain(db, dict(availability_run, stopped_at=now()), now())
+                assert not paper_control.ensure_running(db)
+            with patch.object(market_delivery, 'DELIVERY_LIMIT', 1):
+                assert market_opportunities.maintain(db)
+                assert market_delivery.drained(db, rid)
+                assert not paper_control.ensure_running(db)
+            assert not db.execute('SELECT FROM availability_observation').fetchall()
+            assert db.execute('SELECT * FROM market_delivery_gap').fetchone() == gap
+            db.execute('UPDATE data_runtime SET heartbeat_at=clock_timestamp()')
+            new = paper_control.ensure_running(db)
+            assert new and new != rid
+            assert not paper_control.ensure_running(db)
+            assert not availability_checks.claim_event(db)
+            update_offer(db, 1, '.48', '51')
+            await self.fill(db, new)
 
     async def test_capacity_gap_recovers_only_after_this_period_drains(self):
         from unittest.mock import patch

@@ -26,16 +26,16 @@ def database_byte_cap(gib):
         return 4 * GIB + 3 * GIB // 4
     if gib == '4.5':
         return 4 * GIB + GIB // 2
-    if gib not in ('2', '3', '4', '16'):
-        raise ValueError('PREDICT_DATABASE_CAP_GIB must be 2, 3, 4, 4.5, 4.75, or 16')
+    if gib not in ('2', '3', '4', '16', '80'):
+        raise ValueError('PREDICT_DATABASE_CAP_GIB must be 2, 3, 4, 4.5, 4.75, 16, or 80')
     return int(gib) * GIB
 
 
 SQL_BYTE_CAP = database_byte_cap(os.environ.get('PREDICT_DATABASE_CAP_GIB', '2'))
 # The hosted profile sizes all three guards together. Snapshot bytes are
 # logical JSON bytes inside the physical board pool, never a third pool.
-BOARD_SQL_BYTE_CAP = 8 * GIB if SQL_BYTE_CAP == 16 * GIB else 512 * MIB
-BOARD_SNAPSHOT_BYTE_CAP = 4 * GIB if SQL_BYTE_CAP == 16 * GIB else 384 * MIB
+BOARD_SQL_BYTE_CAP = 8 * GIB if SQL_BYTE_CAP >= 16 * GIB else 512 * MIB
+BOARD_SNAPSHOT_BYTE_CAP = 4 * GIB if SQL_BYTE_CAP >= 16 * GIB else 384 * MIB
 # These relations are the collector-owned serving state and its short-lived
 # exact revisions. Protected captures and saved research use the shared cap.
 BOARD_TABLES = (

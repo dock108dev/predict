@@ -11,8 +11,10 @@ from app.comparison.main_first import POLICY
 from .store import encoded, stamp
 
 KIB = 1024
-BUDGET = 128 * storage.MIB
-WINDOW_POOL = 32 * storage.MIB
+# A nested share of the actual installation. The hosted profile leaves
+# 8 GiB for other writers even if only Paper grows. Never borrow board space.
+BUDGET = storage.SQL_BYTE_CAP * 9 // 10
+WINDOW_POOL = min(storage.GIB, BUDGET // 16)
 ORIGINAL_LIMIT = 128 * KIB
 RESULT_LIMIT = 128 * KIB
 EXECUTION_LIMIT = 64 * KIB
@@ -37,43 +39,49 @@ def _windows(db):
     return db.execute("""SELECT pg_total_relation_size('public.main_paper_window') AS n""").fetchone()['n']
 
 
-def _decision_cost(db):
-    # A terminal interrupted check can still receive a late response. Keep
-    # the allowance for that leg. A confirmed comparison without its execution
-    # still needs its full allowance until this cohort has made its choice.
-    usage = db.execute("""WITH committed AS (
-        SELECT o.run_id,o.episode,o.disposition,o.persisted_at,p.status='filled' AS filled,
-            o.detected_at,
-            p.status='filled' AND g.closing_frames IS NULL AS closing_due,
-            pg_column_size(o.original)+coalesce(pg_column_size(o.result),0)
-            +coalesce(pg_column_size(p.execution),0)+coalesce(pg_column_size(p.grade),0) AS bytes,
-            (o.disposition IN ('interrupted','stopped','late','inconclusive') AND
-                NOT coalesce(o.result ?& array['exchange','sportsbook'],false)) AS late,
-            p.status IN ('waiting', 'checking') OR
-                (p.claimed_at IS NOT NULL AND p.execution IS NULL) AS unfinished,
-            bool_or(p.observation_id IS NOT NULL) OVER (PARTITION BY o.run_id,o.episode) AS chosen
-        FROM public.availability_run r JOIN public.availability_observation o ON r.id=o.run_id
-        LEFT JOIN public.verified_paper_attempt p ON p.observation_id=o.id
+def _holds(db):
+    # Only unresolved work can require future writes. Avoid sorting and
+    # expanding the entire lifetime ledger on every consumer acknowledgement.
+    row = db.execute("""WITH review AS (
+        SELECT id FROM public.availability_run WHERE settings->>'paper_policy'=%s
+    ), checks AS (
+        SELECT o.persisted_at IS NULL AS pending, o.disposition='confirmed' AS confirmed,
+            o.run_id, o.episode
+        FROM public.availability_observation o JOIN review r ON r.id=o.run_id
+        WHERE o.persisted_at IS NULL OR o.disposition='confirmed' OR
+            (o.disposition IN ('interrupted','stopped','late','inconclusive')
+             AND NOT coalesce(o.result ?& array['exchange','sportsbook'],false))
+    ), jobs AS (
+        SELECT p.status='filled' AS filled, g.closing_frames IS NULL AS due,
+            p.status IN ('waiting','checking') OR
+               (p.claimed_at IS NOT NULL AND p.execution IS NULL) AS unfinished
+        FROM public.verified_paper_attempt p JOIN review r ON r.id=p.run_id
         LEFT JOIN public.main_paper_game g ON g.run_id=p.run_id AND g.game=p.main_game
-        WHERE r.settings->>'paper_policy'=%s
-    ) SELECT coalesce(sum(bytes+4096),0) AS retained,
-        count(*) FILTER(WHERE closing_due) AS closes,
-        count(*) FILTER(WHERE filled) AS fills,
-        min(detected_at) AS first_attempt, max(detected_at) AS last_attempt,
-        count(*) FILTER(WHERE persisted_at IS NULL OR late) AS checks,
-        count(*) FILTER(WHERE persisted_at IS NULL OR unfinished
-            OR (disposition='confirmed' AND NOT chosen)) AS executions
-        FROM committed""", (POLICY,)).fetchone()
+        WHERE p.status IN ('waiting','checking','filled') OR
+            (p.claimed_at IS NOT NULL AND p.execution IS NULL)
+    ) SELECT count(*) FILTER(WHERE filled AND due) AS closes, count(*) FILTER(WHERE filled) AS fills,
+        (SELECT count(*) FROM checks WHERE pending OR NOT confirmed) AS checks,
+        count(*) FILTER(WHERE unfinished) + (SELECT count(*) FROM checks c WHERE pending OR
+            (confirmed AND NOT EXISTS (SELECT FROM public.availability_observation o
+                JOIN public.verified_paper_attempt p ON p.observation_id=o.id
+                WHERE o.run_id=c.run_id AND o.episode=c.episode))) AS executions FROM jobs""",
+        (POLICY,)).fetchone()
+    return (row['closes'] * 3 * CLOSE_LIMIT + row['checks'] * 3 * RESULT_LIMIT
+            + row['executions'] * 2 * EXECUTION_LIMIT), row['fills']
+
+
+def _physical(db):
     growth = db.execute("""SELECT pg_total_relation_size('public.availability_observation')
         + pg_total_relation_size('public.verified_paper_attempt')
         + pg_total_relation_size('public.availability_gap') - initial_bytes AS shared,
         pg_total_relation_size('public.main_paper_game')+pg_total_relation_size('public.main_paper_budget')
         AS dedicated FROM public.main_paper_budget""").fetchone()
-    # Reused pages must not make retained rows free. Conversely a pinned
-    # snapshot can delay page reuse, so charge larger physical growth too.
-    # Count TOAST and indexes. Transient input delivery has its own bounded
-    # allocation, so an old queue cannot silently consume the decision pool.
+    # Charge allocated pages including TOAST, indexes, old failed queues
+    # and dead pages awaiting vacuum. The shared SQL guard separately counts
+    # all pre-installation pages, including any reused by later observations.
     history = db.execute("""SELECT pg_total_relation_size('public.market_opportunity_revision')
+        + coalesce(pg_total_relation_size(to_regclass('public.paper_reference')),0)
+        + coalesce(pg_total_relation_size(to_regclass('public.paper_storage_sample')),0)
         + pg_total_relation_size('public.market_grade_history')
         + pg_total_relation_size('public.market_delivery_cursor')
         + pg_total_relation_size('public.market_delivery_gap')
@@ -81,16 +89,21 @@ def _decision_cost(db):
         + coalesce(pg_total_relation_size(to_regclass('public.paper_rule')),0) AS bytes,
         pg_total_relation_size('public.market_delivery')
         + pg_total_relation_size('public.market_delivery_timer') AS delivery""").fetchone()
-    retained = history['bytes'] + growth['dedicated'] + max(growth['shared'], int(usage['retained']))
-    holds = (usage['closes'] * 3 * CLOSE_LIMIT + usage['checks'] * 3 * RESULT_LIMIT
-             + usage['executions'] * 2 * EXECUTION_LIMIT)
-    return dict(charged=retained + history['delivery'] + holds, retained=retained, reservations=holds,
-                delivery=history['delivery'], fills=usage['fills'], first=usage['first_attempt'],
-                last=usage['last_attempt'])
+    return history['bytes'] + growth['dedicated'] + max(growth['shared'], 0), history['delivery']
+
+
+def _decision_cost(db):
+    retained, delivery = _physical(db)
+    holds, fills = _holds(db)
+    clocks = db.execute("""SELECT min(o.detected_at) AS first, max(o.detected_at) AS last
+        FROM public.availability_observation o JOIN public.availability_run r ON r.id=o.run_id
+        WHERE r.settings->>'paper_policy'=%s""", (POLICY,)).fetchone()
+    return dict(charged=retained + delivery + holds, retained=retained, reservations=holds,
+                delivery=delivery, fills=fills, **clocks)
 
 
 def _charge(db):
-    return _decision_cost(db)['charged']
+    return sum(_physical(db)) + _holds(db)[0]
 
 
 def _pool(used, limit, margin=0):
@@ -159,7 +172,7 @@ def reserve(db, run, game, originals):
     if max(sizes) > ORIGINAL_LIMIT:
         return 'evidence_too_large'
     needed = sum(_member_bytes(size) for size in sizes)
-    if run.get('pressure') or not _runway(db, needed, optional=False):
+    if run.get('pressure'):
         return 'storage_pressure'
     # Serialize across games even on repeatable-read snapshots. A stale
     # concurrent admission loses to a serialization failure before enrolling.
@@ -167,7 +180,10 @@ def reserve(db, run, game, originals):
     if not markets and db.execute('''SELECT 1 FROM public.main_paper_game
             WHERE run_id=%s AND game=%s AND attempts>=%s''', (run['id'],game,ATTEMPT_LIMIT)).fetchone():
         return 'attempt_capacity'
-    if _charge(db) + needed > BUDGET - WINDOW_POOL:
+    holds, _ = _holds(db)
+    if not _runway(db, needed + (holds + 2) // 3, optional=False):
+        return 'storage_pressure'
+    if sum(_physical(db)) + holds + needed > BUDGET - WINDOW_POOL:
         return 'decision_capacity'
     db.execute('UPDATE public.main_paper_budget SET generation=generation+1 WHERE singleton')
     saved = db.execute("""INSERT INTO public.main_paper_game AS g(run_id,game,attempts,market_driven)

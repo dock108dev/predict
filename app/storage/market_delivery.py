@@ -27,9 +27,9 @@ BATCH = 24
 TURN = 8
 TURN_SECONDS = 2
 PACKET_LIMIT = 4 * storage.MIB
-# Part of the existing study allocation. Neither publisher waits on consumer
-# locks. Leave space for an in-flight peer batch and its fault marker.
-DELIVERY_LIMIT = 32 * storage.MIB
+# Bound the live backlog, independently of reusable pages and stopped
+# witnesses. All physical bytes still count against SQL and Paper.
+DELIVERY_LIMIT = min(512 * storage.MIB, storage.SQL_BYTE_CAP // 16)
 LANES = (*availability.VENUES, 'shared', 'authority')
 SOURCES = ('start', 'exchange', 'sportsbook', 'fee', 'rules', 'reference_rejected', 'paused', 'reference_status')
 FAULTS = ('delivery_damaged', 'delivery_missing_predecessor', 'delivery_cursor_missing',
@@ -61,16 +61,29 @@ def _unpack(row):
     return json.loads(zlib.decompress(row['witness']))
 
 
+def queue_usage(db):
+    # Lengths read the TOAST pointers without expanding the books. Include
+    # offer keys and a per-row allowance for tuple, index and TOAST overhead.
+    return db.execute("""WITH active AS (SELECT id FROM public.availability_run WHERE stopped_at IS NULL)
+        SELECT count(*) FILTER(WHERE packet) AS packets,count(*) FILTER(WHERE NOT packet) AS timers,
+               coalesce(sum(bytes),0)::bigint AS bytes,
+               min(at) FILTER(WHERE packet) AS oldest,min(at) FILTER(WHERE NOT packet) AS due
+        FROM (
+            SELECT true AS packet,accepted_at AS at,1024+pg_column_size(offers)+octet_length(witness) AS bytes
+            FROM public.market_delivery WHERE run_id=(SELECT id FROM active)
+            UNION ALL SELECT false,due_at,1024+octet_length(offer_id)+octet_length(witness)
+            FROM public.market_delivery_timer WHERE run_id=(SELECT id FROM active)
+        ) q""").fetchone()
+
+
 def _room(db):
-    used = db.execute("""SELECT pg_total_relation_size('public.market_delivery')
-        +pg_total_relation_size('public.market_delivery_timer') AS n""").fetchone()['n']
-    return DELIVERY_LIMIT - used - PACKET_LIMIT
+    return DELIVERY_LIMIT - queue_usage(db)['bytes'] - PACKET_LIMIT
 
 
 def recovery_room(db):
     # Leave room for a full packet above the publisher reserve. Avoid
     # cycling through new periods while the queue is still near its limit.
-    return _room(db) >= PACKET_LIMIT
+    return _room(db) > PACKET_LIMIT
 
 
 def _capacity(db, size):
@@ -129,7 +142,10 @@ def _gap(db, run_id, at, error, step):
         if reason == 'delivery_capacity' and len(error.args) == 3:
             # Measure at refusal, before the capture savepoint rolls back.
             step.update(requested_bytes=error.args[1], room_bytes=error.args[2])
-    if reason.endswith('_capacity') or isinstance(error, BudgetStop):
+    if isinstance(error, (BudgetStop, psycopg.errors.DiskFull)) or (
+            isinstance(error, ValueError) and str(error) == 'research_sql_runway'):
+        reason = 'decision_capacity'
+    if reason.endswith('_capacity'):
         step['stage'] = 'budget'
     try:
         # A failed diagnostic (including a pre-173 database) must leave the
@@ -534,7 +550,7 @@ def _read(db, run, at, step):
     if packets:
         db.execute("DELETE FROM public.market_delivery WHERE id=ANY(%s)", ([p['id'] for p in packets],))
         for lane in {p['lane'] for p in packets}:
-            db.execute("""UPDATE public.market_delivery_cursor SET position=%s
+            db.execute("""UPDATE public.market_delivery_cursor SET position=%s,consumed_at=clock_timestamp()
                 WHERE run_id=%s AND lane=%s AND endpoint='consumed'""", (positions[lane], run_id, lane))
     published = dict(frontier(db, run_id))
     if yielded or positions != published:
@@ -545,7 +561,7 @@ def _read(db, run, at, step):
                 step['lane'] = missing[0]
             raise DeliveryFault('delivery_missing_predecessor')
         step['stage'] = 'budget'
-        _check_budget(db)
+        _check_budget(db, draining=True)
         return False
     if gap := db.execute("SELECT * FROM public.market_delivery_gap WHERE run_id=%s", (run_id,)).fetchone():
         availability.gap(db, run, 'all', gap['reason'], since=gap['observed_at'])
@@ -560,7 +576,7 @@ def _read(db, run, at, step):
     for index, timer in enumerate(timers):
         if index and monotonic() >= deadline:
             step['stage'] = 'budget'
-            _check_budget(db)
+            _check_budget(db, draining=True)
             return False
         _advance(db, run, timer, at, step, inclusive=not (gap or stopped))
         if gap or stopped:
@@ -568,7 +584,7 @@ def _read(db, run, at, step):
                        (run_id, timer['offer_id']))
     if timers or packets:
         step['stage'] = 'budget'
-        _check_budget(db)
+        _check_budget(db, draining=True)
     if len(timers) == TURN * BATCH:
         return False
     if stopped or gap:
@@ -577,20 +593,39 @@ def _read(db, run, at, step):
     return not gap
 
 
-def _check_budget(db):
+def _check_budget(db, *, draining=False):
     from .market_opportunities import decision_space_full
 
-    _capacity(db, 0)
-    storage.require_sql_runway(db, 32 * storage.MIB)
+    # A full ingress queue must still be consumable. Reserve 96 MiB for
+    # drainage at capture and leave the final SQL/disk floors intact.
+    if not draining:
+        _capacity(db, 0)
+    storage.require_sql_runway(db, (8 if draining else 32) * storage.MIB)
     if decision_space_full(db):
         raise DeliveryFault('decision_capacity')
 
 
+def retryable(db, run_id):
+    """Only a known rolled-back budget refusal can thaw a consumer halt."""
+    return bool(db.execute("""SELECT 1 FROM public.market_delivery_gap g
+        WHERE g.run_id=%s AND g.reason IN ('decision_capacity','delivery_capacity')
+        AND g.context @> '{"stage":"budget","rolled_back":true}'
+        AND g.context->>'operation' IN ('consumer','capture')
+        AND NOT EXISTS (SELECT FROM public.availability_gap a WHERE a.run_id=g.run_id
+            AND a.reason='delivery_recovery_failed' AND a.ended_at IS NULL)""", (run_id,)).fetchone())
+
+
 def drain(db, run, at):
     """Commit the durable effect and acknowledgement together, without HTTP."""
-    if db.execute("""SELECT 1 FROM public.availability_gap WHERE run_id=%s
-            AND reason='delivery_halted' AND ended_at IS NULL""", (run['id'],)).fetchone():
-        return False
+    halted = db.execute("""SELECT 1 FROM public.availability_gap WHERE run_id=%s
+            AND reason='delivery_halted' AND ended_at IS NULL""", (run['id'],)).fetchone()
+    if halted:
+        if not retryable(db, run['id']) or drained(db, run['id']):
+            return False
+        try:
+            _check_budget(db, draining=True)
+        except (DeliveryFault, BudgetStop, ValueError, OSError):
+            return False
     # Keep only the current operation outside the SQL savepoint. Successful
     # nested timers restore their caller. A rollback leaves the failing step.
     step = dict(operation='consumer', stage='read')
@@ -602,6 +637,11 @@ def drain(db, run, at):
             psycopg.IntegrityError, psycopg.errors.DiskFull) as error:
         # Keep unacknowledged evidence for explicit recovery. A bad packet
         # must not repeatedly exhaust resources or let later checks through.
+        if blocked(db, run['id']) and not (
+                isinstance(error, (BudgetStop, psycopg.errors.DiskFull))
+                or isinstance(error, ValueError) and str(error) == 'research_sql_runway'
+                or isinstance(error, DeliveryFault) and error.args[0] in ('delivery_capacity','decision_capacity')):
+            availability.gap(db, run, 'all', 'delivery_recovery_failed')
         _gap(db, run['id'], at, error, step)
         availability.gap(db, run, 'all', 'delivery_halted')
         return False

@@ -203,7 +203,7 @@ def validate_compose(candidate, previous, root, *, database_transition=False):
         str(services[role].get("environment", {}).get("PREDICT_DATABASE_CAP_GIB"))
         for role in ("web", "collector")
     }
-    if len(sql_caps) != 1 or not sql_caps <= {"4", "4.5", "4.75", "16"}:
+    if len(sql_caps) != 1 or not sql_caps <= {"4", "4.5", "4.75", "16", "80"}:
         raise ValueError("Web and collector must use the same supported SQL storage guard")
     if mount(services["collector"], "/run/predict-secrets") != ("bind", root + "/provider-secrets", True):
         raise ValueError("Provider credentials must remain read-only and collector-only")

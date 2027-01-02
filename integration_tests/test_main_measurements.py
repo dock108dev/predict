@@ -156,7 +156,7 @@ class MainMeasurements(LatestBoardFixture):
             assert measures._charge(db) >= 3*measures.RESULT_LIMIT
             db.execute("""UPDATE public.availability_observation
                 SET result=result || '{"sportsbook":{},"exchange":{}}'::jsonb""")
-            assert measures._charge(db) < 3*measures.RESULT_LIMIT
+            assert measures._holds(db)[0] == 0
 
     async def test_exclusion_is_sampled_once_without_invalidating_unrelated_games(self):
         at = KICKOFF-timedelta(minutes=10)
