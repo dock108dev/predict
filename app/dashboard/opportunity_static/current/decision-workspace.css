@@ -323,3 +323,48 @@ details[open] > summary.control-disclosure::after {
   .workbench-page.decision-workspace .masthead nav a { min-height:44px; max-width:100%; padding-inline:.1rem; overflow-wrap:anywhere; }
   .workbench-page.decision-workspace .workspace-collection > div { z-index: 25; }
 }
+
+/* An embedded price panel may be much narrower than the page. */
+.decision-workspace :where(button,summary,a,input,select,textarea):focus-visible {
+  outline:2px solid var(--p-focus);
+  outline-offset:2px;
+}
+.decision-workspace :where(summary) { min-height:44px; align-content:center; cursor:pointer; }
+.decision-workspace :where(pre,code) { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
+.decision-workspace :where(td,th,dt,dd,output,time) { font-variant-numeric:tabular-nums; }
+.decision-workspace :where(td,th,small,p,dt,dd) { word-break:normal; }
+.decision-workspace .pair-panel,.decision-workspace .pair-candidate {
+  background:color-mix(in srgb,var(--p-alternate) 42%,var(--p-surface));
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:12px;
+  min-width:0;
+  display:grid;
+  align-content:start;
+  gap:8px;
+  container-type:inline-size;
+}
+.decision-workspace .pair-heading {
+  display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 8px;
+}
+.decision-workspace :is(.pair-panel,.pair-candidate) :is(p,small,dt) {
+  font-size:.875rem; color:var(--muted); margin:0; overflow-wrap:normal;
+}
+.decision-workspace .pair-panel summary { color:var(--p-accent); }
+.decision-workspace .fair-details { display:grid; gap:8px; min-width:0; }
+.decision-workspace .fair-details h4 { margin:8px 0 0; font-size:1rem; }
+.decision-workspace .pair-candidate details p { overflow-wrap:anywhere; }
+.decision-workspace dl.price-strip {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,4.6rem),1fr));
+  gap:10px 8px; margin:0; align-items:end; padding:0;
+}
+.decision-workspace .price-strip div { display:grid; gap:4px; }
+.decision-workspace .price-strip div + div { border-inline-start:1px solid var(--line); padding-inline-start:8px; }
+.decision-workspace .price-strip dt { color:var(--muted); font-size:.8125rem; font-weight:400; }
+.decision-workspace .price-strip dd { font-size:1.14rem; font-weight:600; margin:0; overflow-wrap:normal; }
+.decision-workspace .price-strip div:last-child dd { color:var(--p-accent); }
+@container (max-width:16rem) {
+  .decision-workspace dl.price-strip { grid-template-columns:1fr; }
+  .decision-workspace .price-strip div { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; }
+  .decision-workspace .price-strip div + div { padding:0; border:0; }
+}
