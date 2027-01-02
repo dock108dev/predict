@@ -9,8 +9,6 @@ export function implied(american) {
   return value > 0 ? 100 / (value + 100) : -value / (100 - value);
 }
 
-
-
 export function strip(entries) {
   const list=node('dl',undefined,'price-strip');
   for (const [label,value] of entries) {
@@ -42,7 +40,7 @@ export function bookPrices(reference={},identity={}) {
 
 const quote=price=>price?odds(price.price_american):null;
 export function fairDetails(reference,identity,stage='Original') {
-  const {side,prices,first,second}=bookPrices(reference,identity);
+  const {prices,first,second}=bookPrices(reference,identity);
   const content=node('section',undefined,'fair-details');
   const selected=prices.find(item=>item.selected);
   const pair=[selected?.take,selected?.opposite].filter(Boolean);
@@ -59,6 +57,7 @@ export function fairDetails(reference,identity,stage='Original') {
   } else if (reference.selection_policy) content.append(node('p','Saved selection policy · '+reference.selection_policy));
   for (const {book,take,opposite,probability,selected} of prices) {
     const row=node('section',undefined,'pair-candidate');
+    row.dataset.book=book;
     const clocks=[take,opposite].map(price=>['source_at','received_at','checked_at'].flatMap((key,i)=>{
       const time=price?.[key];
       return time&&Number.isFinite(Date.parse(time))?[['Source','Received','Checked'][i]+' '+new Date(time).toISOString()]:[];
@@ -87,7 +86,7 @@ export function pairPanel(reference,identity,stage='Original',expandable=true) {
     panel.append(strip([[first,quote(pair?.take)],[second,quote(pair?.opposite)],['No-vig odds',fairOdds(reference.probability)]]));
     if (reference.probability!=null) panel.append(node('small','Fair chance · '+pct(reference.probability)));
   }
-  if (!pair?.take||!pair?.opposite) panel.append(node('p','Both sides were not retained for this book.'));
+  if (!pair?.take||!pair?.opposite) panel.append(node('p','The saved sportsbook pair is incomplete.'));
   if (expandable&&pair) {
     const detail=node('details');
     detail.append(node('summary','Fair odds'),fairDetails(reference,identity,stage));

@@ -6,6 +6,22 @@ A saved record never determines today's status. Use **Admin → Preferences** fo
 the owner controls. From a filtered list, **Return to Paper Trading** retains
 the list address. Browser Back also preserves the earlier history entry.
 
+## Reading a decision
+
+Start with the game, selected line and outcome. **Original** and
+**Independent check** can show different sportsbooks. Each **Fair odds**
+calculation uses the pair saved at that stage. A missing opposite side
+stays missing. The observation timeline uses UTC and includes later grade
+changes. Expand **Record identifiers** for exact IDs and the receipt digest.
+**Trace original offer revision** opens the other attempts on that revision.
+
+Follow **Inspect sportsbook receipt** or **Trace venue quote** to see the
+request, response and downstream use. The trace can return to the same
+Support record and its Paper Trading selection. For earlier campaigns,
+**Capture log** opens the T−10 trail. Follow an offer revision into Quote
+trace and use **Return to T−10 trail** to get back to that capture. The
+navigation context is excluded from the receipt query and export.
+
 ## Find an exact record
 
 - **Observation date (UTC)** finds offer revisions by observation time and

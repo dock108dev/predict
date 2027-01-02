@@ -66,7 +66,7 @@ export function comparison(decision,{title},rules,delays={}) {
     label.append(node('strong',pick(c)),node('small',[venue(c.venue),title(c.role),title(c.family)].join(' · ')));
     item.append(label);
     const metrics=node('dl');
-    for (const [name,value] of [['After fees',c.effective_odds],['Fair odds',fairOdds(c.probability)],['Net EV',c.ev==null?null:pct(c.ev)]]) {
+    for (const [name,value] of [['After fees',c.effective_odds],['Fair odds',fairOdds(c.probability)],[decision.reason==='comparison_incomplete'?'Partial EV':'Net EV',c.ev==null?null:pct(c.ev)]]) {
       if (value==null) continue;
       const cell=node('div');
       cell.append(node('dt',name),node('dd',value));

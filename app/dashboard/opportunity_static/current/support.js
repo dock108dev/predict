@@ -121,7 +121,7 @@ function deliveryEvidence(block, delivery, stopped) {
     const step = gap.context;
     if (step) {
       block.append(node('p', 'Rolled back · ' + label(step.operation) + ' · ' + label(step.stage)),
-        facts({'Source':step.source, 'Lane':step.lane, 'Packet':step.packet, 'Predecessor':step.predecessor,
+        facts({'Source':step.source && venue(step.source), 'Lane':step.lane && venue(step.lane), 'Packet':step.packet, 'Predecessor':step.predecessor,
           'Member (from 0)':step.ordinal, 'Timer origin':step.timer_origin}));
       if (step.room_bytes != null) block.append(facts({
         'Requested bytes':step.requested_bytes, 'Room after reserve at failure (bytes)':step.room_bytes,
@@ -192,7 +192,11 @@ function attemptEvents(o) {
 
 function showEvidence(data) {
   const {revision:r, observation:o} = data;
-  const original = r?.evidence || o.original;
+  const original = r?.evidence || o?.original;
+  if (!original?.row) {
+    article('Incomplete record', node('p','The original offer was not retained.'),recordedDetails('Saved evidence',r || o));
+    return;
+  }
   const row = original.row, market = original.markets, paper = o?.paper;
   const result = o?.result;
   const checked = result?.reference || result?.sportsbook?.reference;
@@ -260,6 +264,8 @@ function showCampaign(data) {
   article('Historical campaign · ' + c.payload.name, recordedDetails('Campaign identifier', c.id),
     facts({'Original policy':c.payload.depth_policy || c.payload.experiment_policy, 'Created':c.created_at,
       'Retired':c.cutoff_at || 'No cutoff recorded', 'Archived':c.archived_at}), recordedDetails('Saved rules', c.payload));
+  if (data.selection.ticket) output.append(lookup('Return to campaign', {campaign:c.id,
+    ...(data.selection.date ? {date:data.selection.date} : {})}));
   if (!c.archived_at && c.payload.experiment_policy === 'novig-final-ten-minutes-1' && c.payload.variant === 'win_25') {
     output.append(link('Export Novig week evidence', research + '/novig-week/report?campaign=' + c.id + '&export=1'));
   }

@@ -42,6 +42,12 @@ its other venue quotes. Open a quote for its acquisition, reference odds, fee,
 cashflow and saved source evidence. Use Diagnostics for Men’s D1 coverage and
 job details.
 
+**Fair odds** shows each sportsbook’s own two prices and the no-vig
+calculation. **Quote times** distinguishes source, receipt and check times
+in UTC. A blank side means that price was not retained at that book. A
+better price elsewhere cannot supply its missing opposite. **View game**
+uses the selected event and start time, including for a rematch.
+
 The open Dashboard listens for update notices for the selected sport and bet
 type. The board polls the published worktable. An open quote can
 refresh its exact stored evidence as notices arrive. If the stream drops, the
@@ -68,6 +74,15 @@ American odds range. Open a game for comparisons, alternate lines and exact
 price evidence. **Saved prices for this game** opens retained observations for
 that source occurrence. Quote inspectors retain contextual price history,
 **Saved EV**, **Saved fair**, original receipts and exact quote exports.
+
+Choose a venue’s **View math** to check which sportsbook supplied the fair
+estimate. The best prices on each side of the game can come from different
+books. In **Price history**, open **Recorded prices** and choose a time to
+inspect that exact saved revision. The link preserves the game’s occurrence
+and filters. **Paper history** on Kalshi and Polymarket opens the offer’s
+attempts. For quotes older than six days it starts on the receipt’s UTC date.
+If the check crossed midnight, widen the date range. Opening a saved price
+does not request a new verification.
 
 Broad **Game scores** and **Market history** browsing are retired. Sporting
 results, grades and their source evidence remain reachable from an experiment

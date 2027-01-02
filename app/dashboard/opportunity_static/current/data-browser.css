@@ -252,3 +252,17 @@
   background:var(--p-alternate);
   user-select:text;
 }
+
+#data-mens-d1 label:has(:is(input[type=search], select)) {
+  display: grid;
+  gap: .3rem;
+  margin-block: .75rem;
+  max-inline-size: 32rem;
+}
+#data-mens-d1 :is(input[type=search], select) { min-inline-size: 0; inline-size: 100%; }
+#data-mens-d1 .research-detail-grid dt { color: var(--p-muted); font-weight: 400; }
+#data-mens-d1 .research-detail-grid dd { min-inline-size: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  #data-mens-d1 .workspace-table td:has(details) { display: block; }
+  #data-mens-d1 .workspace-table td:has(details)::before { display: block; margin-block-end: .4rem; }
+}

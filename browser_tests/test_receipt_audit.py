@@ -253,6 +253,9 @@ class ReceiptAuditBrowser(LatestBoardFixture):
                         detail.get_by_role("heading", name="Receipt detail")
                     ).to_be_visible()
                     await expect(
+                        detail.locator(".audit-metrics > div > dt + dd")
+                    ).to_have_count(3)
+                    await expect(
                         tab.get_by_role("list", name="Receipt stages")
                     ).to_be_visible()
                     await expect(detail).to_contain_text("Invalid JSON")

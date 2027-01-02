@@ -293,6 +293,7 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                         "document.documentElement.scrollWidth <= innerWidth"
                     )
                     await page.reload()
+                    await page.get_by_role("link", name="Return to campaign").click()
             await browser.close()
 
     async def test_owner_cannot_activate_or_convert_legacy_work(self):
@@ -1100,7 +1101,7 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                             ).to_be_visible()
                         await expect(verified_cards).to_contain_text(
                             packet["dashboard"]["stake_ev_as_displayed"]
-                            or "Unavailable"
+                            or "No exact sportsbook reference"
                         )
                         await expect(verified_cards).to_contain_text(
                             "Available at ask before fees"

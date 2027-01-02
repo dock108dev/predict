@@ -1,4 +1,4 @@
-import {count,node,time,usd} from './workspace-ui.js';
+import {count,node,usd} from './workspace-ui.js';
 import {number} from './workspace-format.js';
 const missing = 'Unavailable';
 const asMoney = value => number(value) == null ? missing : usd(value);
@@ -46,7 +46,7 @@ export function performanceFigure(series) {
   function updatePoint() {
     const point = observed(Number(index.value));
     if (!point) return;
-    const when = choice.value === 'date' ? point.label : time(point.at);
+    const when = choice.value === 'date' ? point.label : new Date(point.at).toISOString().replace('T',' ').replace('Z',' UTC');
     coordinate.textContent = [when, count(point.trades) + (point.trades === 1 ? ' accumulated trade' : ' accumulated trades'), asMoney(point.actual_pnl_usd) + ' actual',
       asMoney(point.expected_pnl_usd) + ' expected'].join(' · ');
     index.setAttribute('aria-valuetext', coordinate.textContent);
@@ -169,9 +169,12 @@ export function performanceFigure(series) {
   observer.observe(figure);
   const scheme = window.matchMedia('(prefers-color-scheme: dark)');
   scheme.addEventListener('change', scheduleDraw);
+  const theme=new MutationObserver(scheduleDraw);
+  theme.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
   select();
   return {figure, close() {
     observer.disconnect();
+    theme.disconnect();
     cancelAnimationFrame(frame);
     scheme.removeEventListener('change', scheduleDraw);
   }};

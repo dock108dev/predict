@@ -26,7 +26,7 @@ export function resultCollection(collection) {
       collection.result_id ? 'Matching result evidence retained.' : 'Awaiting matching result evidence.')));
   const evidence=node('details');
   evidence.append(node('summary','Result source and recorded occurrence'),pairs({
-    'Provider':collection.provider,'Provider event':collection.source_event_id,
+    'Provider':collection.provider === 'sportsgameodds' ? 'SportsGameOdds' : collection.provider,'Provider event':collection.source_event_id,
     'Recorded kickoff':time(collection.starts_at),'Result checks':label(collection.state),
   }));
   const receipt='/api/research/workspace/result-evidence/'+collection.result_id;

@@ -86,13 +86,14 @@ function queryFromScope(scope) {
 // Keep the return target local. This is navigation context, never an
 // audit selector, a permission or part of the evidence export.
 const back = new URLSearchParams(location.search).get('back');
-const support = back?.startsWith('/admin?section=support&') ? back : null;
-if (support) byId('audit-incoming').after(link('Return to Support', support));
+const originName = back?.startsWith('/admin?section=support&') ? 'Support' :
+  back?.startsWith('/admin?section=t-10&') ? 'T−10 trail' : null;
+if (originName) byId('audit-incoming').after(link('Return to ' + originName, back));
 
 function url(query) {
   const params = new URLSearchParams(query);
   params.set('section', 'data-flow');
-  if (support) params.set('back',support);
+  if (originName) params.set('back',back);
   return '/admin?' + params;
 }
 
@@ -195,7 +196,9 @@ function outcomeBadge(state) {
 }
 
 function metrics(values) {
-  return pairs(values, 'workspace-stats audit-metrics');
+  const metrics = pairs(values, 'workspace-stats');
+  metrics.classList.add('audit-metrics');
+  return metrics;
 }
 
 function receiptFlow(row, uses) {

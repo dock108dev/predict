@@ -388,6 +388,7 @@ function backToList() {
   requestAnimationFrame(()=>restore(saved));
 }
 window.addEventListener('popstate',event=>{
+  document.querySelector('.paper-dialog[open]')?.close();
   query=new URLSearchParams(location.search);
   if (activeData&&(!query.has('cut')||query.get('cut')===activeData.cut)) {
     ++reading;
@@ -396,11 +397,11 @@ window.addEventListener('popstate',event=>{
     chart=new AbortController();
     render(activeData);
     restore(event.state);
-  } else void refresh();
+  } else void refresh(false,event.state);
 });
-async function refresh(reset=false) {
+async function refresh(reset=false,returning=undefined) {
   const id=++reading;
-  const saved=report.hasChildNodes()?{...history.state,...position()}:history.state;
+  const saved=returning!==undefined?returning:report.hasChildNodes()?{...history.state,...position()}:history.state;
 
   feedback.textContent='Reading Paper Trading…';
   const state=readStatus();
@@ -431,13 +432,14 @@ async function refresh(reset=false) {
       chart?.abort();
       chart=new AbortController();
       activeData=data;
-      if (reset||selected) {
+      if (selected||(reset&&(query.has('cut')||query.has('page')))) {
         query.set('cut',data.cut);
         if (data.page>1) query.set('page',data.page);
         else query.delete('page');
         if (data.located_section&&panel==='trades') query.set('status',data.located_section);
         history.replaceState(saved,'',location.pathname+'?'+query);
       }
+      feedback.textContent='';
       render(data);
       restore(saved);
       if (!saved&&selected) {

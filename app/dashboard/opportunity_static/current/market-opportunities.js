@@ -130,11 +130,11 @@ function counts(data,{url}) {
     anchor.append(node('span',label),value);
     strip.append(anchor);
   };
-  item(ledger.panel==='audit'?'Positives':'Eligible',c.opportunities,target);
-  item('Both sent',c.covered,{...target,checked:target.checked||'both'},c.opportunities);
-  item('Conclusive',c.verified,{...target,checked:'conclusive'},c.opportunities);
+  item(ledger.panel==='audit'?'Positives':'Eligible',c.opportunities);
+  item('Both sent',c.covered,target.checked?null:{...target,checked:'both'},c.opportunities);
+  item('Conclusive',c.verified,target.checked==='conclusive'?null:{...target,checked:'conclusive'},c.opportunities);
   item('Verified',c.qualified,null,c.opportunities);
-  item('Purchases',c.filled,{...target,outcome:'filled'});
+  item('Purchases',c.filled,target.outcome==='filled'?null:{...target,outcome:'filled'});
   return strip;
 }
 
@@ -179,7 +179,7 @@ function coverage(ledger,settings,{block,measures}) {
     return [label,d===null?'No independent census':count(n)+' / '+count(d),d?pct(n/d):'Unavailable'];
   });
   section.append(measures([range,...decisions]),
-    note('Distinct opportunities in this selection. Milestones can overlap across revisions.'+' Rows show the latest matching prices. Range gaps count missing paired requests in purchase range.'),
+    note('Distinct opportunities in this selection. Milestones can overlap across revisions.'+' Each row shows its own saved prices. Range gaps count missing paired requests in purchase range.'),
     table(['Measure','Count','Rate'],metricRows),
     note('Coverage counts opportunities with both requests sent, including late or inconclusive checks. Purchase range requires both sends on a provisionally eligible revision. Conclusiveness uses all two-leg attempts. Execution compares fills with selected attempts.'),
     note('Revisions '+count(c.revisions)+' · Member attempts '+count(c.attempts)+' · Comparisons '+count(c.groups)+' · Sportsbook requests '+count(c.sportsbook_requests)+' · Known credits '+count(c.known_credits)+' · Unknown charges '+count(c.unknown_charges)));
@@ -242,10 +242,10 @@ export function opportunities(data,tools) {
     const r=ledger.results;
     content.push(block('Paper results',
       note(count(c.settled)+' settled · '+count(c.pending_results)+' pending · '+count(c.unresolved)+' unresolved'),
-      table(['Same wins and losses','Actual','Expected','Difference'],[
+      r.graded?table(['Same wins and losses','Actual','Expected','Difference'],[
         ['Profit',money(r.pnl_usd),money(r.expected_usd),money(r.difference_usd)],
-        ['ROI',pct(r.actual_roi),pct(r.expected_roi),r.graded?((r.actual_roi-r.expected_roi)*100).toFixed(2)+' pp':'Unavailable']]),
-      note(count(r.graded)+' decisive purchases · '+money(r.staked_usd)+' all-in risk · Pushes and voids excluded.')));
+        ['ROI',pct(r.actual_roi),pct(r.expected_roi),((r.actual_roi-r.expected_roi)*100).toFixed(2)+' pp']]):note('No comparable wins or losses yet.'),
+      note((r.graded?count(r.graded)+' decisive purchases · '+money(r.staked_usd)+' all-in risk · ':'')+'Pushes and voids excluded.')));
   }
   if (c.attempts) content.push(block('Verification and execution',
     table(['Member outcome','Attempts'],Object.entries(ledger.attempt_outcomes).map(([k,n])=>[outcomes[k],count(n)])),

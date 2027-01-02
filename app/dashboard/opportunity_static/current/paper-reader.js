@@ -5,6 +5,7 @@ import {quoteContext} from './dashboard-price-evidence.js';
 import {comparison,mainLabel,pick} from './main-first.js';
 import {bookPrices,fairDetails,pairPanel,strip} from './price-pair.js';
 
+const basis=value=>number(value)==null?null:number(value)>0&&number(value)<.00005?'<0.01%':pct(value);
 const note=text=>node('p',text,'experiment-note');
 const cash=value=>number(value)==null?null:(number(value)>0?'+':'')+money(value);
 const quantity=value=>number(value)?.toLocaleString('en-US',{maximumFractionDigits:6});
@@ -46,6 +47,7 @@ function timeline(r,tools,body) {
     if (other) for (const prior of change.attempts) add(prior.persisted_at,'Other revision · Check saved',tools.title(prior.outcome));
     add(change.closed_at,'Revision ended',tools.title(change.close_reason));
   }
+  if (!v) for (const [cause,at] of Object.entries(row.admission_faults||{})) add(at,'Admission delayed',mainLabel(cause,tools.title));
   if (!v) add(row.market_observed_at||row.detected_at,'Offer observed',row.original_posted_odds);
   add(v?.received_at||row.original_received_at,'Exchange receipt',venue(r.identity.venue));
   const proof=v?.corroboration||row.corroboration;
@@ -55,10 +57,17 @@ function timeline(r,tools,body) {
     const tag=r.members?.length>1?pick(a)+' · ':'';
     add(a.committed_at,tag+'Admitted for checks');
     add(a.exchange_sent_at||a.sent_at,tag+venue(a.venue)+' requested');
-    add(a.exchange_response_at,tag+venue(a.venue)+' replied',tools.title(a.exchange_reason||a.exchange_disposition));
+    const exchange=a.exchange_reason||a.exchange_disposition;
+    const sportsbook=a.sportsbook_delay||a.sportsbook_reason||a.sportsbook_status;
+    add(a.exchange_response_at,tag+venue(a.venue)+' replied',exchange&&tools.title(exchange));
     add(a.sportsbook_requested_at,tag+'SportsGameOdds requested');
-    add(a.sportsbook_received_at,tag+'SportsGameOdds replied',tools.title(a.sportsbook_delay||a.sportsbook_reason||a.sportsbook_status));
+    add(a.sportsbook_received_at,tag+'SportsGameOdds replied',sportsbook&&tools.title(sportsbook));
     add(a.persisted_at,tag+'Check saved',mainLabel(a.reason||a.disposition,tools.title));
+  }
+  if (decision) {
+    // The decision is saved after all members finish. A member's persisted_at
+    // is its own verdict clock, never a synthetic group decision timestamp.
+    body.append(note('Decision · '+mainLabel(decision.reason,tools.title)));
   }
   add(row.paper_claimed_at,'Selected for execution');
   add(row.execution_requested_at,'Execution book requested');
@@ -73,7 +82,8 @@ function timeline(r,tools,body) {
     if (v.quantity!=null) body.append(note('At best ask · '+quantity(v.quantity)+' contracts'));
     if (item.range_gap_revision_id===v.id) body.append(note('Purchase-range gap · '+mainLabel(item.range_gap_reason,tools.title)));
   }
-  if (r.gap) body.append(note('Coverage was interrupted. The number of missed offers is unknown.'));
+  if (r.gap) body.append(note('Coverage was interrupted in this date range. See Support for measured and unknown gaps.'));
+  if (v&&tools.panel==='offers') body.append(link('All revisions of this line',tools.url({panel:'audit',offer:v.offer_id,selected:r.key,cut:tools.cut})));
   if (row.id) {
     const detail=node('details');
     detail.append(node('summary','Price and size by stage'),tools.terms(row));
@@ -113,23 +123,29 @@ function receipt(r,tools,body) {
 
 function priceCards(r,tools,body) {
   const {row:a,revision:v,identity:id}=r;
-  const original=a.original_reference||v?.reference;
-  const reply=a.checked_reference;
+  const saved=stage=>a[stage+'_reference']||(a[stage+'_reference_book']?{
+    book:a[stage+'_reference_book'],probability:a[stage+'_fair_probability'],selected_outcome:id.side,
+    prices:a[stage+'_input_prices']||[],
+  }:null);
+  const original=a.original_reference||v?.reference||saved('original');
+  const reply=saved('checked');
   const verified=checked(a);
   const ref=verified&&reply?.book?reply:original;
   const cards=node('div',undefined,'reading-prices');
   const quote=node('section',undefined,'pair-panel');
   const heading=node('div',undefined,'pair-heading');
   const m=v?.markets||a.markets;
-  const risk=verified?a.checked_modeled_stake_usd:a.original_modeled_stake_usd;
+  const risk=verified?a.checked_modeled_stake_usd:a.original_modeled_stake_usd??v?.terms?.modeled_stake_usd;
   const observed=a.original_modeled_net_ev??v?.terms?.modeled_net_ev;
   const posted=verified?a.checked_posted_odds??fairOdds(a.checked_best_price):a.original_posted_odds??fairOdds(v?.price);
   const effective=verified?a.checked_effective_odds:a.original_effective_odds??v?.terms?.effective_odds;
   const ev=verified?a.checked_modeled_net_ev:observed;
   heading.append(node('strong',venue(id.venue)),node('small',risk!=null?money(risk)+' risk':verified?'Independent check':'Observation'));
   quote.append(heading);
-  if (posted||effective||ev!=null) quote.append(strip([['Posted',posted],['After fees',effective],[verified?'Checked EV':'Observed EV',ev==null?null:pct(ev)]]));
-  if (m?.ev!=null) quote.append(node('small','Markets · '+pct(m.ev)+' EV at '+money(m.target_profit_usd??25)+' target'));
+  if (posted||effective||ev!=null) quote.append(strip([['Posted',posted],['After fees',effective],[verified?'Checked EV':'Observed EV',basis(ev)]]));
+  if (m?.ev!=null) quote.append(node('small','Markets · '+basis(m.ev)+' EV at '+money(m.target_profit_usd??25)+' target'));
+  if (!verified&&m?.effective_odds&&effective==null) quote.append(node('small','After fees at target · '+m.effective_odds));
+  if (!posted&&!effective&&ev==null&&m?.ev==null) quote.append(note('No exchange price retained.'));
   cards.append(quote);
   if (ref?.book) cards.append(pairPanel(ref,id,ref===reply?'Recheck':'Original',false));
   body.append(cards);
@@ -145,6 +161,9 @@ function priceCards(r,tools,body) {
   }
   if (a.original_posted_odds&&a.checked_posted_odds&&a.original_posted_odds!==a.checked_posted_odds) {
     body.append(note('Posted price changed · '+a.original_posted_odds+' → '+a.checked_posted_odds));
+  }
+  if (verified&&a.original_effective_odds&&a.checked_effective_odds&&a.original_effective_odds!==a.checked_effective_odds) {
+    body.append(note('After fees changed · '+a.original_effective_odds+' → '+a.checked_effective_odds));
   }
   const sources=[['Original',original,id],['Independent reply',reply,id]];
   for (const c of r.decision?.candidates||[]) {
@@ -169,6 +188,7 @@ function explanation(r,tools) {
     const score=a.grade_away_score!=null&&a.grade_home_score!=null?' · '+a.grade_away_score+'–'+a.grade_home_score+' away–home':'';
     return gradeText(a)+score+' · '+pick(r.identity)+(edge&&minimum?' qualified at '+edge+' EV against a '+minimum+' minimum.':' · Simulated fill');
   }
+  if (r.outcome==='execution_pending') return 'Selected · Waiting for a fresh execution book.';
   if (r.outcome==='unselected') return 'Qualified but unselected · '+mainLabel(cause,tools.title);
   if (edge&&minimum&&a.original_modeled_net_ev!=null) return 'Observed EV '+pct(a.original_modeled_net_ev)+' → checked '+edge+' · Minimum '+minimum+' · '+mainLabel(cause,tools.title);
   if (!a.id&&v&&/expired|purchase_closed|kickoff/.test(v.close_reason||cause)) return 'Expired before a fresh request · '+tools.title(v.close_reason||cause);
@@ -222,8 +242,8 @@ function entry(r,tools) {
   line.append(node('strong',pick(id)),badge(r));
   const observed=a.original_modeled_net_ev??v?.terms?.modeled_net_ev;
   const evs=[];
-  if (observed!=null) evs.push(pct(observed)+' observed');
-  if (checked(a)&&a.checked_modeled_net_ev!=null) evs.push(pct(a.checked_modeled_net_ev)+' checked');
+  if (observed!=null) evs.push(basis(observed)+' observed');
+  if (checked(a)&&a.checked_modeled_net_ev!=null) evs.push(basis(a.checked_modeled_net_ev)+' checked');
   else if (a.both) evs.push('Both sent · No verdict');
   else if (a.exchange_sent_at||a.sent_at) evs.push('Exchange only');
   else if (a.sportsbook_requested_at) evs.push('Sportsbook only');
@@ -266,12 +286,13 @@ export function offers(ledger,tools) {
 export function observation(row,tools,decision) {
   const d=decision?.comparison||row.main_decision;
   const outcome=row.paper_status==='unfilled'?'execution_failed':d?.reason==='comparison_incomplete'?'blocked':
+    d?.winner&&['waiting','checking'].includes(row.paper_status)?'execution_pending':
     row.paper_status==='abstained'?'skipped':row.paper_status||decision?.status;
   return {key:String(row.id),row,decision:d,identity:row,game:row.canonical_game_id,name:row.game,
     rules:row.paper_rules||decision?.rules,style:decision?'paper-decision':'portfolio-trade',
     delays:decision?.sportsbook_delays,members:decision?.members,
     at:decision?decision.committed_at||d?.cutoff:row.paper_finished_at,
-    status:outcome==='filled'?'Filled':tools.title(outcome),outcome};
+    status:outcome==='filled'?'Filled':outcome==='execution_pending'?'Selected':tools.title(outcome),outcome};
 }
 
 export function reader(records,tools,label) {
@@ -288,7 +309,8 @@ export function reader(records,tools,label) {
     if (!groups.has(key)) {
       const group=node('section');
       const head=node('header');
-      const context=quoteContext(r.identity).split(' · ').slice(0,2).join(' · ');
+      const context=r.identity.league?quoteContext(r.identity).split(' · ').slice(0,2).join(' · '):
+        (r.identity.sport?tools.title(r.identity.sport)+' · League not recorded':'Sport and league not recorded');
       head.append(node('strong',r.name),node('small',context+(r.identity.kickoff?' · Starts '+compact(r.identity.kickoff):'')));
       group.append(head);
       groups.set(key,group);
@@ -299,7 +321,7 @@ export function reader(records,tools,label) {
     repeats.set(repeated,r.duplicate||1);
     r.gap=tools.gap;
     const button=entry(r,tools);
-    button.setAttribute('aria-label',r.name+' · '+quoteContext(r.identity)+' · '+[...button.children].map(el=>el.innerText||el.textContent).join(' · '));
+    button.setAttribute('aria-label',r.name+' · '+quoteContext(r.identity)+' · '+[...button.children].map(el=>el.className==='entry-line'?pick(r.identity)+' · '+r.status:el.textContent).join(' · '));
     button.onclick=()=>select(r,true);
     buttons.set(r.key,button);
     groups.get(key).append(button);
@@ -319,7 +341,7 @@ export function reader(records,tools,label) {
       buttons.get(record.key).focus({preventScroll:true});
     });
     back.className='return-list';
-    pane.append(back);
+    if (tools.panel!=='results') pane.append(back);
     detail(record,tools,pane);
     pane.scrollTop=0;
     if (explicit&&matchMedia('(max-width: 800px)').matches) {

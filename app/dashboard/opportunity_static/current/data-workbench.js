@@ -313,6 +313,10 @@ function syncNavigation(query) {
 function screen() {
   const version = ++revision;
   const query = currentQuery(), active = syncNavigation(query);
+  const heading = active === 'observations' ? 'Games' : 'Admin evidence';
+  byId('data-main').querySelector('h1').textContent = heading;
+  document.querySelector('.skip').textContent = 'Skip to ' + heading;
+  document.title = heading + ' · Predict';
   for (const name of views) byId('data-' + name).hidden = name !== active;
   if (active === 'pulls') {
     syncForm(pullForm, query);

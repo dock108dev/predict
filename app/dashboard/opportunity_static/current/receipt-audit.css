@@ -154,7 +154,9 @@
   .audit-actions { gap:.35rem; }
   .audit-actions button, .audit-secondary { font-size:.85rem; }
   #audit-results .audit-flow { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .audit-metrics > div { padding:.5rem .55rem; }
+  #audit-results .audit-metrics { grid-template-columns:minmax(0,1fr); gap:.25rem; }
+  #audit-results .audit-metrics > div { flex-direction:row; align-items:center; gap:.75rem; padding:.4rem .65rem; }
+  #audit-results .audit-metrics dd { font-size:1rem; margin:0; font-weight:600; }
   #audit-results .research-detail-grid { grid-template-columns:minmax(6.75rem,auto) minmax(0,1fr); }
 }
 

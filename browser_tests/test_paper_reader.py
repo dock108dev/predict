@@ -1,6 +1,7 @@
 """Public-safe history examples. Every response is local to the browser."""
 
 from datetime import datetime, timezone
+import re
 from browser_tests.test_resume import screen, API, STUDY, portfolio, purchase
 from playwright.sync_api import expect
 
@@ -9,14 +10,16 @@ DAY = "2026-12-10T17:39:"
 
 def reference(over="+220", under="-310"):
     prices = [
-        dict(venue="fanduel", side=side, price_american=price)
+        dict(
+            venue="fanduel", side=side, price_american=price, provider="sportsgameodds"
+        )
         for side, price in [("over", over), ("under", under)]
         if price
     ]
     return dict(
         book="fanduel",
         prices=prices,
-        probability="205/701" if under else None,
+        probability=("65/307" if over == "+340" else "205/701") if under else None,
         selected_outcome="over",
         selection_policy="lowest-no-vig-two-trusted-books-2",
     )
@@ -24,7 +27,8 @@ def reference(over="+220", under="-310"):
 
 def example(kind="filled", n=1, game="a"):
     filled = kind == "filled"
-    stamp = DAY + f"{50 + n}.988Z"
+    priced_first = filled or kind == "partial"
+    stamp = DAY + f"{(50 + n) % 60:02}.988Z"
     rules = dict(minimum_ev_bps=300, max_odds=300, min_odds=-300, risk_cents=1000)
     identity = dict(
         sport="ice_hockey",
@@ -69,15 +73,17 @@ def example(kind="filled", n=1, game="a"):
         episode=str(n),
         paper_rules=rules,
         original_reference=reference(),
-        checked_reference=reference() if filled else None,
+        checked_reference=reference() if priced_first else None,
         markets=markets,
         detected_at=stamp,
         market_observed_at=stamp,
         committed_at=stamp,
         exchange_sent_at=DAY + "54.811Z",
+        exchange_disposition="confirmed",
+        sportsbook_status="confirmed" if priced_first else None,
         exchange_response_at=DAY + "55.575Z",
         sportsbook_requested_at=DAY + "55.771Z",
-        sportsbook_received_at=DAY + "55.894Z" if filled else None,
+        sportsbook_received_at=DAY + "55.894Z" if priced_first else None,
         persisted_at=DAY + "57.570Z",
         paper_finished_at=DAY + "58.987Z" if filled else None,
         grade_staked_usd="10",
@@ -87,25 +93,34 @@ def example(kind="filled", n=1, game="a"):
         grade_home_score=2,
         grade_away_score=3,
         grade_difference_usd="-10.30",
-        grade_history=[],
+        grade_history=[
+            dict(
+                grade=dict(state="loss", pnl_usd="-10"),
+                recorded_at="2026-12-10T23:00:00Z",
+            )
+        ]
+        if filled
+        else [],
         grades=[],
         paper_status="filled" if filled else "skipped",
         both=True,
-        qualified=filled,
+        qualified=priced_first,
         selected=filled,
-        conclusive=filled,
+        conclusive=priced_first,
         outcome=kind,
         reason="confirmed" if filled else "interrupted",
     )
     for prefix in ("original", "checked"):
         a.update(
             {
-                prefix + "_" + key: value if filled or prefix == "original" else None
+                prefix + "_" + key: value
+                if priced_first or prefix == "original"
+                else None
                 for key, value in terms.items()
             }
         )
         a[prefix + "_modeled_net_ev_pct"] = (
-            "3.04" if filled or prefix == "original" else None
+            "3.04" if priced_first or prefix == "original" else None
         )
     candidates = []
     for i in (0, 1):
@@ -124,7 +139,7 @@ def example(kind="filled", n=1, game="a"):
             c.update(
                 reason="effective_odds_out_of_range" if i else None,
                 effective_odds=["+252", "+398"][i],
-                probability=["205/701", ".212"][i],
+                probability=["205/701", "65/307"][i],
                 ev=[".0304", ".0544"][i],
                 risk="10",
                 expected=[".30", ".54"][i],
@@ -189,7 +204,7 @@ def report(kind="filled", panel="offers"):
     ds, items = zip(*examples)
     row = ds[0]["observation"]
     data = portfolio(
-        datetime(2026, 12, 10, 22, tzinfo=timezone.utc),
+        datetime(2026, 12, 10, 23, 5, tzinfo=timezone.utc),
         *([row] if kind == "filled" else []),
     )
     data.update(page=1, start="2026-12-10", end="2026-12-10")
@@ -272,7 +287,7 @@ def serve(page):
             json=dict(
                 as_of=DAY + "59Z",
                 observation=dict(
-                    id="1",
+                    id=parse_qs(urlsplit(route.request.url).query)["observation"][0],
                     disposition="confirmed",
                     detected_at=a["detected_at"],
                     original=dict(row=a, reference=reference()),
@@ -332,6 +347,7 @@ def test_total_through_settlement_and_support(screen):
     expect(page.locator(".experiment-figure")).to_have_count(0)
     pane.get_by_role("button", name="Timeline").press("Enter")
     times = dialog.locator("time").all_text_contents()
+    assert "Original grade" in dialog.inner_text()
     assert times == sorted(times) and "17:39:55.894" in times
     source = page.url
     dialog.get_by_role("link", name="Open exact record in Support").press("Enter")
@@ -371,3 +387,145 @@ def test_exact_attempt_background_and_return(screen):
     page.goto(STUDY + "offers&selected=999.0")
     expect(page.locator("#report")).to_contain_text("no longer in this selection")
     expect(page.locator('[aria-pressed="true"]')).to_have_count(0)
+
+
+def test_changed_reply_expiry_and_failed_execution(screen):
+    page = screen
+    serve(page)
+    data = report()
+    ledger = data["market_opportunities"]
+    first, second, third = ledger["rows"]
+    a = first["revisions"][0]["attempts"][0]
+    reply = reference("+240", "-340")
+    reply.update(book="draftkings", probability="110/399")
+    for side in reply["prices"]:
+        side["venue"] = "draftkings"
+    a.update(
+        checked_reference=reply,
+        original_modeled_net_ev=".0364",
+        checked_modeled_net_ev=".0192",
+        outcome="economic_skip",
+        paper_status="skipped",
+        grade_state=None,
+        explanation="edge_below_threshold",
+    )
+    ledger["decisions"]["1"].update(winner=None, reason="no_verified_choice")
+    ledger["decisions"]["1"]["candidates"][0].update(
+        ev=".0192", reason="edge_below_threshold"
+    )
+    second["revisions"][0].update(attempts=[], close_reason="valuation_expired")
+    failed = third["revisions"][0]["attempts"][0]
+    failed.update(
+        outcome="execution_failed",
+        paper_status="unfilled",
+        paper_reason="insufficient_depth",
+        conclusive=True,
+    )
+    ledger["decisions"].pop("3")
+    page.route("**" + API + "?*", lambda r: r.fulfill(json=data))
+    page.goto(STUDY + "offers")
+    rows = page.locator(".reader-entry")
+    pane = page.locator(".reading-pane")
+    for index, text in enumerate(
+        ("checked 1.92%", "Expired before a fresh request", "Execution failed")
+    ):
+        rows.nth(index).press("Enter")
+        expect(pane).to_contain_text(text)
+        expect(pane.get_by_role("button", name="Trade details")).to_have_count(0)
+        if index == 0:
+            expect(pane).to_contain_text("3.64%")
+            expect(pane).to_contain_text("3.00%")
+            expect(pane).to_contain_text("FanDuel +220 -310 → DraftKings +240 -340")
+        else:
+            expect(pane).not_to_contain_text("DraftKings")
+        if index == 1:
+            pane.get_by_role("button", name="Timeline").click()
+            expect(page.locator("dialog")).not_to_contain_text("requested")
+            page.keyboard.press("Escape")
+        if page.viewport_size["width"] <= 800:
+            pane.locator(".return-list").click()
+
+
+def test_changed_period_reorders_attempts_without_changing_selection(screen):
+    page = screen
+    serve(page)
+    data = report(panel="decisions")
+    decisions = data["paper"]["decisions"]
+    page.route("**" + API + "?*", lambda r: r.fulfill(json=data))
+    page.goto(STUDY + "decisions&search=Harbor")
+    rows = page.locator(".paper-decision")
+    rows.nth(1).press("Enter")
+    selected = page.locator('[data-key="2"]')
+    next_period, _ = example("filled", 4)
+    next_period["observation"]["run_id"] = "continuation"
+    data["paper"].update(decisions=[next_period, *decisions], decision_count=4)
+    data.update(cut="b" * 64, page=2)
+    with page.expect_request("**" + API + "?*") as refresh:
+        page.locator("#refresh").click()
+    assert "locate=2" in refresh.value.url and "search=Harbor" in refresh.value.url
+    expect(rows).to_have_count(4)
+    expect(selected).to_have_attribute("aria-pressed", "true")
+    assert "page=2" in page.url and "cut=" + "b" * 64 in page.url
+    expect(page.locator(".reading-pane")).to_contain_text("Incomplete comparison")
+    expect(page.locator(".reading-pane")).not_to_contain_text("Loss")
+    if page.viewport_size["width"] <= 800:
+        page.locator(".return-list").press("Enter")
+    expect(selected).to_be_focused()
+
+
+def test_zero_and_many_results_follow_comparable_rows(screen):
+    page = screen
+    serve(page)
+    at = datetime(2026, 12, 10, 22, tzinfo=timezone.utc)
+    data = portfolio(at)
+    page.route("**" + API + "?*", lambda r: r.fulfill(json=data))
+    page.goto(STUDY + "results")
+    expect(page.locator("#report")).to_contain_text("No matching wins or losses")
+    expect(page.locator("canvas")).to_have_count(0)
+    data = portfolio(
+        at,
+        purchase(1, state="win"),
+        purchase(2, state="loss"),
+        purchase(3, state="push"),
+        purchase(4),
+    )
+    page.reload()
+    expect(page.locator(".results-summary")).to_contain_text("2 of 4 trades compared")
+    slider = page.get_by_role("slider")
+    expect(slider).to_have_attribute("max", "2")
+    expect(slider).to_have_attribute("aria-valuetext", re.compile(r"\$19\.52 actual"))
+    slider.press("Home")
+    expect(page.locator("output")).to_contain_text("$25.00 actual")
+    page.locator(".portfolio-values summary").press("Enter")
+    expect(page.locator(".portfolio-values tbody tr")).to_have_count(2)
+    assert "portfolio=comparable" in page.get_by_role(
+        "link", name="Comparable CSV"
+    ).get_attribute("href")
+
+
+def test_scroll_and_focus_after_drilling_into_a_long_list(screen):
+    page = screen
+    serve(page)
+    data = report(panel="decisions")
+    rows = [example("filled", n)[0] for n in range(1, 20)]
+    data["paper"].update(decisions=rows, decision_count=len(rows))
+    page.route("**" + API + "?*", lambda r: r.fulfill(json=data))
+    page.goto(STUDY + "decisions&search=Harbor")
+    entry = page.locator(".paper-decision").nth(11)
+    entry.evaluate("el=>el.scrollIntoView({block:'center'})")
+    entry.focus()
+    before = entry.bounding_box()["y"]
+    entry.press("Enter")
+    selected = page.url
+    page.locator(".reading-pane").get_by_role("button", name="Timeline").click()
+    page.get_by_role("link", name="Open exact record in Support").click()
+    page.get_by_role("link", name="Return to Paper Trading").click()
+    expect(page).to_have_url(selected)
+    expect(entry).to_have_attribute("aria-pressed", "true")
+    if page.viewport_size["width"] <= 800:
+        page.locator(".return-list").press("Enter")
+    expect(entry).to_be_focused()
+    page.wait_for_function(
+        "y=>Math.abs(document.querySelectorAll('.paper-decision')[11].getBoundingClientRect().top-y)<2",
+        arg=before,
+    )

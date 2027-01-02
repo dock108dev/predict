@@ -305,9 +305,19 @@ function showReferences(reference, row, stage) {
   const panel = reference?.book ? pairPanel(reference, identity, stage) : null;
   const details = panel?.querySelector('details');
   if (details) details.open = Boolean(current?.open);
+  // Refresh a book in place even when the winning reference changes or
+  // the candidate order moves. Never transfer an open clock to another book.
   const restore = current?.contains(document.activeElement);
+  const clocks = new Map(Array.from(current?.querySelectorAll('[data-book] details') || [],
+    clock => [clock.closest('[data-book]').dataset.book, clock]));
+  let focused;
+  for (const clock of details?.querySelectorAll('[data-book] details') || []) {
+    const previous = clocks.get(clock.closest('[data-book]').dataset.book);
+    clock.open = Boolean(previous?.open);
+    if (previous?.contains(document.activeElement)) focused = clock.querySelector('summary');
+  }
   inspectorReferences.replaceChildren(...(panel ? [panel] : []));
-  if (restore) (details?.querySelector('summary') || inspectorBack).focus({preventScroll:true});
+  if (restore) (focused || details?.querySelector('summary') || inspectorBack).focus({preventScroll:true});
 }
 
 function showPricingMath(depth) {
