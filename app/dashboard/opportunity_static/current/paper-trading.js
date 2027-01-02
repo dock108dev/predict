@@ -213,6 +213,7 @@ const readStatus=watchPaperState(value=>{
   authority.replaceChildren(line);
   if (failed) authority.prepend(node('strong','Current state unknown. Refresh to verify status.','study-warning'));
   if (state.blockers.length) authority.append(node('p',state.blockers.join(' '),'study-warning'));
+  if (state.pipeline?.warning) authority.append(node('p',state.pipeline.warning,'study-warning'));
   if (state.halted_at) stamp.append(' · Delivery halted '+when(state.halted_at));
   if (state.delivery_delayed) {
     const delay=node('p','Delivery is at least 30 seconds behind. ','study-warning');

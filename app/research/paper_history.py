@@ -87,7 +87,19 @@ def _membership(db, start, stop):
     # Include every dependency of the published grade, even a superseding
     # score head that has not yet reached the grader.
     periods = sorted({row["run_id"] for row in revisions})
-    members = _bounded(db, """SELECT * FROM (
+    # Starting from every comparison in the selected periods makes even a
+    # one-day lookup grow with the lifetime of the open owner. Select on
+    # each independent clock first, including corrections to older fills.
+    members = _bounded(db, """WITH wanted AS MATERIALIZED (
+        SELECT a.id FROM unnest(%s::text[]) AS selected(revision)
+        CROSS JOIN LATERAL (SELECT o.id FROM public.availability_observation o
+            WHERE o.original ? 'markets' AND o.original#>>'{markets,revision_id}'=selected.revision
+            OFFSET 0) a
+        UNION SELECT id FROM public.availability_observation WHERE committed_at>=%s AND committed_at<%s
+        UNION SELECT observation_id FROM public.verified_paper_attempt
+            WHERE status='filled' AND finished_at>=%s AND finished_at<%s
+        UNION SELECT observation_id FROM public.market_grade_history WHERE recorded_at>=%s AND recorded_at<%s
+    ) SELECT * FROM (
         SELECT o.id,o.run_id::text,o.xmin::text AS observed,p.xmin::text AS paper,
             m.opportunity_id::text, m.id AS revision, r.stopped_at::text,
             g.outcome_id,t.state,t.last_reason,proof.id AS outcome_proof,
@@ -96,19 +108,18 @@ def _membership(db, start, stop):
             p.status='filled' AND ((p.finished_at>=%s AND p.finished_at<%s) OR EXISTS (
                 SELECT 1 FROM public.market_grade_history h WHERE h.observation_id=o.id
                     AND h.recorded_at>=%s AND h.recorded_at<%s)) AS traded
-        FROM public.availability_observation o
+        FROM wanted w JOIN public.availability_observation o ON o.id=w.id
         JOIN public.availability_run r ON r.id=o.run_id AND r.settings->>'version'='markets-2'
         LEFT JOIN public.market_opportunity_revision m ON m.run_id=o.run_id
-            AND m.id::text=o.original#>>'{markets,revision_id}'
+            AND m.id=CASE WHEN o.original#>>'{markets,revision_id}' ~ '^[1-9][0-9]{0,17}$'
+                THEN (o.original#>>'{markets,revision_id}')::bigint END
         LEFT JOIN public.verified_paper_attempt p ON p.observation_id=o.id AND p.run_id=o.run_id
         LEFT JOIN public.ev_experiment_game g ON g.id=p.game_id
         LEFT JOIN public.ev_experiment_task t ON t.game_id=p.game_id AND t.checkpoint='outcome'
         LEFT JOIN public.ev_experiment_record proof ON proof.id=p.grade->>'outcome_id'
             AND proof.game_id=p.game_id AND proof.kind='outcome'
-        WHERE o.run_id=ANY(%s::uuid[]) OR (o.committed_at>=%s AND o.committed_at<%s)
-            OR p.status='filled'
         ) scoped WHERE offered OR admitted OR traded ORDER BY id""",
-        (start, stop) * 4 + (periods, start, stop))
+        ([str(row["id"]) for row in revisions],) + (start, stop) * 7)
     if any(row["revision"] is None for row in members):
         raise SelectionError("Paper comparison evidence is incomplete. Inspect the saved record in Support.")
     grades = _bounded(db, """SELECT id::text,observation_id::text,recorded_at,grade
@@ -173,6 +184,16 @@ def read(db, *, start=None, end=None, page=1, filters=None, panel="decisions", c
         raise SelectionError("Paper Trading needs migration 172. Earlier evidence is available in Support.")
     at = db.execute("SELECT transaction_timestamp() AS at").fetchone()["at"]
     first, stop = dates(start, end, at)
+    # The default is up to a week of complete UTC dates. Never trim an
+    # explicit start or silently return a partial day.
+    if start is None:
+        overflow = db.execute("""SELECT observed_at FROM public.market_opportunity_revision m
+            JOIN public.availability_run r ON r.id=m.run_id WHERE r.settings->>'version'='markets-2'
+            AND observed_at>=%s AND observed_at<%s ORDER BY observed_at DESC OFFSET %s LIMIT 1""",
+            (first, stop, MAX_ROWS)).fetchone()
+        if overflow:
+            next_day = overflow["observed_at"].astimezone(timezone.utc).date() + DAY
+            first = min(stop - DAY, datetime.combine(next_day, time.min, tzinfo=timezone.utc))
     interval = dict(start=first.date().isoformat(), end=(stop - DAY).date().isoformat(), time_zone="UTC")
     runs, gaps = coverage(db, first, stop)
     periods, revisions, members, grades = _membership(db, first, stop)

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -87,9 +88,31 @@ def _head_headers(raw, code):
     return headers
 
 
-def _fingerprint(file):
+def backup_parts(key, size):
+    """Keep the original key for part zero. The sidecar covers the whole ciphertext."""
+    if size > MAX_OBJECT_BYTES and not (key.startswith('databases/') and key.endswith('.dump.cms')):
+        raise R2StorageError('Only encrypted database backups support multiple objects')
+    if size < 0 or size > 64_000_000_000:
+        raise R2StorageError('Backup exceeds the maximum allocation')
+    yield key, min(size, MAX_OBJECT_BYTES)
+    for offset in range(MAX_OBJECT_BYTES, size, MAX_OBJECT_BYTES):
+        yield f'{key}.part-{offset // MAX_OBJECT_BYTES:04d}', min(size - offset, MAX_OBJECT_BYTES)
+
+
+class _BackupStream:
+    def __init__(self, output):
+        self.output = output
+        self.digest = hashlib.sha256()
+
+    def write(self, chunk):
+        self.digest.update(chunk)
+        if self.output is not None:
+            self.output.write(chunk)
+
+
+def _fingerprint(file, limit=MAX_OBJECT_BYTES):
     details = os.fstat(file.fileno())
-    if not stat.S_ISREG(details.st_mode) or not 0 <= details.st_size <= MAX_OBJECT_BYTES:
+    if not stat.S_ISREG(details.st_mode) or not 0 <= details.st_size <= limit:
         raise R2StorageError('R2 upload requires a regular file within the single-object size limit')
     size_and_mtime = (details.st_size, details.st_mtime_ns)
     digest = hashlib.file_digest(file, 'sha256').hexdigest()
@@ -245,25 +268,65 @@ class R2Storage:
             raise R2StorageError('R2 download could not be streamed') from None
         return digest.hexdigest(), size
 
+    def _backup(self, key, file, size, source):
+        """Retry each immutable part from the same sealed spool, including after a lost response."""
+        if shutil.disk_usage(source.parent).free < MAX_OBJECT_BYTES + 6_000_000_000:
+            raise R2StorageError('Insufficient backup staging space')
+        for name, length in backup_parts(key, size):
+            with tempfile.TemporaryFile(dir=source.parent) as part:
+                remaining = length
+                while remaining:
+                    chunk = file.read(min(remaining, CHUNK_BYTES))
+                    if not chunk:
+                        raise R2StorageError('Truncated backup spool')
+                    remaining -= part.write(chunk)
+                part.seek(0)
+                digest, _ = _fingerprint(part)
+                self._put(name, part, digest)
+
+    def _read_backup(self, key, expected_sha256, output=None, *, size=None):
+        # Off-host clients can have just a trusted digest. Stop at the
+        # matching complete digest or a short final segment. Never publish
+        # partial content, even if a remote segment has the right length.
+        stream = _BackupStream(output)
+        total = 0
+        for name, limit in backup_parts(key, size if size is not None else 64_000_000_000):
+            _, length = self._download(name, output=stream, limit=limit)
+            total += length
+            if stream.digest.hexdigest() == expected_sha256 or length != MAX_OBJECT_BYTES:
+                break
+        return stream.digest.hexdigest(), total
+
     def put_verified(self, source: Path, key: str) -> dict:
         """Create or confirm an immutable object, then hash a full GET."""
         key = _key(key)
         try:
             descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(descriptor, 'rb') as file:
-                sha256, source_identity = _fingerprint(file)
-                self._put(key, file, sha256)
+                size = os.fstat(file.fileno()).st_size
+                segmented = size > MAX_OBJECT_BYTES
+                if segmented:
+                    list(backup_parts(key, size))
+                sha256, source_identity = _fingerprint(file, size)
+                if segmented:
+                    self._backup(key, file, size, source)
+                else:
+                    self._put(key, file, sha256)
                 _check_source(file, source_identity)
         except OSError:
             raise R2StorageError('Local R2 upload source could not be read') from None
-        actual = self._download(key, limit=source_identity[0])
+        actual = (self._read_backup(key, sha256, size=size) if segmented
+                  else self._download(key, limit=source_identity[0]))
         if actual != (sha256, source_identity[0]):
             raise R2StorageError('R2 object differs from the local source')
         return _receipt(key, sha256, actual[1])
 
     def verify_object(self, key: str, expected_sha256: str, expected_size: int, *, etag=None) -> None:
         """Hash the current object without making a local copy."""
-        actual = self._download(_key(key), limit=expected_size, etag=etag)
+        if expected_size > MAX_OBJECT_BYTES and etag is None:
+            actual = self._read_backup(_key(key), expected_sha256, size=expected_size)
+        else:
+            actual = self._download(_key(key), limit=expected_size, etag=etag)
         if actual != (expected_sha256, expected_size):
             raise R2StorageError('R2 object does not match its verified SHA-256 and size')
 
@@ -275,7 +338,10 @@ class R2Storage:
         destination = Path(destination)
         try:
             with tempfile.NamedTemporaryFile(prefix='.predict-restore-', dir=destination.parent) as output:
-                sha256, size = self._download(key, output=output)
+                if key.startswith('databases/') and key.endswith('.dump.cms'):
+                    sha256, size = self._read_backup(key, expected_sha256, output)
+                else:
+                    sha256, size = self._download(key, output=output)
                 if sha256 != expected_sha256:
                     raise R2StorageError('R2 restore digest did not match')
                 output.flush()

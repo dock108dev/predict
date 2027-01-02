@@ -39,6 +39,22 @@ revision, scheduling, comparison and conversion pages are retired.
 
 ## Diagnose a gap
 
+Check **Admin → Preferences → Paper Trading** or the Support summary for
+the active backlog, oldest due work, last committed consumption, completed
+comparison and automatic continuation. A new period can be waiting for its
+first publication. A 30-second delay, halted delivery or storage refusal
+precludes Ready even with a fresh worker. Check affected venues and open
+holds before interpreting a quiet interval.
+
+The daily storage rate uses the oldest sample between an hour and seven
+days ago. Ten-minute samples include retained delivery pages, SQL usage
+and filesystem free space. A slower disk or SQL rate cannot hide faster
+Paper growth. A warning appears below 30 projected days, below 10% of SQL
+capacity in spare bytes (up to 8 GiB), or at 75% queue use. Check the
+[allocation](main-storage.md#allocation-and-rollover), the latest verified
+backup and peak staging space. A falling database or disk reading can reflect
+vacuum or a completed transfer. Check again across ordinary maintenance.
+
 1. Check the worker timestamp, collection state, source holds and open
    reservations. **Paper capacity** reports shared admission room. Delivery
    sits inside the decision pool. A forecast grants no permission to increase

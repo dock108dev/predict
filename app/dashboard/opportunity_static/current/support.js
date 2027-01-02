@@ -1,4 +1,4 @@
-import {paperStatus,checkStatus,watchPaperState} from './paper-review.js';
+import {paperStatus,checkStatus,watchPaperState,progressSummary} from './paper-review.js';
 import {byId, label, link, money, node, pairs, pct, readJSON, recordedDetails} from './workspace-ui.js';
 import {resultCollection} from './support-result.js';
 import {paperExecution} from './novig-paper-result.js';
@@ -49,6 +49,7 @@ const status = watchPaperState(s => {
     if (s.enabled) current.append(' · New checks ' + checkStatus(s).toLowerCase());
     current.append(node('br'), 'Checked ' + utc(s.as_of));
     if (s.worker_at) current.append(node('br'), 'Worker update ' + utc(s.worker_at));
+    if (s.pipeline) current.append(node('p',progressSummary(s.pipeline)));
     if (s.delivery_delayed) current.append(node('br'), 'Delivery is at least 30 seconds behind.');
     for (const warning of s.blockers) current.append(node('br'), warning);
     if ((s.enabled || s.legacy) && s.expected_run) {
@@ -247,8 +248,10 @@ async function lookupEvidence() {
       const s = data.storage;
       const mib = bytes => (bytes / 1048576).toFixed(2) + ' MiB';
       article('Shared paper evidence storage',
-        node('p', 'Delivery is part of the decision pool. Forecasts cannot authorize spending or activation.'),
-        facts({'Decision room':mib(s.decision.remaining_bytes), 'Delivery room':mib(s.delivery.remaining_bytes),
+        node('p', 'Live delivery counts pending work. Allocated storage also includes stopped periods and reusable pages.'),
+        facts({'Decision usage':mib(s.decision.used_bytes), 'Decision room':mib(s.decision.remaining_bytes),
+          'Live delivery':mib(s.delivery.used_bytes), 'Delivery room':mib(s.delivery.remaining_bytes),
+          'Allocated delivery':mib(s.physical_delivery_bytes), 'Window usage':mib(s.windows.used_bytes),
           'Window room':mib(s.windows.remaining_bytes), 'Outstanding reservations':mib(s.reservations),
           'Oldest pending':s.oldest_pending || 'None recorded', 'Limiting pool':s.limiting_pool,
           'Estimated additional fills':s.forecast_fills?.join('–') || 'Unavailable until ten purchases and a day of attempts'}),

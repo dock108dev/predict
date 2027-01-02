@@ -222,6 +222,18 @@ class SupportIntegration(LatestBoardFixture):
                 await expect(page.locator("#evidence")).to_contain_text(
                     "Outstanding reservations"
                 )
+                for width in (1280, 320):
+                    await page.set_viewport_size({"width": width, "height": 844})
+                    await expect(page.locator(".support-summary")).to_contain_text(
+                        "Last consumed"
+                    )
+                    await expect(page.locator("#evidence")).to_contain_text(
+                        "Allocated delivery"
+                    )
+                    assert (
+                        await page.locator("body").evaluate("body => body.scrollWidth")
+                        <= width
+                    )
                 await page.locator("#identity").fill(
                     row["observed_at"].astimezone(timezone.utc).date().isoformat()
                 )

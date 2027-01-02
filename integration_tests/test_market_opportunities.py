@@ -101,8 +101,8 @@ class MarketOpportunities(LatestBoardFixture):
             prior = db.execute('SELECT * FROM market_delivery').fetchall()
             assert len(prior) == 1
             head = db.execute('SELECT book,record,snapshot_id FROM native_trading_offer').fetchone()
-            for guard, reason in [(patch.object(storage, 'SQL_BYTE_CAP', 1), 'delivery_ValueError'),
-                                  (patch.object(storage, 'require_disk_space', disk_guard), 'delivery_BudgetStop'),
+            for guard, reason in [(patch.object(storage, 'SQL_BYTE_CAP', 1), 'decision_capacity'),
+                                  (patch.object(storage, 'require_disk_space', disk_guard), 'decision_capacity'),
                                   (patch.object(market_delivery, 'PACKET_LIMIT', 1), 'delivery_record_capacity')]:
                 with db.transaction(force_rollback=True), guard:
                     at = now()

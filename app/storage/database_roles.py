@@ -138,6 +138,9 @@ def _grant_policy(db):
         grant_updates(db, 'public', 'availability_run', ('current_rule_id',), WEB)
         grant_updates(db, 'public', 'market_opportunity_revision', ('corroboration','admission_faults','evidence_id'), COLLECTOR)
         grant(db, 'INSERT', 'public', ('paper_game_claim',), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.paper_reference') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT', 'public', ('paper_reference', 'paper_storage_sample'), COLLECTOR)
+        grant_updates(db, 'public', 'availability_observation', ('cohort_complete',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.market_delivery') IS NOT NULL AS present").fetchone()['present']:
         for role in (WEB, COLLECTOR):
             grant(db, 'INSERT', 'public', ('market_delivery', 'market_delivery_gap'), role)
@@ -387,6 +390,8 @@ def rollback(db):
                 _revoke_updates(db, 'public', table, columns, WEB)
         db.execute(sql.SQL('''REVOKE INSERT (id,feed,receipt_day,received_at,bytes,body)
             ON public.odds_archive_stage FROM {}''').format(sql.Identifier(COLLECTOR)))
+        if db.execute("SELECT to_regclass('public.paper_reference') IS NOT NULL AS present").fetchone()['present']:
+            _revoke_updates(db, 'public', 'availability_observation', ('cohort_complete',), COLLECTOR)
         _revoke_updates(db, 'public', 'odds_archive_usage', ('staged_bytes',), COLLECTOR)
         for table, columns in {
             'odds_archive_stage': ('batch_id',),

@@ -1,6 +1,9 @@
 """Durable claims, bounded verification, interruption and coverage accounting."""
 from datetime import timedelta
 
+import logging
+
+import psycopg
 from psycopg.types.json import Jsonb
 
 from app.collection.current_storage_policy import require_sql_runway
@@ -183,6 +186,8 @@ def maintain(db):
     from app.collection.runtime_status import read_quote_lanes
     from app.comparison.native_observation import REST_LANES, PMUS_STREAM_LANE, confirmed_after_lane_interruption
 
+    from . import paper_health
+
     ledger.reconcile(db)
     with db.transaction():
         run = db.execute("""SELECT id,started_at,worker_at,clock_timestamp() AS at FROM public.availability_run
@@ -191,6 +196,11 @@ def maintain(db):
             return
         at, rid = run['at'], run['id']
         since = run['worker_at'] or run['started_at']
+        try:
+            with db.transaction():
+                paper_health.sample(db, at)
+        except (OSError, psycopg.Error) as error:
+            logging.getLogger(__name__).warning('Paper storage sample failed (%s)', type(error).__name__)
         if at - since > timedelta(seconds=HEARTBEAT_SECONDS):
             ledger.gap(db, run, 'all', 'worker_offline', since=since)
         db.execute("""UPDATE public.availability_observation SET disposition='interrupted',

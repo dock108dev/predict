@@ -23,7 +23,7 @@ class Policy(unittest.TestCase):
         self.assertEqual(LOCAL_SQL_BYTE_CAP, 2 * GIB)
 
     def test_database_ceiling_requires_a_supported_gib_value(self):
-        for gib in (2, 3, 4, 16):
+        for gib in (2, 3, 4, 16, 80):
             self.assertEqual(database_byte_cap(str(gib)), gib * GIB)
         self.assertEqual(database_byte_cap('4.5'), 4 * GIB + GIB // 2)
         self.assertEqual(database_byte_cap('4.75'), 4 * GIB + 3 * GIB // 4)

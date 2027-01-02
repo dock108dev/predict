@@ -1,5 +1,7 @@
 # Paper Trading admission under load
 
+> Historical experiment under the original study limits. See the [current allocation and recovery rules](main-storage.md#allocation-and-rollover) for migration 174 onward.
+
 Two replays stopped at **765 and 760 new purchases** after 81 historical purchases each. The decision pool refused the next two-member comparison while optional summaries and delivery still had capacity. Keep current limits in place pending an authorized host check. The replay supplies no evidence of actual server headroom.
 
 ## First refusal

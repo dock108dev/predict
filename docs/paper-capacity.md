@@ -1,5 +1,7 @@
 # Paper Trading capacity and storage
 
+> Historical experiment under the original study limits. See the [current allocation and recovery rules](main-storage.md#allocation-and-rollover) for migration 174 onward.
+
 Keep supplemental early checks off. In one synthetic burst, 12 additional early lines cost either one additional sportsbook object or 12, depending on which games they belong to. In both cases they needed 24 more Kalshi reads. The bulk sizing experiment fell below 96 MiB only after vacuum. With the [real admission guard](paper-admission.md) and 81 historical purchases, two mixed replays refused the next comparison at 841 and 846 total purchases. Keep activation, additional spending and any allocation change with the owner. No production observation or external provider call contributed to these measurements.
 
 ## What the collector does

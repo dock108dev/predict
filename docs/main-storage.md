@@ -21,11 +21,49 @@ At most four changed cohorts per game can use the verification ledger. A cohort 
 
 ## Allocation and rollover
 
-The pre-implementation shared allocation sample left about 965 MiB out of 4.75 GiB. Existing observation storage was 74,391,552 bytes, including 72,359,936 in PostgreSQL large-value storage. The old writer retained 340 to 1,412 observations per complete or partial UTC date in the five-date sample. A separate board pool remains untouched.
+Migration 174 uses 90% of the configured shared SQL allowance as the outer
+Paper ceiling. On the hosted 80 GiB profile this leaves 8 GiB outside Paper,
+caps optional windows at 1 GiB and allows up to 71 GiB for retained decisions,
+delivery pages and promises to finish work. The separate 8 GiB board retains
+its 4 GiB logical snapshot allowance. All writers still share the actual SQL
+and disk guards. Check that free space exceeds twice the database size on
+both volumes before migration and allow for staging, WAL, backup rotation,
+other workloads and the 1 GiB disk floor. The smaller local profiles scale down.
 
-The admission limit is **128 MiB across all main-first runs**, roughly 13% of that headroom. Replay below supports 32 MiB for optional summaries and 96 MiB for decisions. The shared SQL and disk guards still apply with additional runway of 192 MiB for optional writes and 96 MiB for decisions. Optional measurement failure leaves frozen decisions reportable with explicit gaps. A failed mandatory reservation abstains before enrollment. Tracked physical growth includes indexes and large values. Charge the greater of shared ledger growth since migration and retained main-first bytes plus row allowance, then add dedicated tables and outstanding checks, execution and late-response reservations. The reservation and cohort insert commit together. Transient page allocations, ongoing control writes and future grade corrections still require separate headroom. This is a hard admission budget, not a filesystem quota.
+Count physical heap, TOAST and index pages, including stopped deliveries.
+Shared tables charge growth from their installation baseline. SQL counts
+all pages. Reserve before enrollment under the admission lock, including
+outstanding results, late receipts, execution and closing evidence. Save the
+choice and mark its whole cohort complete atomically. Old choices retain
+the ledger join. A missing late receipt keeps its own reservation. Optional
+summaries yield first. Neither exhaustion of that pool nor a failed summary
+requires a new period.
 
-No timer deletes protected evidence. Past windows stop changing and require no cleanup transaction. A failed transaction rolls back its whole update. A restart reads the last committed window. Stop and Start do not reset the allocation. At exhaustion, measurements or admissions remain unavailable until capacity is genuinely available under the same checks. Review archival and retention separately before any rollover that would retire protected data. Recheck the [coordinated backup](odds-archive-operations.md#coordinated-daily-protection) and host staging allowance before rollout.
+Active delivery uses the smaller of 512 MiB and 1/16 of shared SQL. Charge
+witness length, keys and 1 KiB per packet or timer. Leave a 4 MiB packet
+margin. Committed consumption returns queue space immediately, even if
+PostgreSQL reuses the pages later. Ingress reserves 96 MiB plus the ordinary
+SQL allowance. Draining checks a smaller 24 MiB margin and still enforces the
+physical guards. A stopped owner retains its evidence outside active delivery.
+
+For new excluded detections the insert trigger shares large sportsbook
+references by SHA-256 of PostgreSQL JSONB text. It compares the reconstructed
+input before saving the smaller projection. The archive is insert-only for
+the collector. Read complete originals through `paper_revision_evidence`,
+which verifies the digest on retrieval and keeps old rows and linked
+admissions readable. No sweep or backfill is needed. Partition drops would
+lose protected decisions. Rewriting live tables for vacuum would add a lock
+and a second copy without reducing the retained data. Let ordinary vacuum
+reuse transient pages. Never delete history to make an admission fit.
+
+For sizing, measure physical deltas over a complete slate including low-fill
+hours, divide by elapsed days and compare with both free allocations after
+holds. Check [backup overlap](odds-archive-operations.md#coordinated-daily-protection)
+separately. For a controlled replay run `scripts/benchmark_paper_admission.py`
+through the disposable SQL harness with `PREDICT_ADMISSION_COUNT=1000`.
+Verify the before/after restore fingerprints and outstanding reservations.
+Repeat mixed publication with `PREDICT_MARKETS_MIXED=focused` and
+`PREDICT_MARKETS_REVIEWER=1`. A purchase count cannot bound revision volume.
 
 ## Disposable PostgreSQL 16 replay
 

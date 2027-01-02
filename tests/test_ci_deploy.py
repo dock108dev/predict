@@ -331,7 +331,7 @@ def test_failed_migration_command_after_commit_cannot_restart_older_roles(releas
     assert installed.read_text() == image_env(previous)
 
 
-@pytest.mark.parametrize("cap", ["4.5", "4.75", "16"])
+@pytest.mark.parametrize("cap", ["4.5", "4.75", "16", "80"])
 def test_guarded_release_accepts_shared_bounded_sql_increase(release_host, cap):
     _, _, installed, _, run = release_host
     result, commands = run(

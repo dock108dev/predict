@@ -156,7 +156,7 @@ class MainMeasurements(LatestBoardFixture):
             assert measures._charge(db) >= 3*measures.RESULT_LIMIT
             db.execute("""UPDATE public.availability_observation
                 SET result=result || '{"sportsbook":{},"exchange":{}}'::jsonb""")
-            assert measures._charge(db) < 3*measures.RESULT_LIMIT
+            assert measures._holds(db)[0] == 0
 
     async def test_exclusion_is_sampled_once_without_invalidating_unrelated_games(self):
         at = KICKOFF-timedelta(minutes=10)
@@ -307,7 +307,7 @@ class MainMeasurements(LatestBoardFixture):
             assert pools['decision']['used_bytes'] == measures._charge(db)
             assert pools['decision']['limit_bytes'] + pools['windows']['limit_bytes'] == measures.BUDGET
             assert pools['decision']['used_bytes'] == (
-                pools['retained_bytes'] + pools['reservations'] + pools['delivery']['used_bytes'])
+                pools['retained_bytes'] + pools['reservations'] + pools['physical_delivery_bytes'])
             assert pools['delivery']['limit_bytes'] == market_delivery.DELIVERY_LIMIT
             with patch.object(market_delivery, 'DELIVERY_LIMIT', pools['delivery']['used_bytes']):
                 pressure = measures.reviewer_storage(db)

@@ -17,8 +17,12 @@ checks. This grants no Live access. An explicitly stopped period needs Enable.
 
 **New checks · Blocked** means the current period cannot admit comparisons.
 The service can start a fresh period automatically after the known
-reference lookup failure or a drained capture that hit the delivery limit.
-It preserves the original gap and waits for new publications.
+reference lookup failure or after a recoverable storage or capture
+interruption. A consumer can first finish the intact prefix without HTTP.
+It preserves the original gap and waits for new publications. After a day
+of activity the service can also open a new period at a quiet boundary to
+keep exports manageable. Earlier checks still count against repeat attempts.
+Filters span periods. Refresh before using Stop if the period changed.
 See [delivery recovery](markets-experiment.md#a-period-with-a-recorded-delivery-halt)
 for eligibility and exceptions. Open the dated halt link for the exact
 period in [Support](paper-support.md#diagnose-a-gap).
@@ -43,7 +47,9 @@ times. A pause or outage still requires a new accepted page.
 
 ## Population and clocks
 
-The default range covers today and the previous six UTC days. Both dates
+The default includes today and up to six prior UTC dates. When more than
+20,000 revisions would match, it skips whole older dates and displays the
+range actually loaded. An explicit start stays fixed. Both dates
 are inclusive, from midnight on the first date up to midnight after the
 last. Choose up to 366 days. Each bounded input accepts up to 20,000 rows.
 A larger scope requires a shorter range. Missing coverage cannot establish
@@ -260,7 +266,7 @@ Keep unmatched entries unresolved and retain the copy privately.
 
 1. Keep release, collection and activation under owner control. Inventory the current and stopped run IDs, settings, latest delivery cursors, pending checks and executions, outstanding charge reservations, fills and grade versions. Save a consistent export and verify an isolated restore of the coordinated backup, grants, source pauses, Stop and account ledgers. Check [space for staging and recovery](paper-capacity.md).
 2. Use the existing [maintenance and grants procedure](postgresql-roles.md) through migration 172. It adds rule history, occurrence claims, evidence links and guards. It neither starts work nor backfills or rewrites older decisions. Upgrade the reader, publisher, collector and grader together before enabling Paper Trading. An earlier schema can still show legacy studies. A stale worker cannot safely operate the reviewer.
-3. Migration 173 adds optional, bounded first-failure context to the existing delivery gap. Use authorized maintenance for a pending migration. The earlier class-only record remains valid. No worker can restore the missing interval. Follow the [read-only preflight, isolated inspection and recovery checks](markets-experiment.md#a-period-with-a-recorded-delivery-halt). Check current authority, earlier schedules and unresolved work. Stop an earlier owner only with explicit approval. An existing immutable retirement cutoff must elapse. Keep the corresponding holds and execution safeguards in place. Verify outstanding reservations against the ledger, check unresolved overlapping games and verify worker health before manual re-enablement. Retain earlier fills under their original policy. Existing occurrence claims continue across Stop and re-enable. Distinct rematches need separate occurrence evidence.
+3. Migration 173 adds optional, bounded first-failure context to the existing delivery gap. Migration 174 adds the [online reference archive, progress clocks and indexes](main-storage.md#allocation-and-rollover). Confirm all migration checksums and the split grants. Verify a reconstructed detection and the original admission or exclusion, retained purchases, late holds, grade versions and the consumed frontier on an isolated restore. Use authorized maintenance for a pending migration. The earlier class-only record remains valid. No worker can restore the missing interval. Follow the [read-only preflight, isolated inspection and recovery checks](markets-experiment.md#a-period-with-a-recorded-delivery-halt). Check current authority, earlier schedules and unresolved work. Stop an earlier owner only with explicit approval. An existing immutable retirement cutoff must elapse. Keep the corresponding holds and execution safeguards in place. Verify outstanding reservations against the ledger, check unresolved overlapping games and verify worker health before manual re-enablement. Retain earlier fills under their original policy. Existing occurrence claims continue across Stop and re-enable. Distinct rematches need separate occurrence evidence.
 4. To verify operation, check disk, SQL, backup headroom, account entitlement, reserves, source health and normal Markets cadence. Keep [account verification](https://github.com/dock108dev/predict/issues/204) separate. No additional paid early review is enabled.
 5. To roll back with owner approval, target Stop at the current period, reconcile outstanding work without crossing a halt, verify that sends and fills cease, and retain compatible readers, grading and export for protected evidence. Do not drop columns, unlink proofs, restore over newer decisions or run an older collector against active reviewer work. If a chain is damaged, preserve the last contiguous cursor and gap, investigate on an isolated restore and reconcile uncertain requests before any restart.
 

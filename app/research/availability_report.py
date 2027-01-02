@@ -1031,7 +1031,7 @@ def snapshot(db, run_id, *, cut=None):
             # The ledger already carries its own version history and incidents.
             report.pop("reviewer", None)
             archive.writestr("context.json", json.dumps(report, ensure_ascii=False, allow_nan=False))
-            with archive.open("opportunities.csv", "w") as sink, read(
+            with archive.open("opportunities.csv", "w", force_zip64=True) as sink, read(
                 db, run_id=run_id, export=True
             ) as rows:
                 copyfileobj(rows, sink)
