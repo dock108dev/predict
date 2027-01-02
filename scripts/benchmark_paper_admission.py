@@ -94,7 +94,8 @@ def publish_wave(db, run, mode, slate, price):
         references[offers[0]["game_link"]["sgo_event_id"]] = rows
     with db.transaction():
         delivery._capture(
-            db, run, at, delivery._append, "exchange", "kalshi", heads, references, mode
+            db, run, at, delivery._append, source="exchange", lane="kalshi",
+            members=heads, references=references, mode=mode,
         )
     with db.transaction():
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")

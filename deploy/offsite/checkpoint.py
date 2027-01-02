@@ -19,8 +19,10 @@ import zipfile
 
 if __package__:
     from . import database, odds
+    from .r2_storage import backup_parts
 else:
     import database
+    from r2_storage import backup_parts
     import odds
 
 
@@ -68,7 +70,7 @@ def check_budget(root, storage, key, size, *, objects=None, limit=None):
     if objects is None:
         objects = storage.inventory()
     total = sum(objects.values())
-    for name, length in ((key, size), (database.checksum_key(key),
+    for name, length in (*backup_parts(key, size), (database.checksum_key(key),
                                         len(database.checksum_payload(key, "0" * 64, size)))):
         # An uncertain prior PUT may already occupy the bytes. put_verified
         # still checks exact content on retry.
@@ -204,7 +206,7 @@ def snapshot(root, day, seconds):
 
         try:
             query("SET statement_timeout='10s'; SET lock_timeout='1s'; "
-                  "SET idle_in_transaction_session_timeout='600s'; SET timezone='UTC'; SELECT 1")
+                  "SET idle_in_transaction_session_timeout='1800s'; SET timezone='UTC'; SELECT 1")
             with timed(seconds, "inventory"):
                 token, stamp, before, blobs = stable_inputs(root, day, query)
             with timed(seconds, "originals"):
@@ -220,7 +222,7 @@ def snapshot(root, day, seconds):
             fingerprints = {}
             # Full-table JSON conversion and hashing can exceed the short
             # control-query limit. The lock and overall capture limits remain.
-            query("SET LOCAL statement_timeout='45s'; SELECT 1")
+            query("SET LOCAL statement_timeout='300s'; SELECT 1")
             for table in TABLES:
                 with timed(seconds, f"hash_{table}"):
                     count, digest = query(f"""

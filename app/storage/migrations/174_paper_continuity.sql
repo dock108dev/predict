@@ -68,9 +68,16 @@ CREATE INDEX paper_revision_clock ON public.market_opportunity_revision(observed
 CREATE INDEX paper_observation_clock ON public.availability_observation(committed_at);
 CREATE INDEX paper_result_clock ON public.availability_observation(run_id,persisted_at DESC)
     WHERE persisted_at IS NOT NULL AND result ?& ARRAY['exchange','sportsbook'];
+-- A decision commits once for the whole cohort. Existing rows retain
+-- the original join-based fallback. No backfill or rewrite is needed.
+ALTER TABLE public.availability_observation ADD COLUMN cohort_complete boolean NOT NULL DEFAULT false;
+CREATE INDEX paper_open_cohort ON public.availability_observation(run_id,episode,id)
+    WHERE NOT cohort_complete;
 CREATE INDEX paper_reserve_check ON public.availability_observation(run_id,episode,id)
-    WHERE persisted_at IS NULL OR disposition='confirmed' OR
+    WHERE persisted_at IS NULL OR (disposition='confirmed' AND NOT cohort_complete) OR
         (disposition IN ('interrupted','stopped','late','inconclusive')
          AND NOT coalesce(result ?& ARRAY['exchange','sportsbook'],false));
 CREATE INDEX paper_reserve_execution ON public.verified_paper_attempt(run_id,observation_id)
     WHERE status IN ('waiting','checking','filled') OR (claimed_at IS NOT NULL AND execution IS NULL);
+CREATE INDEX paper_revision_member ON public.availability_observation
+    ((original#>>'{markets,revision_id}')) WHERE original ? 'markets';

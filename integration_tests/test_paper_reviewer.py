@@ -122,7 +122,12 @@ class PaperReviewer(LatestBoardFixture):
             first, = db.execute('SELECT * FROM market_opportunity_revision').fetchall()
             assert first['corroboration'] and not first['purchase_range']
             assert first['original']['markets']['local']=='consistent'
+            assert first['reference_digest'] is not None
             bad = db.execute('SELECT evidence FROM paper_revision_evidence').fetchone()['evidence']
+            assert local_check(bad, first['observed_at']) == 'consistent'
+            with self.assertRaisesRegex(Exception, 'damaged paper reference'):
+                db.execute("""SELECT public.restore_paper_reference(original,reference_digest,'{}')
+                    FROM market_opportunity_revision""").fetchone()
             bad['markets']['fee']='100'
             assert local_check(bad,first['observed_at'])=='contradiction'
             update_offer(db,2,'.50','1')
@@ -631,7 +636,8 @@ class DeliveryRecovery(LatestBoardFixture):
                 assert market_opportunities.maintain(db)
             after = main_measurements.reviewer_storage(db)
             assert after['delivery'] == before['delivery'] and after['decision'] == before['decision']
-            assert 0 < after['delivery']['used_bytes'] <= after['decision']['used_bytes']
+            assert after['delivery']['used_bytes'] == market_delivery.queue_usage(db)['bytes']
+            assert after['delivery']['used_bytes'] < after['physical_delivery_bytes'] <= after['decision']['used_bytes']
             assert after['delivery']['remaining_bytes'] and after['decision']['remaining_bytes']
             assert retained(db) == original
             with db.transaction():
@@ -647,6 +653,50 @@ class DeliveryRecovery(LatestBoardFixture):
             db.execute('UPDATE data_runtime SET heartbeat_at=clock_timestamp()')
             assert paper_control.ensure_running(db) is None
             assert str(availability.active_run(db)['id']) == new
+
+    async def test_transient_consumer_retries_same_prefix_and_capture_preserves_gap(self):
+        import errno
+        from unittest.mock import patch
+        import psycopg
+        from app.storage import market_delivery, availability_jobs, paper_health
+
+        with self.connect() as db:
+            rid, packets = self.queue(db, 18)
+            with patch.object(market_delivery, '_apply', side_effect=psycopg.errors.LockNotAvailable()):
+                assert market_opportunities.maintain(db)
+            assert self.positions(db, rid) == (packets[15]['id'], packets[-1]['id'])
+            assert not market_delivery.blocked(db, rid)
+            with patch.object(paper_health, 'sample', side_effect=OSError()):
+                availability_jobs.maintain(db)
+            with patch.object(market_delivery, '_snapshot', side_effect=OSError(errno.EAGAIN, 'retry')):
+                market_delivery.revalue(db, now(), 'sportsbook')
+            assert not paper_control.ensure_running(db)
+            assert market_opportunities.maintain(db)
+            assert market_delivery.drained(db, rid)
+            assert db.execute('SELECT reason FROM market_delivery_gap').fetchone()['reason'] == 'delivery_transient'
+            new = paper_control.ensure_running(db)
+            assert new and new != rid
+            assert not availability_checks.claim_event(db)
+
+    async def test_capture_then_disk_refusal_must_seal_before_successor(self):
+        from unittest.mock import patch
+        from app.storage import market_delivery
+        from app.collection import current_storage_policy as policy
+        from app.collection.odds_http import BudgetStop
+
+        with self.connect() as db:
+            rid, packets = self.queue(db, 19)
+            with patch.object(market_delivery, 'DELIVERY_LIMIT', 1):
+                market_delivery.revalue(db, now(), 'sportsbook')
+            with patch.object(policy, 'require_disk_space', side_effect=BudgetStop('current_observation_disk_free_floor')):
+                assert market_opportunities.maintain(db)
+                assert self.positions(db, rid) == (packets[15]['id'], packets[-1]['id'])
+                assert not paper_control.ensure_running(db)
+            assert market_opportunities.maintain(db)
+            assert market_delivery.drained(db, rid)
+            new = paper_control.ensure_running(db)
+            assert new and new != rid and not paper_control.ensure_running(db)
+            assert not availability_checks.claim_event(db)
 
     async def test_budget_rollback_retries_prefix_before_reopening(self):
         from unittest.mock import patch
@@ -750,6 +800,28 @@ class DeliveryRecovery(LatestBoardFixture):
             update_offer(db, 1, '.48', '51')
             await self.fill(db, new)
 
+    async def test_growth_without_fills_and_active_wait_survive_reconnect(self):
+        from app.storage import paper_health
+
+        with self.connect() as db:
+            rid, _ = self.queue(db, 17)
+            db.execute('TRUNCATE paper_storage_sample')
+            db.execute("UPDATE market_delivery SET accepted_at=now()-interval '35 seconds'")
+            db.execute("UPDATE availability_run SET worker_at=now()")
+            with db.transaction():
+                db.execute('SET LOCAL ROLE predict_collector')
+                paper_health.sample(db, now()-timedelta(days=1))
+            db.execute('UPDATE paper_storage_sample SET paper_bytes=paper_bytes-1048576')
+        with self.connect() as db, db.transaction():
+            db.execute('SET LOCAL ROLE predict_web')
+            state = paper_control.read(db)
+            pipeline = state['pipeline']
+            assert state['expected_run'] == rid and state['worker'] == 'fresh'
+            assert state['delivery_delayed'] and not state['can_proceed']
+            assert pipeline['packets'] == 1 and pipeline['age_seconds'] >= 35
+            assert pipeline['growth']['daily_bytes']['paper_bytes'] >= 1048500
+            assert pipeline['growth']['days_left'] is not None
+
     async def test_slow_turn_preserves_order_and_compact_interruption(self):
         from unittest.mock import patch
         from app.storage import market_delivery
@@ -775,7 +847,9 @@ class DeliveryRecovery(LatestBoardFixture):
             assert not availability_checks.claim_event(db)
             assert market_opportunities.maintain(db)
             assert market_delivery.drained(db, rid)
-            assert not paper_control.read(db)['delivery_delayed']
+            status = paper_control.read(db)
+            assert not status['delivery_delayed']
+            assert status['pipeline']['consumed_at'] and not status['pipeline']['packets']
             assert {r['close_reason'] for r in db.execute('SELECT close_reason FROM market_opportunity_revision')} == {
                 'reference_interrupted'}
 

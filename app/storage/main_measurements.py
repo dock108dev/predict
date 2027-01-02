@@ -42,13 +42,14 @@ def _windows(db):
 def _holds(db):
     # Only unresolved work can require future writes. Avoid sorting and
     # expanding the entire lifetime ledger on every consumer acknowledgement.
-    row = db.execute("""WITH review AS (
+    from . import paper_health
+    query = """WITH review AS (
         SELECT id FROM public.availability_run WHERE settings->>'paper_policy'=%s
     ), checks AS (
         SELECT o.persisted_at IS NULL AS pending, o.disposition='confirmed' AS confirmed,
             o.run_id, o.episode
         FROM public.availability_observation o JOIN review r ON r.id=o.run_id
-        WHERE o.persisted_at IS NULL OR o.disposition='confirmed' OR
+        WHERE o.persisted_at IS NULL OR (o.disposition='confirmed' AND NOT o.cohort_complete) OR
             (o.disposition IN ('interrupted','stopped','late','inconclusive')
              AND NOT coalesce(o.result ?& array['exchange','sportsbook'],false))
     ), jobs AS (
@@ -64,8 +65,11 @@ def _holds(db):
         count(*) FILTER(WHERE unfinished) + (SELECT count(*) FROM checks c WHERE pending OR
             (confirmed AND NOT EXISTS (SELECT FROM public.availability_observation o
                 JOIN public.verified_paper_attempt p ON p.observation_id=o.id
-                WHERE o.run_id=c.run_id AND o.episode=c.episode))) AS executions FROM jobs""",
-        (POLICY,)).fetchone()
+                WHERE o.run_id=c.run_id AND o.episode=c.episode AND NOT o.cohort_complete OFFSET 0))) AS executions FROM jobs"""
+    # The pre-reviewer migration fixture can still drain the old ledger.
+    if not paper_health.installed(db):
+        query = query.replace('NOT o.cohort_complete', 'true')
+    row = db.execute(query, (POLICY,)).fetchone()
     return (row['closes'] * 3 * CLOSE_LIMIT + row['checks'] * 3 * RESULT_LIMIT
             + row['executions'] * 2 * EXECUTION_LIMIT), row['fills']
 
@@ -130,13 +134,14 @@ def reviewer_storage(db):
     and the optional window writer's minimum headroom are unavailable to the
     next append. Forecast scenarios never grant permission to write.
     """
-    from .market_delivery import DELIVERY_LIMIT, PACKET_LIMIT
+    from .market_delivery import DELIVERY_LIMIT, PACKET_LIMIT, queue_usage
 
     cost = _decision_cost(db)
-    oldest = db.execute("""SELECT min(accepted_at) AS since FROM public.market_delivery""").fetchone()['since']
+    live = queue_usage(db)
+    oldest = live['oldest']
     decision = _pool(cost['charged'], BUDGET - WINDOW_POOL)
     windows = _pool(_windows(db), WINDOW_POOL, 64 * KIB)
-    delivery = _pool(cost['delivery'], DELIVERY_LIMIT, PACKET_LIMIT)
+    delivery = _pool(live['bytes'], DELIVERY_LIMIT, PACKET_LIMIT)
     pools = dict(decision=decision, windows=windows, delivery=delivery)
     limiting = min(pools, key=lambda k: pools[k]['remaining_bytes'] / max(1, pools[k]['limit_bytes']))
     # Mix across runs, including failed attempts and revisions without fills.
@@ -147,7 +152,7 @@ def reviewer_storage(db):
         per_fill = max(1, cost['retained'] // cost['fills'])
         free = decision['remaining_bytes']
         estimate = [_forecast(free, 2 * per_fill + 3 * CLOSE_LIMIT), _forecast(free, per_fill)]
-    return dict(**pools, limiting_pool=limiting, oldest_pending=oldest.isoformat() if oldest else None,
+    return dict(**pools, physical_delivery_bytes=cost['delivery'], limiting_pool=limiting, oldest_pending=oldest.isoformat() if oldest else None,
                 reservations=cost['reservations'], fills=cost['fills'], retained_bytes=cost['retained'],
                 retained_bytes_per_fill=per_fill, forecast_fills=estimate)
 

@@ -9,7 +9,7 @@ from app.collection import runtime_status
 from app.collection.runtime_work import QUOTE_LANE_PROVIDERS
 from app.comparison import fee_mode, main_first, main_risk
 from app.research.workspace import SelectionError
-from . import availability, market_delivery, native_trading, paper_configuration, verified_paper
+from . import availability, market_delivery, native_trading, paper_configuration, paper_health, verified_paper
 
 
 def _lanes(lanes, runtime):
@@ -114,6 +114,9 @@ def read(db):
         blockers.append(f'Worker {worker}. New checks and fills are unconfirmed.')
     if pressure:
         blockers.append('Storage pressure blocks new checks.')
+    pipeline = paper_health.read(db, run, at) if installed else None
+    if enabled and pipeline and (pipeline['blocked'] or pipeline['admission_refused']):
+        blockers.append('Evidence storage is blocking checks. Inspect Paper capacity in Support.')
     halt = None
     delayed = False
     if active and run['policy'] in ('markets-1', 'markets-2'):
@@ -132,8 +135,10 @@ def read(db):
                 blockers.append('Delivery needs more room. Check Paper capacity in Support.')
             elif _candidate(db, run):
                 blockers.append('Automatic recovery pending. Only new offers will be checked.')
+            elif market_delivery.retryable(db, run['id']):
+                blockers.append('Automatic recovery is waiting for storage and ordered delivery. Check Paper capacity.')
             else:
-                blockers.append('Inspect this period in Support before restarting in Admin preferences.')
+                blockers.append('Inspect this period in Support. Verify the saved evidence before restarting.')
     if not fee_mode.read(db)['enabled']:
         blockers.append('Paper Trading requires fee-inclusive calculations.')
     if collection != 'active' and active:
@@ -150,13 +155,14 @@ def read(db):
              if lanes[lane] in ('running', 'receiving', 'quiet', 'healthy')}
     if collection == 'active' and 'sportsgameodds' in ready and availability.health(db, at)[2]['interrupted']:
         blockers.append('SportsGameOdds reference interrupted. New comparisons are blocked.')
-    can_proceed = enabled and not blockers and 'sportsgameodds' in ready and bool(ready.intersection(availability.VENUES))
+    delayed = delayed or bool(enabled and pipeline and pipeline['age_seconds'] >= 30)
+    can_proceed = enabled and not delayed and not blockers and 'sportsgameodds' in ready and bool(ready.intersection(availability.VENUES))
     for provider, name in [('sportsgameodds', 'SportsGameOdds'), ('kalshi', 'Kalshi'),
                            ('polymarket_us', 'Polymarket US')]:
         states = {lanes[lane] for lane, source in QUOTE_LANE_PROVIDERS.items() if source == provider}
         if provider not in ready and (collection == 'active' or states & {'paused', 'held'}):
             blockers.append(f'{name} source {", ".join(sorted(states))}.')
-    return dict(enabled=enabled, automatic=automatic, legacy=legacy, schedules=schedules,
+    return dict(enabled=enabled, pipeline=pipeline, automatic=automatic, legacy=legacy, schedules=schedules,
                 expected_run=run['id'] if run else None, worker=worker, collection=collection,
                 delivery_delayed=delayed, halted_at=halt['observed_at'].isoformat() if halt else None,
                 worker_at=worker_at.isoformat() if worker_at else None, pressure=pressure,
@@ -218,13 +224,16 @@ def _candidate(db, run):
         WHERE g.run_id=%s AND (
             (g.reason='delivery_AttributeError' AND a.reason='delivery_halted'
              AND NOT (r.settings ? 'continued_from'))
-            OR (g.reason IN ('delivery_capacity','decision_capacity')
+            OR (g.reason IN ('delivery_capacity','decision_capacity','delivery_transient')
                 AND a.reason IN (g.reason,'delivery_halted')
-                AND g.context @> '{"stage":"budget","rolled_back":true}'
+                AND g.context @> '{"rolled_back":true}'
+                AND (g.context->>'stage'='budget' OR g.reason='delivery_transient')
                 AND ((g.context->>'operation'='consumer' AND a.reason='delivery_halted')
-                  OR (g.context->>'operation'='capture' AND a.reason=g.reason AND NOT EXISTS (
+                  OR (g.context->>'operation'='capture' AND a.reason=g.reason AND (NOT EXISTS (
                     SELECT 1 FROM public.availability_gap h WHERE h.run_id=r.id AND h.reason='delivery_halted'
-                        AND h.ended_at IS NULL)))))
+                        AND h.ended_at IS NULL) OR EXISTS (
+                    SELECT 1 FROM public.availability_gap h WHERE h.run_id=r.id AND h.reason='delivery_retry_budget'
+                        AND h.ended_at IS NULL))))))
           AND NOT EXISTS (SELECT 1 FROM public.availability_gap h WHERE h.run_id=r.id
               AND h.reason='delivery_recovery_failed' AND h.ended_at IS NULL)
           AND NOT EXISTS (SELECT 1 FROM public.availability_observation o
@@ -233,7 +242,7 @@ def _candidate(db, run):
               WHERE p.run_id=r.id AND p.status IN ('waiting','checking'))""", (run['id'],)).fetchone()
     if not gap:
         return False
-    if gap['reason'] in ('delivery_capacity', 'decision_capacity'):
+    if gap['reason'] != 'delivery_AttributeError':
         return market_delivery.drained(db, run['id']) and market_delivery.recovery_room(db)
     return True
 

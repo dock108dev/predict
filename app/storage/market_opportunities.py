@@ -14,7 +14,7 @@ from .native_trading_values import dashboard_price, projection
 from .store import hashed, stamp
 
 UNSENT = ('queued', 'comparison_pending')
-READY = (*UNSENT, 'provider_budget', 'provider_budget_unavailable', 'local_cooldown',
+READY = (*UNSENT, 'storage_pressure', 'decision_capacity', 'provider_budget', 'provider_budget_unavailable', 'local_cooldown',
          'verification_capacity', 'ordinary_collection_due', 'sgo_purchase_headroom', 'comparison_incomplete')
 CLOSE = """UPDATE public.market_opportunity_revision SET closed_at=%s,close_reason=%s,
     status=CASE WHEN status=ANY(%s) THEN %s ELSE status END """
@@ -273,24 +273,28 @@ def _schedule(db, run, at, capacity):
             WHERE run_id=%s AND closed_at IS NULL AND status=ANY(%s) LIMIT 1""",
             (rid, list(READY))).fetchone():
         return
-    busy = {r['venue'] for r in db.execute("""SELECT DISTINCT o.venue
-        FROM public.availability_observation o LEFT JOIN public.verified_paper_attempt p ON p.observation_id=o.id
-        WHERE o.run_id=%s AND (o.disposition IN ('pending','checking') OR p.status IN ('waiting','checking'))""",
-        (rid,))}
+    busy = {r['venue'] for r in db.execute("""SELECT venue FROM public.availability_observation
+        WHERE run_id=%s AND disposition IN ('pending','checking')
+        UNION SELECT o.venue FROM public.verified_paper_attempt p
+        JOIN public.availability_observation o ON o.id=p.observation_id
+        WHERE p.run_id=%s AND p.status IN ('waiting','checking')""",
+        (rid,rid))}
     if busy.issuperset(availability.VENUES):
         return
     # Rotate within each priority class. A game with no checks precedes
     # previously serviced games, then the oldest last admission goes first.
     # Never split a game when one of the venues has work in flight.
-    games = db.execute("""WITH turns AS (
-          SELECT original#>>'{row,canonical_game_id}' AS game,max(id) AS last_turn
-          FROM public.availability_observation WHERE run_id=%s GROUP BY 1)
-        SELECT m.game,array_agg(DISTINCT original#>>'{row,venue}') AS venues
-        FROM public.market_opportunity_revision m LEFT JOIN turns USING(game)
+    games = db.execute("""WITH due AS (
+        SELECT game,array_agg(DISTINCT original#>>'{row,venue}') AS venues,
+            bool_or(purchase_range) AS priority,min(id) AS first
+        FROM public.market_opportunity_revision
         WHERE run_id=%s AND closed_at IS NULL AND original#>>'{markets,exclusion}' IS NULL
-        GROUP BY m.game,last_turn
-        HAVING bool_or(status=ANY(%s))
-        ORDER BY bool_or(purchase_range) DESC,last_turn NULLS FIRST,min(m.id)""", (rid,rid,list(READY)))
+        GROUP BY game HAVING bool_or(status=ANY(%s)))
+        SELECT game,venues FROM due
+        LEFT JOIN LATERAL (SELECT id AS last_turn FROM public.availability_observation
+            WHERE run_id=%s AND original->>'paper_policy'='main-first-v1'
+              AND original#>>'{row,canonical_game_id}'=due.game ORDER BY id DESC LIMIT 1) t ON true
+        ORDER BY priority DESC,last_turn NULLS FIRST,first""", (rid,list(READY),rid))
     # One repeatable-read admission cut and one clock. Dispatch and save
     # each read their own live controls and occurrence evidence.
     controls = anchors = None

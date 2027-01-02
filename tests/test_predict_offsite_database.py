@@ -671,7 +671,7 @@ def coordinated(backup_root, monkeypatch):
 import sys
 hash_budget = False
 for line in sys.stdin:
-    if "SET LOCAL statement_timeout='45s'" in line: hash_budget = True
+    if "SET LOCAL statement_timeout='300s'" in line: hash_budget = True
     if 'SELECT 1;' in line: print(1, flush=True)
     elif 'pg_export_snapshot' in line: print('A-B-C|2026-12-03T23:50:00+00:00', flush=True)
     elif 'json_agg(last_verified_file)' in line: print('[]', flush=True)

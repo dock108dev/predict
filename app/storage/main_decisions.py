@@ -79,12 +79,12 @@ def resolve(db):
             return
         ready = db.execute("""SELECT o.episode FROM public.availability_observation o
             LEFT JOIN public.verified_paper_attempt p ON p.observation_id=o.id
-            WHERE o.run_id=%s GROUP BY o.episode
+            WHERE o.run_id=%s AND NOT o.cohort_complete GROUP BY o.episode
             HAVING count(p.observation_id)=0 AND bool_and(o.persisted_at IS NOT NULL)
             ORDER BY min(o.id)""", (run['id'],)).fetchall()
         for item in ready:
             rows = db.execute("""SELECT id,original,result,disposition,venue,deadline,persisted_at FROM public.availability_observation
-                WHERE run_id=%s AND episode=%s ORDER BY id FOR UPDATE""",
+                WHERE run_id=%s AND episode=%s AND NOT cohort_complete ORDER BY id FOR UPDATE""",
                 (run['id'], item['episode'])).fetchall()
             decision = comparison(rows)
             selected = next((o for o in rows if o['original']['row']['id'] == decision['winner']), rows[0])
@@ -115,6 +115,11 @@ def resolve(db):
                 VALUES (%s,%s,%s,%s,%s,%s,CASE WHEN %s THEN NULL ELSE clock_timestamp() END)""",
                 (selected['id'],run['id'],hashed([game,str(item['episode'])]),game,
                  'waiting' if waiting else 'abstained', None if waiting else decision['reason'], waiting))
+            # Keep resolved members out of the worker's active index. This
+            # update and the choice above commit or roll back together. Late
+            # receipts still use their own independent reservation predicate.
+            db.execute('''UPDATE public.availability_observation SET cohort_complete=true
+                WHERE id=ANY(%s)''', ([o['id'] for o in rows],))
             if waiting:
                 db.execute("SELECT pg_notify('predict_availability',%s)", (selected['venue'],))
 

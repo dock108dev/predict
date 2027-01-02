@@ -196,6 +196,27 @@ export function checkStatus(state,failed=false) {
   return state.can_proceed?'Ready':'Unconfirmed';
 }
 
+export function progressSummary(p) {
+  if (!p) return '';
+  const time=value=>value?new Date(value).toISOString().replace('T',' ').slice(0,19)+' UTC':'Not recorded';
+  const mib=value=>(value/1048576).toFixed(1)+' MiB';
+  const rate=p.growth.daily_bytes.paper_bytes;
+  const days=p.growth.days_left;
+  const messages=[
+    p.packets+' pending packets · '+p.timers+' timers · Oldest wait '+p.age_seconds+'s',
+    'Last consumed '+time(p.consumed_at)+' · Last completed comparison '+time(p.compared_at),
+    'Paper storage '+mib(p.usage.paper_bytes)+' · '+mib(p.remaining.paper_bytes)+' available after reservations',
+    'Shared SQL '+mib(p.usage.sql_bytes)+' · '+mib(p.remaining.sql_bytes)+' available · Disk free '+mib(p.usage.free_bytes),
+    rate==null?'Growth needs an hour of samples':mib(rate)+'/day over '+p.growth.hours+' hours',
+    days==null?'Runway unknown':'First projected limit in '+days+' days ('+
+      ({paper_bytes:'Paper',sql_bytes:'shared SQL',free_bytes:'disk'})[p.growth.first_limit]+')',
+  ];
+  if (p.resumed_at) messages.push('Automatic continuation '+time(p.resumed_at)+
+    (p.consumed_at?' · Delivery resumed':' · Awaiting first consumption'));
+  if (p.warning) messages.push(p.warning);
+  return messages.join(' · ');
+}
+
 export function paperControls(panel,reload) {
   const actions=panel.querySelector('#paper-actions');
   const notice=panel.querySelector('#paper-notice');
@@ -254,6 +275,8 @@ export function paperControls(panel,reload) {
       latest=await readJSON('/api/paper-trading/state',{signal:AbortSignal.timeout(12000)});
       render(latest,false);
       notice.textContent=message+latest.blockers.join(' ');
+      if (latest.pipeline) notice.append(note(progressSummary(latest.pipeline)),
+        link('Paper capacity and delivery','/admin?section=support&storage=1'));
     } catch {
       render(latest,true);
       notice.textContent=message+'Current state unknown. Reload settings to check. Stop targets only the last known work.';

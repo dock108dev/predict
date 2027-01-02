@@ -295,3 +295,36 @@ def test_reference_get_binds_etag_to_requested_bytes(fake_store, monkeypatch):
     assert commands[0][-2:] == ["--header", 'If-Match: "opaque"']
     with pytest.raises(R2StorageError, match="Invalid reference"):
         storage.verify_object("snapshot", expected, 5, etag='"opaque"\r\nx: y')
+
+
+def test_segmented_backup_checks_every_byte_and_peak_including_retries(fake_store, tmp_path, monkeypatch):
+    from deploy.offsite import checkpoint, database, r2_storage
+
+    storage, bucket = fake_store
+    monkeypatch.setattr(r2_storage, 'MAX_OBJECT_BYTES', 200)
+    key = 'databases/daily/2027-01-01.joint.dump.cms'
+    source = tmp_path / 'sealed'
+    data = bytes(range(251)) * 2
+    source.write_bytes(data)
+    sha = hashlib.sha256(data).hexdigest()
+    receipt = dict(key=key, sha256=sha, bytes=len(data))
+    limit = len(data) + len(database.checksum_payload(key, sha, len(data)))
+    for inventory in ({}, {key: 200}, {key: 200, key + '.part-0001': 200}):
+        with pytest.raises(checkpoint.CapacityError):
+            checkpoint.check_budget(tmp_path, storage, key, len(data), objects=inventory, limit=limit - 1)
+        checkpoint.check_budget(tmp_path, storage, key, len(data), objects=inventory, limit=limit)
+    assert storage.put_verified(source, key) == receipt
+    storage.delete(key + '.part-0002')
+    with pytest.raises(R2StorageError):
+        storage.get_verified(key, tmp_path / 'missing', sha)
+    assert not (tmp_path / 'missing').exists()
+    assert storage.put_verified(source, key) == receipt
+    storage.verify_object(key, sha, len(data))
+    assert storage.get_verified(key, tmp_path / 'restored', sha) == receipt
+    assert (tmp_path / 'restored').read_bytes() == data
+    (bucket / (key + '.part-0001')).write_bytes(b'x' * 200)
+    with pytest.raises(R2StorageError):
+        storage.verify_object(key, sha, len(data))
+    with pytest.raises(R2StorageError):
+        storage.get_verified(key, tmp_path / 'damaged', sha)
+    assert not (tmp_path / 'damaged').exists()

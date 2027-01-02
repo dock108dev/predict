@@ -80,6 +80,14 @@ class PaperHistory(LatestBoardFixture):
                 SELECT id,'kalshi','source_paused',started_at FROM availability_run""")
             with patch.object(paper_history, "MAX_ROWS", 50):
                 self.assertRaisesRegex(SelectionError, "shorter date range", read, db, panel="audit")
+                with db.transaction(force_rollback=True):
+                    db.execute("""UPDATE market_opportunity_revision SET observed_at=observed_at-interval '2 days'
+                        WHERE cause LIKE 'extra-%'""")
+                    recent = paper_history.read(db, panel="audit")
+                    assert recent["market_opportunities"]["outcomes"] == {"screened_out": 1}
+                    assert (datetime.fromisoformat(recent["end"]) - datetime.fromisoformat(recent["start"])).days == 1
+                    self.assertRaisesRegex(SelectionError, "shorter date range", paper_history.read, db, panel="audit",
+                                           start=empty["start"], end=empty["end"])
             first = read(db, panel="audit")
             assert first["market_opportunities"]["outcomes"] == {"screened_out": 51}
             assert first["market_opportunities"]["counts"]["blocked"] == 0

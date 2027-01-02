@@ -18,17 +18,17 @@ from typing import NamedTuple
 
 if __package__:
     from . import checkpoint
-    from .r2_storage import R2StorageError, MAX_OBJECT_BYTES
+    from .r2_storage import R2StorageError, backup_parts
 else:
     import checkpoint
-    from r2_storage import R2StorageError, MAX_OBJECT_BYTES
+    from r2_storage import R2StorageError, backup_parts
 
 
 MIGRATION_NAME = re.compile(r"before-migration\.[A-Za-z0-9]+\.dump")
 SPOOL_NAME = re.compile(r"(daily|migrations)-(\d{4}-\d{2}-\d{2}(?:\.joint)?|[0-9a-f]{64})\.dump\.cms")
 MIN_FREE_BYTES = 6_000_000_000
 ENCODING_ALLOWANCE = 64 * 1024 * 1024
-BACKUP_TIMEOUT_SECONDS = 600
+BACKUP_TIMEOUT_SECONDS = 1800
 DEPLOY_LOCK_WAIT_SECONDS = 15
 DATABASE_BACKUPS_TO_KEEP = 3
 LOCAL_MIGRATION_BACKUPS_TO_KEEP = 2
@@ -193,7 +193,7 @@ def spool_backup(connection, spool: Path, recipient: Path, *, now: datetime, sou
             # One sealed point replaces this day's ordinary spool. Cap it
             # at the same disk allocation used to admit the database dump.
             length = staging.stat().st_size
-            if length > min(MAX_OBJECT_BYTES, size + ENCODING_ALLOWANCE):
+            if length > size + ENCODING_ALLOWANCE:
                 raise checkpoint.CapacityError("Checkpoint exceeds available spool capacity")
             checkpoint.check_budget(root, storage, object_key(spool.name), length, objects=objects)
             with checkpoint.timed(timings, "references"):
@@ -549,6 +549,11 @@ def rotate_database_backups(connection: sqlite3.Connection, storage, result: dic
             try:
                 if has_dump:
                     storage.delete(key)
+                # Part zero is the retirement marker. After a crash its
+                # absence allows us to finish the same persisted intent.
+                for name, _ in backup_parts(key, old["bytes"]):
+                    if name != key:
+                        storage.delete(name)
                 if has_checksum:
                     storage.delete(checksum_key(key))
             except (OSError, R2StorageError) as error:

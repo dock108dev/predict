@@ -8,6 +8,7 @@ are never used as a high-water mark. Each lane has its own predecessor chain.
 from collections import defaultdict
 from datetime import timedelta
 from hashlib import sha256
+import errno
 import json
 from time import monotonic
 import zlib
@@ -135,6 +136,12 @@ def _context(step):
     return detail
 
 
+def _transient(error):
+    return isinstance(error, (psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled,
+                              psycopg.errors.SerializationFailure, psycopg.errors.DeadlockDetected)) or (
+        isinstance(error, OSError) and error.errno in (errno.EINTR, errno.EAGAIN, errno.ETIMEDOUT))
+
+
 def _gap(db, run_id, at, error, step):
     reason = 'delivery_' + type(error).__name__
     if isinstance(error, DeliveryFault) and error.args and error.args[0] in FAULTS:
@@ -145,6 +152,10 @@ def _gap(db, run_id, at, error, step):
     if isinstance(error, (BudgetStop, psycopg.errors.DiskFull)) or (
             isinstance(error, ValueError) and str(error) == 'research_sql_runway'):
         reason = 'decision_capacity'
+        if step['operation'] != 'capture':
+            step['operation'] = 'consumer'
+    if _transient(error):
+        reason = 'delivery_transient'
     if reason.endswith('_capacity'):
         step['stage'] = 'budget'
     try:
@@ -549,7 +560,13 @@ def _read(db, run, at, step):
     step.update(operation='consumer', stage='acknowledge')
     if packets:
         db.execute("DELETE FROM public.market_delivery WHERE id=ANY(%s)", ([p['id'] for p in packets],))
+        from . import paper_health
+        has_clock = paper_health.installed(db)
         for lane in {p['lane'] for p in packets}:
+            if not has_clock:
+                db.execute("""UPDATE public.market_delivery_cursor SET position=%s
+                    WHERE run_id=%s AND lane=%s AND endpoint='consumed'""", (positions[lane], run_id, lane))
+                continue
             db.execute("""UPDATE public.market_delivery_cursor SET position=%s,consumed_at=clock_timestamp()
                 WHERE run_id=%s AND lane=%s AND endpoint='consumed'""", (positions[lane], run_id, lane))
     published = dict(frontier(db, run_id))
@@ -606,10 +623,11 @@ def _check_budget(db, *, draining=False):
 
 
 def retryable(db, run_id):
-    """Only a known rolled-back budget refusal can thaw a consumer halt."""
+    """Unknown, damaged or incomplete evidence stays blocked."""
     return bool(db.execute("""SELECT 1 FROM public.market_delivery_gap g
-        WHERE g.run_id=%s AND g.reason IN ('decision_capacity','delivery_capacity')
-        AND g.context @> '{"stage":"budget","rolled_back":true}'
+        WHERE g.run_id=%s AND ((g.reason IN ('decision_capacity','delivery_capacity')
+                AND g.context->>'stage'='budget') OR g.reason='delivery_transient')
+        AND g.context @> '{"rolled_back":true}'
         AND g.context->>'operation' IN ('consumer','capture')
         AND NOT EXISTS (SELECT FROM public.availability_gap a WHERE a.run_id=g.run_id
             AND a.reason='delivery_recovery_failed' AND a.ended_at IS NULL)""", (run_id,)).fetchone())
@@ -632,16 +650,26 @@ def drain(db, run, at):
     try:
         with db.transaction():
             return _read(db, run, stamp(at), step)
+    except (psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled,
+            psycopg.errors.SerializationFailure, psycopg.errors.DeadlockDetected):
+        # Durable inputs remain pending. Retry on the next worker transaction.
+        return False
     except (DeliveryFault, ArithmeticError, AttributeError, IndexError, KeyError, TypeError,
             ValueError, OSError, BudgetStop, zlib.error, psycopg.DataError,
             psycopg.IntegrityError, psycopg.errors.DiskFull) as error:
         # Keep unacknowledged evidence for explicit recovery. A bad packet
         # must not repeatedly exhaust resources or let later checks through.
+        if _transient(error):
+            return False
         if blocked(db, run['id']) and not (
                 isinstance(error, (BudgetStop, psycopg.errors.DiskFull))
                 or isinstance(error, ValueError) and str(error) == 'research_sql_runway'
                 or isinstance(error, DeliveryFault) and error.args[0] in ('delivery_capacity','decision_capacity')):
             availability.gap(db, run, 'all', 'delivery_recovery_failed')
+        elif blocked(db, run['id']) and retryable(db, run['id']):
+            # The first gap is insert-only. Distinguish a known second
+            # budget refusal from an unexplained historical consumer halt.
+            availability.gap(db, run, 'all', 'delivery_retry_budget')
         _gap(db, run['id'], at, error, step)
         availability.gap(db, run, 'all', 'delivery_halted')
         return False
