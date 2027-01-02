@@ -343,6 +343,7 @@ def test_total_through_settlement_and_support(screen):
         expect(dialog).to_contain_text(value)
     page.keyboard.press("Escape")
     page.get_by_role("link", name="Results", exact=True).press("Enter")
+    assert "cut=" + "a" * 64 in page.url
     expect(page.locator(".results-summary")).to_contain_text("-103.04 pp")
     expect(page.locator(".experiment-figure")).to_have_count(0)
     pane.get_by_role("button", name="Timeline").press("Enter")
@@ -518,6 +519,7 @@ def test_zero_and_many_results_follow_comparable_rows(screen):
     expect(page.locator("output")).to_contain_text("$25.00 actual")
     page.locator(".portfolio-values summary").press("Enter")
     expect(page.locator(".portfolio-values tbody tr")).to_have_count(2)
+    assert page.locator(".portfolio-values a").first.bounding_box()["height"] >= 44
     assert "portfolio=comparable" in page.get_by_role(
         "link", name="Comparable CSV"
     ).get_attribute("href")

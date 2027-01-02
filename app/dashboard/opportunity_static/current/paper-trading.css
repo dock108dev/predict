@@ -197,7 +197,7 @@
 .decision-run .experiment-analytics > * { min-width:0; }
 .decision-run .catalog-scroll { overflow-x:auto; }
 .decision-run .workspace-table th { white-space:normal; }
-.decision-run .workspace-sections a,.decision-run .result-breakdown a { min-height:44px; display:inline-flex; align-items:center; }
+.decision-run :is(.workspace-sections,.result-breakdown,.portfolio-values) a { min-height:44px; display:inline-flex; align-items:center; }
 .decision-run .result-breakdown .workspace-table { table-layout:auto; }
 .decision-run :is(a,button,summary,select,input):focus-visible { outline:2px solid var(--p-accent); outline-offset:-2px; }
 @container (max-width:22rem) {

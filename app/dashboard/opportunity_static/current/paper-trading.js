@@ -176,10 +176,10 @@ function url(target) {
 function navigate(target) {
   location.assign(url(target));
 }
-function tabs() {
+function tabs(cut) {
   nav.replaceChildren(...Object.entries(panels).map(([key,path])=>{
     const shared=['trades','results'];
-    const filters=shared.includes(key)&&shared.includes(panel)?scope:{};
+    const filters=shared.includes(key)&&shared.includes(panel)?{...scope,...(cut?{cut}:{})}:{};
     const tab=link(title(key),url({...filters,panel:key}));
     const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
     icon.setAttribute('viewBox','0 0 24 24');
@@ -299,7 +299,7 @@ function decisions(data,tools) {
 
 function render(data) {
   dates={start:data.start,end:data.end};
-  tabs();
+  tabs(data.cut);
   const download=extra=>historyApi+'?'+new URLSearchParams({...dates,panel,...scope,...extra,cut:data.cut,export:1});
   const tools={url,download,block,title,when,choose,measures,navigate,terms,support};
   const range=node('details',undefined,'date-selection');

@@ -164,7 +164,7 @@
 #trail-results section { border-block-start:1px solid var(--p-line); padding-block:.75rem; }
 #trail-results h3 { font-size:1rem; margin:0 0 .5rem; }
 #trail-results summary, #audit-results summary { color:var(--p-accent); font-weight:550; overflow-wrap:anywhere; }
-:is(#audit-results,#trail-results) a { display:inline-block; min-block-size:44px; align-content:center; }
+.board-heading a, .catalog-filters a, :is(#audit-results,#trail-results) a { display:inline-block; min-block-size:44px; align-content:center; }
 :is(#audit-results,#trail-results) .research-detail-grid {
   gap:.4rem 1rem;
   grid-template-columns:minmax(9rem,30%) minmax(0,1fr);
