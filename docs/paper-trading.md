@@ -19,7 +19,10 @@ checks. This grants no Live access. An explicitly stopped period needs Enable.
 The service can start a fresh period automatically after the known
 reference lookup failure or after a recoverable storage or capture
 interruption. A consumer can first finish the intact prefix without HTTP.
-It preserves the original gap and waits for new publications.
+It preserves the original gap and waits for new publications. After a day
+of activity the service can also open a new period at a quiet boundary to
+keep exports manageable. Earlier checks still count against repeat attempts.
+Filters span periods. Refresh before using Stop if the period changed.
 See [delivery recovery](markets-experiment.md#a-period-with-a-recorded-delivery-halt)
 for eligibility and exceptions. Open the dated halt link for the exact
 period in [Support](paper-support.md#diagnose-a-gap).

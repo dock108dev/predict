@@ -181,7 +181,17 @@ markets-2 period in two cases.
   A temporary consumer lock conflict alone loses no inputs and can retry
   the same transaction in the same period.
 
-Both paths wait for outstanding checks and executions to finish, active
+**Routine rollover.** To keep full-period exports practical, the service
+also looks for a quiet boundary after 24 hours in a period with revisions.
+All four lane pairs must match. Any packets, timers, open offers, unresolved
+comparisons, executions or open incidents defer rotation. There is no fixed
+deadline. A quiet continuation records the same parent link as recovery.
+Before admitting another paid check, the reviewer follows these links back
+to the last explicit Enable and compares prior economics for the same game.
+An unchanged failure stays suppressed. A first qualifying liquidity change
+still follows the existing rule. Manual Stop remains durable.
+
+All paths wait for outstanding checks and executions to finish, active
 collection, fee-inclusive calculations and storage headroom. The service
 rechecks ownership under the publication lock and commits both changes
 together. Failure leaves the previous period intact. The successor records

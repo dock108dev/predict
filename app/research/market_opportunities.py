@@ -395,7 +395,7 @@ def archive_tables(archive, db, report, csv_value):
 
     def write(name, columns, rows):
         n = 0
-        with archive.open(name, "w") as output, TextIOWrapper(output, encoding="utf-8", newline="") as text:
+        with archive.open(name, "w", force_zip64=True) as output, TextIOWrapper(output, encoding="utf-8", newline="") as text:
             writer = csv.writer(text)
             writer.writerow(columns)
             for row in rows:

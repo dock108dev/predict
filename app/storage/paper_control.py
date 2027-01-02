@@ -211,6 +211,24 @@ def _new_period(db, *, expected_rule=None, continued_from=None, opt_out=False):
     return run
 
 
+def _quiet_boundary(db, rid):
+    # Keep period reports and full exports manageable without splitting a
+    # comparison, discarding a timer or ending an open coverage incident.
+    # Under the publication fence ensure_running repeats this whole check.
+    quiet = db.execute("""SELECT 1 FROM public.availability_run r
+        WHERE r.id=%s AND r.started_at<=statement_timestamp()-interval '24 hours'
+        AND EXISTS (SELECT FROM public.market_opportunity_revision WHERE run_id=r.id)
+        AND NOT EXISTS (SELECT FROM public.market_delivery_gap WHERE run_id=r.id)
+        AND NOT EXISTS (SELECT FROM public.availability_gap WHERE run_id=r.id AND ended_at IS NULL)
+        AND NOT EXISTS (SELECT FROM public.market_opportunity_revision WHERE run_id=r.id AND closed_at IS NULL)
+        AND NOT EXISTS (SELECT FROM public.verified_paper_attempt WHERE run_id=r.id AND status IN ('waiting','checking'))
+        AND NOT EXISTS (SELECT FROM public.availability_observation o WHERE o.run_id=r.id
+            AND (o.disposition IN ('pending','checking') OR (NOT o.cohort_complete AND NOT EXISTS (
+                SELECT FROM public.availability_observation m JOIN public.verified_paper_attempt p ON p.observation_id=m.id
+                WHERE m.run_id=o.run_id AND m.episode=o.episode AND NOT m.cohort_complete))))""", (rid,)).fetchone()
+    return bool(quiet and market_delivery.drained(db, rid) and market_delivery.recovery_room(db))
+
+
 def _candidate(db, run):
     if not run:
         return True
@@ -241,7 +259,7 @@ def _candidate(db, run):
           AND NOT EXISTS (SELECT 1 FROM public.verified_paper_attempt p
               WHERE p.run_id=r.id AND p.status IN ('waiting','checking'))""", (run['id'],)).fetchone()
     if not gap:
-        return False
+        return paper_health.installed(db) and _quiet_boundary(db, run['id'])
     if gap['reason'] != 'delivery_AttributeError':
         return market_delivery.drained(db, run['id']) and market_delivery.recovery_room(db)
     return True

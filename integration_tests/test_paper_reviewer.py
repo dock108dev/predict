@@ -654,6 +654,58 @@ class DeliveryRecovery(LatestBoardFixture):
             assert paper_control.ensure_running(db) is None
             assert str(availability.active_run(db)['id']) == new
 
+    async def test_automatic_period_keeps_prior_paid_check_and_allows_price_change(self):
+        from app.storage import market_delivery
+
+        with self.connect() as db:
+            rid, _ = self.queue(db, 16)
+            update_offer(db, 1, '.47', '50')
+            await fail_comparison(db)
+            market_delivery._gap(db, rid, now(), market_delivery.DeliveryFault('decision_capacity'),
+                                 dict(operation='consumer', stage='budget'))
+            availability.gap(db, availability.active_run(db), 'all', 'delivery_halted')
+            market_opportunities.maintain(db)
+            new = paper_control.ensure_running(db)
+            assert new and new != rid
+            market_delivery.revalue(db, now(), 'sportsbook')
+            market_opportunities.maintain(db)
+            assert db.execute("SELECT status FROM market_opportunity_revision WHERE run_id=%s",
+                              (new,)).fetchone()['status'] == 'comparison_unchanged'
+            assert not availability_checks.claim_event(db)
+            update_offer(db, 3, '.46', '50')
+            await fail_comparison(db)
+            assert db.execute('SELECT count(*) n FROM availability_observation').fetchone()['n'] == 2
+
+    async def test_daily_boundary_waits_for_idle_and_retains_unchanged_gate(self):
+        from app.storage import market_delivery
+
+        with self.connect() as db:
+            rid, _ = self.queue(db, 16)
+            update_offer(db, 1, '.47', '50')
+            await fail_comparison(db)
+            assert not paper_control.ensure_running(db)
+            db.execute("UPDATE availability_run SET started_at=started_at-interval '25 hours' WHERE id=%s", (rid,))
+            assert not paper_control.ensure_running(db)  # open offer or timer
+            # Advance to a quiet slate with no pending timers or open offers.
+            with db.transaction():
+                run = dict(availability.active_run(db), rules=DEFAULTS, rule_id='0')
+                assert market_delivery.drain(db, run, now()+timedelta(days=1))
+            assert market_delivery.drained(db, rid)
+            with db.transaction(force_rollback=True):
+                availability.gap(db, run, 'all', 'source_paused')
+                assert not paper_control.ensure_running(db)
+            with db.transaction():
+                db.execute('SET LOCAL ROLE predict_web')
+                new = paper_control.ensure_running(db)
+                assert new and new != rid
+                assert not paper_control.ensure_running(db)
+            market_delivery.revalue(db, now(), 'sportsbook')
+            market_opportunities.maintain(db)
+            assert not availability_checks.claim_event(db)
+            assert db.execute('SELECT count(*) n FROM availability_observation').fetchone()['n'] == 1
+            paper_control.command(db, 'stop', new)
+            assert not paper_control.ensure_running(db)
+
     async def test_transient_consumer_retries_same_prefix_and_capture_preserves_gap(self):
         import errno
         from unittest.mock import patch
