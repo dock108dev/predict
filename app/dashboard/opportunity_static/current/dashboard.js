@@ -8,11 +8,12 @@ import {boardPublishedAt, compareOffers, eligibilityDeadline, nextDisplayChange,
   newerWidePage, pastFreshnessNotice, selectPage} from './dashboard-page.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, pricingCash, quoteDeadlineReason, quoteExecutionReason, referenceExpired,
-  referenceComparisons, novigDepth, savedNovigFeeBasis, exclusionLabels, referenceGap} from './dashboard-price-evidence.js';
+  quoteContext, quoteIdentity, lineRole, novigDepth, savedNovigFeeBasis, exclusionLabels, referenceGap} from './dashboard-price-evidence.js';
 import {verificationBookReason, verificationPaperCard, verificationProductionCard, verificationReason,
   verificationSavedCard} from './dashboard-verification.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
-import {nativeHistoryPanel} from './data-market.js';
+import {pairPanel} from './price-pair.js';
+import {nativeHistoryPanel, paperHistory} from './data-market.js';
 import {clock, timezone} from './desk-preferences.js';
 import {byId, currency as cash, isRowClick, link, node} from './workspace-ui.js';
 import {adjustViewport, captureQuotePosition, rememberQuotePosition, showPhoneResults, takeQuotePosition,
@@ -295,53 +296,28 @@ function priceBasis(depth) {
   return profit !== null ? `${cash.format(profit)} net win` : budget !== null ? `${cash.format(budget)} stake` : null;
 }
 
-function showReferences(reference) {
-  const options = referenceComparisons(reference);
-  const signature = JSON.stringify([options, reference?.selection_policy]);
+function showReferences(reference, row, stage) {
+  const identity = quoteIdentity(row);
+  const signature = JSON.stringify([reference, identity, stage]);
   if (inspectorReferences.dataset.signature === signature) return;
   inspectorReferences.dataset.signature = signature;
-  if (!options.length) {
-    inspectorReferences.replaceChildren();
-    return;
+  const current = inspectorReferences.querySelector('details');
+  const panel = reference?.book ? pairPanel(reference, identity, stage) : null;
+  const details = panel?.querySelector('details');
+  if (details) details.open = Boolean(current?.open);
+  // Refresh a book in place even when the winning reference changes or
+  // the candidate order moves. Never transfer an open clock to another book.
+  const restore = current?.contains(document.activeElement);
+  const clocks = new Map(Array.from(current?.querySelectorAll('[data-book] details') || [],
+    clock => [clock.closest('[data-book]').dataset.book, clock]));
+  let focused;
+  for (const clock of details?.querySelectorAll('[data-book] details') || []) {
+    const previous = clocks.get(clock.closest('[data-book]').dataset.book);
+    clock.open = Boolean(previous?.open);
+    if (previous?.contains(document.activeElement)) focused = clock.querySelector('summary');
   }
-  const details = node('details', undefined, 'dashboard-references');
-  details.open = inspectorReferences.querySelector('details')?.open || false;
-  details.append(node('summary', `Sportsbook references (${options.length})`));
-  const grid = node('table', undefined, 'dashboard-reference-table');
-  const header = node('thead'), headings = node('tr'), body = node('tbody');
-  for (const label of ['Sportsbook', 'This side', 'Other side', 'Fair odds', 'Price time']) {
-    const column = node('th', label);
-    column.scope = 'col';
-    headings.append(column);
-  }
-  header.append(headings);
-  const chance = new Intl.NumberFormat('en-US', {style:'percent', maximumFractionDigits:4});
-  for (const choice of options) {
-    const entry = node('tr'), book = node('th', bookName(choice.book));
-    book.scope = 'row';
-    if (choice.selected) book.append(node('small', 'Selected'));
-    const side = price => {
-      const cell = node('td', price ? priceWithAmerican(price.price_american) : 'Unavailable');
-      if (price?.side) cell.append(node('small', readable(price.side)));
-      return cell;
-    };
-    const probability = number(choice.probability);
-    const fair = node('td', choice.odds || 'Unavailable');
-    if (probability !== null) fair.append(node('small', chance.format(probability)));
-    const clocks = node('td');
-    for (const price of [choice.take, choice.opposite].filter(Boolean)) {
-      const clock = price.price_source_at || price.source_at;
-      clocks.append(node('small', `${readable(price.side)} · ${dateTime(clock)}`));
-    }
-    if (!clocks.childElementCount) clocks.textContent = 'Unavailable';
-    entry.append(book, side(choice.take), side(choice.opposite), fair, clocks);
-    body.append(entry);
-  }
-  grid.append(header, body);
-  details.append(grid, node('p', reference.selection_policy === 'lowest-no-vig-two-trusted-books-2'
-    ? 'Each pair’s implied win probabilities are divided by their sum. Predict uses the lowest eligible fair win probability.'
-    : 'Fair probability is calculated from the two recorded prices for the same line.', 'research-muted'));
-  inspectorReferences.replaceChildren(details);
+  inspectorReferences.replaceChildren(...(panel ? [panel] : []));
+  if (restore) (focused || details?.querySelector('summary') || inspectorBack).focus({preventScroll:true});
 }
 
 function showPricingMath(depth) {
@@ -404,7 +380,7 @@ function showOddsComparison(row, {reference, fair = row.display?.fair_odds, save
     if (note) item.append(node('small', note));
     return item;
   }));
-  showReferences(reference);
+  showReferences(reference, row, fairSaved ? 'Saved' : 'Current');
   showPricingMath(depth);
 }
 
@@ -951,8 +927,7 @@ function offerRow(row, expanded, sharedBasis) {
   };
   cell(tr, 'Game', node('strong', row.game), node('small', `${row.league} · ${dateTime(row.kickoff)}`));
   const period = row.period && row.period !== 'full_game' ? ` · ${readable(row.period)}` : '';
-  const role = row.quote_authority ? row.line_role : row.line_role === 'main' || row.line_role === 'alternate' ? row.line_role
-    : row.sportsbook_line_role || (row.main_line_verified ? 'main' : null);
+  const role = lineRole(row);
   const line = ['spread', 'total'].includes(row.family) && role
     ? ({main: ' · Main line', alternate: ' · Alternate', unknown: ' · Unverified'})[role] : '';
   const market = node('small');
@@ -1596,7 +1571,7 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
   for (const item of rows.children) item.toggleAttribute('data-selected', item.dataset.bet === betKey(row));
   updateInspectorStatus();
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
-  inspectorMeta.textContent = `${row.game} · ${dateTime(row.kickoff)}`;
+  inspectorMeta.textContent = [row.game, quoteContext(row), dateTime(row.kickoff)].join(' · ');
   if (selected.opening) scheduleDisplay();
   else showOpeningQuote(row);
   const progress = node('p', 'Loading quote details…');
@@ -1609,8 +1584,20 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
   const gameId = nativeEvent && row.member_start ? `${row.venue}:${nativeEvent}` : row.source_event_id;
   const game = gameId ? link('View game', '/games?' + new URLSearchParams({upcoming_game:gameId,
     upcoming_start:row.member_start || row.kickoff, sport:row.league})) : null;
-  const paper = row.id && ['kalshi','polymarket_us'].includes(row.venue) ?
-    link('Paper history', '/paper-trading?' + new URLSearchParams({offer:row.id,panel:'audit'})) : null;
+  const paper = paperHistory(row);
+  // These links open a related workspace. Preserve the exact inspector in
+  // its browser entry. A Price history link instead returns to the board.
+  for (const target of [game, paper].filter(Boolean)) {
+    target.onclick = event => {
+      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      history.replaceState({...history.state, inspectorReturn:target.href},'');
+    };
+    if (history.state?.inspectorReturn === target.href) {
+      const {inspectorReturn, ...rest} = history.state;
+      history.replaceState(rest,'');
+      requestAnimationFrame(()=>target.focus({preventScroll:true}));
+    }
+  }
   inspectorActions.replaceChildren(...[selected.verification && inspectorVerify, game, paper].filter(Boolean));
   if (!inspector.open) {
     inspector.show();
@@ -1624,7 +1611,7 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
   evidenceRead = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
   const query = new URLSearchParams({market_id: row.market_id, pull_id: row.pull_id, offer_id: row.id, revision: row.revision});
-  if (row.native_source) inspectorHistory.append(nativeHistoryPanel(query,row.venue));
+  if (row.native_source) inspectorHistory.append(nativeHistoryPanel(query,row.venue,controller.signal));
   try {
     const params = new URLSearchParams(query);
     if (!lastStatus && !quoteUpdates) params.set('liquidity', '1');

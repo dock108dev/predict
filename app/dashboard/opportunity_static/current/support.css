@@ -1,3 +1,4 @@
+@import "./paper-progress.css";
 .support { overflow-wrap: anywhere; }
 .support :is(nav,form) {
   display: flex;
@@ -9,7 +10,7 @@
   display: inline-flex;
   align-items: center;
   color: var(--p-accent);
-  font-weight: 600;
+  font-weight: 500;
   min-height: var(--control-height);
   text-underline-offset: .2em;
 }
@@ -22,18 +23,17 @@
   background: var(--p-surface);
 }
 .support :is(h2,h3) { margin: 0 0 .5rem; color: var(--p-ink); }
-.support #lookup, .support #message:not(:empty) { margin-block-start: 1.5rem; }
+.support #lookup, .support #message:not(:empty) { margin-block-start: .5rem; }
 .support form { gap: .75rem; margin-block-end: .75rem; }
 .support label { display: grid; flex: 1 1 13rem; gap: .25rem; min-width: 0; font-weight: 600; }
 .support label:has(input) { flex-grow: 2; }
-.support article { border-block-start: 1px solid var(--p-line); padding-block: 1rem; }
 .support :is(pre,code) {
   font-size: .86rem;
   color: var(--p-muted);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.support pre { margin: 0; max-height: 24rem; overflow: auto; background: var(--p-alternate); padding: .75rem; }
+.support pre { border-radius: .4rem; margin: 0 0 .75rem; max-height: 24rem; overflow: auto; background: var(--p-alternate); padding: .75rem; }
 .support #evidence > a { display: flex; border-block-start: 1px solid var(--p-line); padding-block: .5rem; }
 .support #evidence > nav { margin-block: .5rem; }
 .support .support-facts {
@@ -42,8 +42,8 @@
   grid-template-columns: minmax(7rem, 25%) 1fr;
   gap: .25rem .75rem;
 }
-.support .support-facts dt { color: var(--p-muted); }
-.support .support-facts dd { margin: 0; color: var(--p-ink); }
+.support .support-facts dt { color: var(--p-muted); font-size: .9rem; }
+.support .support-facts dd { margin: 0; color: var(--p-ink); min-inline-size: 0; user-select: text; }
 @media (max-width: 520px) {
   .support .support-facts { grid-template-columns: 1fr; }
   .support .support-facts dd { margin-block-end: .5rem; }
@@ -53,3 +53,25 @@
 .support article :is(h3,dl) { margin-block-start: .75rem; }
 .support article > a { display: flex; }
 .support article > a + p { margin-block-start: .25rem; }
+
+.support #evidence article {
+  background: var(--p-surface);
+  border: 1px solid var(--p-line);
+  border-radius: 8px;
+  padding: clamp(.75rem, 2vw, 1.5rem);
+  margin-block-end: .75rem;
+}
+.support #evidence article > h3:first-child { margin-block-start: 0; }
+.support #evidence article > details { border-block-start: 1px solid var(--p-line); }
+.support article p, .support #current p { margin-block: .5rem; }
+.support #current > a { margin-inline-end: 1rem; }
+.support .support-outcome { font-weight: 600; }
+.support .support-warning { color: var(--decision-warning); }
+.support .support-prices {
+  display: grid;
+  gap: .75rem;
+  margin-block: .75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%,20rem),1fr));
+}
+.support .support-facts, .support .ordered-events { font-variant-numeric: tabular-nums; }
+.support #message:not(:empty) { color: var(--p-muted); }

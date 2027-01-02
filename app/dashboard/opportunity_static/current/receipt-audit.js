@@ -1,4 +1,4 @@
-import {byId, count, link, node, pairs} from './workspace-ui.js';
+import {byId, count, evidenceReturn, link, node, pairs} from './workspace-ui.js';
 import {readable, venue} from './workspace-format.js';
 import {assessmentEvidence, assessmentOutcome, protectedCaptureEvidence} from './paper-t10-evidence.js';
 import {t10TrailLink} from './paper-t10-link.js';
@@ -83,15 +83,25 @@ function queryFromScope(scope) {
   return query;
 }
 
+// Keep the return target local. This is navigation context, never an
+// audit selector, a permission or part of the evidence export.
+const requestedReturn = new URLSearchParams(location.search).get('back');
+const supportReturn = evidenceReturn(requestedReturn, 'support');
+const back = supportReturn || evidenceReturn(requestedReturn, 't-10');
+const originName = supportReturn ? 'Support' : back ? 'T−10 trail' : null;
+if (originName) byId('audit-incoming').after(link('Return to ' + originName, back));
+
 function url(query) {
   const params = new URLSearchParams(query);
   params.set('section', 'data-flow');
+  if (originName) params.set('back',back);
   return '/admin?' + params;
 }
 
 function readSelection() {
   const query = new URLSearchParams(location.search);
   query.delete('section');
+  query.delete('back');
   return query;
 }
 
@@ -187,7 +197,9 @@ function outcomeBadge(state) {
 }
 
 function metrics(values) {
-  return pairs(values, 'workspace-stats audit-metrics');
+  const metrics = pairs(values, 'workspace-stats');
+  metrics.classList.add('audit-metrics');
+  return metrics;
 }
 
 function receiptFlow(row, uses) {
@@ -423,10 +435,13 @@ function reverseTrace(report, part, paper) {
       'Source': source(row.source),
       'Original receipt time': clock(row.received_at),
       'Source time': row.source_at && clock(row.source_at),
-      'Input': row.input_id,
-      'Input revision': row.input_revision,
       'Evidence gap': row.reason && description(row.reason),
     }));
+    if (row.input_id || row.input_revision) {
+      const identifiers = node('details',undefined,'audit-metadata');
+      identifiers.append(node('summary','Input identifiers'),facts({'Input':row.input_id,'Input revision':row.input_revision}));
+      item.append(identifiers);
+    }
     if (row.receipt_id) {
       const open = linked('Open receipt', drilldown(report.scope, 'receipt', row.receipt_id));
       open.setAttribute('aria-label', `Open receipt ${row.receipt_id}`);
@@ -594,6 +609,7 @@ document.addEventListener('click', event => {
   event.preventDefault();
   const query = new URL(anchor.href).searchParams;
   query.delete('section');
+  query.delete('back');
   void load(query, 'push');
 });
 addEventListener('popstate', () => void load(readSelection()));

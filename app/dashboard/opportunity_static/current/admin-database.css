@@ -14,31 +14,31 @@
   margin-block: .85rem .25rem;
 }
 .db-controls > div { display: grid; gap: .3rem; min-width: 0; color: var(--muted); }
-.db-controls :is(select, input) { width: 100%; color: var(--body); }
+.db-controls :is(select, input) { width: 100%; color: var(--p-ink); }
 .db-controls :is(select, input), .db-browser button { min-height: 44px; }
 .db-options { gap: 0 1rem; }
 .db-storage { display: inline-flex; align-items: center; gap: .45rem; color: var(--muted); }
-.db-options .db-storage { min-height: 36px; cursor: pointer; }
+.db-options .db-storage { min-height: 44px; cursor: pointer; }
 .db-storage input { margin: 0; }
 .db-options .desk-note { margin: 0 0 0 auto; }
 .db-row-tools { justify-content: space-between; margin: .55rem 0; }
 .db-row-tools .desk-note { margin: 0; }
-.db-actions [aria-pressed="true"] { background: var(--selected); color: var(--selected-text); }
-.db-scroll { overflow: auto; max-height: min(65vh, 44rem); border: 1px solid var(--rule); border-radius: 8px; }
+.db-actions [aria-pressed="true"] { background: var(--p-active); color: var(--p-accent); border-color:var(--p-accent); }
+.db-scroll { overflow: auto; max-height: min(65vh, 44rem); border: 1px solid var(--p-line); border-radius: 8px; }
 .db-table { border-collapse: separate; border-spacing: 0; min-width: 100%; text-align: left; font-size: .85rem; }
-.db-table :is(td, th) { border-bottom: 1px solid var(--rule); padding: .5rem .65rem; vertical-align: top; }
-.db-table thead th { position: sticky; top: 0; background: var(--soft); overflow-wrap: anywhere; }
-.db-table td { min-width: 6rem; max-width: 24rem; overflow-wrap: anywhere; }
+.db-table :is(td, th) { border-bottom: 1px solid var(--p-line); padding: .5rem .65rem; vertical-align: top; }
+.db-table thead th { position: sticky; top: 0; background: var(--p-alternate); white-space: nowrap; }
+.db-table td { min-width: 8rem; max-width: 24rem; overflow-wrap: anywhere; }
 .db-table td code { white-space: pre-wrap; }
 .db-table td em, .db-table tbody th { color: var(--muted); }
 .db-table td button { display: block; margin-top: .35rem; font-size: .8rem; }
 #db-cell-dialog {
   width: min(90vw, 56rem);
-  border: 1px solid var(--control);
-  border-radius: 12px;
+  border: 1px solid var(--p-controlLine);
+  border-radius: 8px;
   padding: 1rem;
-  background: var(--paper);
-  color: var(--body);
+  background: var(--p-surface);
+  color: var(--p-ink);
 }
 #db-cell-dialog::backdrop { background: rgb(0 0 0 / 50%); }
 .db-browser pre { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -51,7 +51,35 @@
     padding-block: .35rem;
   }
   .db-browser.desk-admin-section { margin-top: 1rem; }
-  .db-controls { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .5rem; }
+  .db-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem; }
   .db-controls > :last-child { grid-column: 1 / -1; }
   .db-options .desk-note { width: 100%; margin: 0 0 .35rem; }
+}
+
+.db-browser {
+  background:var(--p-surface);
+  border:1px solid var(--p-line);
+  padding:clamp(12px,2vw,24px);
+  border-radius:8px;
+}
+.db-browser details { border-top:1px solid var(--p-line); margin-block-start:12px; }
+.db-browser summary { color:var(--p-accent); font-weight:550; }
+.db-browser button { border-color:var(--p-controlLine); }
+.db-browser .db-scroll:focus-visible { outline:2px solid var(--p-focus); }
+.db-browser .desk-note { font-size:.925rem; color:var(--p-muted); }
+.db-browser :is(pre,code) { user-select:text; }
+.db-browser :is(#db-object-title,#db-cell-title,#db-read-status,details strong) { overflow-wrap:anywhere; }
+#db-cell-value { background:var(--control-field); padding:12px; max-height:48vh; overflow:auto; }
+@media(max-width:480px) {
+  .db-controls { grid-template-columns:minmax(0,1fr); }
+  .db-controls > :last-child { grid-column:auto; }
+}
+
+/* A single keyed record can use its full width for each stored value. */
+@media(max-width:760px) {
+  .db-exact .db-table, .db-exact tbody, .db-exact tr { display:block; }
+  .db-exact thead, .db-exact tbody th { position:absolute; clip-path:inset(50%); }
+  .db-exact thead { width:1px; height:1px; overflow:hidden; }
+  .db-exact .db-table td { display:block; max-width:none; }
+  .db-exact td::before { content:attr(data-label); display:block; color:var(--p-muted); margin-bottom:4px; }
 }

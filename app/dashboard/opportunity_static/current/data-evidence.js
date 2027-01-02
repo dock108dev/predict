@@ -1,3 +1,5 @@
+import {pairPanel} from './price-pair.js';
+import {quoteIdentity} from './dashboard-price-evidence.js';
 import {recordedDetails,node} from './workspace-ui.js';
 import {dateTime,venue,selection,percent,odds} from './workspace-format.js';
 import {capturedOdds,oddsStrip} from './data-market.js';
@@ -9,12 +11,13 @@ function section(parent,title){const value=node('section');value.append(node('h3
 function table(parent,columns,rows){const value=node('table',undefined,'research-evidence-table'),head=node('thead'),headRow=node('tr');for(const title of columns)headRow.append(node('th',title));head.append(headRow);const body=node('tbody');for(const cells of rows){const tr=node('tr');for(const cell of cells)tr.append(node('td',known(cell)));body.append(tr);}value.append(head,body);parent.append(value);}
 export function renderInput(root,value){
  root.replaceChildren();
- root.append(node('h3',`${value.title} · ${selection(value)}`));
+ if (root.id !== 'input-content') root.append(node('h3',`${value.title} · ${selection(value)}`));
  const reference=value.calculation_payload?.reference;
  root.append(oddsStrip(odds(value.price,value.price_units,null,value.represented_venue||value.original_bookmaker_id),venue(value.original_bookmaker_id),capturedOdds(value,reference)));
  const summary=node('div',undefined,'market-inspector-summary');summary.append(node('p',`Stored EV ${percent(value.calculation?.net_ev_percent)||'unavailable'} · captured ${dateTime(value.times?.received_at||value.captured_at)}`));
  if(value.calculation?.reason)summary.append(node('p',value.calculation.reason.replaceAll('_',' ')));root.append(summary);
- if(reference?.prices){const inputs=section(root,'Supporting reference prices');table(inputs,['Book','Selection / line','Odds','Received'],reference.prices.map(row=>[venue(row.venue),selection(row),odds(row.price_american),dateTime(row.received_at)]));}
+ if(reference?.book)root.append(pairPanel(reference,quoteIdentity({...value,game:value.title}),'Captured'));
+ else if(reference?.prices){const inputs=section(root,'Supporting reference prices');table(inputs,['Book','Selection / line','Odds','Received'],reference.prices.map(row=>[venue(row.venue),selection(row),odds(row.price_american),dateTime(row.received_at)]));}
 
  const actions=node('div',undefined,'data-browser-links');
  const receipt=value.original_response?.captures?.find(item=>item.state==='retained'&&

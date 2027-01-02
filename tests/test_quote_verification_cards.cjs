@@ -28,7 +28,10 @@ global.document = {documentElement: {dataset:{}}, createElement: () => new Eleme
     },
   };
   const recorded = cards.verificationSavedCard(packet, {});
-  assert.match(recorded.text, /34\.5¢.*Saved contracts at ask 51,335.*Recorded fair odds Unavailable/);
+  assert.match(recorded.text, /34\.5¢.*Saved contracts at ask 51,335.*Saved book sequence 4657/);
+  assert.doesNotMatch(recorded.text, /Recorded fair odds|Unavailable/);
+  const priced = {...packet, dashboard: {...packet.dashboard, fair_odds:'+242', reference:{book:'fanduel'}}};
+  assert.match(cards.verificationSavedCard(priced, {}).text, /Recorded fair odds \+242 · FanDuel/);
   assert.match(recorded.text, /newer quote revision/);
   const comparison = cards.verificationProductionCard(packet, now);
   assert.match(comparison.text, /13,168.*Depth change at displayed limit -38,167.*\$45\.43.*Ask change 0¢/);

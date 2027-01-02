@@ -317,8 +317,13 @@ def test_market_price_provenance_and_retired_watchlist_across_widths():
             opener = quote.get_by_role("button", name="View details", exact=False)
             opener.press("Enter")
             detail = page.get_by_role("dialog")
-            detail.get_by_text("Sportsbook references (2)", exact=True).click()
-            option = detail.get_by_role("row").filter(has_text="DraftKings")
+            pair = detail.locator("#dashboard-reference-comparison .pair-panel")
+            expect(pair.locator(":scope > dl")).to_contain_text("+225")
+            expect(pair.locator(":scope > dl")).to_contain_text("-260")
+            expect(pair.locator(":scope > dl")).to_contain_text("Milwaukee Bucks +1.5")
+            pair.get_by_text("Fair odds", exact=True).press("Enter")
+            expect(pair.locator(".pair-candidate")).to_have_count(2)
+            option = pair.locator(".pair-candidate").filter(has_text="DraftKings")
             expect(option).to_contain_text("+200")
             expect(option).to_contain_text("-250")
             detail.get_by_text("Price history", exact=True).click()
@@ -649,3 +654,357 @@ def test_games_independent_deadlines_and_missed_ready_notice():
             expect(line).to_have_count(0)
             page.close()
         browser.close()
+
+
+def market_to_paper(page):
+    """Follow the exact Harbor total to the Audit list with passive reads."""
+    from datetime import datetime, timedelta, timezone
+
+    from browser_tests.test_pregame_current import offer
+
+    origin = "http://predict.fixture"
+    now = datetime(2026, 12, 10, 17, 39, 51, 988000, tzinfo=timezone.utc)
+    page.clock.set_fixed_time(now)
+    at = now.isoformat()
+    start = (
+        now + timedelta(hours=3, minutes=20, seconds=8, microseconds=12000)
+    ).isoformat()
+    revision = "a" * 64
+    prices = [
+        dict(
+            venue="fanduel",
+            side=side,
+            line="7.5",
+            price_american=price,
+            source_at=at,
+            provider="sportsgameodds",
+        )
+        for side, price in [("over", "+220"), ("under", "-310")]
+    ]
+    reference = dict(
+        book="fanduel",
+        fair_odds="+242",
+        probability="205/701",
+        prices=prices,
+        selected_outcome="over",
+        selection_policy="lowest-no-vig-two-trusted-books-2",
+    )
+    depth = dict(
+        price_model=True,
+        fee_mode=dict(enabled=True),
+        target_profit_usd="25",
+        modeled_win_profit_usd="25",
+        modeled_stake_usd="9.91",
+        modeled_fee_usd=".48",
+        modeled_net_ev=".0304",
+        full_size_supported=True,
+        reference_valid_until=start,
+        valid_until=start,
+    )
+    row = dict(
+        offer(),
+        id="1",
+        revision=revision,
+        pull_id="native:" + revision,
+        market_id="total|7.5",
+        game="Harbor at Summit",
+        league="NHL",
+        family="total",
+        venue="kalshi",
+        side="over",
+        line="7.5",
+        selection_label="Over",
+        selection={},
+        line_role="alternate",
+        main=False,
+        native_source={"provider": "kalshi"},
+        source_event_id="harbor",
+        kickoff=start,
+        eligible_until=start,
+        book_status="fresh",
+        reference_book="fanduel",
+        reference=reference,
+        posted=dict(native_price_probability=".27"),
+        times=dict(received_at=at),
+        display=dict(posted_odds="+270", fair_odds="+242", net_ev="+3.04%"),
+        liquidity=depth,
+        dashboard_depth=depth,
+        calculation=dict(status="positive", net_ev_percent="3.04"),
+    )
+    line = dict(
+        book="kalshi",
+        side="over",
+        line="7.5",
+        american=270,
+        fair_odds="+242",
+        ev=".0304",
+        role="alternate",
+        offer_id=row["id"],
+        pull_id=row["pull_id"],
+        market_id=row["market_id"],
+        revision=revision,
+        fee_quote=depth,
+    )
+    game = dict(
+        id="harbor",
+        title=row["game"],
+        sport="NHL",
+        starts_at=start,
+        members=[
+            dict(id="harbor", event_id="harbor", provider="sportsgameodds", start=start)
+        ],
+        markets=dict(total=dict(main=[], references=[], alternates=[line])),
+    )
+    requests = []
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        requests.append((url.path, route.request.method))
+        if url.path == "/games":
+            route.fulfill(path=ASSETS / "data.html")
+        elif url.path == "/api/research/dashboard":
+            route.fulfill(json=dict(rows=[row], total=1, read_at=at, offset=0))
+        elif url.path == "/api/research/dashboard-liquidity":
+            route.fulfill(
+                json=dict(
+                    result=dict(liquidity=dict(reason="native_book_unverified")),
+                    provider_requests=0,
+                )
+            )
+        elif url.path == "/api/research/data-upcoming":
+            assert parse_qs(url.query)["start"] == [start]
+            route.fulfill(
+                json=dict(
+                    rows=[game],
+                    read_at=at,
+                    total=1,
+                    page_size=25,
+                    offset=0,
+                    next_offset=None,
+                )
+            )
+        elif url.path == "/api/research/market-export":
+            assert parse_qs(url.query)["revision"] == [revision]
+            route.fulfill(
+                json=dict(
+                    native_offer=dict(row=row, reference=reference, book={}),
+                    provider_requests=0,
+                )
+            )
+        elif url.path == "/api/research/native-market-history":
+            assert parse_qs(url.query)["offer_id"] == ["1"]
+            route.fulfill(
+                json=dict(
+                    points=[
+                        dict(
+                            observed_at=at,
+                            clock_basis="receipt",
+                            price_probability=".27",
+                            posted_odds="+270",
+                            revision=revision,
+                        )
+                    ],
+                    bounded=False,
+                )
+            )
+        else:
+            route.fallback()
+
+    page.route("**/games?*", serve)
+    page.route("**/api/research/*", serve)
+    page.route("**/api/markets/*", serve)
+    page.goto(origin + "/")
+    page.locator("#dashboard-rows tr button").first.press("Enter")
+    pair = page.locator("#dashboard-reference-comparison .pair-panel")
+    expect(pair).to_contain_text("FanDuel")
+    expect(pair).to_contain_text("29.24%")
+    page.get_by_role("link", name="View game").press("Enter")
+    page.get_by_text("Alternates (1)", exact=False).press("Enter")
+    opener = page.get_by_role("button", name="View math for Over 7.5")
+    opener.press("Enter")
+    dialog = page.locator("#data-price-dialog")
+    expect(dialog.locator(".pair-panel")).to_contain_text("-310")
+    expect(dialog.locator(".price-math-metrics")).to_contain_text("+252")
+    page.keyboard.press("Escape")
+    expect(opener).to_be_focused()
+    opener.press("Enter")
+    dialog.get_by_text("Price history", exact=True).press("Enter")
+    dialog.get_by_text("Recorded prices (1)", exact=True).press("Enter")
+    dialog.locator(".market-history-values a").press("Enter")
+    expect(page.locator("#game-content .pair-panel")).to_contain_text("+220")
+    back = page.get_by_role("link", name="Back to game")
+    assert parse_qs(urlsplit(back.get_attribute("href")).query)["upcoming_start"] == [
+        start
+    ]
+    page.locator("#game-content").get_by_role("link", name="Paper history").press(
+        "Enter"
+    )
+    expect(page).to_have_url(origin + "/paper-trading?offer=1&panel=audit")
+    assert not any(
+        "verify" in path
+        or method != "GET"
+        and path != "/api/research/dashboard-liquidity"
+        for path, method in requests
+    )
+
+
+def test_support_keeps_each_pair_and_returns_from_exact_receipt():
+    """The reader never combines books, even if a historical input is partial."""
+    from browser_tests.test_pregame_current import offer
+
+    at = "2026-12-10T17:39:51.988Z"
+    original = offer()
+    row = dict(original, venue="kalshi", line="-1.5", side="home", period="full_game")
+    first = original["reference"]
+    first["prices"][0]["venue"] = "fanduel"
+    first["prices"][1]["venue"] = "draftkings"
+    second = dict(
+        first,
+        book="draftkings",
+        prices=[dict(p, venue="draftkings") for p in first["prices"]],
+    )
+    selection = dict(observation="42")
+    record = dict(
+        id="42",
+        original=dict(row=row, reference=first),
+        detected_at=at,
+        disposition="confirmed",
+        result=dict(
+            reference=second,
+            sportsbook=dict(
+                status="confirmed",
+                request_id="fixture",
+                requested_at="2026-12-10T17:39:52.988Z",
+                received_at="2026-12-10T17:39:53.123Z",
+            ),
+        ),
+        grade_history=[
+            dict(recorded_at=stamp, grade=dict(state=state, pnl_usd=pnl))
+            for stamp, state, pnl in [
+                ("2026-12-10T21:00:00.001Z", "win", "1"),
+                ("2026-12-11T02:00:00.001Z", "loss", "-10"),
+            ]
+        ],
+    )
+    back = "/paper-trading?panel=audit&offer=fixture&page=2"
+    start = "http://predict.fixture/admin?" + urlencode(
+        dict(section="support", **selection, back=back)
+    )
+    paths = []
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        query = parse_qs(url.query)
+        paths.append((route.request.method, url.path))
+        if (
+            url.path.startswith("/view/current/")
+            and Path(url.path).name in WORKSPACE_ASSETS
+        ):
+            route.fulfill(path=ASSETS / Path(url.path).name)
+        elif url.path == "/admin":
+            route.fulfill(
+                path=ASSETS
+                / (
+                    "support.html"
+                    if query["section"] == ["support"]
+                    else "receipt-audit.html"
+                )
+            )
+        elif url.path == "/api/paper-trading/state":
+            route.fulfill(
+                json=dict(
+                    enabled=False,
+                    schedules=[],
+                    blockers=[],
+                    worker="Fresh",
+                    collection="Running",
+                    as_of=at,
+                )
+            )
+        elif url.path == "/api/paper-trading/support":
+            if query == {"observation": ["42"]}:
+                route.fulfill(
+                    json=dict(
+                        selection=selection,
+                        observation=record,
+                        as_of=at,
+                        evidence_sha256="e" * 64,
+                    )
+                )
+            else:
+                route.fulfill(status=403, json=dict(error="private server message"))
+        elif url.path == "/api/admin/data-flow":
+            assert query == {"receipt": ["sgo:fixture"]}
+            route.fulfill(
+                json=dict(
+                    contract="predict-receipt-audit-1",
+                    scope=dict(receipt="sgo:fixture"),
+                    sections=dict(receipt=dict(rows=[], state="empty")),
+                )
+            )
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+        )
+        for width in (320, 1244):
+            page = browser.new_page(viewport=dict(width=width, height=730))
+            page.route("**/*", serve)
+            page.goto(start)
+            panels = page.locator(".support-prices .pair-panel")
+            expect(panels).to_have_count(2)
+            expect(panels.first.locator(":scope > dl dd")).to_have_text(
+                ["-110", "—", "+100"]
+            )
+            expect(panels.last.locator(":scope > dl dd")).to_have_text(
+                ["-110", "-110", "+100"]
+            )
+            expect(panels.last.locator(".pair-heading")).to_contain_text("DraftKings")
+            expect(page.locator(".ordered-events time")).to_have_text(
+                [
+                    "17:39:51.988",
+                    "17:39:52.988",
+                    "17:39:53.123",
+                    "21:00:00.001",
+                    "02:00:00.001",
+                ]
+            )
+            expect(page.locator(".ordered-events")).to_contain_text("Grade updated")
+            page.locator("#evidence details").evaluate_all(
+                "(items)=>items.forEach(item=>item.open=true)"
+            )
+            assert page.locator("#evidence").evaluate(
+                """root=>[...root.querySelectorAll('dt,dd,p,pre,summary,section')].every(el=>el.scrollWidth<=el.clientWidth+1)"""
+            )
+            page.get_by_role("link", name="Inspect sportsbook receipt").press("Enter")
+            expect(page.locator("#audit-results")).to_contain_text(
+                "No retained receipt"
+            )
+            page.get_by_role("link", name="Return to Support").press("Enter")
+            expect(page).to_have_url(start)
+            expect(page.locator("#return")).to_have_attribute("href", back)
+            page.goto(start.replace("observation=42", "observation=43"))
+            expect(page.locator("#message")).to_contain_text("Access denied")
+            expect(page.locator("body")).not_to_contain_text("private server message")
+            expect(page.locator("#evidence")).to_be_empty()
+            for unrelated in (
+                "/games?search=test",
+                "/admin?section=support&section=sources",
+            ):
+                page.goto(
+                    "http://predict.fixture/admin?"
+                    + urlencode(
+                        dict(section="data-flow", receipt="sgo:fixture", back=unrelated)
+                    )
+                )
+                expect(page.locator("#audit-results")).to_contain_text(
+                    "No retained receipt"
+                )
+                expect(
+                    page.get_by_role("link", name="Return to Support")
+                ).to_have_count(0)
+            page.close()
+        browser.close()
+    assert all(method == "GET" and "verify" not in path for method, path in paths)

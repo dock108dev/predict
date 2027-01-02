@@ -1,3 +1,4 @@
+@import './paper-progress.css';
 .workbench-page.settings-page .board-wrap { max-width: 1180px; }
 
 .workbench-page .settings-workspace .board-heading {
@@ -31,7 +32,7 @@
 .operations-panel {
   min-inline-size: 0;
   padding: 16px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--p-line);
   border-radius: var(--control-radius);
   background: var(--p-surface);
 }
@@ -41,13 +42,10 @@
 .operations-panel h2 { margin: 0 0 12px; font-size: 1.2rem; }
 .operations-panel h3 { margin: 12px 0 8px; font-size: 1rem; }
 .operations-panel :is(p,dl) { margin-block: 8px; }
-.operations-panel .research-detail-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.6fr); }
-.operations-panel .research-detail-grid dd { margin-block: 0; }
 .operations-panel dt { color: var(--p-muted); }
 #archive-health { padding-block-end: 8px; border-block-end: 1px solid var(--line); }
 #archive-now { font-weight: 650; }
 #archive-now[data-alert=true] { color: var(--workbench-warning); }
-#archive-progress dd { overflow-wrap: anywhere; }
 #collection-state { font-size: 1.2rem; font-weight: 650; }
 #collection-problem, #retention-readiness, #mens-d1-problem { color: var(--workbench-warning); }
 #settings-status, #control-result, #paper-recheck-status { margin-block: 8px; }
@@ -57,14 +55,13 @@
 #sgo-refresh-evidence[hidden] { display: none; }
 .operations-actions { margin-block: 12px; }
 #sgo-refresh-form { margin-block: 12px; }
-#sgo-refresh-details dd { overflow-wrap: anywhere; }
 #sgo-refresh-evidence { margin-inline-end: 12px; }
 #sgo-refresh-pages ul { margin-block: 0 12px; padding-inline-start: 20px; }
 #sgo-refresh-pages a { margin-inline-start: 6px; }
 #paper-automation:not(:empty) { margin-block-start: 12px; border-block-start: 1px solid var(--line); }
 
 .operations-failures, #diagnostics { margin-block-start: 24px; }
-.admin-operating-issue { border-block-start: 1px solid var(--line); padding-block: 12px; overflow-wrap: anywhere; }
+.admin-operating-issue { border-block-start: 1px solid var(--line); padding-block: 12px; overflow-wrap: normal; }
 .admin-operating-issue :is(h3,p) { margin-block: 0 4px; }
 .admin-operating-issue a { margin-inline-end: 12px; }
 .operations-panel details > summary, details.operations-panel > summary {
@@ -77,14 +74,14 @@
   outline: 2px solid var(--p-focus);
   outline-offset: 2px;
 }
-#diagnostics, #settings-preferences details { padding-block: 0; }
+#diagnostics, #settings-preferences > details { padding-block: 0; }
 #diagnostics > details, #earlier-failures { border-block-start: 1px solid var(--line); }
-#diagnostics > details[open], #settings-preferences details[open] { padding-block-end: 12px; }
+#diagnostics > details[open], #settings-preferences > details[open] { padding-block-end: 12px; }
 #diagnostics summary h2 { display: inline; font: inherit; }
 #diagnostics pre { max-height: 28rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 #settings-preferences { display: grid; gap: 12px; margin-block-start: 12px; }
-#settings-operations[hidden] + #settings-preferences details { padding-block-start:12px; }
-#settings-operations[hidden] + #settings-preferences details > summary { display:none; }
+#settings-operations[hidden] + #settings-preferences > details { padding-block-start:12px; }
+#settings-operations[hidden] + #settings-preferences > details > summary { display:none; }
 #preferences form { margin-block-end: 0; }
 
 #sources .catalog-scroll { margin-block: 8px 12px; }
@@ -100,11 +97,11 @@
     gap: 8px 12px;
     padding: 12px;
     margin-block: 0 8px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--p-line);
     border-radius: var(--control-radius);
     background: var(--p-alternate);
   }
-  #source-rows td { display: block; padding: 0; border: 0; background: none; overflow-wrap: anywhere; }
+  #source-rows td { display: block; padding: 0; border: 0; background: none; overflow-wrap: normal; }
   #source-rows td:first-child { font-weight: 650; }
   #source-rows td:nth-child(n+3):not(:last-child)::before {
     display: block;
@@ -113,14 +110,59 @@
     font-size: .78rem;
     font-weight: 500;
   }
-  #source-rows td:last-child { align-self: end; justify-self: end; }
+  #source-rows td:last-child { align-self: end; }
 }
 
 #paper-control { border-top:1px solid var(--line); margin-top:1rem; padding-top:1rem; }
-#paper-control p { max-width:68ch; overflow-wrap:anywhere; }
+#paper-control p { max-width:68ch; }
 #paper-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
 #paper-actions button { min-height:44px; }
 #paper-actions button.paper-stop { color:white; background:#a52a30; border:1px solid #dd6870; font-weight:650; }
 #paper-actions button.paper-stop:hover { background:#88232c; }
 .paper-confirm { width:min(38rem,94vw); color:var(--ink); background:var(--p-surface); border:1px solid var(--line); border-radius:8px; }
 .paper-confirm::backdrop { background:#0b172966; }
+
+#preferences #display-form {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),20rem));
+  border:none;
+  padding:0;
+}
+#calculations > label { display:flex; align-items:center; min-height:44px; gap:8px; cursor:pointer; }
+#paper-notice { margin-block-start:12px; }
+#paper-notice .paper-alert { color:var(--decision-warning); }
+#paper-notice a { margin-inline-end:16px; }
+.paper-confirm h2 { margin:0; font-size:1.3rem; }
+.paper-confirm .workspace-links { display:flex; flex-wrap:wrap; gap:8px; }
+.paper-confirm :is(button,summary) { min-height:44px; }
+.paper-confirm summary { color:var(--p-accent); cursor:pointer; align-content:center; }
+.paper-confirm .catalog-table { min-inline-size:0; }
+.paper-confirm p { margin:8px 0; }
+.operations-panel .research-detail-grid {
+  display:grid;
+  align-items:baseline;
+  gap:0;
+  grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);
+}
+.operations-panel .research-detail-grid :is(dt,dd) {
+  margin:0;
+  padding:8px 12px 8px 0;
+  border-top:1px solid var(--p-line);
+  font-size:.925rem;
+  font-weight:400;
+  overflow-wrap:normal;
+}
+.operations-panel .research-detail-grid dd { padding-inline-end:0; color:var(--p-ink); }
+#source-rows td small { display:block; }
+#mapping-exclusions .admin-operating-issue p,
+#archive-progress .research-detail-grid dd,
+#sgo-refresh-details .research-detail-grid dd { overflow-wrap:anywhere; }
+#mens-d1-job-rows a { display:inline-flex; min-block-size:44px; align-items:center; }
+#diagnostics pre { background:var(--control-field); padding:12px; border-radius:8px; }
+#diagnostics p:has(a) a { display:inline-flex; min-block-size:44px; align-items:center; }
+@media(max-width:520px) {
+  #source-rows tr { grid-template-columns:minmax(0,1fr); }
+  .operations-panel .research-detail-grid { grid-template-columns:minmax(0,1fr); }
+  .operations-panel .research-detail-grid dt { padding-block-end:0; font-size:.85rem; }
+  .operations-panel .research-detail-grid dd { padding-block-start:2px; border:0; }
+  .operations-panel button { white-space:normal; max-width:100%; height:auto; }
+}

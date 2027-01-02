@@ -1232,11 +1232,15 @@ class DashboardInspectorBooks(PregameFixture):
                 await expect(comparison.nth(0)).to_have_text("4.00x (+300)")
                 await expect(comparison.nth(2)).to_have_text(reference["fair_odds"])
                 references = dialog.locator("#dashboard-reference-comparison")
-                await references.locator("summary").click()
-                await expect(
-                    references.get_by_role("row").filter(has_text="Selected")
-                ).to_contain_text(sportsbook["price_american"])
-                await references.locator("summary").click()
+                odds_details = references.get_by_text("Fair odds", exact=True)
+                await odds_details.click()
+                selected = references.locator(".pair-candidate").filter(
+                    has_text="Selected"
+                )
+                await expect(selected).to_contain_text(sportsbook["price_american"])
+                await selected.get_by_text("Quote times · UTC").click()
+                selected_book = selected.locator("details")
+                await expect(selected_book).to_have_attribute("open", "")
                 await selected_budget(500, 25)
                 hundred = await selected_budget(100, 25)
                 assert hundred["size_status"] == "partial_size"
@@ -1254,6 +1258,7 @@ class DashboardInspectorBooks(PregameFixture):
                 # Keep following the exact instrument in the open drawer.
                 thin = publish([(".4", "2000")], ttl=8)
                 await expect(result).to_contain_text("$8.00", timeout=5500)
+                await expect(selected_book).to_have_attribute("open", "")
                 await expect(budget).to_have_value("100")
                 await expect(budget).to_be_focused()
                 assert (

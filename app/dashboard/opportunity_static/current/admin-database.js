@@ -15,6 +15,7 @@ async function read(view, query = {}) {
   if (response.status === 404 && view === 'catalog') {
     throw Error('The database browser is available in the local PostgreSQL app.');
   }
+  if ([401,403].includes(response.status)) throw Error('Access denied. Check your owner session before retrying.');
   const result = await response.json();
   if (!response.ok) throw Error(result.error || 'Local database unavailable.');
   return result;
@@ -175,7 +176,7 @@ export function mountDatabase() {
     if (busy || cellBusy) return;
     cellSelection = {schema:relation.schema, name:relation.name, ...(recordKey ? {key:recordKey} : {offset:rowOffset}), column, preview};
     cellPart = null;
-    $('cell-title').textContent = column + ' · row ' + (rowOffset + 1).toLocaleString();
+    $('cell-title').textContent = column + (recordKey ? ' · Exact record' : ' · row ' + (rowOffset + 1).toLocaleString());
     $('cell-value').textContent = '';
     dialog.showModal();
     void readCell(0);
@@ -184,6 +185,7 @@ export function mountDatabase() {
   function showRows(data) {
     const content = $('content');
     const [scroll, body] = matrix('Stored rows', ['Row', ...data.columns]);
+    if (data.record_key) scroll.classList.add('db-exact');
     for (const [index, values] of data.rows.entries()) {
       const rowOffset = data.offset + index;
       const row = body.insertRow();
@@ -192,6 +194,7 @@ export function mountDatabase() {
       row.append(position);
       for (const [i, value] of values.entries()) {
         const cell = row.insertCell();
+        cell.dataset.label = data.columns[i];
         if (value === null) cell.append(element('em', 'NULL'));
         else if (!value.text) cell.append(element('em', '(empty string)'));
         else cell.append(element('code', value.text + (value.more ? '…' : '')));
@@ -215,13 +218,14 @@ export function mountDatabase() {
 
   async function inspect(offset = 0) {
     const previous = $('previous'), next = $('next');
-    const pageFocus = [previous, next].find(button => button === document.activeElement);
+    const pageFocus = [previous, next, $('rows'), $('structure'), allRows, object].find(button => button === document.activeElement);
     $('selection').hidden = !relation;
     $('paging').hidden = true;
     $('content').replaceChildren();
     currentPage = null;
     if (relation && !relation.readable) mode = 'structure';
-    saveSelection();
+    // Preserve an unavailable exact link so Refresh can retry it without switching objects.
+    if (relation || !recordKey) saveSelection();
     if (!relation) {
       controls();
       return;
@@ -256,7 +260,7 @@ export function mountDatabase() {
       $('content').setAttribute('aria-busy', 'false');
       controls();
       if (pageFocus && [document.body, pageFocus].includes(document.activeElement)) {
-        const target = [pageFocus, previous, next].find(button => !button.disabled) || $('rows');
+        const target = [pageFocus, previous, next, $('rows'), $('structure')].find(button => !button.disabled && !button.hidden);
         target.focus({preventScroll:true});
       }
     }
@@ -281,6 +285,12 @@ export function mountDatabase() {
       if(recordKey && !selected)$('status').textContent = 'The exact job table is unavailable. Choose an available table to continue.';
     } catch (error) {
       $('status').textContent = error.message;
+      if (relation) {
+        $('read-status').textContent = 'Catalog refresh failed. Refresh to check the selected record.';
+        $('content').replaceChildren();
+        currentPage = null;
+        $('paging').hidden = true;
+      }
       busy = false;
       controls();
       return;
@@ -289,11 +299,13 @@ export function mountDatabase() {
     await inspect();
   }
 
-  $('refresh').onclick = () => load(schema.value, relation?.name);
+  $('refresh').onclick = () => recordKey && !relation
+    ? load(locationState.get('schema'), locationState.get('object'), true)
+    : load(schema.value, relation?.name);
   schema.onchange = () => { recordKey = null; fillObjects(); relation = null; void inspect(); };
   function filterObjects() {
     fillObjects(relation?.name);
-    saveSelection();
+    if (relation || !recordKey) saveSelection();
     controls();
   }
   search.oninput = filterObjects;

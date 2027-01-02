@@ -34,6 +34,14 @@ export function link(title, href, className) {
   element.href = href;
   return element;
 }
+// Evidence readers can carry forward filters, never the destination URL.
+export function evidenceReturn(back, section) {
+  if (!back?.startsWith('/admin?section=' + section + '&')) return null;
+  const filters = new URLSearchParams(back.slice('/admin?'.length));
+  if (filters.getAll('section').length !== 1) return null;
+  return '/admin?' + filters;
+}
+
 export function isRowClick(event) {
   return event.button === 0 && !event.defaultPrevented &&
     !(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) &&
@@ -119,4 +127,29 @@ export async function readJSON(url, options = {}) {
     throw error;
   }
   return value;
+}
+
+// Keep source precision, and keep events sharing a millisecond in receipt order.
+export function orderedEvents(entries) {
+  const list=node('ol',undefined,'ordered-events');
+  const instant=value=>new Date(value).toISOString().slice(0,20)+
+    (String(value).match(/\.(\d+)/)?.[1]||'').padEnd(3,'0');
+  let day;
+  for (const [time,label,status] of entries.filter(([at])=>at&&Number.isFinite(Date.parse(at)))
+    .sort(([a],[b])=>instant(a).localeCompare(instant(b)))) {
+    const stamp=instant(time);
+    const item=node('li');
+    if (day!==stamp.slice(0,10)) {
+      day=stamp.slice(0,10);
+      item.append(node('h4',day+' · UTC'));
+    }
+    const clock=node('time',stamp.slice(11));
+    clock.dateTime=stamp+'Z';
+    const event=node('div');
+    event.append(node('strong',label));
+    if (status) event.append(node('small',status));
+    item.append(clock,event);
+    list.append(item);
+  }
+  return list;
 }

@@ -223,3 +223,46 @@
   .data-game-grid[data-family] .data-game-row { grid-template-columns: 1fr; }
   .data-game-row .data-game-family { position: static; width: auto; height: auto; clip-path: none; color: var(--muted); font-size: .75rem; margin-bottom: .25rem; }
 }
+
+#data-price-content > a, #game-content .market-history-panel + a { display:inline-block; min-height:44px; align-content:center; color:var(--p-accent); }
+:is(#data-price-content,#game-content,#input-content) .price-math-metrics {
+  grid-template-columns:repeat(auto-fit,minmax(min(7.5rem,100%),1fr));
+  gap:.75rem;
+}
+#data-price-content .price-math-step p { overflow-wrap:normal; }
+.data-game-offers li { padding-block:.5rem; }
+.data-game-offers li > small { grid-column:1; }
+.data-game-offers li > .research-button + .research-button { grid-row:3 / span 2; }
+@media(max-width:480px) {
+  .data-game-offers li { grid-template-columns:1fr; }
+  .data-game-offers li > .research-button, .data-game-offers li > .research-button + .research-button {
+    grid-column:auto;
+    grid-row:auto;
+    justify-self:start;
+  }
+}
+.data-odds-strip { grid-template-columns:repeat(auto-fit,minmax(min(7rem,100%),1fr)); }
+.data-odds-strip dd { overflow-wrap:normal; }
+.data-odds-strip dt, .data-odds-strip small { font-size:.825rem; }
+:is(#input-content,#game-content) :is(.market-evidence,details) > pre {
+  max-height:24rem;
+  padding:.75rem;
+  border-radius:8px;
+  overflow:auto;
+  background:var(--p-alternate);
+  user-select:text;
+}
+
+#data-mens-d1 label:has(:is(input[type=search], select)) {
+  display: grid;
+  gap: .3rem;
+  margin-block: .75rem;
+  max-inline-size: 32rem;
+}
+#data-mens-d1 :is(input[type=search], select) { min-inline-size: 0; inline-size: 100%; }
+#data-mens-d1 .research-detail-grid dt { color: var(--p-muted); font-weight: 400; }
+#data-mens-d1 .research-detail-grid dd { min-inline-size: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  #data-mens-d1 .workspace-table td:has(details) { display: block; }
+  #data-mens-d1 .workspace-table td:has(details)::before { display: block; margin-block-end: .4rem; }
+}

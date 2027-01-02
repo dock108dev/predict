@@ -1,4 +1,5 @@
 import {count, details, label, link, node, pairs, pct, readJSON, stack, table, time} from './workspace-ui.js';
+import {venue} from './workspace-format.js';
 import {issueLedger} from './research-issues.js';
 
 const endpoint = '/api/workspace/mens-d1';
@@ -67,7 +68,15 @@ export function coverageURL(query, extra = {}) {
 }
 
 function researchURL(query, extra = {}) {
-  return '/admin?section=support&' + new URLSearchParams({...coverageContext(query), ...extra});
+  const {date, run, variant} = {...coverageContext(query), ...extra};
+  // Support uses exact selectors. Eastern coverage filters aren't valid UTC evidence selectors.
+  const target = new URLSearchParams({section:'support', date});
+  if (run) {
+    target.set('run', run);
+    if (variant) target.set('variant', variant);
+    for (const key of ['campaign','game','result','trade']) if (extra[key]) target.set(key, extra[key]);
+  }
+  return '/admin?' + target;
 }
 
 export function readDailyCoverage(query, {summary = false} = {}) {
@@ -264,12 +273,15 @@ function coverageSummary(value, query, analysisRun, reportTime) {
   for (const [title, amount, asOf, action, filter, subtitle] of entries) {
     const card = node('section', undefined, 'workspace-card');
     card.append(node('h3', title), node('p', amount));
-    if (!asOf || asOf !== reportTime) card.append(node('p',
-      asOf ? 'Evidence as of '+time(asOf) : 'Evidence time unavailable', 'workspace-clocks'));
+    if (asOf && asOf !== reportTime) card.append(node('p','Evidence as of '+time(asOf),'workspace-clocks'));
     card.append(link(action, coverageURL(context, {coverage_filter:filter})));
     if (subtitle) card.append(node('p', subtitle, 'workspace-clocks'));
     grid.append(card);
   }
+  const missing = entries.filter(([, , asOf]) => !asOf).map(([title]) => title.toLowerCase());
+  if (missing.length) grid.append(node('p', missing.length === entries.length ?
+    'No individual evidence times were recorded for these counts.' :
+    'No separate evidence time for ' + missing.join(', ') + '.', 'workspace-clocks'));
   return grid;
 }
 
@@ -375,8 +387,8 @@ function missingLedger(items, query, summary) {
 function censusRows(value) {
   const section = node('div');
   const choice = node('label', 'Rows to inspect '), select = node('select');
-  for (const [key, title] of Object.entries({offers:'Paper offer decisions', reference:'Exact-line reference exclusions',
-    request_cells:'Requested bookmaker and market outcomes', original_rows:'Original returned rows', normalized_rows:'Normalized quotation rows'})) {
+  for (const [key, title] of Object.entries({offers:'Paper offer decisions', reference:'Reference exclusions',
+    request_cells:'Requested outcomes', original_rows:'Original rows', normalized_rows:'Normalized prices'})) {
     const option = node('option', title);
     option.value = key;
     select.append(option);
@@ -409,10 +421,15 @@ function censusRows(value) {
       const reason = marketStates[code] || label(code);
       const evidence = node('div');
       evidence.append(stack(reason, row.price_reason || row.reason || (row.evaluated ? `${pct(row.screen_ev)} EV` : '')));
-      if (row.reference_gap) evidence.append(stack(`Method-ineligible · ${count(row.reference_gap.qualifying_trusted_books)} of ${count(row.reference_gap.required_trusted_books)} trusted books`,
-        (row.reference_gap.causes || []).map(label).join(' · ')), details('Required exact book, side and line', row.reference_gap));
+      if (row.reference_gap) {
+        const gap = row.reference_gap;
+        const reason = gap.qualifying_trusted_books != null && gap.required_trusted_books != null
+          ? `${count(gap.qualifying_trusted_books)} of ${count(gap.required_trusted_books)} trusted books` : 'Reference incomplete';
+        evidence.append(stack(reason, (gap.causes || []).map(label).join(' · ')),
+          details('Required exact book, side and line', gap));
+      }
       evidence.append(details('Original IDs and evidence', row));
-      return [row.venue || row.bookmaker_id, stack(label(row.family), label(row.outcome)),
+      return [venue(row.venue || row.bookmaker_id), stack(label(row.family), label(row.outcome)),
         row.original_line ?? row.line ?? 'No line', row.price_american ?? row.rows ?? 'Unavailable', evidence];
     })));
   }
@@ -421,6 +438,28 @@ function censusRows(value) {
   next.onclick = () => { offset += pageSize; render(); };
   render();
   return section;
+}
+
+function evidenceFacts(values) {
+  const known = {}, identifiers = {}, missing = [];
+  for (const [name,value] of Object.entries(values)) {
+    if (value == null || value === '' || value === 'Unknown' || value === 'Not recorded') missing.push(name);
+    else if (['Occurrence ID','Source game','Odds provider game','Frozen capture ID'].includes(name)) identifiers[name] = value;
+    else known[name] = value;
+  }
+  const group = node('div');
+  if (Object.keys(known).length) group.append(pairs(known));
+  if (Object.keys(identifiers).length) {
+    const ids = node('details');
+    ids.append(node('summary','Record identifiers'),pairs(identifiers));
+    group.append(ids);
+  }
+  if (missing.length) {
+    const notes = node('details');
+    notes.append(node('summary','Fields without evidence · ' + missing.length),node('p',missing.join(' · ')));
+    group.append(notes);
+  }
+  return group;
 }
 
 function marketCensus(row, value) {
@@ -449,7 +488,7 @@ function marketCensus(row, value) {
         const census = await readJSON(url);
         if (selected !== sequence) return;
         const {summary, retrieval} = census;
-        result.replaceChildren(pairs({
+        result.replaceChildren(evidenceFacts({
           'Response received':time(census.as_of), 'Requested provider events':count(retrieval.requested_event_ids?.length),
           'Selected event response':label(summary.retrieval_state), 'Request coverage':label(retrieval.request_state),
           'Event pagination':label(summary.traversal),
@@ -483,7 +522,7 @@ function gameDetail(row, value, query) {
   const occurrence = row.occurrence_schedule, records = row.source_records || [];
   const observation = row.observation || {};
   const root = node('section', undefined, 'workspace-card workspace-panel');
-  root.append(node('h3', title(row)), pairs({
+  root.append(node('h3', title(row)), evidenceFacts({
     ...(row.occurrence_id ? {'Occurrence ID':row.occurrence_id, 'Reconciled Eastern game date':row.eastern_game_date,
       'Date applicability':state(row.day_applicability),
       'Occurrence schedule disposition':state(occurrence?.state), 'Reconciled start':startLabel(row)} : {}),
@@ -567,7 +606,7 @@ function gameDetail(row, value, query) {
     schedule:row.schedule, source_results:row.result_revisions?.length ? row.result_revisions : row.result,
     competing_provider_results:row.provider_results,
   }));
-  root.append(node('h4', 'T−10 capture and paper evidence'), pairs({
+  root.append(node('h4', 'T−10 capture and paper evidence'), evidenceFacts({
     'Original task':state(capture.state), 'Task reason':capture.reason, 'Task target':time(capture.target_at),
     'Task deadline':time(capture.deadline_at), Attempts:capture.attempts, Refusals:capture.refusals,
     'First discovered by odds collector':time(capture.first_provider_observed_at),
@@ -660,7 +699,7 @@ export async function renderCoverage(root, incoming, isCurrent) {
     if (value.run_population?.kind === 'retained_provider_snapshot') root.append(node('p', 'This saved provider snapshot uses the odds-provider games and season membership known when it was saved. Its saved expected-slate denominator is unknown.', 'workspace-notice'));
     if (!value.population_revision && !value.run_population) root.append(node('p', 'Capture counts use retained provider games with evidence of D1 membership for both teams.'));
     const actions = node('div', undefined, 'workspace-links');
-    actions.append(link(value.run ? 'Open saved evidence' : 'Open Support for this date',
+    actions.append(link(value.run ? 'Open saved evidence' : 'Open Support for this UTC date',
       researchURL(query, workbenchContext(incoming)), 'research-button'));
     request.set('export', '1');
     actions.append(link('Export dated game and coverage ledger', endpoint + '?' + request, 'research-button'));

@@ -176,7 +176,7 @@ class PaperReviewer(LatestBoardFixture):
                 await expect(
                     page.get_by_role("link", name="Inspect purchase-range gaps")
                 ).to_have_count(0)
-                first_check = rows.first.locator(":scope > summary")
+                first_check = rows.first
                 await expect(first_check).to_contain_text("Local check passed")
                 await expect(first_check).to_contain_text("Local only")
                 await expect(first_check).not_to_contain_text("Independently verified")
@@ -205,7 +205,7 @@ class PaperReviewer(LatestBoardFixture):
                     "A verified main took priority"
                 )
                 await expect(rows).to_have_count(2)
-                await expect(first_check).to_contain_text("Independently verified")
+                await expect(first_check).to_contain_text("% checked")
                 await expect(first_check).not_to_contain_text("Local only")
                 await capture("offers")
                 # The capture ends at desktop width. The first offer must
@@ -245,16 +245,16 @@ class PaperReviewer(LatestBoardFixture):
                 await coverage.press("Enter")
                 api = str(server.make_url("/api/paper-trading/history"))
                 chosen = rows.filter(has_text="Filled")
-                summary = chosen.locator(":scope > summary")
+                summary = chosen
                 await summary.press("Enter")
-                await expect(chosen).to_contain_text("Local validation · Consistent")
-                await expect(chosen).to_contain_text("Current result · Win")
+                await expect(page.locator(".reading-pane")).to_contain_text("Kalshi")
+                await expect(page.locator(".reading-pane")).to_contain_text("Win")
                 await capture("evidence")
                 await page.get_by_role("button", name="Refresh").click()
                 # The open row is already visible in the old report. Wait for the
                 # replacement read before checking restoration and editing filters.
                 await expect(page.locator("#feedback")).to_have_text("")
-                await expect(chosen).to_have_attribute("open", "")
+                await expect(chosen).to_have_attribute("aria-pressed", "true")
                 await page.get_by_text("Filters & sort").click()
                 await page.get_by_label("Latest outcome").select_option("unselected")
                 await page.get_by_role("button", name="Apply filters").click()
@@ -266,12 +266,12 @@ class PaperReviewer(LatestBoardFixture):
                 matches = list(csv.DictReader(StringIO(path.read_text())))
                 assert [row["outcome"] for row in matches] == ["unselected"]
                 await page.go_back()
-                await expect(chosen).to_have_attribute("open", "")
-                await chosen.get_by_role("link", name="Game decisions").click()
+                await expect(chosen).to_have_attribute("aria-pressed", "true")
+                await page.get_by_role("link", name="Game decisions").click()
                 decision = page.locator(".paper-decision")
                 await expect(decision).to_have_count(1)
-                await decision.locator("summary").press("Enter")
-                await decision.get_by_role("link", name="View trade").click()
+                await expect(decision).to_have_attribute("aria-pressed", "true")
+                await page.get_by_role("link", name="View trade").click()
                 await expect(page.locator(".portfolio-trade")).to_contain_text("Win")
                 await page.get_by_role("link", name="Results", exact=True).click()
                 await expect(page.locator("#report")).to_contain_text("$10.83")
@@ -305,13 +305,17 @@ class PaperReviewer(LatestBoardFixture):
                 # The default list retains only eligible version 0 observations.
                 await page.goto(home)
                 await expect(rows).to_have_count(2)
-                await expect(rows.filter(has_text="Rule 1")).to_have_count(0)
+                await expect(rows.filter(has_text="No check expected")).to_have_count(0)
                 await page.goto(home + "?rule_id=1")
                 await expect(
                     page.get_by_text("No eligible offers recorded", exact=False)
                 ).to_be_visible()
                 await page.get_by_role("link", name="Audit all positives").click()
-                await expect(rows).to_have_count(2)
+                # Four revisions belong to two distinct opportunities.
+                await expect(rows).to_have_count(4)
+                await expect(page.locator(".review-counts strong").first).to_have_text(
+                    "2"
+                )
                 await expect(
                     page.locator(".experiment-nav [aria-current]")
                 ).to_have_text("Audit")
@@ -331,21 +335,25 @@ class PaperReviewer(LatestBoardFixture):
                 await page.goto(scope + "missing")
                 await expect(rows).to_have_count(2)
                 await expect(page.locator(".review-counts")).to_contain_text("0 / 2")
-                await expect(rows.first.locator("summary")).to_contain_text("Rule 1")
+                await expect(rows.first).not_to_contain_text("Rule 1")
                 early = rows.filter(has_text="Alternate window had not opened")
                 await expect(early).to_contain_text("Screened out")
                 await expect(early).to_contain_text("No check expected")
                 await expect(early).not_to_contain_text("Execution failed")
-                await expect(rows.filter(has_text="Main · Rule 1")).to_contain_text(
+                await expect(rows.filter(has_text="Main ·")).to_contain_text(
                     "EV below the trigger"
                 )
                 await capture("audit")
                 await expect(first_check).not_to_contain_text(
                     "Earlier conclusive check"
                 )
-                await rows.first.locator("summary").press("Enter")
-                await expect(rows.first).to_contain_text("Outside filters")
-                await expect(rows.first).to_contain_text("Check ·")
+                await rows.first.press("Enter")
+                await page.get_by_role("button", name="Timeline").click()
+                await expect(page.get_by_role("dialog")).to_contain_text(
+                    "Outside filters"
+                )
+                await expect(page.get_by_role("dialog")).to_contain_text("Check saved")
+                await page.keyboard.press("Escape")
                 async with page.expect_download() as download:
                     await page.get_by_role("link", name="Filtered CSV").click()
                 path = await (await download.value).path()
@@ -411,10 +419,11 @@ class PaperReviewer(LatestBoardFixture):
                 await page.get_by_role("link", name="Results", exact=True).click()
                 await expect(page.locator("#report")).to_contain_text("-$10.00")
                 await page.get_by_role("link", name="Settled · 1").click()
+                await page.locator(".portfolio-trade").press("Enter")
                 settled_url = page.url
-                await page.locator(".portfolio-trade > summary").press("Enter")
+                await page.get_by_role("button", name="Timeline").click()
                 await page.get_by_role(
-                    "link", name="Grades and original evidence"
+                    "link", name="Open exact record in Support"
                 ).click()
                 assert "observation=" + str(trade["observation_id"]) in page.url
                 grades = page.locator("article").filter(
@@ -469,7 +478,7 @@ class PaperReviewer(LatestBoardFixture):
 
         await page.route(api + "*", incomplete, times=1)
         await page.goto(home + "?panel=offers&rule_id=0")
-        summaries = page.locator(".market-interval > summary")
+        summaries = page.locator(".market-interval")
         await expect(summaries).to_have_count(2)
         await expect(summaries.first).to_contain_text("Both sent")
         await expect(summaries.first).to_contain_text("No verdict")

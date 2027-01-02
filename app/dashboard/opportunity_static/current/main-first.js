@@ -1,10 +1,18 @@
-import {count,money,node,pct,stack} from './workspace-ui.js';
-import {fairOdds,number,selection} from './workspace-format.js';
+import {node,pct} from './workspace-ui.js';
+import {fairOdds,number,selection,venue} from './workspace-format.js';
 const note=text=>node('p',text,'experiment-note');
-const quantity=(n,label)=>count(n)+' '+label+(n===1?'':'s');
-const odds=value=>fairOdds(value)??'Unavailable';
-const point=value=>number(value)==null?'Unavailable':String(number(value));
+import {bookPrices} from './price-pair.js';
 const reasons={
+  reference_revision_changed:'The sportsbook was revising this line',
+  sgo_ordinary_busy:'Scheduled collection occupied the sportsbook feed',
+  comparison_changed:'A competing quote changed before execution',
+  rule_changed:'The rules changed during the comparison',
+  expired_before_dispatch:'The deadline passed before a fresh request could be sent',
+  already_expired:'Delivery arrived after the check deadline',
+  stale_at_delivery:'The delivered quote had already expired',
+  storage_pressure:'Storage protection paused admission',
+  edge_below_threshold:'EV below the trigger',
+  below_minimum_quantity:'Too few contracts at the best price',
   highest_main_ev:'Highest verified EV among mains',
   nearest_then_even:'Nearest alternate in each market, then fair probability closest to 50%',
   comparison_incomplete:'An unresolved comparison prevented a purchase',
@@ -28,56 +36,53 @@ const reasons={
 };
 export const mainLabel=(key,title)=>reasons[key]||title(key);
 
-function metric(label,value) {
-  const cell=node('span',undefined,'study-metric');
-  cell.append(node('small',label),node('strong',value));
-  return cell;
+const signed=value=>value>0?'+'+value:String(value);
+export function pick(row) {
+  return selection({...row,selection_label:row.selection_label||row[row.side+'_team']})
+    .replace(/^./,letter=>letter.toUpperCase());
 }
 
-export function comparison(decision,{title,when},delays={}) {
-  const body=node('div',undefined,'main-comparison');
-  body.append(node('strong',mainLabel(decision.reason,title)),note('Decision cutoff · '+when(decision.cutoff)));
-  if (decision.unchanged_failures?.length) {
-    body.append(note('Skipped unchanged terms after an earlier failed check.'));
+export function verdict(c,decision,rules,title,delays={}) {
+  if (decision.winner!=null&&c.id===decision.winner) return 'Selected';
+  if (c.reason==='effective_odds_out_of_range'&&rules?.max_odds!=null) {
+    const price=number(c.effective_odds);
+    if (price!==null&&price>rules.max_odds) return 'Above the '+signed(rules.max_odds)+' limit';
+    if (price!==null&&price<rules.min_odds) return 'Below the '+signed(rules.min_odds)+' limit';
+    return 'Outside '+signed(rules.min_odds)+' to '+signed(rules.max_odds)+' before rounding';
   }
-  if (!decision.candidates) return body;
-  body.append(note(quantity(decision.candidates.length,'contender')+' · '+
-    count(decision.candidates.filter(c=>c.reason===null).length)+' qualified'));
-  for (const c of decision.candidates) {
-    const selected=c.id===decision.winner;
-    const role=title(c.role)+(c.anchor==null||c.role==='main'?'':' · Main '+point(c.anchor)+' · Distance '+point(c.distance));
+  if (c.reason==='edge_below_threshold'&&rules?.minimum_ev_bps!=null) return 'Below '+pct(rules.minimum_ev_bps/10000)+' minimum';
+  if (c.reason===undefined) return 'Verdict not recorded';
+  if (c.reason) return mainLabel(delays[c.observation_id]||c.reason,title);
+  return c.role==='alternate'&&decision.reason==='highest_main_ev'?'A verified main took priority':'Qualified';
+}
+
+export function comparison(decision,{title},rules,delays={}) {
+  const body=node('section',undefined,'main-comparison');
+  for (const c of decision.candidates||[]) {
     const item=node('div',undefined,'main-contender');
-    const reason=c.reason==='sportsbook_late'?delays[c.observation_id]||c.reason:c.reason;
-    const outcome=selected?'Selected':reason===undefined?'Verdict unavailable':reason?mainLabel(reason,title):
-      c.role==='alternate'&&decision.reason==='highest_main_ev'?'Verified · Main takes priority':'Verified';
-    item.append(stack(title(c.venue)+' · '+title(c.family)+' · '+selection(c),
-      role+' · '+outcome),metric('After fees',c.effective_odds??'Unavailable'),metric('Fair',odds(c.probability)),
-      metric('Net EV',pct(c.ev)),metric('Risk',money(c.risk)),metric('Expected',money(c.expected)));
+    const outcome=verdict(c,decision,rules,title,delays);
+    if (outcome==='Selected') item.classList.add('winner');
+    const label=node('div');
+    label.append(node('strong',pick(c)),node('small',[venue(c.venue),title(c.role),title(c.family)].join(' · ')));
+    item.append(label);
+    const metrics=node('dl');
+    for (const [name,value] of [['After fees',c.effective_odds],['Fair odds',fairOdds(c.probability)],[decision.reason==='comparison_incomplete'?'Partial EV':'Net EV',c.ev==null?null:pct(c.ev)]]) {
+      if (value==null) continue;
+      const cell=node('div');
+      cell.append(node('dt',name),node('dd',value));
+      metrics.append(cell);
+    }
+    if (metrics.childElementCount) item.append(metrics);
+    const why=node('div',outcome,'line-verdict');
+    if (!metrics.childElementCount&&c.original_reference?.book) {
+      const {prices,first,second}=bookPrices(c.original_reference,c);
+      const pair=prices.find(p=>p.selected);
+      const sides=[pair?.take&&first+' '+pair.take.price_american,pair?.opposite&&second+' '+pair.opposite.price_american].filter(Boolean);
+      if (sides.length) why.append(node('small',venue(pair.book)+' observed · '+sides.join(' / ')));
+    }
+    item.append(why);
     body.append(item);
   }
-  body.append(note('Verified terms before execution. Spread anchors use the home side. Each quote keeps its original side.'));
+  if (decision.unchanged_failures?.length) body.append(note('Unchanged terms were skipped after an earlier failed check.'));
   return body;
-}
-
-// Send, receipt and final verdict have separate clocks. Never substitute a claim.
-export function verification(row,{title,when}) {
-  const panel=node('div',undefined,'leg-evidence');
-  const legs=node('div',undefined,'check-legs');
-  const leg=(label,sent,reply,status,reason,timely)=>{
-    const cell=node('section');
-    cell.append(node('strong',label),node('span',mainLabel(reason||status,title)+(timely===false?' · Late':'')),
-      node('small',sent?'Sent '+when(sent):'No dispatch recorded'),
-      node('small',reply?'Reply '+when(reply):'No reply recorded'));
-    legs.append(cell);
-    return cell;
-  };
-  leg(title(row.venue),row.exchange_sent_at||row.sent_at,row.exchange_response_at,
-    row.exchange_disposition,row.exchange_reason,row.exchange_timely);
-  const sports=leg('SportsGameOdds',row.sportsbook_requested_at,row.sportsbook_received_at,
-    row.sportsbook_status,row.sportsbook_delay||row.sportsbook_reason,row.sportsbook_timely);
-  panel.append(legs,node('strong','Combined · '+mainLabel(row.reason||row.disposition,title)+' · '+when(row.persisted_at)));
-  if (row.verification_cause==='stale') panel.append(note(row.exchange_reason==='stale'?
-    'Independent exchange evidence was stale at verification.':
-    'Exchange evidence expired by the combined verdict. The original response is shown above.'));
-  return panel;
 }

@@ -4,7 +4,7 @@ import {applyTheme, readPreference, savePreference, timezone} from './desk-prefe
 import {groupOperatingIssues, operatingIssueTitle} from './operating-issues.js';
 const $=id=>document.getElementById(id);
 const node=(tag,text)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;return item;};
-const known=value=>value===null||value===undefined?'Unavailable':String(value);
+const known=value=>value==null||value===''?'—':String(value);
 const words=value=>value==null?'':String(value).replaceAll('_',' ');
 const names={sportsgameodds:'SportsGameOdds',the_odds_api:'The Odds API',kalshi:'Kalshi',polymarket_us:'Polymarket US',novig:'Novig',prophetx:'ProphetX',public_sportsbook:'Public sportsbook board'};
 const sourceProblems={terminal_failure:'Worker stopped',unavailable:'Unavailable',accounting_hold:'Credit hold',retrying:'Retry pending'};
@@ -33,10 +33,10 @@ const workerReasons={
  venue_receipt_overdue:'Book attempts have no new accepted receipt',vacuum_requires_migration_role:'Physical maintenance requires the migration role'
 };
 const reasonText=value=>workerReasons[value]||words(value);
-const clock=value=>{if(!value)return 'Not reported';const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString(undefined,{timeZone:timezone()}):'Not reported';};
+const clock=value=>{if(!value)return 'Not reported';const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('en-US',{timeZone:timezone(),timeZoneName:'short'}):'Not reported';};
 const bytes=value=>value===null||value===undefined?'Unavailable':(Number(value)/1048576).toFixed(1)+' MiB';
 let current=null,busy=false,refreshing=false,feeMode=null,feePending=false,feeRequested=false,feeNotice=null;
-let adminRead=null, adminCheckedAt=null;
+let adminRead=null, adminCheckedAt=null, feeUnconfirmed=false;
 let issueSignature=null;
 const sgoRefreshPath='/api/admin/sgo-refresh';
 const sgoRefreshStates={queued:'Refresh queued. Awaiting collection.',running:'Refreshing SportsGameOdds…',
@@ -46,10 +46,19 @@ const sgoRefreshForm=$('sgo-refresh-form');
 let sgoRefresh=null,sgoRuntime=null,sgoEnabled=null,sgoSending=false,sgoRead=null,sgoTimer;
 let sgoFastPollUntil=0,sgoControlNotice='',sgoReadFailed=false,sgoDetailsKey,sgoPagesKey;
 async function request(path,options={}) {const response=await fetch(path,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000),...options});let value;try{value=await response.json();}catch{throw Error('Operating status is unavailable.');}if(!response.ok)throw Error(value.reason||value.error||'Operating control failed.');return value;}
-function facts(root,values){const grid=node('dl');grid.className='research-detail-grid';for(const [label,value]of values){grid.append(node('dt',label),node('dd',known(value)));}root.replaceChildren(grid);}
+function facts(root,values){
+ const grid=node('dl');grid.className='research-detail-grid';
+ for(const [label,value] of values){
+  const missing=value==null||value===''||/^(Unavailable|Not reported|Unknown)( (of|\/) (Unavailable|Not reported|Unknown))?$/.test(value);
+  const dd=node('dd',missing?'—':known(value));
+  if(missing)dd.setAttribute('aria-label','Not reported');
+  grid.append(node('dt',label),dd);
+ }
+ root.replaceChildren(grid);
+}
 function renderFeeMode(value){
  if(value&&typeof value.enabled==='boolean')feeMode=value;
- const checkbox=$('include-fees');checkbox.checked=feePending?feeRequested:feeMode?.enabled===true;checkbox.disabled=!feeMode||busy||refreshing||feePending;
+ const checkbox=$('include-fees');checkbox.checked=feePending?feeRequested:feeMode?.enabled===true;checkbox.disabled=!feeMode||busy||refreshing||feePending||feeUnconfirmed;
  $('fee-mode-status').textContent=feeNotice||(feeMode?(feeMode.enabled?'':'Calculations assume zero fees.'):'Fee setting unavailable. Refresh status to retry.');
 }
 function renderPaper(paper) {
@@ -158,6 +167,8 @@ function render() {
    last_accepted_at:p.last_valid_receipt_at||p.received_at||p.last_book_receipt_at};
  });
  const controls=new Set();
+ const active=document.activeElement;
+ const sourceFocus=$('source-rows').contains(active)?active:null;
  $('source-rows').replaceChildren(...rows.filter(p=>!retiredOddsApi||p.provider!=='the_odds_api').map(p=>{
   const row=node('tr'),isPaused=p.state==='paused'||paused.includes(p.provider);
   const owner=ownerNames[p.owner];
@@ -177,16 +188,24 @@ function render() {
    controls.add(p.provider);
    const pause=node('button',isPaused?'Paused':'Pause source');
    pause.type='button';pause.dataset.control='pause';pause.dataset.source=p.provider;
+   pause.setAttribute('aria-label',pause.textContent+' · '+(names[p.provider]||p.provider));
    pause.disabled=busy||!healthy||!running||isPaused;control.append(pause);
   }
   row.append(control);return row;
  }));
+ if(sourceFocus){
+  const target=[...$('source-rows').querySelectorAll('a,button')].find(el=>
+   sourceFocus.href?el.href===sourceFocus.href:el.dataset.source===sourceFocus.dataset.source);
+  (target&&!target.disabled?target:$('sources').querySelector('summary')).focus({preventScroll:true});
+ }
+ $('sources-empty').hidden=!!$('source-rows').children.length;
  renderPaper(s.worker_health?.paper);
  renderOperatingEvidence(s);
  const maintenance=[s.database?.maintenance,s.background_work?.startup_storage_maintenance];
  const maintenanceReasons=[...new Set(maintenance.flatMap(report=>report?.deferred||[]).map(row=>reasonText(row.reason)).filter(Boolean))];
  $('maintenance-state').textContent=maintenanceReasons.length?'Storage maintenance · '+maintenanceReasons.join(' · '):'';
- $('collection-scope').textContent='Leagues: '+(s.config?.aggregate_sports||s.config?.sports||[]).join(', ')+'. Markets: '+(s.config?.families||[]).join(', ')+'.';
+ facts($('collection-scope'),[['Leagues',(s.config?.aggregate_sports||s.config?.sports||[]).join(', ')],
+  ['Markets',(s.config?.families||[]).join(', ')]]);
  $('operating-evidence').textContent=JSON.stringify({service:s.service_state,recovery:s.recovery,background:s.background_work,workers:s.worker_health,issues:s.issues,source_pauses:paused},null,2);
 }
 function renderMode({settings, next_monitor_at}) {
@@ -197,7 +216,7 @@ function renderMode({settings, next_monitor_at}) {
 function renderWorkspace(value){
  const {storage={},reference_scope:referenceScope,readiness}=value;
  renderFeeMode(value.fee_mode);
- $('reference-books').textContent=referenceScope?.books
+ $('reference-books').textContent=referenceScope?.books?.length
   ? referenceScope.books.map(book=>book.label).join(', ')+'. SportsGameOdds supplies these sportsbook references. Polymarket US prices come from the Polymarket US API.'
   : 'The selected sportsbook reference list is unavailable for this status read.';
  const retention=readiness?.retention;
@@ -219,7 +238,7 @@ function renderWorkspace(value){
   : readiness?.state==='limited'
     ? 'Unreserved capacity is below the measured mean for a retained checkpoint pair.'
     : '';
- if(!retention){$('retention-gaps').replaceChildren();return;}
+ if(!retention){$('retention-gaps').textContent='Historical gap counts were not reported.';return;}
  const gaps=[
   ['Historical checkpoint and outcome refusals',retention.checkpoint_refusals],
   ['Last checkpoint or outcome refusal',clock(retention.last_checkpoint_refused_at)],
@@ -480,7 +499,7 @@ function renderArchive(odds,observedAt){
   ['Batches awaiting verification',odds.pending_batches],
   ['Last verified export',clock(odds.last_verified_at)],
   ['Verified records',odds.verified_observations],
-  ['Status read',clock(observedAt)+' · '+timezone()],
+  ['Status read',clock(observedAt)],
  ];
  facts($('archive-progress'),rows);
  if(head)$('archive-progress').dataset.oldestId=head;
@@ -526,8 +545,8 @@ function renderRunway(value){
   ['PostgreSQL runway after due captures and one ordinary page',bytes(value.sql_headroom_after_due_bytes)],
   ['Working filesystem runway after due captures and one ordinary page',bytes(value.disk_headroom_after_due_bytes)],
   ...boardRunway(value.board,value.recovery_margin_bytes),
-  ['Market captures awaiting export',market.awaiting_export+' · '+bytes(market.unexported_bytes)],
-  ['Market captures awaiting verification / reclaim',market.awaiting_verification+' / '+market.awaiting_reclaim],
+  ['Market captures awaiting export',market.awaiting_export==null?null:market.awaiting_export+' · '+bytes(market.unexported_bytes)],
+  ['Market captures awaiting verification / reclaim',market.awaiting_verification==null?null:market.awaiting_verification+' / '+known(market.awaiting_reclaim)],
  ]);
 }
 const diagnosticReads=new Set();
@@ -561,20 +580,27 @@ async function refresh(reload=false){
  refreshing=true;renderFeeMode(feeMode);
  try{
   const value=await request('/api/workspace/status');
-  if(reload)feeNotice=null;
+  if(typeof value.fee_mode?.enabled==='boolean'){
+   if(reload||feeUnconfirmed)feeNotice=null;
+   feeUnconfirmed=false;
+  }else{
+   feeUnconfirmed=true;
+   feeNotice='Fee setting unavailable. Refresh to retry.';
+  }
   renderWorkspace(value);
  }catch{
-  if(!operations && reload)feeNotice='Fee setting could not be refreshed. Refresh status to retry.';
+  feeUnconfirmed=true;
+  feeNotice='Fee setting could not be refreshed. Refresh to retry.';
   $('storage-state').textContent='Storage status is unavailable. Collection still enforces existing storage limits.';
   $('retention-readiness').textContent='Capture readiness unavailable.';$('retention-gaps').replaceChildren();
  }finally{refreshing=false;renderFeeMode(feeMode);}
 }
 $('settings-refresh').onclick=()=>refresh(true);
 $('include-fees').onchange=async()=>{
- if(!feeMode||busy||refreshing||feePending){renderFeeMode(feeMode);return;}
+ if(!feeMode||busy||refreshing||feePending||feeUnconfirmed){renderFeeMode(feeMode);return;}
  feeRequested=$('include-fees').checked;feePending=true;busy=true;feeNotice='Saving fee setting…';renderFeeMode(feeMode);
  try{const saved=await request('/api/workspace/fees',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:feeRequested})});if(typeof saved.enabled!=='boolean')throw Error('The saved fee setting could not be verified.');feeMode=saved;feeNotice=(saved.enabled?'Fees included.':'Zero fees assumed.')+' Calculation setting updated without collecting prices.';}
- catch(error){feeNotice='Fee setting was not confirmed. Reload settings before retrying. '+error.message;}
+ catch(error){feeUnconfirmed=true;feeNotice='Fee setting was not confirmed. Reload settings before retrying. '+error.message;}
  finally{feePending=false;busy=false;render();renderFeeMode(feeMode);}
 };
 

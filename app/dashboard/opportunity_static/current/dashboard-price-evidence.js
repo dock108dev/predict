@@ -6,6 +6,7 @@ export const lastKnownSportsbookEV = 'EV using last-known sportsbook odds';
 export const pricingCash = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: 6});
 
 const reasons = {
+  native_book_unverified: 'This venue book has not been verified.',
   book_unobserved: 'No confirmed venue book',
   depth_contract_unverified: 'Venue contract could not be verified',
   depth_fee_rounding_unverified: 'Venue fee rounding could not be verified',
@@ -148,4 +149,31 @@ export function referenceComparisons(reference) {
       odds: selected ? reference.fair_odds || fairOdds(probability) : fairOdds(probability),
       take, opposite};
   });
+}
+
+// The saved event maps display labels to participant IDs. Never infer a
+// participant from today's schedule or from the ordering of a "vs" title.
+export function quoteIdentity(row, event = {}) {
+  const name = side => {
+    const labels = Object.entries(event?.participants || {}).filter(([, id]) => id && id === event[side]);
+    if (labels.length === 1) return labels[0][0];
+    const teams = row.game?.split(' at ');
+    return row[side + '_team'] || (teams?.length === 2 && teams[side === 'away' ? 0 : 1]) || undefined;
+  };
+  return {family:row.family, line:row.line ?? row.selection?.signed_line, side:row.side,
+    selection_label:row.selection_label, home:name('home'), away:name('away')};
+}
+
+export function lineRole(row) {
+  return row.quote_authority || ['main','alternate'].includes(row.line_role) ? row.line_role :
+    row.sportsbook_line_role || (row.main_line_verified || row.main === true ? 'main' : row.main_role);
+}
+
+export function quoteContext(row) {
+  const sport = {NBA:'Basketball', NCAAB:'Basketball', NFL:'Football', NCAAF:'Football', NHL:'Ice hockey', MLB:'Baseball'};
+  const role = lineRole(row);
+  return [row.league, sport[row.league] || (row.sport && row.sport !== row.league && readable(row.sport)),
+    row.period ? readable(row.period) : 'Period not recorded', row.family && readable(row.family),
+    row.family !== 'moneyline' && ({main:'Main line', alternate:'Alternate'}[role] || 'Line role unverified')]
+    .filter(Boolean).join(' · ');
 }

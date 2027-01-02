@@ -5,6 +5,7 @@
 .dashboard-snapshot-clock { margin: 0; color: var(--muted); }
 .dashboard-snapshot-clock[data-state="saved"] { color: var(--decision-warning); }
 .dashboard-snapshot-clock time { font-weight: 600; }
+#dashboard-reference-issue:not([hidden]), .dashboard-support a { display: inline-block; min-height: 44px; align-content: center; }
 #dashboard-reference-issue { color: var(--decision-warning); text-decoration: underline; text-underline-offset: .13em; }
 #dashboard-quote-feeds { margin-block-start: .35rem; color: var(--decision-warning); font-size: .8rem; }
 #dashboard-quote-feeds p { margin: 0; }
@@ -498,4 +499,16 @@ html:has(#dashboard-main) { overflow-anchor: none; }
   .dashboard-layout :is(button,input,select,summary) { min-height: 44px; }
   .dashboard-layout :is(input,select) { font-size: 16px; }
   .dashboard-table button.dashboard-bet { min-height: 32px; }
+}
+
+.dashboard-inspector-head { display:flex; align-items:center; flex-wrap:wrap; gap:.25rem 1rem; }
+.dashboard-inspector-head button, .dashboard-evidence-actions a { min-height:44px; align-content:center; color:var(--p-accent); }
+.dashboard-evidence-actions a { text-decoration:underline; text-underline-offset:.2em; }
+.dashboard-evidence-actions { margin-block:.25rem; gap:.25rem 1rem; }
+#dashboard-reference-comparison:not(:empty) { margin-block:.5rem .75rem; }
+.dashboard-inspector .dashboard-odds-comparison { grid-template-columns:repeat(4,minmax(0,1fr)); gap:.75rem; }
+.dashboard-inspector .dashboard-odds-comparison dd { overflow-wrap:normal; margin-block-start:.2rem; }
+.dashboard-inspector .dashboard-odds-comparison dt { font-size:.875rem; }
+@media(max-width:600px) {
+  .dashboard-inspector .dashboard-odds-comparison { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }

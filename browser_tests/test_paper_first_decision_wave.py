@@ -141,6 +141,9 @@ class FirstDecisionBrowser(WaveFixture):
                         page.get_by_role("heading", name="Paper outcomes")
                     ).to_be_visible()
                     await expect(
+                        page.get_by_role("link", name="Return to T−10 trail")
+                    ).to_be_visible()
+                    await expect(
                         page.get_by_role(
                             "heading", name="Assessed in window, no qualifying offer"
                         )
@@ -255,7 +258,16 @@ class FirstDecisionBrowser(WaveFixture):
                 )
                 await expect(game).to_contain_text(observed["posted_odds"])
                 await game.get_by_text("Decision details", exact=True).click()
+                from urllib.parse import urlsplit
+
+                support_url = page.url
                 await game.get_by_role("link", name="Capture log").click()
+                await expect(
+                    page.get_by_role("link", name="Return to Support")
+                ).to_have_attribute(
+                    "href",
+                    urlsplit(support_url).path + "?" + urlsplit(support_url).query,
+                )
                 await expect(
                     page.get_by_role("heading", name="T−10 trail")
                 ).to_be_visible()
@@ -426,7 +438,9 @@ class FirstDecisionBrowser(WaveFixture):
                     self.assertTrue(await asyncio.to_thread(committed.wait, 8))
                     await page.reload()
                     ledger = page.locator("#evidence")
-                    await expect(ledger).to_contain_text("To win $25.01", timeout=15000)
+                    await expect(
+                        ledger.locator("dt:text-is('To win') + dd")
+                    ).to_have_text("$25.01", timeout=15000)
                     await expect(ledger).to_contain_text("EV before fees")
                     await expect(ledger).to_contain_text("$8.34")
                     await expect(

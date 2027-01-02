@@ -1,27 +1,17 @@
 // All amounts, rankings and comparable populations come from the same frozen report.
 import {count,link,node,pct,stack,table,money} from './workspace-ui.js';
-import {fairOdds,number,readable,selection,venue} from './workspace-format.js';
-import {comparison as decisionComparison} from './main-first.js';
+import {number,selection} from './workspace-format.js';
+import {observation,reader} from './paper-reader.js';
 import {performanceFigure} from './paper-chart.js';
 
 const missing='Unavailable';
 const positive=value=>number(value)>0?'+':'';
 const profit=value=>positive(value)+money(value);
 const rate=value=>positive(value)+pct(value);
-const odds=value=>fairOdds(value)??missing;
-const contracts=value=>number(value)?.toLocaleString('en-US',{maximumFractionDigits:6})??missing;
 const note=text=>node('p',text,'experiment-note');
 const date=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const at=value=>value?date.format(new Date(value)):missing;
 const pick=row=>selection(row).replace(' -',' −');
-const status=row=>({pending:'Pending',unresolved:'Unresolved',win:'Win',loss:'Loss',push:'Push',void:'Void'})[row.grade_state]||'Unresolved';
-const score=row=>row.grade_away_score!=null&&row.grade_home_score!=null?row.grade_away_score+'–'+row.grade_home_score:missing;
-const ev=(row,stage)=>{
-  if (stage==='execution'&&row.missing_terms) return missing;
-  const rounded=row[stage+'_modeled_net_ev_pct'];
-  return rounded==null?rate(row[stage+'_modeled_net_ev']):positive(rounded)+rounded+'%';
-};
-
 function figures(values) {
   const list=node('dl',undefined,'portfolio-figures');
   for (const [name,value] of values) {
@@ -30,79 +20,6 @@ function figures(values) {
     list.append(pair);
   }
   return list;
-}
-
-function path(row,{when,title,support}) {
-  const panel=node('div',undefined,'portfolio-details');
-  const steps=node('ol',undefined,'portfolio-path');
-  const step=(name,time,...values)=>{
-    const li=node('li');
-    li.append(node('strong',name));
-    if (time!==undefined) li.append(node('small',when(time)));
-    li.append(...values.map(value=>node('span',value)));
-    steps.append(li);
-  };
-  const book=row.checked_reference_book?venue(row.checked_reference_book):missing;
-  const available=(row.execution_availability_is_lower_bound?'≥ ':'')+contracts(row.execution_available_native_quantity);
-  step('Detected',row.detected_at,ev(row,'original')+' EV · '+odds(row.original_best_price)+' ask');
-  step('Verified',row.persisted_at,ev(row,'checked')+' EV · '+odds(row.checked_best_price)+' ask',
-    book+' · Fair odds '+odds(row.checked_fair_probability));
-  step('Execution check',row.execution_received_at,odds(row.execution_best_price)+' ask · '+available+' eligible contracts',
-    'New request · '+when(row.execution_requested_at));
-  step('Simulated fill',row.paper_finished_at,ev(row,'execution')+' EV · '+odds(row.execution_modeled_average_price)+' average',
-    contracts(row.execution_modeled_native_quantity)+' contracts');
-  const reason=row.grade_reason?title(row.grade_reason):row.grade_state==='pending'?'Awaiting a matching result':missing;
-  const observed=row.grade_state==='pending'&&!row.grade_observed_at?undefined:row.grade_observed_at;
-  step('Grade · '+status(row),observed,reason,...(score(row)===missing?[]:['Away–home · '+score(row)]));
-  for (const [index,event] of (row.grade_history||[]).entries()) {
-    step(index?'Correction':'Original grade',event.recorded_at,title(event.grade.state),money(event.grade.pnl_usd));
-  }
-  const inspectButton=support('Grades and original evidence',{observation:row.id});
-  if (row.main_decision) panel.append(decisionComparison(row.main_decision,{title,when}));
-  panel.append(steps,figures([
-    ['Posted odds',row.execution_posted_odds??missing],['After-fee odds',row.execution_effective_odds??missing],
-    ['Modeled fees',money(row.execution_modeled_fee_usd)],['Profit if won',profit(row.execution_modeled_win_profit_usd)],
-    ['Expected profit',row.missing_terms?missing:profit(row.execution_modeled_expected_profit_usd)],
-  ]),inspectButton);
-  return panel;
-}
-
-function measure(label,value) {
-  const part=node('span',undefined,'study-metric');
-  part.append(node('small',label),node('strong',value));
-  if (value===missing) part.classList.add('portfolio-missing');
-  return part;
-}
-
-function trade(row,settled,tools) {
-  const item=node('details',undefined,'study-pick portfolio-trade');
-  item.dataset.trade=row.id;
-  const summary=node('summary');
-  const heading=node('span',undefined,'study-pick-name');
-  heading.append(node('strong',pick(row)),node('small',[row.game||missing,row.league||missing].join(' · ')),
-    node('small',tools.title(row.period)+' '+readable(row.family)+' · Starts '+at(row.kickoff)));
-  if (row.game_trades>1) heading.append(node('small',count(row.game_trades)+' trades in game'));
-
-  const entry=node('span',undefined,'portfolio-entry');
-  entry.append(node('strong',tools.title(row.venue)),node('small','Filled '+at(row.paper_finished_at)),
-    node('small',status(row)+(settled?' · '+score(row):''),row.grade_state==='unresolved'?'study-warning':''));
-  if (row.grade_history?.length>1) entry.append(node('small','Corrected '+at(row.grade_history.at(-1).recorded_at)));
-  const price=measure('Avg. odds',odds(row.execution_modeled_average_price));
-  if (row.execution_effective_odds) price.append(node('small',row.execution_effective_odds+' after fees'));
-  summary.append(heading,entry,price,
-    measure('Stake',row.missing_terms?missing:money(row.execution_modeled_stake_usd)),measure('EV at fill',ev(row,'execution')),
-    measure('Expected',row.missing_terms?missing:profit(row.execution_modeled_expected_profit_usd)));
-  if (settled) {
-    const decisive=['win','loss'].includes(row.grade_state);
-    summary.append(measure('Actual',decisive?profit(row.grade_pnl_usd):'Excluded'),
-      measure('Difference',decisive?profit(row.grade_difference_usd):'Excluded'));
-  }
-  if (row.missing_terms) heading.append(node('small','Missing execution evidence','study-warning'));
-  item.append(summary);
-  item.ontoggle=()=>{
-    if (item.open&&item.childElementCount===1) item.append(path(row,tools));
-  };
-  return item;
 }
 
 function toolsBar(data,scope,panel,sort,{url,download,choose,navigate,title}) {
@@ -172,7 +89,7 @@ export function tradeList(data,panel,scope,sort,tools) {
       data.paper.run_filled?'No active trades.':'No simulated purchases yet.';
     rows.append(node('h3',empty));
   } else {
-    rows.append(...list.rows.map(row=>trade(row,settled,tools)));
+    rows.append(reader(list.rows.map(row=>observation(row,tools)),tools,settled?'Settled':'Active'));
   }
   const parts=[head,toolsBar(data,scope,panel,sort,tools),rows];
 
@@ -190,23 +107,36 @@ function comparison(name,groups,title,href) {
   return segment;
 }
 
-export function performanceReport(data,signal,{url,title,choose},scope) {
+export function performanceReport(data,signal,tools,scope) {
+  const {url,title,choose}=tools;
   const portfolio=data.paper.portfolio;
   const {performance:p,active,settled}=portfolio;
   const head=node('div');
   head.append(node('h3',count(p.count)+' of '+count(active.count+settled.count)+(active.count+settled.count===1?' trade':' trades')+' compared'),coverage(portfolio));
   if (!p.count) return [head,node('strong','No matching wins or losses yet.')];
-  head.append(figures([['Graded stake',money(p.staked_usd)],['Expected profit',profit(p.expected_usd)],
-    ['Actual profit',profit(p.pnl_usd)],['Difference',profit(p.difference_usd)],['Win rate',pct(p.win_rate)]]),
-    note(count(p.games)+(p.games===1?' game':' games')+(p.max_per_game>1?' · Peak of '+count(p.max_per_game)+' trades in one game · Shared risk within games':'')),
-    node('p',rate(p.actual_roi)+' actual return · '+rate(p.expected_roi)+' expected return'));
-  const chart=performanceFigure({trade:p.series.map((item,i)=>({at:item.paper_finished_at,trades:i+1,
-    actual_pnl_usd:item.pnl_usd,expected_pnl_usd:item.expected_usd}))});
-  signal.addEventListener('abort',chart.close,{once:true});
-  const values=node('details',undefined,'portfolio-values');
-  values.append(node('summary','Cumulative values'),table(['Trade in fill order','Selection','Expected','Actual'],
-    p.series.map((item,i)=>[stack(String(i+1),at(item.paper_finished_at)+' '+'UTC'),
-      stack(pick(item),item.game+' · '+title(item.venue)),profit(item.expected_usd),profit(item.pnl_usd)])));
+  head.className='results-summary';
+  const pp=p.actual_roi==null||p.expected_roi==null?null:100*(number(p.actual_roi)-number(p.expected_roi));
+  head.append(figures([['Settled in comparison',count(p.count)],['Games',count(p.games)],['Graded stake',money(p.staked_usd)],
+    ['Expected profit',profit(p.expected_usd)],['Actual profit',profit(p.pnl_usd)]]),
+    table(['Measure','Actual','Expected','Difference'],[
+      ['Profit',profit(p.pnl_usd),profit(p.expected_usd),profit(p.difference_usd)],
+      ['Return',rate(p.actual_roi),rate(p.expected_roi),pp==null?missing:positive(pp)+pp.toFixed(2)+' pp']]),
+    note('Win rate '+pct(p.win_rate)+(p.max_per_game>1?' · Peak of '+count(p.max_per_game)+' trades in one game · Shared risk within games':'')));
+  const parts=[head];
+  if (p.count===1&&p.single) {
+    const record=observation(p.single,tools);
+    parts.push(reader([record],{...tools,selected:tools.selected||record.key},'Settled trade'));
+  }
+  if (p.count>1) {
+    const chart=performanceFigure({trade:p.series.map((item,i)=>({at:item.paper_finished_at,trades:i+1,
+      actual_pnl_usd:item.pnl_usd,expected_pnl_usd:item.expected_usd}))});
+    signal.addEventListener('abort',chart.close,{once:true});
+    const values=node('details',undefined,'portfolio-values');
+    values.append(node('summary','Cumulative values'),table(['Trade in fill order','Selection','Expected','Actual'],
+      p.series.map((item,i)=>[stack(String(i+1),at(item.paper_finished_at)+' '+'UTC'),
+        link(pick(item)+' · '+item.game+' · '+title(item.venue),url({...scope,panel:'settled',selected:item.id})),profit(item.expected_usd),profit(item.pnl_usd)])));
+    parts.push(chart.figure,values);
+  }
   const options=[['venue','Exchange'],['league','League'],['family','Market'],['ev_band','Entry EV'],['lead','Time to start']]
     .filter(([key])=>p.breakdowns[key]);
   const group=choose('Breakdown',options,'venue');
@@ -225,5 +155,5 @@ export function performanceReport(data,signal,{url,title,choose},scope) {
     note('Entry EV uses the exact execution ratio before rounding. Each band includes its lower bound.'),note(data.measurements?
       'Minutes from fill to the earlier recorded start. Each band includes its upper bound only. Missing times are unknown.':
       'Hours from fill to scheduled start. Each band includes its lower bound.'));
-  return [head,chart.figure,values,group.label,breakdown,methods];
+  return [...parts,group.label,breakdown,methods];
 }

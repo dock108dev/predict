@@ -2,8 +2,8 @@ import {count,link,node,pct,readJSON,table,money} from './workspace-ui.js';
 import {fairOdds,number,readable,venue} from './workspace-format.js';
 
 
-import {comparison} from './main-first.js';
-import {paperStatus,checkStatus,settingsPanel,watchPaperState} from './paper-review.js';
+import {reader,observation} from './paper-reader.js';
+import {paperStatus,checkStatus,currentAlerts,progressDetails,settingsPanel,watchPaperState} from './paper-review.js';
 import {opportunities} from './market-opportunities.js';
 import {tradeList,performanceReport} from './paper-portfolio.js';
 
@@ -127,8 +127,15 @@ function terms(row) {
     columns.push('execution');
     headings.push('Execution');
   }
-  return grid(headings,fields.map(([label,key,format])=>[label,...columns.map(prefix=>{
+  const populated=fields.filter(([,key])=>columns.some(prefix=>row[prefix+'_'+key]!=null));
+  if (!populated.length) return note('No pricing terms were saved.');
+  return grid(headings,populated.map(([label,key,format])=>[label,...columns.map(prefix=>{
     const field=prefix+'_'+key;
+    if (row[field]==null) {
+      const blank=node('span','—');
+      blank.setAttribute('aria-label','Not recorded');
+      return blank;
+    }
     const value=format(row[field],row[field+'_pct']);
     return key==='available_native_quantity'&&row[prefix+'_availability_is_lower_bound']?'≥ '+value:value;
   })]));
@@ -148,11 +155,11 @@ const panels={
   results:'M3 3v18h18M8 16v-5M13 16V5M18 16V9',
   settings:'M3 7h4m5 0h9M3 17h10m5 0h3M7 5h5v4H7zM13 15h5v4h-5z',
 };
-const query=new URLSearchParams(location.search);
+let query=new URLSearchParams(location.search);
 const panel=query.get('panel')||(query.has('offer')?'audit':'offers');
 const offerView=panel==='offers'||panel==='audit';
 const scope=Object.fromEntries(query);
-for (const key of ['start','end','page','panel','cut','status']) delete scope[key];
+for (const key of ['start','end','page','panel','cut','status','selected']) delete scope[key];
 let dates={}, reading=0, latest, chart;
 const note=text=>node('p',text,'experiment-note');
 const support=(label,params={},style)=>link(label,'/admin?'+new URLSearchParams({
@@ -169,10 +176,10 @@ function url(target) {
 function navigate(target) {
   location.assign(url(target));
 }
-function tabs() {
+function tabs(cut) {
   nav.replaceChildren(...Object.entries(panels).map(([key,path])=>{
     const shared=['trades','results'];
-    const filters=shared.includes(key)&&shared.includes(panel)?scope:{};
+    const filters=shared.includes(key)&&shared.includes(panel)?{...scope,...(cut?{cut}:{})}:{};
     const tab=link(title(key),url({...filters,panel:key}));
     const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
     icon.setAttribute('viewBox','0 0 24 24');
@@ -190,37 +197,49 @@ const readStatus=watchPaperState(value=>{
   const failed=!value;
   if (value) latest=value;
   const state=latest;
-  const focus=authority.contains(document.activeElement)?document.activeElement.href:null;
+  const focus=authority.contains(document.activeElement)?document.activeElement:null;
   const line=node('div',undefined,'paper-state');
   if (!state) {
     authority.replaceChildren(node('strong','Current state unknown · Refresh to check controls.','study-warning'));
     return;
   }
-  const busy=state.enabled||state.legacy;
-  const label=paperStatus(state);
   const checks=checkStatus(state,failed);
-  const badge=node('strong',failed?'Last known · '+label:label,'paper-badge');
-  if (!failed && state.enabled) badge.dataset.tone=checks==='Ready'?'positive':'warning';
+  const label=failed?'Current state unknown':state.enabled?'New checks · '+checks:paperStatus(state);
+  const badge=node('strong',label,'paper-badge');
+  if (failed||state.enabled) badge.dataset.tone=checks==='Ready'?'positive':'warning';
   const info=node('div',undefined,'paper-signals');
-  info.append(badge,node('span','Collection · '+state.collection),node('span','Worker · '+state.worker));
-  if (state.enabled) info.append(node('strong','New checks · '+checks));
+  info.append(badge);
+  if (failed) info.append(node('span','Refresh to verify. Last known · '+paperStatus(state)));
+  else if (state.enabled) info.append(node('span',paperStatus(state)));
+  info.append(node('span','Collection · '+state.collection),node('span','Worker · '+state.worker));
   const actions=node('div',undefined,'paper-tools');
-  actions.append(state.halted_at?support('Inspect halt in Support',{run:state.expected_run},'research-button'):support('Support',{},'research-button'),
-    link('Paper Trading controls','/admin?section=preferences#paper-control','research-button'));
-  const stamp=note('Status read '+when(state.as_of)+(busy?' · Last worker update '+when(state.worker_at):''));
-  info.append(stamp);
-  line.append(info,actions);
-  authority.replaceChildren(line);
-  if (failed) authority.prepend(node('strong','Current state unknown. Refresh to verify status.','study-warning'));
-  if (state.blockers.length) authority.append(node('p',state.blockers.join(' '),'study-warning'));
-  if (state.pipeline?.warning) authority.append(node('p',state.pipeline.warning,'study-warning'));
-  if (state.halted_at) stamp.append(' · Delivery halted '+when(state.halted_at));
-  if (state.delivery_delayed) {
-    const delay=node('p','Delivery is at least 30 seconds behind. ','study-warning');
-    delay.append(support('Inspect delivery in Support',{run:state.expected_run}));
-    authority.append(delay);
+  actions.append(state.halted_at?support('Inspect halt in Support',{run:state.expected_run}):
+    state.delivery_delayed?support('Inspect delivery in Support',{run:state.expected_run}):
+    state.pipeline?.warning||state.pipeline?.blocked?support('Paper capacity in Support',{storage:1}):support('Support'),
+    link('Paper Trading controls','/admin?section=preferences#paper-control'));
+  const progress=progressDetails(state);
+  progress.open=!!authority.querySelector('.paper-progress[open]');
+  line.append(info,actions,progress);
+  const alerts=currentAlerts(state);
+  if (alerts.length) {
+    const warning=node('div',undefined,'study-warning');
+    warning.append(node('span',(failed?'Last known · ':'')+alerts[0]));
+    if (alerts.length>1) {
+      const rest=node('details',undefined,'paper-alerts');
+      rest.open=!!authority.querySelector('.paper-alerts[open]');
+      rest.append(node('summary',count(alerts.length-1)+' more '+(alerts.length===2?'notice':'notices')),
+        ...alerts.slice(1).map(note));
+      warning.append(rest);
+    }
+    line.append(warning);
   }
-  if (focus) ([...authority.querySelectorAll('a')].find(a=>a.href===focus)||actions.firstChild).focus({preventScroll:true});
+  authority.replaceChildren(line);
+  if (focus) {
+    const target=focus.href?[...actions.children].find(a=>a.href===focus.href):
+      line.querySelector(focus.closest('.paper-alerts')?'.paper-alerts summary':'.paper-progress summary');
+    (target||actions.firstChild).focus({preventScroll:true});
+  }
+  if (panel==='settings') report.querySelector('.review-editor')?.updateAuthority(value);
 });
 
 function dateBar(data) {
@@ -264,30 +283,15 @@ function decisions(data,tools) {
     if (input.value.trim()) target.search=input.value.trim();
     navigate(target);
   };
-  const list=block('Decisions · '+count(p.decision_count));
+  const list=node('section');
   if (!p.decisions.length) {
     const empty=node('div',undefined,'paper-empty');
     empty.append(node('strong','No matching decisions'),note('Only offers admitted for comparison appear here.'),
       link('View offers',url({panel:'offers'}),'research-button'));
     list.append(empty);
   }
-  for (const d of p.decisions) {
-    const card=node('details',undefined,'paper-decision');
-    card.dataset.decision=d.episode;
-    const heading=node('summary');
-    heading.append(node('strong',d.name),node('span',when(d.committed_at||d.cutoff)),node('strong',title(d.status)));
-    card.append(heading,note(count(d.contenders)+' compared · '+count(d.verified)+' confirmed · Rule '+d.rule_id));
-    if (d.comparison) card.append(comparison(d.comparison,tools,d.sportsbook_delays));
-    const links=node('div',undefined,'workspace-links');
-    links.append(link('Game audit',url({panel:'audit',game:d.game,cut:data.cut})),support('Decision evidence',{observation:d.id}));
-    if (d.status==='filled') {
-      const settled=['win','loss','push','void'].includes(d.grade);
-      links.append(link('View trade',url({panel:settled?'settled':'active',game:d.game,cut:data.cut})));
-    }
-    card.append(links);
-    list.append(card);
-  }
-  const page=Number(query.get('page')||1);
+  if (p.decisions.length) list.append(reader(p.decisions.map(d=>observation(d.observation,tools,d)),tools,'Decisions · '+count(p.decision_count)));
+  const page=data.page;
   if (page>1) list.append(link('Previous',url({...target,page:page-1}),'research-button'));
   if (p.has_next) list.append(link('Next',url({...target,page:page+1}),'research-button'));
   return [form,list];
@@ -295,17 +299,21 @@ function decisions(data,tools) {
 
 function render(data) {
   dates={start:data.start,end:data.end};
-  tabs();
+  tabs(data.cut);
   const download=extra=>historyApi+'?'+new URLSearchParams({...dates,panel,...scope,...extra,cut:data.cut,export:1});
   const tools={url,download,block,title,when,choose,measures,navigate,terms,support};
-  const parts=[dateBar(data)];
+  const range=node('details',undefined,'date-selection');
+  range.append(node('summary',data.start+(data.end===data.start?'':' – '+data.end)+' · UTC'),dateBar(data));
+  const parts=[range];
+  Object.assign(tools,{panel,signal:chart.signal,cut:data.cut,selected:query.get('selected'),gap:data.gaps.length||data.market_opportunities?.frontier.gap,
+    select:key=>selectRecord(key,data),back:()=>backToList()});
   if (!data.has_coverage) parts.push(note('No recorded coverage in this range. Earlier trades can still receive grades. See Support for older policies.'));
   if (offerView) parts.push(...opportunities(data,tools));
   else if (panel==='decisions') parts.push(...decisions(data,tools));
   else {
     const portfolio=data.paper.portfolio;
     const links=node('nav',undefined,'workspace-sections');
-    const current=query.get('status')||'active';
+    const current=data.located_section||query.get('status')||'active';
     for (const key of ['active','settled']) {
       const tab=link(title(key)+' · '+count(portfolio[key].count),url({...scope,panel:key,cut:data.cut}));
       if (panel==='trades'&&key===current) tab.setAttribute('aria-current','page');
@@ -314,10 +322,11 @@ function render(data) {
     const pinned={...scope,cut:data.cut};
     if (Object.keys(scope).length) parts.push(link('Filtered trades · Clear filters',url({panel})));
     if (panel==='results') {
-      links.append(link('Filtered CSV',download()));
+      links.append(link('All fills CSV',download()),link('Comparable CSV',download({portfolio:'comparable'})));
       parts.push(links,...performanceReport(data,chart.signal,tools,pinned));
     } else parts.push(links,...tradeList(data,current,pinned,scope.sort,tools));
   }
+  if (query.has('selected')&&!parts.some(el=>el.matches('.paper-reader')||el.querySelector('.paper-reader'))) parts.push(note('The selected record is outside this view. Check dates and filters.'));
   const history=note('History updated '+when(data.as_of));
   if (data.gaps.length || data.market_opportunities?.frontier.gap) {
     history.append(' · ',support('Coverage gaps in this range',dates,'paper-gap'));
@@ -326,30 +335,74 @@ function render(data) {
   report.replaceChildren(...parts);
 }
 
-// Keep the exact expanded record and focus through refresh and browser Back.
-const records='[data-interval],[data-trade],[data-decision]';
-const identity=el=>el.dataset.interval||el.dataset.trade||el.dataset.decision;
+// The URL identifies the immutable revision and attempt. Position belongs
+// to the history entry, including the independently scrolled game list.
+let activeData;
 function position() {
-  const rows=[...report.querySelectorAll(records)];
-  const active=document.activeElement?.closest(records);
-  return {y:scrollY,focus:active&&identity(active),opened:rows.filter(r=>r.open).map(identity)};
+  const list=report.querySelector('.reader-list');
+  const button=document.activeElement.closest('.reader-entry')||list?.querySelector('[aria-pressed=true]');
+  const controls=[...report.querySelectorAll('form:not(.review-editor) input,form:not(.review-editor) select')];
+  const fields=controls.map(el=>el.value);
+  const disclosures=[...report.querySelectorAll('details')].filter(el=>el.open).map(el=>el.querySelector('summary')?.textContent);
+  const field=controls.indexOf(document.activeElement);
+  return {fields,field,disclosures,y:scrollY,focus:button?.dataset.key,top:list?.scrollTop,detail:report.querySelector('.reading-pane')?.scrollTop,
+    offset:button&&list?button.getBoundingClientRect().top-list.getBoundingClientRect().top:null};
 }
 function restore(saved) {
   if (!saved) return;
-  for (const row of report.querySelectorAll(records)) {
-    if (saved.opened.includes(identity(row))) row.open=true;
-    if (saved.focus===identity(row)) row.querySelector('summary').focus({preventScroll:true});
+  for (const el of report.querySelectorAll('details')) {
+    if (saved.disclosures?.includes(el.querySelector('summary')?.textContent)) el.open=true;
   }
-  requestAnimationFrame(()=>scrollTo(0,saved.y));
+  const controls=[...report.querySelectorAll('form:not(.review-editor) input,form:not(.review-editor) select')];
+  if (saved.fields?.length===controls.length) controls.forEach((el,i)=>el.value=saved.fields[i]);
+  const list=report.querySelector('.reader-list'), pane=report.querySelector('.reading-pane');
+  if (list) {
+    list.scrollTop=saved.top||0;
+    const button=[...list.querySelectorAll('button')].find(b=>b.dataset.key===saved.focus);
+    if (button&&list.clientWidth) {
+      if (saved.offset!=null) list.scrollTop+=button.getBoundingClientRect().top-list.getBoundingClientRect().top-saved.offset;
+      button.focus({preventScroll:true});
+    } else if (pane.clientWidth&&saved.focus) pane.focus({preventScroll:true});
+    pane.scrollTop=saved.detail||0;
+  }
+  controls[saved.field]?.focus({preventScroll:true});
+  scrollTo(0,saved.y);
 }
-async function refresh(reset=false) {
+function selectRecord(key,data) {
+  const saved=position();
+  saved.focus=key;
+  if (query.get('selected')===key) return;
+  ++reading;
+  feedback.textContent='';
+  history.replaceState({...history.state,...saved},'');
+  query.set('selected',key);
+  query.set('cut',data.cut);
+  query.set('start',data.start);
+  query.set('end',data.end);
+  history.pushState({prior:saved},'',location.pathname+'?'+query);
+}
+function backToList() {
+  const saved=history.state?.prior||position();
+  query.delete('selected');
+  history.replaceState(saved,'',location.pathname+'?'+query);
+  requestAnimationFrame(()=>restore(saved));
+}
+window.addEventListener('popstate',event=>{
+  document.querySelector('.paper-dialog[open]')?.close();
+  query=new URLSearchParams(location.search);
+  if (activeData&&(!query.has('cut')||query.get('cut')===activeData.cut)) {
+    ++reading;
+    feedback.textContent='';
+    chart?.abort();
+    chart=new AbortController();
+    render(activeData);
+    restore(event.state);
+  } else void refresh(false,event.state);
+});
+async function refresh(reset=false,returning=undefined) {
   const id=++reading;
-  const saved=report.hasChildNodes()?position():history.state;
-  if (reset) {
-    query.delete('cut');
-    query.delete('page');
-    history.replaceState(saved,'',location.pathname+(query.size?'?'+query:''));
-  }
+  const saved=returning!==undefined?returning:report.hasChildNodes()?{...history.state,...position()}:history.state;
+
   feedback.textContent='Reading Paper Trading…';
   const state=readStatus();
   try {
@@ -359,17 +412,43 @@ async function refresh(reset=false) {
       const reviewer=await state;
       if (id!==reading) return;
       if (!reviewer) throw Error('Current settings unavailable.');
-      report.replaceChildren(settingsPanel({reviewer},{api:stateApi,block,navigate,when,choose}));
+      if (!report.querySelector('.review-editor')) report.replaceChildren(settingsPanel({reviewer},{api:stateApi,block,navigate,when,choose}));
     } else {
       const request=new URLSearchParams(query);
       request.delete('status');
+      if (reset) {
+        request.delete('cut');
+        request.delete('page');
+      }
+      const selected=request.get('selected');
+      request.delete('selected');
+      if (selected) {
+        if (!/^[1-9]\d{0,17}(\.\d{1,18})?$/.test(selected)) throw Error('Invalid saved record.');
+        request.set('locate',selected.split('.')[0]);
+      }
       if (!request.has('panel')) request.set('panel',panel);
       const data=await readJSON(historyApi+'?'+request);
       if (id!==reading) return;
       chart?.abort();
       chart=new AbortController();
+      activeData=data;
+      if (selected||(reset&&(query.has('cut')||query.has('page')))) {
+        query.set('cut',data.cut);
+        if (data.page>1) query.set('page',data.page);
+        else query.delete('page');
+        if (data.located_section&&panel==='trades') query.set('status',data.located_section);
+        history.replaceState(saved,'',location.pathname+'?'+query);
+      }
+      feedback.textContent='';
       render(data);
       restore(saved);
+      if (!saved&&selected) {
+        const target=report.querySelector(matchMedia('(max-width:800px)').matches?'.reading-pane':'.reader-entry[aria-pressed=true]');
+        if (target?.clientWidth) {
+          target.focus({preventScroll:true});
+          target.scrollIntoView({block:'nearest'});
+        }
+      }
     }
     if (id===reading) feedback.textContent='';
   } catch (error) {
@@ -378,11 +457,24 @@ async function refresh(reset=false) {
     feedback.append(action('Retry Paper Trading',()=>refresh(true)));
   }
 }
-window.addEventListener('pagehide',()=>history.replaceState(position(),''));
+// An explicit Support return is a new navigation, unlike browser Back.
+const returnKey='predict.paper.return';
+try {
+  const saved=JSON.parse(sessionStorage.getItem(returnKey));
+  if (saved?.href===location.href&&!history.state) history.replaceState(saved.state,'');
+  sessionStorage.removeItem(returnKey);
+} catch { /* Exact URL selection still works with storage disabled. */ }
+window.addEventListener('pagehide',()=>{
+  const state={...history.state,...position()};
+  history.replaceState(state,'');
+  if (query.has('selected')) {
+    try { sessionStorage.setItem(returnKey,JSON.stringify({href:location.href,state})); } catch {}
+  }
+});
 window.addEventListener('pageshow',event=>{if (event.persisted) void refresh();});
 document.addEventListener('visibilitychange',()=>{
   if (!document.hidden) {
-    if (panel!=='settings') void refresh();
+    if (panel!=='settings'&&!document.querySelector('dialog[open]')) void refresh();
     else void readStatus();
   }
 });

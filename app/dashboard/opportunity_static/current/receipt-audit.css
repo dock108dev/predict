@@ -154,6 +154,25 @@
   .audit-actions { gap:.35rem; }
   .audit-actions button, .audit-secondary { font-size:.85rem; }
   #audit-results .audit-flow { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .audit-metrics > div { padding:.5rem .55rem; }
+  #audit-results .audit-metrics { grid-template-columns:minmax(0,1fr); gap:.25rem; }
+  #audit-results .audit-metrics > div { flex-direction:row; align-items:center; gap:.75rem; padding:.4rem .65rem; }
+  #audit-results .audit-metrics dd { font-size:1rem; margin:0; font-weight:600; }
   #audit-results .research-detail-grid { grid-template-columns:minmax(6.75rem,auto) minmax(0,1fr); }
+}
+
+#trail-results .workspace-card { border:1px solid var(--p-line); background:var(--p-surface); border-radius:8px; padding:.75rem; }
+#trail-results section { border-block-start:1px solid var(--p-line); padding-block:.75rem; }
+#trail-results h3 { font-size:1rem; margin:0 0 .5rem; }
+#trail-results summary, #audit-results summary { color:var(--p-accent); font-weight:550; overflow-wrap:anywhere; }
+.board-heading a, .catalog-filters a, :is(#audit-results,#trail-results) a { display:inline-block; min-block-size:44px; align-content:center; }
+:is(#audit-results,#trail-results) .research-detail-grid {
+  gap:.4rem 1rem;
+  grid-template-columns:minmax(9rem,30%) minmax(0,1fr);
+  font-variant-numeric:tabular-nums;
+}
+:is(#audit-results,#trail-results) .research-detail-grid dt { font-weight:400; color:var(--p-muted); }
+:is(#audit-results,#trail-results) .research-detail-grid dd { margin:0; overflow-wrap:anywhere; user-select:text; }
+@media(max-width:600px) {
+  :is(#audit-results,#trail-results) .research-detail-grid { grid-template-columns:minmax(0,1fr); gap:.1rem; }
+  :is(#audit-results,#trail-results) .research-detail-grid dd { margin-block-end:.5rem; }
 }

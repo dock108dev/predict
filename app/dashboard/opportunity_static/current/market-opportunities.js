@@ -1,8 +1,7 @@
 // Positive intervals, even when the collector could not dispatch an independent check.
 import {count,link,money,node,pct,table} from './workspace-ui.js';
-import {fairOdds,number,selection,venue} from './workspace-format.js';
-import {triggerSummary} from './paper-review.js';
-import {comparison,mainLabel,verification} from './main-first.js';
+import {offers,reader} from './paper-reader.js';
+import {mainLabel} from './main-first.js';
 
 const metricLabels={
   discovery_completeness:'Discovery completeness',
@@ -18,10 +17,6 @@ const outcomes={
   superseded:'Superseded',stopped:'Stopped',purchase_closed:'Window closed'
 };
 const note=text=>node('p',text,'experiment-note');
-const amount=value=>number(value)?.toLocaleString('en-US',{maximumFractionDigits:6})??'Unavailable';
-const odds=value=>fairOdds(value)??'Unavailable';
-const ev=value=>number(value)>0 && number(value)<.00005?'<0.01%':pct(value);
-
 function reviewFilters(ledger,{choose,navigate,url,download}) {
   const active=ledger.filters;
   const scope={panel:ledger.panel,cut:ledger.cut};
@@ -72,7 +67,7 @@ function reviewFilters(ledger,{choose,navigate,url,download}) {
   for (const key of ['offer','incident','game']) if (active[key]) extra[key]=active[key];
   const chips=Object.entries(active).filter(([,v])=>v!=null&&v!=='');
   detail.append(node('summary','Filters & sort'+(chips.length?' · '+chips.length:''),'control-disclosure'),fields,
-    note('Display only. Dates include both endpoints. Checks, counts and peak EV use matching revisions only. Expand an offer for its revisions in this view. Applying filters never changes purchase settings.'),
+    note('Display only. Dates include both endpoints. Checks, counts and peak EV use matching revisions only. Rows show individual attempts. Counts and exports use distinct opportunities.'),
     node('button','Apply filters','control-primary'));
   controls.append(node('button','Search','control-primary'));
   const exportLink=link('Filtered CSV',download(),'research-button');
@@ -135,30 +130,12 @@ function counts(data,{url}) {
     anchor.append(node('span',label),value);
     strip.append(anchor);
   };
-  item(ledger.panel==='audit'?'Positives':'Eligible',c.opportunities,target);
-  item('Both sent',c.covered,{...target,checked:target.checked||'both'},c.opportunities);
-  item('Conclusive',c.verified,{...target,checked:'conclusive'},c.opportunities);
+  item(ledger.panel==='audit'?'Positives':'Eligible',c.opportunities);
+  item('Both sent',c.covered,target.checked?null:{...target,checked:'both'},c.opportunities);
+  item('Conclusive',c.verified,target.checked==='conclusive'?null:{...target,checked:'conclusive'},c.opportunities);
   item('Verified',c.qualified,null,c.opportunities);
-  item('Purchases',c.filled,{...target,outcome:'filled'});
+  item('Purchases',c.filled,target.outcome==='filled'?null:{...target,outcome:'filled'});
   return strip;
-}
-
-function evidenceCell(value,detail) {
-  const cell=node('span',value);
-  if (detail) cell.append(node('small',detail));
-  return cell;
-}
-
-// A stored price or two dispatch timestamps alone cannot establish a verdict.
-function independentCheck(a,local) {
-  if (a?.conclusive) return evidenceCell(a.checked_modeled_net_ev==null?'EV unavailable':'Checked '+ev(a.checked_modeled_net_ev),
-    a.qualified?'Independently verified':'Independent rejection');
-  if (a?.both) return evidenceCell('Both sent',a.outcome==='pending'?'Awaiting verdict':'No verdict');
-  if (a?.exchange_sent_at||a?.sent_at) return evidenceCell('Exchange only','Partial check recorded');
-  if (a?.sportsbook_requested_at) return evidenceCell('Sportsbook only','Partial check recorded');
-  if (a?.outcome==='pending') return evidenceCell('Pending','No sends recorded');
-  if (local==='consistent') return evidenceCell('Local only','No sends recorded');
-  return evidenceCell('No sends recorded');
 }
 
 function workflow() {
@@ -191,121 +168,6 @@ function furthest(item,matches) {
   return item.purchase_range?'Eligible':'Screened';
 }
 
-function timeline(item,ledger,tools) {
-  const {title,when,terms}=tools;
-  const panel=node('details',undefined,'market-interval');
-  const summary=node('summary');
-  const ids=item.matching_revision_ids&&new Set(item.matching_revision_ids);
-  const matches=ids?item.revisions.filter(r=>ids.has(r.id)):item.revisions;
-  const first=item.revisions[0],last=matches.at(-1);
-  const name=node('span');
-  name.append(node('strong',item.name),node('small',title(item.venue)+' · '+title(item.family)+' · '+selection(item)));
-  if (ledger.filters.sort==='ev') {
-    const peak=matches.reduce((best,change)=>Math.max(best,number(change.markets.ev)),0);
-    name.append(node('small','Peak EV '+ev(peak)));
-  }
-  const latest=last.attempts.at(-1);
-  const purchase=item.filled&&matches.find(change=>change.attempts.some(a=>a.paper_status==='filled'));
-  if (last.markets.rule_id!=null) name.append(node('small',title(last.role)+' · Rule '+last.markets.rule_id));
-  const status=node('span');
-  const excluded=item.outcome==='screened_out';
-  status.dataset.outcome=item.outcome;
-  const reason=item.outcome==='unselected'&&item.reason==='highest_main_ev'&&last.role==='alternate'?
-    'A verified main took priority':mainLabel(item.reason,title);
-  status.append(node('strong',excluded?'Screened out':outcomes[item.outcome]||title(item.outcome)),
-    node('small',reason));
-  if (ledger.panel==='audit') status.append(node('small','Furthest stage · '+furthest(item,matches)));
-  if (purchase&&last!==purchase) status.append(node('small','Purchased earlier · Latest prices shown'));
-  if (ids) status.append(node('small','Showing matching revisions only'));
-  if (item.range_gap_reason) status.append(node('small','Purchase-range gap'));
-  if (!purchase&&item.verified&&!latest?.conclusive) status.append(node('small','Earlier conclusive check'));
-  else if (!purchase&&item.covered&&!latest?.both) status.append(node('small','Both requests sent earlier'));
-  const local=last.markets.local;
-  const validation=last.markets.rule_id==null?null:
-    local==='consistent'?'Local check passed':local==='contradiction'?'Local conflict':'Local check unknown';
-  const observed=evidenceCell('Markets '+ev(last.markets.ev),validation);
-  const rules=last.markets.rules;
-  if (rules) observed.append(node('small','Paper EV '+ev(last.terms.modeled_net_ev)+' · Min '+pct(rules.minimum_ev_bps/10000)));
-  if (!last.purchase_range&&!last.markets.exclusion&&last.terms.reason) {
-    observed.append(node('small',mainLabel(last.terms.reason,title)));
-  }
-  summary.append(name,observed,excluded?evidenceCell('Before window','No check expected'):independentCheck(latest,local),status);
-  panel.dataset.interval=item.opportunity_id;
-  panel.append(summary);
-  panel.ontoggle=()=>{
-    if (!panel.open || panel.childElementCount>1) return;
-    const body=node('div',undefined,'study-history');
-    const actions=node('div',undefined,'workspace-links');
-    actions.append(link('Game decisions',tools.url({panel:'decisions',game:item.game})));
-    if (ledger.panel==='offers') actions.append(link('Audit this line',tools.url({panel:'audit',offer:last.offer_id,cut:ledger.cut})));
-    body.append(actions,note((ledger.panel==='audit'?'First positive · ':'First eligible · ')+when(first.observed_at)+(ids?' · Matching the filters · ':' · ')+count(item.revision_count)+(item.revision_count===1?' revision':' revisions')+' · '+
-      count(item.attempt_count)+(item.attempt_count===1?' verification attempt':' verification attempts')));
-    for (const change of item.revisions) {
-      const m=change.markets,r=change.reference;
-      body.append(node('h4','Markets · '+when(change.observed_at)+' · '+title(change.role)+
-        (ids&&!ids.has(change.id)?' · Outside filters':'')),
-        note('Posted '+odds(change.price)+' · After fees '+(m.effective_odds??'Unavailable')+' · Fair '+odds(r.probability)+' at '+venue(r.book)+' · Net EV '+ev(m.ev)),
-        note('Depth '+amount(change.quantity)+' · $25 net target · '+amount(m.quantity)+' contracts · Fees '+money(m.fee)+' · Cost '+money(m.cost)),
-        note('Provisional '+money((m.rules?.risk_cents??1000)/100)+' risk model · '+ev(change.terms.modeled_net_ev)+(change.purchase_range?' · In purchase range':' · Outside purchase range')),
-        note('Source '+when(change.source_at)+' · Received '+when(change.received_at)+(m.valid_until?' · Calculation expires '+when(m.valid_until):'')),
-        tools.support('Original inputs and policy',{revision:change.id}));
-      if (m.rule_id!=null) {
-        body.append(node('strong','Local validation · '+title(m.local)),
-          note('Reconciles saved inputs using the Markets valuation. Local checks use no independent requests.'),
-          note('Rule '+m.rule_id+' · '+(change.purchase_range?'Eligible':mainLabel(m.exclusion||change.terms.reason||'outside_purchase_range',title))));
-        if (m.rules) {
-          const settings=node('details');
-          settings.append(node('summary','Saved triggers · Version '+m.rule_id),note(triggerSummary(m.rules)));
-          body.append(settings);
-        }
-        const proof=change.corroboration;
-        if (proof) body.append(note('Ordinary collection repeated '+(proof.exchange_only?'the displayed price and size':'these terms')+
-          ' '+amount((Date.parse(proof.observed_at)-Date.parse(change.observed_at))/1000)+
-          ' seconds later · Exchange '+when(proof.received_at)+(proof.exchange_only?'':' · Reference '+when(proof.reference_at))+
-          '. This does not prove independent verification.'));
-        else body.append(note('No later matching observation recorded.'));
-      }
-      for (const [cause,at] of Object.entries(change.admission_faults||{})) {
-        body.append(note('Admission delayed · '+mainLabel(cause,title)+' · '+when(at)));
-      }
-      if (item.range_gap_revision_id===change.id) {
-        const missing={both:'exchange and sportsbook',exchange:'exchange',sportsbook:'sportsbook'}[item.range_gap_missing];
-
-        body.append(node('strong','Purchase-range gap'+' · '+mainLabel(item.range_gap_reason,title)),
-          note('No dispatch recorded for '+missing+'.'));
-      } else if (!change.attempts.length&&!m.exclusion) body.append(node('p','No check recorded · '+mainLabel(change.status,title)));
-      for (const a of change.attempts) {
-        const prices=node('details');
-        prices.append(node('summary','Original and verified terms'),terms(a));
-        body.append(node('h4','Check · '+(a.qualified?'Qualified':outcomes[a.outcome]+' · '+mainLabel(a.explanation,title))),
-          verification(a,tools),prices);
-        if (a.disposition==='late') body.append(note('Verification deadline missed · '+title(a.sportsbook_delay||a.reason)));
-        const decision=ledger.decisions[a.episode];
-        if (decision) body.append(comparison(decision,{title,when}));
-        if (a.selected) {
-          const failure=a.paper_reason&&a.paper_reason!==a.paper_status?' · '+title(a.paper_reason):'';
-          body.append(node('p','Execution · '+title(a.paper_status)+failure+' · '+when(a.paper_finished_at)),
-            note('Separate book · '+(a.execution_requested_at?when(a.execution_requested_at)+' · Reply '+when(a.execution_received_at):'No dispatch recorded')));
-          if (a.execution_available_native_quantity!=null) body.append(note('Available contracts · '+
-            (a.execution_availability_is_lower_bound?'At least ':'')+amount(a.execution_available_native_quantity)+
-            ' · Posted '+(a.execution_posted_odds??'Unavailable')));
-        }
-        if (a.paper_status==='filled') {
-          body.append(node('p','Current result · '+title(a.grade_state)+' · Expected '+money(a.execution_modeled_expected_profit_usd)+' · Realized '+money(a.grade_pnl_usd)));
-          for (const {grade:g,id,recorded_at} of a.grades) {
-            const score=g.home_score==null?'':g.home_score+'–'+g.away_score+' · ';
-            body.append(note('Grade · '+when(recorded_at)+' · '+score+title(g.state)+' · '+money(g.pnl_usd)));
-          }
-        }
-        body.append(tools.support('Check and result evidence',{observation:a.id}));
-      }
-      if (change.closed_at) body.append(note('Revision ended · '+when(change.closed_at)+' · '+title(change.close_reason)));
-    }
-    panel.append(body);
-  };
-  return panel;
-}
-
 function coverage(ledger,settings,{block,measures}) {
   const c=ledger.counts;
   const range=['In purchase range',c.purchase_range];
@@ -317,7 +179,7 @@ function coverage(ledger,settings,{block,measures}) {
     return [label,d===null?'No independent census':count(n)+' / '+count(d),d?pct(n/d):'Unavailable'];
   });
   section.append(measures([range,...decisions]),
-    note('Distinct opportunities in this selection. Milestones can overlap across revisions.'+' Rows show the latest matching prices. Range gaps count missing paired requests in purchase range.'),
+    note('Distinct opportunities in this selection. Milestones can overlap across revisions.'+' Each row shows its own saved prices. Range gaps count missing paired requests in purchase range.'),
     table(['Measure','Count','Rate'],metricRows),
     note('Coverage counts opportunities with both requests sent, including late or inconclusive checks. Purchase range requires both sends on a provisionally eligible revision. Conclusiveness uses all two-leg attempts. Execution compares fills with selected attempts.'),
     note('Revisions '+count(c.revisions)+' · Member attempts '+count(c.attempts)+' · Comparisons '+count(c.groups)+' · Sportsbook requests '+count(c.sportsbook_requests)+' · Known credits '+count(c.known_credits)+' · Unknown charges '+count(c.unknown_charges)));
@@ -331,7 +193,7 @@ export function opportunities(data,tools) {
   const ledger=data.market_opportunities;
   const c=ledger.counts;
   const audit=ledger.panel==='audit';
-  const content=[counts(data,tools),workflow(),reviewFilters(ledger,tools)];
+  const content=[reviewFilters(ledger,tools),counts(data,tools)];
   const gap=ledger.frontier.gap||data.gaps.length;
   if (audit && gap) content.push(note('Coverage gaps in this range. Missed offers are unknown.'));
   if (audit && ledger.frontier.pending && !ledger.frontier.gap) {
@@ -352,7 +214,9 @@ export function opportunities(data,tools) {
   } else if (!ledger.rows.length) content.push(node('p',ledger.filters.gap?'No purchase-range gaps recorded for these filters.':gap||ledger.frontier.pending?
     'No positives recorded in this selection. Coverage is incomplete. The total is unknown.':
     'No positive offers recorded in this selection. Complete discovery requires an independent census.'));
-  else content.push(block((audit?'All positive offers':'Eligible offers')+' · Page '+ledger.page,...ledger.rows.map(item=>timeline(item,ledger,tools))));
+  else content.push(reader(offers(ledger,{...tools,outcomes,stage:furthest}),tools,
+    (audit?'All positives':'Eligible offers')+' · Page '+ledger.page));
+  content.push(workflow());
   content.push(coverage(ledger,data.settings,tools));
   if (ledger.splits.length) {
     const split=node('details');
@@ -367,21 +231,21 @@ export function opportunities(data,tools) {
       table(['Last in-range reason','Opportunities'],Object.entries(ledger.range_uncovered_reasons).map(
         ([reason,n])=>[mainLabel(reason,tools.title),count(n)])),
       note('One entry per opportunity without both sends on a single in-range attempt. A later weaker quote cannot explain this gap.'),
-      ledger.filters.gap?note('Expand each opportunity above for the revision and request evidence.'):
+      ledger.filters.gap?note('Open Timeline for the revision and request evidence.'):
         link('Inspect purchase-range gaps',url({...target,gap:'range'}),'research-button')));
   }
   if (audit&&c.covered<c.opportunities) content.push(block('Why offers lacked paired checks',
     table(['Latest reason','Opportunities'],Object.entries(ledger.uncovered_reasons).sort((a,b)=>b[1]-a[1]).map(
       ([k,n])=>[mainLabel(k,tools.title),count(n)])),
-    note('Includes normal exclusions such as unopened windows. These are not failed trades. Expand an offer to inspect each revision.')));
+    note('Includes normal exclusions such as unopened windows. These are not failed trades. Open Timeline for each revision.')));
   if (c.filled) {
     const r=ledger.results;
     content.push(block('Paper results',
       note(count(c.settled)+' settled · '+count(c.pending_results)+' pending · '+count(c.unresolved)+' unresolved'),
-      table(['Same wins and losses','Actual','Expected','Difference'],[
+      r.graded?table(['Same wins and losses','Actual','Expected','Difference'],[
         ['Profit',money(r.pnl_usd),money(r.expected_usd),money(r.difference_usd)],
-        ['ROI',pct(r.actual_roi),pct(r.expected_roi),r.graded?((r.actual_roi-r.expected_roi)*100).toFixed(2)+' pp':'Unavailable']]),
-      note(count(r.graded)+' decisive purchases · '+money(r.staked_usd)+' all-in risk · Pushes and voids excluded.')));
+        ['ROI',pct(r.actual_roi),pct(r.expected_roi),((r.actual_roi-r.expected_roi)*100).toFixed(2)+' pp']]):note('No comparable wins or losses yet.'),
+      note((r.graded?count(r.graded)+' decisive purchases · '+money(r.staked_usd)+' all-in risk · ':'')+'Pushes and voids excluded.')));
   }
   if (c.attempts) content.push(block('Verification and execution',
     table(['Member outcome','Attempts'],Object.entries(ledger.attempt_outcomes).map(([k,n])=>[outcomes[k],count(n)])),

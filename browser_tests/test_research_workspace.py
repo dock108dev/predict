@@ -61,10 +61,37 @@ def test_daily_research_keeps_current_and_saved_versions_independent():
                 ),
                 facets={},
                 offer_counts={},
-                games=[],
+                games=[
+                    dict(
+                        id="fixture",
+                        title="State at Technical",
+                        starts_at=late,
+                        facets=["frozen"],
+                        capture=dict(state="frozen", frozen_id=older),
+                    )
+                ],
                 missing_items=[],
             )
             route.fulfill(json=value)
+        elif url.path == "/api/workspace/mens-d1/market-census":
+            assert query == {"game": ["fixture"], "date": [day], "version": ["current"]}
+            route.fulfill(
+                json=dict(
+                    as_of=late,
+                    retrieval=dict(request_state="success"),
+                    summary=dict(retrieval_state="partial", traversal="complete"),
+                    offers=[
+                        dict(
+                            venue="kalshi",
+                            family="spread",
+                            outcome="away",
+                            line="-2.5",
+                            disposition="blocked",
+                            reference_gap=dict(causes=["missing_opposite"]),
+                        )
+                    ],
+                )
+            )
         elif url.path in ("/api/workspace/status", "/api/workspace/collection"):
             route.fulfill(json={})
         elif url.path.startswith("/view/current/"):
@@ -84,9 +111,13 @@ def test_daily_research_keeps_current_and_saved_versions_independent():
         current = page.get_by_role("link", name="Current evidence", exact=True)
         expect(current).to_have_attribute("aria-current", "true")
         assert "run=" not in page.url
+        expect(page.get_by_role("heading", name="Admin evidence")).to_be_visible()
         expect(
-            page.get_by_role("link", name="Open Support for this date", exact=True)
-        ).to_have_attribute("href", f"/admin?section=support&scope=mens-d1&date={day}")
+            page.get_by_text("No individual evidence times", exact=False)
+        ).to_have_count(1)
+        expect(
+            page.get_by_role("link", name="Open Support for this UTC date", exact=True)
+        ).to_have_attribute("href", f"/admin?section=support&date={day}")
         versions = page.locator("details").filter(
             has_text="Saved evidence for this date"
         )
@@ -103,10 +134,21 @@ def test_daily_research_keeps_current_and_saved_versions_independent():
         expect(saved).to_have_attribute(
             "href", f"/data?evidence=mens-d1&scope=mens-d1&date={day}&run={older}"
         )
+        expect(
+            page.get_by_role("link", name="Open saved evidence", exact=True)
+        ).to_have_attribute("href", f"/admin?section=support&date={day}&run={older}")
         current.click()
         expect(current).to_have_attribute("aria-current", "true")
         assert "run=" not in page.url
         assert coverage_reads == [None, latest, latest, older, None]
+        page.set_viewport_size(dict(width=320, height=730))
+        page.get_by_role("link", name="State at Technical").click()
+        page.get_by_role("button", name="Inspect current frozen market census").click()
+        page.get_by_label("Rows to inspect").select_option("reference")
+        page.get_by_text("Required exact book, side and line").click()
+        expect(page.get_by_text("Reference incomplete", exact=True)).to_be_visible()
+        expect(page.get_by_text("Not recorded", exact=True)).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors
         browser.close()
 

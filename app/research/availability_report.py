@@ -432,7 +432,10 @@ def _matches(row, filters):
         or verified_portfolio.cohort(row, filters["cohort"]) != filters["band"]
     ):
         return False
-    if filters.get("portfolio") and verified_portfolio.section(row) != filters["portfolio"]:
+    if filters.get("portfolio") == "comparable":
+        if row.get("paper_status") != "filled" or row.get("grade_state") not in verified_portfolio.DECISIVE:
+            return False
+    elif filters.get("portfolio") and verified_portfolio.section(row) != filters["portfolio"]:
         return False
     for field in ("venue", "disposition", "verification", "paper_status", "paper_outcome"):
         if filters.get(field) and row.get(field) != filters[field]:
@@ -823,7 +826,7 @@ def _export(records, filters, *, paper=False, origins=None, scope=None):
     if origins is not None:
         columns += market_opportunities.ATTEMPT_COLUMNS + ("rule_id", "paper_rules")
     if scope:
-        columns += ("grade_history",)
+        columns += ("grade_history", "comparable", "grade_difference_usd")
     output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
     try:
         line = StringIO(newline="")
@@ -831,6 +834,8 @@ def _export(records, filters, *, paper=False, origins=None, scope=None):
         writer.writerow((*columns, *odds, *(scope or {})))
         for row in records:
             if _matches(row, filters):
+                if scope:
+                    row["comparable"] = row.get("grade_state") in verified_portfolio.DECISIVE
                 if origins is not None:
                     row["opportunity_id"] = origins[row["market_revision_id"]]
                 writer.writerow([

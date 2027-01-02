@@ -1,7 +1,7 @@
 import {dateTime, number, odds, percent, selection, venue} from './workspace-format.js';
 import {byId, link, makeRowClickable, node, readJSON} from './workspace-ui.js';
-import {afterFeeOdds, calculationReason, quoteExecutionReason, novigDepth} from './dashboard-price-evidence.js';
-import {nativeHistoryPanel} from './data-market.js';
+import {afterFeeOdds, quoteContext, calculationReason, quoteExecutionReason, novigDepth} from './dashboard-price-evidence.js';
+import {nativeHistoryPanel,paperHistory} from './data-market.js';
 import {nativePriceMath, priceMath} from './price-math.js';
 import {compareReadTimes} from './dashboard-committed.js';
 import {deliveryHeaders, inViewport, markDelivery, noteDeliveryResponse, quoteClock} from './dashboard-delivery.js';
@@ -95,8 +95,10 @@ async function openMath(offer, family) {
     const source = node('details', undefined, 'price-math-source');
     source.append(node('summary', 'Source records'),link('Export this exact observation', endpoint, 'research-button'));
     const depth = offer.book === 'novig' && novigDepth(offer.observed_quantity, offer.posted_probability);
-    priceContent.replaceChildren(...(depth ? [node('p', 'Saved depth · ' + depth)] : []),
-      nativePriceMath(saved,offer), nativeHistoryPanel(exact,offer.book), source);
+    const paper = paperHistory(row);
+    const identity = [row.game,quoteContext(row),dateTime(row.kickoff)].filter(Boolean).join(' · ');
+    priceContent.replaceChildren(node('p',identity,'research-muted'),...(depth ? [node('p', 'Saved depth · ' + depth)] : []),
+      nativePriceMath(saved,offer), nativeHistoryPanel(exact,offer.book,controller.signal), ...(paper ? [paper] : []), source);
   } catch {
     if (controller.signal.aborted) return;
     const unavailable = node('p', 'The exact saved calculation could not be read. These are the figures from the selected row.');
@@ -344,6 +346,9 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, ambigu
       const label = references.some(offer => isTradingVenue(offer.book)) ? 'SportsGameOdds main lines' : 'Sportsbook main lines';
       section.append(disclosure(family + ':references', label,
         offerList(references, family), disclosureState, !market.main.length));
+      if (new Set(references.map(item=>item.book)).size > 1)
+        section.lastChild.querySelector('summary').after(node('p',
+          'These quotes come from different books. View math on a venue line to see the pair used for fair odds.', 'research-muted'));
     }
     if (market.alternate_references?.length) {
       section.append(disclosure(family + ':alternate-references', 'SportsGameOdds alternate lines',

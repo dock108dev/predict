@@ -141,7 +141,8 @@ def mount(app):
         export = 'export' in query
         if (not offers and panel not in ('decisions', 'trades', 'results')
                 or len(query) != len(set(query))
-                or set(query) - filters - {'start', 'end', 'panel', 'page', 'cut', 'export'}
+                or set(query) - filters - {'start', 'end', 'panel', 'page', 'cut', 'export', 'locate'}
+                or 'locate' in query and (export or not re.fullmatch(r'[1-9][0-9]{0,17}', query['locate']))
                 or ('cut' in query and not workspace.HASH.fullmatch(query['cut']))
                 or export and (query['export'] != '1' or 'cut' not in query)
                 or not re.fullmatch(r'[1-9][0-9]{0,8}', query.get('page', '1'))
@@ -149,7 +150,8 @@ def mount(app):
                 or len(query.get('search', '')) > 200
                 or query.get('venue') not in (None, *availability.VENUES)
                 or query.get('gap') not in (None, 'range')
-                or query.get('portfolio') not in (None, 'active', 'settled')
+                or query.get('portfolio') not in (None, 'active', 'settled', 'comparable')
+                or query.get('portfolio') == 'comparable' and panel != 'results'
                 or 'portfolio' in query and not export
                 or ('cohort' in query) != ('band' in query)
                 or query.get('cohort') not in (None, *verified_portfolio.DIMENSIONS)
@@ -163,7 +165,7 @@ def mount(app):
                 raise PublicRequestError(str(exc)) from None
         result = await work(paper_history.read, start=query.get('start'), end=query.get('end'),
                             cut=query.get('cut'), page=int(query.get('page','1')),
-                            filters=scope, panel=panel,
+                            filters=scope, panel=panel, locate=query.get('locate'),
                             export=export, lane=study_reads)
         if export:
             return web.Response(body=result, content_type='text/csv', charset='utf-8',
