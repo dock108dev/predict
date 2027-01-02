@@ -1,5 +1,5 @@
 import {fairOdds, number, odds, percent} from './workspace-format.js';
-import {pairPanel} from './price-pair.js';
+import {pairPanel,implied} from './price-pair.js';
 import {calculationReason, quoteIdentity, afterFeeOdds} from './dashboard-price-evidence.js';
 import {node} from './workspace-ui.js';
 
@@ -8,19 +8,13 @@ const probability = value => `${decimal(value * 100)}%`;
 const cash = (value, digits = 2) => `${value < 0 ? '−' : ''}$${Math.abs(value).toFixed(digits)}`;
 const exactCash = value => cash(value, Math.max(2, decimal(value, 6).split('.')[1]?.length || 0));
 
-function implied(american) {
-  const value = number(american);
-  if (value === null || Math.abs(value) < 100) return null;
-  return value > 0 ? 100 / (value + 100) : -value / (100 - value);
-}
-
 function section(title, ...children) {
   const result = node('section', undefined, 'price-math-step');
   result.append(node('h3', title), ...children);
   return result;
 }
 
-export export function priceMath({posted, postedProbability, book, fair, fairProbability, ev, fees, reference, side, identity, effective, basis,
+export function priceMath({posted, postedProbability, book, fair, fairProbability, ev, fees, reference, side, identity, effective, basis,
   committed, winReceipt, lossReceipt, fee, upperBound, reason}) {
   const p = number(fairProbability);
   const q = number(postedProbability) ?? implied(posted);

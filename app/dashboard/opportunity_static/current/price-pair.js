@@ -3,7 +3,13 @@
 import {fairOdds,number,odds,selection,venue} from './workspace-format.js';
 import {node,pct} from './workspace-ui.js';
 import {referenceComparisons} from './dashboard-price-evidence.js';
-import {fairMath} from './price-math.js';
+export function implied(american) {
+  const value = number(american);
+  if (value === null || Math.abs(value) < 100) return null;
+  return value > 0 ? 100 / (value + 100) : -value / (100 - value);
+}
+
+
 
 export function strip(entries) {
   const list=node('dl',undefined,'price-strip');
@@ -42,7 +48,15 @@ export function fairDetails(reference,identity,stage='Original') {
   const pair=[selected?.take,selected?.opposite].filter(Boolean);
   const provider=pair[0]?.provider||reference.provider;
   content.append(node('h4',[stage,venue(reference.book),provider&&('via '+(provider==='sportsgameodds'?'SportsGameOdds':provider))].filter(Boolean).join(' · ')));
-  content.append(fairMath({...reference,prices:pair},side,number(reference.probability),fairOdds(reference.probability)));
+  const a=implied(selected?.take?.price_american),b=implied(selected?.opposite?.price_american);
+  const p=number(reference.probability);
+  if (a&&b&&p!=null&&Math.abs(a/(a+b)-p)<1e-9) {
+    content.append(node('p',first+' implies '+pct(a)+' and '+second+' implies '+pct(b)+'.'),
+      node('p','No-vig win chance = '+pct(a)+' ÷ ('+pct(a)+' + '+pct(b)+') ≈ '+pct(p)+' · Fair odds '+fairOdds(reference.probability)));
+  } else content.append(node('p',p==null?'No fair probability recorded.':'Saved fair chance '+pct(p)+'. The saved sides cannot reproduce this estimate.'));
+  if (reference.selection_policy==='lowest-no-vig-two-trusted-books-2') {
+    content.append(node('p','Predict used the lowest fair win probability among qualifying sportsbooks.'));
+  } else if (reference.selection_policy) content.append(node('p','Saved selection policy · '+reference.selection_policy));
   for (const {book,take,opposite,probability,selected} of prices) {
     const row=node('section',undefined,'pair-candidate');
     const clocks=[take,opposite].map(price=>['source_at','received_at','checked_at'].flatMap((key,i)=>{
