@@ -111,6 +111,8 @@ def test_live_grade_after_tab_return(screen):
     )
     trade = page.locator(".portfolio-trade")
     expect(trade).to_contain_text("Pending")
+    summary = page.locator(".portfolio-figures")
+    expect(summary.locator("dd")).to_have_text(["1", "1", "$5.49", "+3.16%", "+$0.17"])
     page.evaluate("hide(true)")
     payload = portfolio(at + timedelta(minutes=5), purchase(state="win"))
     page.clock.fast_forward(300_000)
@@ -119,6 +121,20 @@ def test_live_grade_after_tab_return(screen):
     assert "sort=ev" in urlparse(resumed.value.url).query.split("&")
     expect(page.get_by_text("No active trades.", exact=True)).to_be_visible()
     expect(page.get_by_text("1 won", exact=False)).to_be_visible()
+    expect(summary).to_have_count(0)
+    expect(page.locator("#report")).not_to_contain_text("Unavailable")
+
+
+def test_active_summary_requires_complete_execution_terms(screen):
+    at = datetime.now(timezone.utc)
+    payload = portfolio(at, purchase(modeled_stake_usd=None), purchase(2))
+    screen.route("**" + API + "?*", lambda route: route.fulfill(json=payload))
+    screen.goto(STUDY + "trades")
+    expect(screen.locator(".portfolio-figures dd")).to_have_text(["2", "1"])
+    expect(
+        screen.get_by_text("1 trade lacks execution evidence.", exact=False)
+    ).to_be_visible()
+    expect(screen.locator(".portfolio-trade")).to_have_count(2)
 
 
 def test_ranked_warns_while_resumed_read_is_pending(screen):

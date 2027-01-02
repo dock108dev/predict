@@ -78,11 +78,18 @@ export function tradeList(data,panel,scope,sort,tools) {
     head.append(node('h3','Settled trades · '+count(list.count)),coverage(portfolio),
       note('Scores away–home · Difference = actual − expected · Pushes and voids excluded from performance.'));
   } else {
-    head.append(figures([['Active trades',count(list.count)],['Games',count(list.games)],
-      ['Stake incl. fees',money(list.staked_usd)],['Weighted EV',rate(list.expected_roi)],['Expected profit',profit(list.expected_usd)]]),
-      coverage(portfolio));
+    if (list.count) {
+      const metrics=[['Active trades',count(list.count)],['Games',count(list.games)]];
+      if (!list.missing_terms) metrics.push(['Stake incl. fees',money(list.staked_usd)],
+        ['Weighted EV',rate(list.expected_roi)],['Expected profit',profit(list.expected_usd)]);
+      head.append(figures(metrics));
+    }
+    head.append(coverage(portfolio));
   }
-  if (list.missing_terms) head.append(node('p',count(list.missing_terms)+' with missing execution evidence.','study-warning'));
+  if (list.missing_terms) {
+    const reason=count(list.missing_terms)+(list.missing_terms===1?' trade lacks':' trades lack')+' execution evidence.';
+    head.append(node('p',reason+(settled?'':' Portfolio totals are incomplete.'),'study-warning'));
+  }
   const rows=node('div',undefined,settled?'portfolio-rows settled':'portfolio-rows');
   if (!list.rows.length) {
     const empty=list.count?'No trades on this page.':scope.search||scope.venue||scope.cohort?'No matching trades.':settled?'No settled trades yet.':
