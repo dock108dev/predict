@@ -1,0 +1,31 @@
+/* These figures describe a current status read, independent of dated history. */
+.paper-progress {
+  min-inline-size:0;
+  font-size:.9rem;
+  font-variant-numeric:tabular-nums;
+}
+.paper-progress > summary,.paper-alerts > summary {
+  color:var(--p-accent);
+  min-block-size:44px;
+  align-content:center;
+  cursor:pointer;
+  font-weight:550;
+}
+.paper-progress > dl {
+  display:grid;
+  grid-template-columns:minmax(8rem,1fr) minmax(0,2fr);
+  align-items:baseline;
+  margin:0 0 12px;
+}
+.paper-progress > dl :is(dt,dd) {
+  margin:0;
+  padding:8px 0;
+  border-block-start:1px solid var(--p-line);
+}
+.paper-progress > dl dt { color:var(--p-muted); padding-inline-end:12px; }
+.paper-progress > dl dd { color:var(--p-ink); }
+@media(max-width:600px) {
+  .paper-progress > dl { grid-template-columns:minmax(0,1fr); }
+  .paper-progress > dl dt { padding-block-end:0; font-size:.825rem; }
+  .paper-progress > dl dd { padding-block-start:2px; border:0; }
+}

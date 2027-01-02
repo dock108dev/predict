@@ -1,6 +1,7 @@
 """Synthetic Markets prices, independent cash arithmetic and a late correction."""
 
 import csv
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from io import StringIO
@@ -15,9 +16,10 @@ from app.research.workspace import SelectionError
 from app.storage import market_delivery, market_opportunities, paper_configuration, verified_paper
 from app.storage.paper_control import command
 from app.storage.store import encoded, stamp
+from app.storage.sportsgameodds_reference import prepare_page, read_event, upsert_rows
 from tests.availability_fixture import legacy_control
 from tests.latest_board_fixture import LatestBoardFixture
-from tests.main_first_fixture import publish, response, transport, verify
+from tests.main_first_fixture import now, publish, response, transport, verify
 from tests.test_availability_sportsbook import body
 
 
@@ -29,6 +31,23 @@ def read(db, **scope):
             return list(csv.DictReader(StringIO(result.decode())))
         # Exercise the exact transport encoding, including PG dates and IDs.
         return json.loads(encoded(result))
+
+
+def quotes(at, kickoff, *, over, under, book="draftkings"):
+    """Alter the main pair only. Preserve the exact event and checked receipt."""
+    data = json.loads(body(at, kickoff=kickoff, prices={
+        k: ("-110", "-110") for k in ("fanduel", "draftkings", "prophetx")}))
+    for odd in data["data"][0]["odds"].values():
+        prices = odd["byBookmaker"]
+        if under is None and odd["sideID"] == "under":
+            prices.clear()
+            continue
+        for name, item in prices.items():
+            item.pop("altLines")
+            value = "-110" if name != book else over if odd["sideID"] == "over" else under
+            item.update(odds=value, overUnder="7.5", lastUpdatedAt=at.isoformat())
+    parsed = parse_page(json.dumps(data).encode(), at.isoformat())
+    return replace(parsed, request_scope=dict(eventIDs="game", limit=1), received_at=at.isoformat())
 
 
 def score(db, start, minutes, points):
@@ -106,9 +125,117 @@ class PaperHistory(LatestBoardFixture):
             ids = [r["opportunity_id"] for view in ledgers for r in view["rows"]]
             assert len(set(ids)) == 51
             assert [item["opportunity_id"] for item in read(db, panel="audit", export=True, cut=cut)] == ids
+            # A saved selection can move beyond the first two pages. Only locate
+            # within the filtered rows. Counting and export still use all 51.
+            key = ledgers[-1]["rows"][0]["origin_revision_id"]
+            moved = read(db, panel="audit", locate=key)
+            assert moved["located"] and moved["page"] == 3 and moved["cut"] == cut
+            assert moved["market_opportunities"]["counts"]["opportunities"] == 51
+            assert not read(db, panel="audit", locate=key, filters={"family": "spread"})["located"]
+            assert not read(db, panel="offers", locate=key)["located"]
+            # The original is backed by #304's archived reference. Copies
+            # retain only a book and must not borrow that archived pair.
+            archived = ledgers[-1]["rows"][0]["revisions"][0]
+            assert len(archived["reference"]["prices"]) == 2
+            assert archived["sport"] == "basketball" and archived["home_team"] == "Boston Celtics"
+            assert ledgers[0]["rows"][0]["revisions"][0]["reference"] == {"book": "fanduel"}
             db.execute("UPDATE market_opportunity_revision SET status='superseded' WHERE cause='extra-1'")
             self.assertRaises(SelectionError, read, db, panel="audit", cut=cut, page=2)
             self.assertRaises(SelectionError, read, db, panel="audit", cut=cut, export=True)
+
+    async def test_saved_reference_independent_reprice_and_later_working_update(self):
+        from app.dashboard import paper_support
+
+        with self.connect() as db:
+            kickoff = publish(db, alternate=False)
+            command(db, "enable", None, "0")
+            market_opportunities.maintain(db)
+            with patch("tests.main_first_fixture.page", lambda at, start: quotes(at, start, over="+220", under="-310")):
+                async with transport(response) as native:
+                    await verify(db, native)
+            # Replace the working sportsbook quotes. No historical reader can
+            # use this later pair to complete a saved one.
+            upsert_rows(db, prepare_page(quotes(now(), kickoff, over="+240", under="-340")))
+            current = read_event(db, "game", bookmakers=["draftkings"], dashboard=True)
+            assert {r["facts"]["price_american"] for r in current} >= {"+240", "-340"}
+            with patch.object(availability_worker.availability_sgo, "fetch") as fetch:
+                report = read(db, panel="offers")
+                item, = report["market_opportunities"]["rows"]
+                revision, = item["revisions"]
+                attempt, = revision["attempts"]
+                assert item["league"] == "NBA" and item["sport"] == "basketball"
+                assert attempt["away_team"] == "New York Knicks"
+                assert attempt["market_observed_at"] == revision["observed_at"]
+                assert attempt["original_reference"]["book"] == "fanduel"
+                assert attempt["checked_reference"]["book"] == "draftkings"
+                assert attempt["sportsbook_price_change"] == "changed"
+                assert [q["price_american"] for q in attempt["original_reference"]["prices"]] == ["-110", "-110"]
+                assert [q["price_american"] for q in attempt["checked_reference"]["prices"]] == ["+220", "-310"]
+                assert round(100 * Fraction(attempt["checked_reference"]["probability"]), 2) == Fraction("29.24")
+                assert attempt["checked_reference"]["fair_odds"] == "+242"
+                assert attempt["checked_reference"]["selected_outcome"] == "over"
+                decision = read(db, locate=attempt["id"])
+                assert decision["located"] and decision["provider_requests"] == 0
+                card, = decision["paper"]["decisions"]
+                assert card["observation"]["checked_reference"] == attempt["checked_reference"]
+                assert card["comparison"]["candidates"][0]["original_reference"] == attempt["original_reference"]
+                with db.transaction():
+                    db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    raw = paper_support.read(db, dict(observation=attempt["id"]))
+                    assert raw["observation"]["original"]["reference"] == revision["reference"]
+                    assert raw["observation"]["result"]["sportsbook"]["reference"]["book"] == "draftkings"
+                    assert raw["provider_requests"] == 0
+                fetch.assert_not_called()
+
+    async def test_same_legacy_and_archived_pair_after_live_price_moves(self):
+        from app.dashboard import paper_support
+
+        def selected(at, start, alternates):
+            return quotes(at, start, over="+220", under="-310", book="fanduel")
+
+        with self.connect() as db:
+            with patch("tests.main_first_fixture.page", selected):
+                kickoff = publish(db, price=".27", alternate=False)
+            legacy = legacy_control(db, "start_markets", None)["run_id"]
+            market_opportunities.maintain(db)
+            command(db, "stop", legacy)
+            market_opportunities.maintain(db)
+            draft = dict(DEFAULTS, leagues=["NHL"])
+            version = paper_configuration.change(db, "apply_rules", legacy, "0", draft)["rule_id"]
+            command(db, "enable", legacy, version)
+            market_opportunities.maintain(db)
+            original, archived = db.execute("""SELECT id::text, reference_digest FROM market_opportunity_revision
+                ORDER BY id::bigint""").fetchall()
+            assert not original["reference_digest"] and archived["reference_digest"]
+            upsert_rows(db, prepare_page(quotes(now(), kickoff, over="+240", under="-340", book="fanduel")))
+            current = read_event(db, "game", bookmakers=["fanduel"], dashboard=True)
+            assert {r["facts"]["price_american"] for r in current} >= {"+240", "-340"}
+            with db.transaction():
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                legacy_ref, restored = [
+                    paper_support.read(db, dict(revision=r["id"]))["revision"]["evidence"]["reference"]
+                    for r in (original, archived)]
+            report = read(db, panel="audit", locate=archived["id"])
+            row, = report["market_opportunities"]["rows"]
+            assert report["located"] and row["attempt_count"] == 0
+            assert row["revisions"][0]["reference"] == restored == legacy_ref
+            assert restored["book"] == "fanduel" and restored["fair_odds"] == "+242"
+            assert [q["price_american"] for q in restored["prices"]] == ["+220", "-310"]
+
+    async def test_one_sided_recheck_does_not_reuse_original_opposite(self):
+        with self.connect() as db:
+            publish(db, alternate=False)
+            command(db, "enable", None, "0")
+            market_opportunities.maintain(db)
+            with patch("tests.main_first_fixture.page", lambda at, start: quotes(at, start, over="+220", under=None)):
+                async with transport(response) as native:
+                    await verify(db, native)
+            decision, = read(db)["paper"]["decisions"]
+            row = decision["observation"]
+            assert row["original_reference"]["prices"]
+            assert row["checked_reference"] is None
+            assert row["checked_modeled_net_ev"] is None
+            assert {q["side"] for q in row["sportsbook_attempted_prices"]} == {"over"}
 
     async def test_alternate_search_retains_whole_comparison_and_one_csv_row(self):
         with self.connect() as db:
@@ -124,6 +251,15 @@ class PaperHistory(LatestBoardFixture):
             assert report["paper"]["decision_count"] == 1
             card, = report["paper"]["decisions"]
             assert card["contenders"] == 2 and card["status"] == "filled"
+            assert card["observation"]["id"] == str(job["id"])
+            assert {r["line"] for r in card["members"]} == {"15/2", "17/2"}
+            assert all(c["checked_reference"] for c in card["comparison"]["candidates"])
+            alternate = read(db, panel="offers", filters=filters)["market_opportunities"]
+            assert len(alternate["rows"]) == 1
+            assert alternate["decisions"][card["episode"]]["anchor_id"] == card["id"]
+            results = read(db, panel="results")
+            assert not read(db, panel="results", export=True, cut=results["cut"], filters={"portfolio": "comparable"})
+            assert len(read(db, panel="results", export=True, cut=results["cut"])) == 1
             exported, = read(db, filters=filters, cut=report["cut"], export=True)
             assert exported["id"] == str(job["id"])
             assert json.loads(exported["comparison"])["winner"] == job["original"]["row"]["id"]
@@ -205,6 +341,15 @@ class PaperHistory(LatestBoardFixture):
                               filters={"portfolio": "settled"})
                 assert trade["id"] == ticket["id"] and Fraction(trade["grade_pnl_usd"]) == Fraction("-9.9984")
                 assert json.loads(trade["grade_history"]) == settled["grade_history"]
+                result = read(db, panel="results", start=date, end=date, locate=ticket["id"])
+                assert result["located"] and result["located_section"] == "settled"
+                performance = result["paper"]["portfolio"]["performance"]
+                assert performance["single"] == settled
+                assert settled["original_reference"] == decision["observation"]["original_reference"]
+                compared, = read(db, panel="results", start=date, end=date, filters={"portfolio": "comparable"},
+                                 cut=result["cut"], export=True)
+                assert compared["id"] == performance["series"][0]["id"] == ticket["id"]
+                assert Fraction(compared["grade_difference_usd"]) == Fraction(performance["difference_usd"])
                 assert not read(db, start=date, end=date, cut=view["cut"])["paper"]["decisions"]
             across = read(db, panel="trades", start=current["start"], end=midnight.date().isoformat())
             totals = across["paper"]["portfolio"]["performance"]
@@ -238,3 +383,54 @@ class PaperHistory(LatestBoardFixture):
             with db.transaction():
                 data = paper_support.read(db, dict(start=report["start"], end=report["end"]))
                 assert data["gaps"] == report["gaps"]
+
+    async def test_web_role_history_selection_and_result_export(self):
+        """Use the mounted handler, its read-only transaction and installed web grants."""
+        from functools import partial
+        import os
+
+        from aiohttp.test_utils import TestClient, TestServer
+        from app.dashboard.workspace_app import create_app
+        from app.storage import database_roles
+        from app.storage.store import connect
+        from tests.current_fixture import InjectedTestProvider
+        from tests.latest_board_fixture import SOCKET
+        from tests.test_current_state import owner
+
+        with self.connect() as db:
+            database_roles.enable(db)
+            kickoff = publish(db)
+            command(db, "enable", None, "0")
+            market_opportunities.maintain(db)
+            async with transport(response) as native:
+                await verify(db, native)
+                job = verified_paper.claim(db, "kalshi")
+                await availability_worker._verify_one(db, native, job)
+            assert verified_grades.grade_batch(db) == 1
+            score(db, kickoff, 95, "2")
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        self.enterContext(patch("app.dashboard.research_api.connect", self.connect))
+        self.enterContext(patch.dict(os.environ, PREDICT_DB_ROLE=database_roles.WEB, PREDICT_DB_SOCKET=SOCKET))
+        self.enterContext(patch("app.dashboard.research_workspace_api.connect", side_effect=partial(connect, self.name)))
+        api = "/api/paper-trading/history"
+        async with TestClient(TestServer(create_app(provider, owner()))) as client:
+            observation = str(job["id"])
+            revision = str(job["original"]["markets"]["revision_id"])
+            for panel in ("offers", "audit", "decisions", "trades", "results"):
+                key = revision if panel in ("offers", "audit") else observation
+                reply = await client.get(api, params=dict(panel=panel, locate=key))
+                assert reply.status == 200, await reply.text()
+                report = await reply.json()
+                assert report["located"] and report["provider_requests"] == 0
+            receipt = report["paper"]["portfolio"]["performance"]["single"]
+            assert receipt["id"] == observation and receipt["grade_state"] == "loss"
+            query = dict(panel="results", portfolio="comparable", export="1", cut=report["cut"])
+            reply = await client.get(api, params=query)
+            assert reply.status == 200
+            row, = csv.DictReader(StringIO(await reply.text()))
+            assert row["id"] == observation and row["grade_difference_usd"] == receipt["grade_difference_usd"]
+            for invalid in (dict(query, locate=observation), dict(query, panel="trades"),
+                            dict(panel="offers", locate="0"), dict(panel="offers", locate="wrong")):
+                assert (await client.get(api, params=invalid)).status == 422

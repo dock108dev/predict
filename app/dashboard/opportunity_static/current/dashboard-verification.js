@@ -49,6 +49,7 @@ function card(heading, entries, notes = []) {
   const group = node('section', undefined, 'dashboard-verification-card');
   const fields = node('dl');
   for (const [label, value] of entries) {
+    if (value === unavailable) continue;
     const item = node('div');
     const detail = node('dd');
     detail.append(value);

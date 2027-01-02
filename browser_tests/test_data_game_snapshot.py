@@ -300,9 +300,9 @@ class DataGameSnapshot(PregameFixture):
                     address = page.url
                     await rows.first.locator(".data-main-odds").first.click()
                     math = page.locator("#data-price-dialog")
-                    await expect(
-                        math.get_by_text("How fair odds were calculated")
-                    ).to_be_visible()
+                    pair = math.locator(".pair-panel")
+                    await pair.get_by_text("Fair odds", exact=True).press("Enter")
+                    await expect(pair.locator(".fair-details")).to_be_visible()
                     await expect(
                         math.get_by_text("How EV was calculated")
                     ).to_be_visible()
@@ -460,7 +460,7 @@ class DataGameSnapshot(PregameFixture):
                 "href", re.compile("revision=" + a_line["revision"])
             )
             await expect(page.locator("#game-content .price-math")).to_contain_text(
-                "25% implied"
+                "25.00% implied"
             )
             await page.get_by_role("link", name="Back to game").click()
             await expect(main_line).to_have_attribute(
@@ -1264,7 +1264,7 @@ class DataGameSnapshot(PregameFixture):
             await expect(
                 evidence.get_by_role("heading", name="Orlando Magic -1.5")
             ).to_be_visible()
-            await expect(evidence.locator(".price-math")).to_contain_text("50%")
+            await expect(evidence.locator(".price-math")).to_contain_text("50.00%")
             await evidence.get_by_text("Source records", exact=True).click()
             odds = evidence.locator(".data-odds-strip")
             await expect(odds.get_by_text("Novig", exact=True)).to_be_visible()

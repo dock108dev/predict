@@ -118,7 +118,10 @@ An active earlier policy has its own Stop. No page load starts or stops it.
 Use **Offers** for eligible lines, **Audit** for every recorded positive and
 its progress through the checks, **Decisions** for the
 choice among lines, **Trades** for simulated fills and **Results** for
-performance. Select inclusive UTC dates across the full retained reviewer
+performance. Select a game entry for the exact attempt, then choose **Fair odds**,
+**Trade details** for a fill, or **Timeline** to reach its Support record.
+Use the named return action on a phone. Open the date summary to select
+inclusive UTC dates across the full retained reviewer
 history. Use **Settings** to preview and apply future changes. Filters never
 change trading. See [Paper Trading](paper-trading.md) for the inclusion
 clocks, default rules and recovery procedure.

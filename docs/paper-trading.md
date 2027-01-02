@@ -130,9 +130,30 @@ comparison rechecks all potential winners.
    Results follow the actual simulated fills.
 
 Use **How an offer becomes a trade** on either page. Audit shows the furthest
-stage across matching revisions alongside the latest terms. Expand any row
-for its history. A retained fill takes precedence over subsequent exclusions.
+stage in each interval. Its counts and CSV still use distinct opportunities.
+The list shows each matching revision and attempt under its game, so a later
+exclusion can appear beside an earlier fill without becoming a second fill.
 **Paper history** from Markets opens Audit for that exact line.
+
+### Review a saved line
+
+Select an attempt to open the reading pane. On phones use **All offers**
+or the corresponding return action. The dated URL pins a revision and check
+in Offers and Audit, or an observation in Decisions and Trades. Refresh
+finds that record again within the current filters. A stale download requires
+a fresh snapshot. A missing selection never opens a newer quote automatically.
+
+**Fair odds** shows the original same-book pair separately from an independent
+reply. **Trade details** compares the Markets cost at the net profit target
+with the purchase and fee at the simulated risk. **Timeline** opens the
+chronological receipts and links to exact Support evidence. None of these
+actions requests a new quote.
+
+In Results, **Comparable CSV** contains the wins and losses used for both
+sides of the comparison. **All fills CSV** retains active, pushed, void and
+unresolved rows as well. Inspect a single result directly. For multiple
+results use the chart slider or **Cumulative values** in fill order. Each
+link opens that trade at the report cutoff.
 
 ### Read an example
 

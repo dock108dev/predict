@@ -41,6 +41,8 @@
           </div>
           <p id="control-result" role="status"></p>
           <p id="collection-problem" role="status"></p>
+          <h3>Sportsbook update</h3>
+          <p class="research-muted">Requests current prices using your collection limits.</p>
           <form id="sgo-refresh-form" aria-label="SportsGameOdds refresh">
             <button id="sgo-refresh-now" type="submit" disabled>Refresh full SportsGameOdds slate</button>
           </form>
@@ -56,6 +58,7 @@
         </section>
         <section class="operations-panel" id="execution" aria-labelledby="execution-heading">
           <h2 id="execution-heading">Novig Paper</h2>
+          <p class="research-muted">These orders run separately from Paper Trading.</p>
           <div id="execution-state" role="status">Reading Paper status…</div>
           <button id="paper-recheck" type="button" disabled>Recheck Novig Paper</button>
           <p id="paper-recheck-status" role="status"></p>
@@ -83,6 +86,7 @@
               <tbody id="source-rows"></tbody>
             </table>
           </div>
+          <p id="sources-empty" hidden>No source feeds reported.</p>
           <section id="sportsbook-freshness">
             <h3>Sportsbook reference freshness</h3>
             <div id="sportsbook-clocks" role="status">Reading reference freshness…</div>
@@ -107,7 +111,7 @@
         <details id="collection-plan">
           <summary>Collection schedule and scope</summary>
           <div id="collection-schedule"></div>
-          <p id="collection-scope"></p>
+          <div id="collection-scope"></div>
         </details>
         <details id="mens-d1-jobs">
           <summary>Men’s D1 schedule and results jobs</summary>
@@ -148,11 +152,11 @@
         </details>
         <details id="hold-details" hidden>
           <summary>Unresolved request evidence</summary>
-          <pre id="hold-evidence"></pre>
+          <pre id="hold-evidence" tabindex="0" aria-label="Unresolved request evidence"></pre>
         </details>
         <details id="operating-records">
           <summary>Raw operating records</summary>
-          <pre id="operating-evidence"></pre>
+          <pre id="operating-evidence" tabindex="0" aria-label="Raw operating records"></pre>
         </details>
       </details>
     </div>
@@ -166,9 +170,9 @@
         </form>
         <section id="paper-control" aria-labelledby="paper-heading" hidden>
           <h2 id="paper-heading">Paper Trading</h2>
-          <p>Simulation only. Independent checks use sportsbook credits within your limits. Stop stays in effect until you enable trading again. Existing trades can still settle.</p>
+          <p>Simulation only. Stop stays in effect until you enable trading again. Existing trades can still settle.</p>
           <div id="paper-actions" class="workspace-links"></div>
-          <p id="paper-notice" role="status">Reading Paper Trading…</p>
+          <div id="paper-notice" role="status">Reading Paper Trading…</div>
           <a class="settings-inline-link" href="/paper-trading">View Paper Trading</a>
         </section>
       </details>

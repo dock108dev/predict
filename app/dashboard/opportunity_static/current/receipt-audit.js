@@ -83,15 +83,23 @@ function queryFromScope(scope) {
   return query;
 }
 
+// Keep the return target local. This is navigation context, never an
+// audit selector, a permission or part of the evidence export.
+const back = new URLSearchParams(location.search).get('back');
+const support = back?.startsWith('/admin?section=support&') ? back : null;
+if (support) byId('audit-incoming').after(link('Return to Support', support));
+
 function url(query) {
   const params = new URLSearchParams(query);
   params.set('section', 'data-flow');
+  if (support) params.set('back',support);
   return '/admin?' + params;
 }
 
 function readSelection() {
   const query = new URLSearchParams(location.search);
   query.delete('section');
+  query.delete('back');
   return query;
 }
 
@@ -423,10 +431,13 @@ function reverseTrace(report, part, paper) {
       'Source': source(row.source),
       'Original receipt time': clock(row.received_at),
       'Source time': row.source_at && clock(row.source_at),
-      'Input': row.input_id,
-      'Input revision': row.input_revision,
       'Evidence gap': row.reason && description(row.reason),
     }));
+    if (row.input_id || row.input_revision) {
+      const identifiers = node('details',undefined,'audit-metadata');
+      identifiers.append(node('summary','Input identifiers'),facts({'Input':row.input_id,'Input revision':row.input_revision}));
+      item.append(identifiers);
+    }
     if (row.receipt_id) {
       const open = linked('Open receipt', drilldown(report.scope, 'receipt', row.receipt_id));
       open.setAttribute('aria-label', `Open receipt ${row.receipt_id}`);
@@ -594,6 +605,7 @@ document.addEventListener('click', event => {
   event.preventDefault();
   const query = new URL(anchor.href).searchParams;
   query.delete('section');
+  query.delete('back');
   void load(query, 'push');
 });
 addEventListener('popstate', () => void load(readSelection()));

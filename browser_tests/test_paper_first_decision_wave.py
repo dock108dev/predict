@@ -255,7 +255,16 @@ class FirstDecisionBrowser(WaveFixture):
                 )
                 await expect(game).to_contain_text(observed["posted_odds"])
                 await game.get_by_text("Decision details", exact=True).click()
+                from urllib.parse import urlsplit
+
+                support_url = page.url
                 await game.get_by_role("link", name="Capture log").click()
+                await expect(
+                    page.get_by_role("link", name="Return to Support")
+                ).to_have_attribute(
+                    "href",
+                    urlsplit(support_url).path + "?" + urlsplit(support_url).query,
+                )
                 await expect(
                     page.get_by_role("heading", name="T−10 trail")
                 ).to_be_visible()

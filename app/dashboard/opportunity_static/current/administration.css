@@ -147,3 +147,11 @@
   .admin-monitor,.admin-monitor:has(#novig-status:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
   .admin-system + .admin-system { border-inline-start: 0; border-block-start: 1px solid var(--p-line); }
 }
+
+.admin-alert { display:block; color:var(--decision-warning); margin-block-start:4px; }
+#admin-trading-note small { display:block; margin-block-start:4px; }
+.admin-investigation-links {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));
+  gap:0 24px;
+}

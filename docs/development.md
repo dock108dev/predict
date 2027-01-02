@@ -110,7 +110,9 @@ change the owner or prospective rules. Exact archives and the dated history
 endpoint run in read-only transactions. Keep admission, provider accounting,
 grade correction and recovery workers compatible with retained records.
 
-For disposable PostgreSQL and Chromium, include
+Run `browser_tests/test_paper_reader.py` for the two-sided price, selected
+attempt and keyboard journeys. The fixture drives the actual page modules
+with synthetic responses. For disposable PostgreSQL and Chromium, include
 `browser_tests/test_availability_study.py`,
 `browser_tests/test_paper_campaign_integration.py`,
 `integration_tests/test_paper_reviewer.py` and

@@ -7,7 +7,7 @@ from fractions import Fraction as F
 import json
 
 from app.storage.store import hashed, stamp
-from . import paper_review, verified_grades
+from . import paper_review, paper_review_evidence, verified_grades
 from .workspace import SelectionError
 
 CONCLUSIVE = {"confirmed", "price_moved", "insufficient_depth", "edge_below_threshold"}
@@ -67,16 +67,20 @@ def _page_evidence(db, run_id, rows):
         a.row->>'period' AS period, a.row->>'revision' AS revision,
         a.book->>'received_at' AS received_at, a.book->>'source_at' AS source_at,
         a.book#>>'{levels,0,quantity}' AS quantity, a.book#>>'{levels,0,price}' AS price,
-        a.reference, a.classification->>'role' AS role
+        a.reference, a.classification->>'role' AS role, a.record->'event' AS event
         FROM """ + source + """ LEFT JOIN LATERAL jsonb_to_record(original)
-            a(markets jsonb,"row" jsonb,book jsonb,reference jsonb,classification jsonb) ON true
+            a(markets jsonb,"row" jsonb,book jsonb,reference jsonb,classification jsonb,record jsonb) ON true
         WHERE run_id=ANY(%s::uuid[]) AND id=ANY(%s)""", (periods, list(wanted))):
+        record.update(paper_review_evidence.identity(record.pop("event")))
         wanted[record.pop("id")].update(record)
 
 
 def expand_page(db, periods, rows, *, compact):
     """Only fetch full terms and checks for the visible offer intervals."""
     _page_evidence(db, periods, rows)
+    for item in rows:
+        first = item["revisions"][0]
+        item.update(sport=first.get("sport"), league=first.get("league"))
     if compact:
         from .availability_report import _records
         visible = {int(a["id"]): a for item in rows
@@ -203,7 +207,7 @@ def _ratio(n, d):
     return dict(numerator=n, denominator=d)
 
 
-def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=False, window=None, eligible_only=False):
+def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=False, window=None, eligible_only=False, locate=None):
     """Count each level independently before joining one-to-many evidence."""
     from .availability_report import _selection_text
     filters = filters or {}
@@ -332,6 +336,17 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
             for measure in ("covered", "purchase_range", "range_covered"):
                 group[measure] += item[measure]
         splits.extend(grouped.values())
+    located = None
+    if locate:
+        # Only a revision actually admitted by the filters can move the page.
+        located = False
+        for index, item in enumerate(summaries):
+            matches = item.get("matching_revision_ids")
+            if matches is None:
+                matches = (r["id"] for r in intervals[item["opportunity_id"]])
+            if locate in matches:
+                page, located = index // size + 1, True
+                break
     start = (page - 1) * size
     rows = summaries if full else summaries[start:start+size]
     decisions = {}
@@ -344,7 +359,7 @@ def summarize(changes, attempts, grades, *, page=1, size=25, filters=None, full=
     return dict(counts=counts, incidents=faults, outcomes=outcomes, metrics=metrics, rows=rows, decisions=decisions, results=totals, splits=splits,
                 range_uncovered_reasons=Counter(s["range_gap_reason"] for s in summaries if s["range_gap_reason"]),
                 uncovered_reasons=Counter(s["reason"] for s in summaries if not s["covered"]),
-                attempt_outcomes=Counter(m["outcome"] for m in checked), page=page,
+                attempt_outcomes=Counter(m["outcome"] for m in checked), page=page, located=located,
                 has_next=start+size < len(summaries), filters=filters)
 
 

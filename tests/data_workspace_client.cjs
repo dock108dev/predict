@@ -75,15 +75,16 @@ function harness(query=initial,{mobile=false}={}){
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/comparison-board.js','utf8'))+';return {american,rational};})()',context));
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable,fairOdds};})()',context));
  for(const [file,exports] of [
-  ['workspace-ui.js','byId,link,makeRowClickable,node,readJSON'],
+  ['workspace-ui.js','byId,link,makeRowClickable,node,pct,readJSON'],
   ['dashboard-committed.js','compareReadTimes,dashboardQuotes'],
   ['workspace-quote-lanes.js','quoteFreshnessChanges,quoteWasInterrupted'],
-  ['dashboard-price-evidence.js','calculationReason,quoteExecutionReason,novigDepth,afterFeeOdds'],
+  ['dashboard-price-evidence.js','calculationReason,referenceComparisons,quoteContext,quoteIdentity,quoteExecutionReason,novigDepth,afterFeeOdds'],
   ['dashboard-delivery.js','quoteClock,markDelivery,noteDeliveryResponse,inViewport,deliveryHeaders'],
+  ['price-pair.js','pairPanel,implied'],
   ['price-math.js','priceMath,nativePriceMath'],
  ]) Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/'+file,'utf8'))+';return {'+exports+'};})()',context));
  context.bookName=context.venue;
- Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-market.js','utf8'))+';return {marketRow,recentCaptureRow,renderMarket,renderMarketInput};})()',context));
+ Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-market.js','utf8'))+';return {marketRow,recentCaptureRow,renderMarket,renderMarketInput,nativeHistoryPanel,paperHistory};})()',context));
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-upcoming.js','utf8'))+';return {cancelUpcoming,isUpcomingData,showUpcoming,upcomingGameHref};})()',context));
  vm.runInNewContext(fs.readFileSync('app/dashboard/opportunity_static/current/data.js','utf8').replace(/^import .*;\n/gm,''),context,{filename:'data.js'});
  const path=call=>new URL(call.url,'http://fixture').pathname;

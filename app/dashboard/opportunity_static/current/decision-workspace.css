@@ -368,3 +368,13 @@ details[open] > summary.control-disclosure::after {
   .decision-workspace .price-strip div { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; }
   .decision-workspace .price-strip div + div { padding:0; border:0; }
 }
+.decision-workspace ol.ordered-events { list-style:none; padding:0; margin:0; container-type:inline-size; }
+.decision-workspace .ordered-events li {
+  display:grid; grid-template-columns:9rem minmax(0,1fr); gap:4px 12px; padding:8px 0;
+}
+.decision-workspace .ordered-events h4 { grid-column:1/-1; margin:4px 0; }
+.decision-workspace .ordered-events li div { padding-inline-start:12px; border-inline-start:3px solid var(--p-accent); }
+.decision-workspace .ordered-events small { display:block; color:var(--muted); font-size:.88rem; }
+@container (max-width:24rem) {
+  .decision-workspace .ordered-events li { grid-template-columns:minmax(0,1fr); }
+}

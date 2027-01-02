@@ -48,6 +48,7 @@ def screen(request):
             name = {
                 "/": "dashboard.html",
                 "/paper-trading": "paper-trading.html",
+                "/admin": "support.html",
             }.get(path, Path(path).name)
             if (ASSETS / name).is_file():
                 route.fulfill(path=ASSETS / name)
@@ -108,7 +109,7 @@ def test_live_grade_after_tab_return(screen):
     expect(page.get_by_role("link", name="Active · 1", exact=True)).to_have_attribute(
         "aria-current", "page"
     )
-    trade = page.locator(".portfolio-trade > summary")
+    trade = page.locator(".portfolio-trade")
     expect(trade).to_contain_text("Pending")
     page.evaluate("hide(true)")
     payload = portfolio(at + timedelta(minutes=5), purchase(state="win"))
@@ -204,19 +205,19 @@ def test_late_refresh_cannot_replace_newer_results_or_collapse_detail(screen):
     page.route(path, lambda route: route.fulfill(json=payload))
     page.goto(STUDY + "trades&status=settled")
     row = page.locator(".portfolio-trade")
-    row.locator("summary").press("Enter")
-    expect(row).to_have_attribute("open", "")
+    row.press("Enter")
+    expect(row).to_have_attribute("aria-pressed", "true")
     page.route(path, lambda route: held.append(route), times=1)
     refresh = page.get_by_role("button", name="Refresh", exact=True)
     with page.expect_request(path):
         refresh.click()
     payload = portfolio(at + timedelta(minutes=5), purchase(state="loss"))
     refresh.click()
-    expect(row.locator("summary")).to_contain_text("Loss")
+    expect(row).to_contain_text("Loss")
     held.pop().fulfill(json=portfolio(at, purchase(state="win")))
-    expect(row).to_have_attribute("open", "")
+    expect(row).to_have_attribute("aria-pressed", "true")
     page.route(path, lambda route: route.fulfill(status=503), times=1)
     refresh.click()
     expect(page.locator("#feedback")).to_contain_text("stale")
-    expect(row.locator("summary")).to_contain_text("Loss")
-    expect(row).to_have_attribute("open", "")
+    expect(row).to_contain_text("Loss")
+    expect(row).to_have_attribute("aria-pressed", "true")

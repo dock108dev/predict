@@ -1,10 +1,10 @@
 import {fairOdds, number, odds, percent} from './workspace-format.js';
 import {pairPanel,implied} from './price-pair.js';
 import {calculationReason, quoteIdentity, afterFeeOdds} from './dashboard-price-evidence.js';
-import {node} from './workspace-ui.js';
+import {node,pct} from './workspace-ui.js';
 
 const decimal = (value, digits = 4) => value.toFixed(digits).replace(/\.?0+$/, '');
-const probability = value => `${decimal(value * 100)}%`;
+const probability = pct;
 const cash = (value, digits = 2) => `${value < 0 ? '−' : ''}$${Math.abs(value).toFixed(digits)}`;
 const exactCash = value => cash(value, Math.max(2, decimal(value, 6).split('.')[1]?.length || 0));
 
@@ -30,8 +30,8 @@ export function priceMath({posted, postedProbability, book, fair, fairProbabilit
   for (const [label, value, note] of [
     ['Posted odds', postedLabel, q > 0 && q < 1 && `${probability(q)} implied${book === 'novig' ? '' : ` · ${decimal(1 / q)}× payout`}`],
     ...(effective ? [['After fees', effective, basis]] : []),
-    ['Fair odds', fair || 'Unavailable', p > 0 && p < 1 && `${probability(p)} fair win chance`],
-    [netLabel, edge !== null ? percent(edge * 100) : 'Unavailable', null],
+    ...(!reference?.book && fair ? [['Fair odds',fair,p > 0 && p < 1 && `${probability(p)} fair win chance`]] : []),
+    ...(edge !== null ? [[netLabel,percent(edge * 100),null]] : []),
   ]) {
     const metric = node('div'), result = node('dd', value);
     if (note) result.append(node('small', note));
@@ -81,16 +81,15 @@ export function nativePriceMath(saved, line) {
   const loss = number(depth.modeled_loss_usd);
   const percentage = number(row.calculation?.net_ev_percent);
   const reference = line && !line.fair_odds ? null : saved.reference;
+  const feeDepth = line ? line.fee_quote : depth;
+  const target = number(feeDepth?.target_profit_usd), stake = number(feeDepth?.intended_stake_usd);
   const summary = priceMath({
     posted: line ? line.american : row.display?.posted_odds,
     postedProbability: row.posted?.native_price_probability, book: row.venue,
     fair: line ? line.fair_odds : row.display?.fair_odds,
     fairProbability: reference?.probability, reference, side: row.side, identity:row,
-    effective: afterFeeOdds(line ? line.fee_quote : depth),
-    basis: (line ? line.fee_quote : depth)?.target_profit_usd != null ?
-      cash(number((line ? line.fee_quote : depth).target_profit_usd))+' target profit' :
-      (line ? line.fee_quote : depth)?.intended_stake_usd != null ?
-        cash(number((line ? line.fee_quote : depth).intended_stake_usd))+' stake' : null,
+    effective: afterFeeOdds(feeDepth),
+    basis: target!=null ? cash(target)+' target profit' : stake!=null ? cash(stake)+' stake' : null,
     ev: line ? line.ev : row.calculation?.net_ev_ratio ?? (percentage === null ? null : percentage / 100),
     fees: saved.fee_mode?.enabled, committed: outlay,
     winReceipt: outlay !== null && profit !== null ? outlay + profit : null,
@@ -98,10 +97,10 @@ export function nativePriceMath(saved, line) {
     fee: depth.modeled_fee_usd, upperBound: depth.fee_is_upper_bound,
     reason: calculationReason(line ? line.basis?.reason : row.calculation?.reason),
   });
-  if (depth.price_model && depth.modeled_native_quantity && number(depth.modeled_purchase_usd) !== null) {
+  if (depth.price_model && depth.modeled_native_quantity && number(depth.target_profit_usd) !== null && number(depth.modeled_purchase_usd) !== null) {
     const sizing = section('Size at the posted ask',
       node('p', `${exactCash(number(depth.target_profit_usd))} net win target · ${depth.modeled_native_quantity} contracts required · ${exactCash(number(depth.modeled_purchase_usd))} purchase cost.`),
-      node('p', `${depth.best_level_quantity} contracts displayed · ${depth.full_size_supported ? 'Target size displayed' : depth.size_status === 'partial_size' ? 'Thin at ask' : 'Depth unconfirmed'}.`));
+      node('p', `${depth.best_level_quantity == null ? 'Displayed quantity unknown' : depth.best_level_quantity + ' contracts displayed'} · ${depth.full_size_supported ? 'Target size displayed' : depth.size_status === 'partial_size' ? 'Thin at ask' : 'Depth unconfirmed'}.`));
     if (profit !== null) sizing.append(node('p', `Modeled profit on a win after fees = ${exactCash(profit)}.`));
     summary.lastChild.before(sizing);
   }

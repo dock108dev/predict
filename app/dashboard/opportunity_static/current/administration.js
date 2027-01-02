@@ -1,4 +1,4 @@
-import {paperStatus, checkStatus} from './paper-review.js';
+import {paperStatus, checkStatus, currentAlerts} from './paper-review.js';
 import {clock} from './desk-preferences.js';
 import {groupOperatingIssues, operatingIssueTitle} from './operating-issues.js';
 import {byId, node, readJSON} from './workspace-ui.js';
@@ -70,10 +70,24 @@ function renderIssues(value) {
 }
 
 function renderTrading(state) {
-  const note = state.enabled ? 'New checks · ' + checkStatus(state) + ' · Worker ' + state.worker : 'Simulation only';
-  const tone = state.enabled && state.can_proceed && !state.halted_at ? 'positive'
+  const checks = checkStatus(state);
+  const headline = state.enabled ? 'New checks · ' + checks : paperStatus(state);
+  const tone = state.enabled && checks === 'Ready' ? 'positive'
     : state.enabled || state.legacy ? 'warning' : 'neutral';
-  setStatus('trading', paperStatus(state), [note, ...state.blockers].join(' '), tone);
+  const note = state.enabled ? headline + ' · Worker ' + state.worker : 'Simulation only';
+  const alerts = currentAlerts(state);
+  setStatus('trading', paperStatus(state), note, tone);
+  if (alerts.length) byId('admin-trading-note').append(node('span', alerts[0], 'admin-alert'));
+  const delivery = byId('admin-delivery');
+  delivery.hidden = !(state.pipeline || state.halted_at || state.delivery_delayed);
+  if (!delivery.hidden) {
+    const target = new URLSearchParams({section:'support'});
+    if (state.halted_at || state.delivery_delayed) target.set('run', state.expected_run);
+    else target.set('storage', '1');
+    delivery.href = '/admin?' + target;
+    delivery.textContent = state.halted_at ? 'Inspect halted period' : 'Inspect delivery and capacity';
+  }
+  if (state.as_of) byId('admin-trading-note').append(node('small', 'Checked ' + clock(state.as_of)));
 }
 
 function renderPaper(value) {
@@ -106,6 +120,7 @@ async function loadStatus() {
       issuePanel.replaceChildren(node('p', 'Issue records could not be read.'));
     }),
     readJSON('/api/paper-trading/state', options).then(renderTrading).catch(() => {
+      byId('admin-delivery').hidden = true;
       setStatus('trading', 'Unavailable', 'Unable to confirm simulation status. Refresh to retry.', 'warning');
     }),
     readJSON('/api/research/workspace/execution', options).then(renderPaper).catch(() => {

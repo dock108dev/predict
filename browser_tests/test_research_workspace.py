@@ -85,8 +85,8 @@ def test_daily_research_keeps_current_and_saved_versions_independent():
         expect(current).to_have_attribute("aria-current", "true")
         assert "run=" not in page.url
         expect(
-            page.get_by_role("link", name="Open Support for this date", exact=True)
-        ).to_have_attribute("href", f"/admin?section=support&scope=mens-d1&date={day}")
+            page.get_by_role("link", name="Open Support for this UTC date", exact=True)
+        ).to_have_attribute("href", f"/admin?section=support&date={day}")
         versions = page.locator("details").filter(
             has_text="Saved evidence for this date"
         )
@@ -103,6 +103,9 @@ def test_daily_research_keeps_current_and_saved_versions_independent():
         expect(saved).to_have_attribute(
             "href", f"/data?evidence=mens-d1&scope=mens-d1&date={day}&run={older}"
         )
+        expect(
+            page.get_by_role("link", name="Open saved evidence", exact=True)
+        ).to_have_attribute("href", f"/admin?section=support&date={day}&run={older}")
         current.click()
         expect(current).to_have_attribute("aria-current", "true")
         assert "run=" not in page.url

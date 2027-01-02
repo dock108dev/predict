@@ -120,3 +120,28 @@ export async function readJSON(url, options = {}) {
   }
   return value;
 }
+
+// Keep source precision, and keep events sharing a millisecond in receipt order.
+export function orderedEvents(entries) {
+  const list=node('ol',undefined,'ordered-events');
+  const instant=value=>new Date(value).toISOString().slice(0,20)+
+    (String(value).match(/\.(\d+)/)?.[1]||'').padEnd(3,'0');
+  let day;
+  for (const [time,label,status] of entries.filter(([at])=>at&&Number.isFinite(Date.parse(at)))
+    .sort(([a],[b])=>instant(a).localeCompare(instant(b)))) {
+    const stamp=instant(time);
+    const item=node('li');
+    if (day!==stamp.slice(0,10)) {
+      day=stamp.slice(0,10);
+      item.append(node('h4',day+' · UTC'));
+    }
+    const clock=node('time',stamp.slice(11));
+    clock.dateTime=stamp+'Z';
+    const event=node('div');
+    event.append(node('strong',label));
+    if (status) event.append(node('small',status));
+    item.append(clock,event);
+    list.append(item);
+  }
+  return list;
+}

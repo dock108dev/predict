@@ -1,8 +1,8 @@
 import {dateTime,venue,readable,percent,odds,selection,fairOdds,number} from './workspace-format.js';
 import {nativeVenuePrice} from './pregame-prices.js';
-import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-evidence.js';
+import {calculationReason, lastKnownSportsbookEV, quoteContext} from './dashboard-price-evidence.js';
 import {evidenceClock} from './pregame-liquidity.js';
-import {makeRowClickable,node} from './workspace-ui.js';
+import {makeRowClickable,node,link} from './workspace-ui.js';
 import {nativePriceMath,priceMath} from './price-math.js';
 
 function cell(row,label,...values){const cell=node('td');cell.dataset.label=label;for(const [i,value]of values.filter(v=>v!==null&&v!==undefined&&v!=='').entries())cell.append(node(i?'small':'strong',value));row.append(cell);return cell;}
@@ -11,6 +11,19 @@ const offerPrice=offer=>odds(offer.price,offer.price_units,offer.calculation_pay
  offer.venue||offer.represented_venue||offer.book);
 const storedEV=offer=>percent(offer?.calculation?.net_ev_percent);
 
+export function paperHistory(row) {
+ if (!row.id || !['kalshi','polymarket_us'].includes(row.venue)) return null;
+ const params = new URLSearchParams({offer:row.id,panel:'audit'});
+ // A retained receipt can be well outside the default reporting week.
+ const received=Date.parse(row.times?.received_at);
+ if (Number.isFinite(received) && Date.now() - received > 6 * 86400000) {
+  const day=new Date(received).toISOString().slice(0,10);
+  params.set('start',day);
+  params.set('end',day);
+ }
+ return link('Paper history','/paper-trading?' + params);
+}
+
 function priceHistory(root, points, exact, bounded, book) {
  const values=points.map(point=>({...point,x:Date.parse(point.observed_at),y:number(point.price_probability)}))
   .filter(point=>Number.isFinite(point.x)&&point.y!==null&&point.y>0&&point.y<1);
@@ -18,6 +31,7 @@ function priceHistory(root, points, exact, bounded, book) {
  const first=values[0],last=values.at(-1);
  const start=first.x,end=last.x;
  const prob=value=>new Intl.NumberFormat('en-US',{style:'percent',maximumFractionDigits:2}).format(value);
+ const observed=point=>new Date(point.observed_at).toISOString().replace('T',' ').replace('Z',' UTC');
  const quoted=point=>book==='novig' ? odds(point.price_probability,'probability',point.posted_odds,book) : point.posted_odds;
  const plot=node('div',undefined,'market-history-plot');
  plot.setAttribute('role','img');
@@ -29,7 +43,7 @@ function priceHistory(root, points, exact, bounded, book) {
   const dot=node('span');
   dot.style.setProperty('--point-x',`${start===end?50:100*(point.x-start)/(end-start)}%`);
   dot.style.setProperty('--point-y',`${100*point.y}%`);
-  dot.title=`${dateTime(point.observed_at)} · ${quoted(point)}`;
+  dot.title=`${observed(point)} · ${quoted(point)}`;
   dots.append(dot);
  }
  const scale=node('div',undefined,'market-history-scale');
@@ -46,8 +60,14 @@ function priceHistory(root, points, exact, bounded, book) {
   const entry=node('li'), anchor=node('a',`${quoted(point)} · ${prob(point.y)}`);
   const query=new URLSearchParams({market:exact.get('market_id'),offer:exact.get('offer_id'),
    revision:point.revision,pull:'native:'+point.revision});
+  const origin = new URLSearchParams(location.search);
+  if (origin.has('upcoming_game')) {
+   for (const key of ['upcoming_game','upcoming_start']) if (origin.has(key)) query.set(key, origin.get(key));
+   for (const key of ['market','pull','offer','revision','upcoming_game','upcoming_start']) origin.delete(key);
+   query.set('game_filters', origin.get('game_filters') || origin.toString());
+  }
   anchor.href='/games?'+query;
-  entry.append(node('span',dateTime(point.observed_at)+(point.clock_basis==='receipt'?' (receipt time)':'')),anchor);
+  entry.append(node('span',observed(point)+(point.clock_basis==='receipt'?' (receipt time)':'')),anchor);
   list.append(entry);
  }
  prices.append(list);
@@ -55,26 +75,29 @@ function priceHistory(root, points, exact, bounded, book) {
  root.replaceChildren(caption,plot,prices);
 }
 
-export function nativeHistoryPanel(exact, book) {
+export function nativeHistoryPanel(exact, book, signal) {
  const panel=node('details',undefined,'market-history-panel');
  const status=node('div');
  panel.append(node('summary','Price history'),status);
- let requested=false;
+ let request, loaded=false;
  panel.addEventListener('toggle',async()=>{
-  if(!panel.open||requested)return;
-  requested=true;
+  if(!panel.open){request?.abort();return;}
+  if(loaded || signal?.aborted)return;
+  const controller=request=new AbortController();
   status.textContent='Reading retained prices…';
   status.setAttribute('role','status');
   try{
    const response=await fetch('/api/research/native-market-history?'+exact,
-    {cache:'no-store',signal:AbortSignal.timeout(5000)});
+    {cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(5000),...(signal?[signal]:[])])});
    if(!response.ok)throw Error();
    const value=await response.json();
+   if(signal?.aborted||controller.signal.aborted)return;
    if(!Array.isArray(value.points))throw Error();
    status.removeAttribute('role');
    priceHistory(status,value.points,exact,value.bounded,book);
+   loaded=true;
   }catch{
-   requested=false;
+   if(signal?.aborted||controller.signal.aborted)return;
    status.textContent='Could not read retained prices. Close and reopen Price history to retry.';
   }
  });
@@ -98,8 +121,10 @@ export function oddsStrip(venuePrice, name, comparison) {
  const strip=node('dl',undefined,'data-odds-strip');
  for (const [label,value,source] of [
   ['Venue odds',venuePrice,name],
-  ['Sportsbook odds',comparison.sportsbook==null?'Unavailable':odds(comparison.sportsbook),comparison.book && venue(comparison.book)],
-  ['Fair odds',comparison.fair||'Unavailable',comparison.fair && 'No vig'],
+  ...(comparison.sportsbook == null && !comparison.fair ? [] : [
+   ['Sportsbook odds',comparison.sportsbook==null?'—':odds(comparison.sportsbook),comparison.book && venue(comparison.book)],
+   ['Fair odds',comparison.fair||'—',comparison.fair && 'No vig'],
+  ]),
  ]) {
   const metric=node('div'), price=node('dd');
   price.append(node('strong',value));
@@ -235,15 +260,15 @@ export function marketRow(row,query,onNavigate){
  cell(tr,'Market',offer?selection(offer):readable(row.family),row.title,
   [offer&&readable(row.family),row.sport,dateTime(row.start_at),offer?.main_role==='alternate'?'Alternate':null].filter(Boolean).join(' · '),
   row.identity_status==='source_local'?'Source-local identity':null);
- cell(tr,'Venue odds',offer?offerPrice(offer):'Unavailable',offer&&venueName(offer));
+ cell(tr,'Venue odds',offer?offerPrice(offer):'—',offer&&venueName(offer));
  const exact=new URLSearchParams(query);exact.set('market',row.id);exact.set('pull',row.pull_id);for(const key of ['game','game_key','bet','revision','offer','market_tab'])exact.delete(key);
  const expand=new URLSearchParams(exact);
  if(offer){exact.set('offer',offer.id);exact.set('revision',offer.revision);}
  const sportsbook=cell(tr,'Sportsbook odds');
  if(comparison.sportsbook!=null)sportsbook.append(node('strong',odds(comparison.sportsbook)));
- else sportsbook.append(node('span','Unavailable'));
+ else sportsbook.append(node('span','—'));
  if(comparison.book)sportsbook.append(node('small',venue(comparison.book)));
- cell(tr,'Fair odds',comparison.fair||'Unavailable',comparison.fair&&'No vig');
+ cell(tr,'Fair odds',comparison.fair||'—',comparison.fair&&'No vig');
  const ev=cell(tr,'Screening EV');
  if(storedEV(offer)!==null){
   const link=action(storedEV(offer),exact,onNavigate);link.className='market-ev catalog-status-'+offer.calculation.status;
@@ -256,7 +281,7 @@ export function marketRow(row,query,onNavigate){
  return tr;
 }
 function linesUnavailable(cell,row){
- cell.append(node('span','Unavailable'),node('small',row.state==='complete'?readable(row.reason||'No saved venue price'):stateLabel(row)));
+ cell.append(node('small',row.state==='complete'?readable(row.reason||'No saved venue price'):stateLabel(row)));
 }
 function referenceLabel(ref,value){
  const facts=ref.facts||ref,side=facts.side,event=value.snapshot?.event||{},source=value.snapshot?.source_event||{};
@@ -290,7 +315,7 @@ function offerTable(root,offers,onSelect,grouped=false){
   if(!grouped)cell(row,'Selection / line',selection(offer),comparisonReason(offer));
   const comparison=capturedOdds(offer);
   cell(row,'Venue odds',offerPrice(offer),venueName(offer),offer.main_role==='alternate'?'Alternate':offer.main_role!=='main'?'Main status uncertain':null);
-  cell(row,'Fair odds',comparison.fair||'Unavailable',comparison.book&&venue(comparison.book));
+  cell(row,'Fair odds',comparison.fair||'—',comparison.book&&venue(comparison.book));
   cell(row,'Price timing / availability',capturedAvailability(offer),quoteTime(offer),`Received ${dateTime(offer.times?.received_at)}`);
   cell(row,'Stored EV',percent(offer.calculation?.net_ev_percent)||readable(offer.calculation?.reason||'No matching reference pair in this pull'));
   const button=node('button','Inspect');button.dataset.offerId=offer.id;button.dataset.offerRevision=offer.revision;
@@ -371,7 +396,7 @@ export function renderMarketInput(root,value){
   posted:payload.display?.posted_odds||(offer.price_units==='american_odds'?offer.price:null),
   postedProbability:offer.price_units==='probability'?offer.price:null,
   book:offer.venue||offer.represented_venue||offer.book,
-  fair:reference?.fair_odds,fairProbability:reference?.probability,reference,side:offer.side,
+  fair:reference?.fair_odds,fairProbability:reference?.probability,reference,side:offer.side,identity:{...offer,game:row.title},
   ev:edge===null?null:edge/100,fees:mode?.enabled,committed:fee?.committed_usd,
   winReceipt:fee?.cashflows?.win?.net_receipt_usd,lossReceipt:fee?.cashflows?.loss?.net_receipt_usd,
   fee:fee?.cashflows?.win?.total_fee_usd,reason:calculationReason(offer.calculation?.reason),
@@ -410,7 +435,7 @@ export function renderNativeObservation(root, evidence, exact){
  const proof=saved.book_evidence;
  const ev=storedEV(row);
  const dashboardEV=percent(saved.dashboard_calculation?.net_ev_percent);
- const clock=value=>evidenceClock(value)||'Not recorded';
+ const clock=value=>evidenceClock(value)||'—';
  for(const [name,value]of [
   ['Venue price time',clock(book.source_at)],['Receipt time',clock(book.received_at)],
   ...(proof?[
@@ -420,12 +445,12 @@ export function renderNativeObservation(root, evidence, exact){
   ]:[]),
   ['Published in Predict',clock(saved.calculated_at)],
   ...(dashboardEV ? [['Published Dashboard EV',dashboardEV]] : []),
-  ...(dashboardEV !== ev || !dashboardEV ? [['Saved EV',ev||'Unavailable']] : []),
+  ...(dashboardEV !== ev || !dashboardEV ? [['Saved EV',ev||'—']] : []),
   ...(ev && row.reference_status==='last_known' ? [['Calculation basis',lastKnownSportsbookEV]] : []),
   ...(!ev && (row.calculation?.reason || saved.reference_reason) ?
    [['EV unavailable',calculationReason(row.calculation?.reason || saved.reference_reason)]] : []),
   ...(row.liquidity?.reason==='truncated' && row.liquidity.full_size_supported===false
-   ? [['Saved sizing','Unavailable · Insufficient proven depth']] : []),
+   ? [['Saved sizing','Insufficient proven depth']] : []),
   ['Captured fee treatment',saved.fee_mode?(saved.fee_mode.enabled?'Fees enabled':'Fees excluded'):'Unrecorded'],
  ])clocks.append(node('dt',name),node('dd',value));
  quote.append(clocks);
@@ -435,9 +460,10 @@ export function renderNativeObservation(root, evidence, exact){
  if(used?.prices?.length){
   const prices=node('ul');
   for(const item of used.prices){
-   const provider=item.provider==='sportsgameodds'?'SportsGameOdds':item.provider||'SportsGameOdds';
+   const provider=item.provider || used.provider;
+   const via=provider?' via '+(provider==='sportsgameodds'?'SportsGameOdds':provider):'';
    const side=readable(item.side)+(item.side===used.selected_outcome?' (this selection)':'');
-   const referenceLine=node('li',`${venue(item.venue||used.book)} via ${provider} · ${side} · ${odds(item.price_american)} · Price time ${clock(item.source_at)} · Last checked ${clock(item.checked_at || item.received_at)}`);
+   const referenceLine=node('li',`${venue(item.venue||used.book)}${via} · ${side} · ${odds(item.price_american)} · Price time ${clock(item.source_at)} · Last checked ${clock(item.checked_at || item.received_at)}`);
    const pull=item.acquisition?.pull_id;
    if(pull){
     const link=node('a','Open sportsbook pull');
@@ -456,5 +482,8 @@ export function renderNativeObservation(root, evidence, exact){
  record.append(node('summary','Native book and exact observation identifiers'),node('pre',JSON.stringify(saved,null,2)));
  const source=node('details',undefined,'price-math-source');
  source.append(node('summary','Source records'),quote,reference,download,record);
- root.replaceChildren(node('h3',selection(row)),nativePriceMath(saved),nativeHistoryPanel(exact,row.venue),source);
+ const paper=paperHistory(row);
+ root.replaceChildren(node('h3',selection(row)+' · '+venue(row.venue)),
+  node('p',quoteContext(row)+' · '+dateTime(row.kickoff),'research-muted'),
+  nativePriceMath(saved),nativeHistoryPanel(exact,row.venue),...(paper?[paper]:[]),source);
 }

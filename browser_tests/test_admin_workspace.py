@@ -441,6 +441,42 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             assert await page.evaluate(
                 "document.documentElement.scrollWidth <= window.innerWidth"
             )
+            if width == 390:
+                await page.set_viewport_size({"width": 320, "height": 760})
+                assert await page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
+                await page.set_viewport_size({"width": width, "height": 900})
+            # A temporarily missing relation must never change the exact job bookmark.
+            bookmark = page.url
+            await page.route(
+                "**/api/admin/database/catalog",
+                lambda route: route.fulfill(
+                    json=dict(
+                        database="Disposable fixture", schemas=["public"], relations=[]
+                    )
+                ),
+                times=1,
+            )
+            await page.reload()
+            await expect(page.locator("#db-status")).to_contain_text(
+                "exact job table is unavailable"
+            )
+            assert page.url == bookmark
+            await page.locator("#db-refresh").click()
+            await expect(page.locator("#db-read-status")).to_contain_text(
+                "Exact primary key"
+            )
+            await page.route(
+                "**/api/admin/database/catalog",
+                lambda route: route.fulfill(status=403, body="not authorized"),
+                times=1,
+            )
+            await page.locator("#db-refresh").click()
+            await expect(page.locator("#db-status")).to_contain_text("Access denied")
+            await expect(page.locator("#db-content")).to_be_empty()
+            assert page.url == bookmark
+
             await page.goto("https://predict.fixture/admin")
             await page.get_by_role("link", name="Preferences", exact=True).click()
             await expect(page.get_by_label("Appearance")).to_be_visible()
@@ -468,6 +504,24 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 "document.documentElement.scrollWidth <= window.innerWidth"
             )
             assert not writes
+            # A lost response leaves the last confirmed value visible but not editable.
+            await page.route(
+                "**/api/workspace/fees",
+                lambda route: route.fulfill(
+                    status=403, json={"error": "Owner access required."}
+                ),
+                times=1,
+            )
+            fees = page.locator("#include-fees")
+            await fees.uncheck()
+            await expect(page.locator("#fee-mode-status")).to_contain_text(
+                "Owner access required."
+            )
+            await expect(fees).to_be_checked()
+            await expect(fees).to_be_disabled()
+            await page.locator("#settings-refresh").click()
+            await expect(fees).to_be_enabled()
+            await expect(fees).to_be_checked()
 
             await page.goto(
                 "https://predict.fixture/admin?section=operations#collection"

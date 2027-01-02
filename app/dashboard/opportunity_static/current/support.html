@@ -27,8 +27,8 @@
       <a id="return" href="/paper-trading">Open Paper Trading</a>
     </header>
     <section class="support-summary" aria-labelledby="operations">
-      <h2 id="operations">Paper Trading · Simulation</h2>
-      <p id="current" role="status">Checking current status…</p>
+      <h2 id="operations">Current Paper Trading · Simulation</h2>
+      <div id="current" role="status">Checking current status…</div>
       <nav aria-label="Operational tools">
         <a href="/admin?section=operations#collection">Worker</a>
         <a href="/admin?section=sources#sources">Sources and holds</a>
@@ -38,8 +38,8 @@
         <a href="/admin?section=data-flow">Quote trace</a>
       </nav>
     </section>
-    <section id="lookup" aria-labelledby="lookup-heading">
-      <h2 id="lookup-heading">Find saved evidence</h2>
+    <details id="lookup" open>
+      <summary>Find saved evidence</summary>
       <form action="/admin" method="get">
         <input type="hidden" name="section" value="support">
         <label>Look up by
@@ -58,7 +58,7 @@
         <button class="control-primary">Find evidence</button>
       </form>
       <p>Read-only · Historical policies stay separate from current reviewer totals.</p>
-    </section>
+    </details>
     <p id="message" role="status"></p>
     <section id="evidence" aria-label="Saved evidence"></section>
   </main>

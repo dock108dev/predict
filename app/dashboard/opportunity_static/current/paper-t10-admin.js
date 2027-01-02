@@ -1,10 +1,15 @@
-import {byId, node, pairs, readJSON} from './workspace-ui.js';
+import {byId, link, node, pairs, readJSON} from './workspace-ui.js';
 import {venue} from './workspace-format.js';
 import {t10TrailLink} from './paper-t10-link.js';
 import {assessmentEvidence, assessmentOutcome, protectedCaptureEvidence} from './paper-t10-evidence.js';
 
 const query = new URLSearchParams(location.search);
 query.delete('section');
+const back = query.get('back');
+query.delete('back');
+if (back?.startsWith('/admin?section=support&')) {
+  document.querySelector('.board-heading').append(link('Return to Support',back));
+}
 const status = byId('trail-status');
 const retry = byId('trail-retry');
 const readFailures = {
@@ -28,7 +33,8 @@ function disposition(value) {
 
 function section(title, values) {
   const element = node('section');
-  element.append(node('h3', title), pairs(values));
+  const known = Object.entries(values).filter(([,value])=>value != null && value !== 'Unrecorded' && value !== '—');
+  element.append(node('h3', title), known.length ? pairs(Object.fromEntries(known)) : node('p','No saved evidence for this step.'));
   return element;
 }
 
@@ -51,7 +57,7 @@ function bookAttempts(attempts) {
 function trail(row, open) {
   const entry = node('details', undefined, 'workspace-card');
   entry.open = open;
-  const outcome = assessmentOutcome(row.assessment_state);
+  const outcome = assessmentOutcome(row.assessment_state) || disposition(row.assessment_state);
   entry.append(
     node('summary', [row.title || row.source_event_id, clock(row.target_at), outcome].join(' · ')),
     section('Decision', {
@@ -113,7 +119,8 @@ async function loadTrail() {
       truncated ? `Showing the most recent ${rows.length} T−10 records.` : '';
     byId('trail-results').replaceChildren(...rows.map(row => trail(row, rows.length === 1)));
   } catch (error) {
-    status.textContent = error.name === 'TimeoutError' ? 'The T−10 trail took too long to load.' : error.message;
+    status.textContent = [401,403].includes(error.status) ? 'Access denied. Sign in as the owner to inspect saved evidence.' :
+      error.name === 'TimeoutError' ? 'The T−10 trail took too long to load.' : error.message;
     retry.hidden = false;
   }
 }

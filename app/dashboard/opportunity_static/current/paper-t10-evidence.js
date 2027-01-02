@@ -16,8 +16,11 @@ const outcomes = {
 export const assessmentOutcome = state => outcomes[state];
 
 function revisionLink(revision, game) {
-  return link('Trace offer revision ' + revision,
+  const target = link('Trace offer revision ' + revision.slice(0,12) + '…',
     '/admin?' + new URLSearchParams({section: 'data-flow', revision, game}));
+  target.setAttribute('aria-label','Trace offer revision ' + revision);
+  target.title = revision;
+  return target;
 }
 
 function assessmentBlock(title, sample, clock, describe, game) {

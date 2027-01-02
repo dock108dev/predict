@@ -89,7 +89,7 @@ runtime.
 The background worker shares its SportsGameOdds budget across fixed-slot
 discovery, targeted working-price refreshes, and early and T−10 research
 captures. Read the [active collection schedule](monitor-live.md#controls-and-scheduling)
-for the cadence and what each request updates. **Admin → Investigation tools → Collection diagnostics → API usage and holds**
+for the cadence and what each request updates. **Admin → Investigation tools → API usage and holds**
 shows account usage, holds and pacing. SportsGameOdds accounting stays
 separate from The Odds API’s retained reservations and unresolved charges.
 [SportsGameOdds operations](sportsgameodds-operations.md)
@@ -140,6 +140,26 @@ stored data, controls, and provider accounting.
 For foreground or container operation, `PREDICT_DB_SOCKET` can select an
 absolute PostgreSQL socket directory. The local default is `.local/pgsocket`.
 Current desk reads fail closed if the reader cannot validate committed price and event evidence. Saved captures remain separate.
+
+### Reading current operating status
+
+**Admin → Paper Trading** shows whether new comparisons can proceed. A
+fresh worker can still have a blocked queue. Open **Paper Trading controls
+→ Delivery and capacity** for the last consumed delivery, last completed
+comparison, outstanding queue, oldest wait and remaining capacity after
+reserves. An automatic continuation can be waiting for its first delivery.
+Use **Inspect halted period** for the affected period and **Recent issues**
+for earlier events. A historical failure can remain after checks resume.
+
+**Admin → Preferences** owns simulated Stop and Enable. **Collection
+controls** manage acquisition and individual source pauses. **Novig Paper
+controls** manage separate signed Paper orders. Read the current state
+again after an unconfirmed command. **Investigation tools → Calculation
+controls** changes the shared fee setting. The simulation requires fees.
+Editing future triggers under **Paper Trading → Settings** leaves these
+controls unchanged. Refresh keeps an open draft. A new period or rule
+version invalidates the preview, so compare the draft before following
+**Read active version**.
 
 ## Credentials
 
