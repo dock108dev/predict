@@ -355,6 +355,26 @@ def test_total_through_settlement_and_support(screen):
     page.get_by_role("link", name="Return to Paper Trading").press("Enter")
     expect(page).to_have_url(source)
     expect(pane).to_contain_text("Loss")
+    # The explicit return adds a new page. Walk back through the visited
+    # entries and check the original price and opener after the round trip.
+    returned = []
+    for _ in range(10):
+        page.go_back()
+        if page.url == "http://predict.fixture/":
+            break
+        if (
+            "selected=" in page.url
+            and "/paper-trading?" in page.url
+            and "/admin?" not in page.url
+        ):
+            selected = page.locator(".reader-entry[aria-pressed=true]")
+            expect(selected).to_have_count(1)
+            returned.append(selected.get_attribute("data-key"))
+    assert returned == ["1", "1", "1.1"]
+    expect(page.get_by_role("link", name="View game")).to_be_focused()
+    expect(page.locator("#dashboard-reference-comparison .pair-panel")).to_contain_text(
+        "+220"
+    )
 
 
 def test_exact_attempt_background_and_return(screen):

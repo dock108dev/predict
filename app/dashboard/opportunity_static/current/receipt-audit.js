@@ -1,4 +1,4 @@
-import {byId, count, link, node, pairs} from './workspace-ui.js';
+import {byId, count, evidenceReturn, link, node, pairs} from './workspace-ui.js';
 import {readable, venue} from './workspace-format.js';
 import {assessmentEvidence, assessmentOutcome, protectedCaptureEvidence} from './paper-t10-evidence.js';
 import {t10TrailLink} from './paper-t10-link.js';
@@ -85,9 +85,10 @@ function queryFromScope(scope) {
 
 // Keep the return target local. This is navigation context, never an
 // audit selector, a permission or part of the evidence export.
-const back = new URLSearchParams(location.search).get('back');
-const originName = back?.startsWith('/admin?section=support&') ? 'Support' :
-  back?.startsWith('/admin?section=t-10&') ? 'T−10 trail' : null;
+const requestedReturn = new URLSearchParams(location.search).get('back');
+const supportReturn = evidenceReturn(requestedReturn, 'support');
+const back = supportReturn || evidenceReturn(requestedReturn, 't-10');
+const originName = supportReturn ? 'Support' : back ? 'T−10 trail' : null;
 if (originName) byId('audit-incoming').after(link('Return to ' + originName, back));
 
 function url(query) {

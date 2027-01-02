@@ -34,6 +34,14 @@ export function link(title, href, className) {
   element.href = href;
   return element;
 }
+// Evidence readers can carry forward filters, never the destination URL.
+export function evidenceReturn(back, section) {
+  if (!back?.startsWith('/admin?section=' + section + '&')) return null;
+  const filters = new URLSearchParams(back.slice('/admin?'.length));
+  if (filters.getAll('section').length !== 1) return null;
+  return '/admin?' + filters;
+}
+
 export function isRowClick(event) {
   return event.button === 0 && !event.defaultPrevented &&
     !(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) &&

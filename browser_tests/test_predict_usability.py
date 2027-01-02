@@ -989,6 +989,22 @@ def test_support_keeps_each_pair_and_returns_from_exact_receipt():
             expect(page.locator("#message")).to_contain_text("Access denied")
             expect(page.locator("body")).not_to_contain_text("private server message")
             expect(page.locator("#evidence")).to_be_empty()
+            for unrelated in (
+                "/games?search=test",
+                "/admin?section=support&section=sources",
+            ):
+                page.goto(
+                    "http://predict.fixture/admin?"
+                    + urlencode(
+                        dict(section="data-flow", receipt="sgo:fixture", back=unrelated)
+                    )
+                )
+                expect(page.locator("#audit-results")).to_contain_text(
+                    "No retained receipt"
+                )
+                expect(
+                    page.get_by_role("link", name="Return to Support")
+                ).to_have_count(0)
             page.close()
         browser.close()
     assert all(method == "GET" and "verify" not in path for method, path in paths)

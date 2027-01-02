@@ -1,13 +1,13 @@
-import {byId, link, node, pairs, readJSON} from './workspace-ui.js';
+import {byId, evidenceReturn, link, node, pairs, readJSON} from './workspace-ui.js';
 import {venue} from './workspace-format.js';
 import {t10TrailLink} from './paper-t10-link.js';
 import {assessmentEvidence, assessmentOutcome, protectedCaptureEvidence} from './paper-t10-evidence.js';
 
 const query = new URLSearchParams(location.search);
 query.delete('section');
-const back = query.get('back');
+const back = evidenceReturn(query.get('back'), 'support');
 query.delete('back');
-if (back?.startsWith('/admin?section=support&')) {
+if (back) {
   document.querySelector('.board-heading').append(link('Return to Support',back));
 }
 const status = byId('trail-status');
