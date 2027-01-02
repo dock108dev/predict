@@ -146,8 +146,8 @@ scheduling tradeoff and the assumptions behind each simulation. See also
    Only the selected winner may obtain a separate execution book. Its own
    five seconds start at the saved verdict, subject to earlier exclusive
    expiries. One fill per run and game remains the constraint.
-4. The delivery queue and timers have a 32 MiB sublimit inside the existing
-   128 MiB study budget. A publication already invalidated by the source
+4. Active packets and timers have a [separate live limit](main-storage.md#allocation-and-rollover).
+   Retained pages count toward physical usage across all periods. A publication already invalidated by the source
    carries its closure reason, identity and expiry inputs without the
    unused book and reference prices. Positive and potentially eligible
    inputs keep their full valuation evidence. A damaged packet, missing predecessor or exhausted
@@ -169,12 +169,17 @@ markets-2 period in two cases.
 - The earlier reference lookup failure has a recorded `delivery_AttributeError`
   and an open `delivery_halted` gap. This one-time recovery accepts older
   records without diagnostic context and excludes successor periods.
-- A `delivery_capacity` gap records a rolled-back capture at the budget
-  check. The consumer must have recorded the same gap, with no consumer
-  halt. All four lanes must have matching published and consumed positions
-  and the period must have no packets or timers left. This can apply to a
-  successor. **Paper capacity** must show at least 4 MiB of delivery room
-  after the normal reserve. Older packets still count toward shared limits.
+- A rolled-back `delivery_capacity` or `decision_capacity` refusal has
+  matching budget context, or a failed publication has a known transient
+  error. A capture requires a matching interval. A consumer budget rollback
+  requires a recorded halt. The worker rechecks space and applies the saved
+  prefix in order without sending checks. A second budget refusal during
+  capture recovery gets a separate record. Damage or an unexplained halt
+  blocks continuation. All four lane pairs must match and the period must
+  have no packets or timers left. This also applies to successors. More than
+  4 MiB of delivery room must remain after the normal packet reserve.
+  A temporary consumer lock conflict alone loses no inputs and can retry
+  the same transaction in the same period.
 
 Both paths wait for outstanding checks and executions to finish, active
 collection, fee-inclusive calculations and storage headroom. The service
@@ -190,7 +195,7 @@ packets and timers. Check ordinary Markets publication, source holds, credit
 reservations and independent execution controls separately. A fresh heartbeat
 only confirms a worker reported. An intact backlog can drain in order after a
 restart. A recorded delivery gap blocks new comparisons even if a retained
-prefix can finish processing. A consumer halt also freezes acknowledgement.
+prefix can finish processing. An unexplained consumer halt freezes acknowledgement.
 
 **Preserve evidence before intervention.** Keep the exact Support JSON and
 full period ZIP private. Take a coordinated, consistent backup of SQL and the

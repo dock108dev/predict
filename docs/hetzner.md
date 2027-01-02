@@ -930,7 +930,7 @@ previous_collector=$(sed -n 's/^PREDICT_COLLECTOR_IMAGE=//p' previous-images.env
 
 Create a private `postgres-bootstrap` file with a random password for a new
 cluster. The database uses a shared Unix socket and a persistent `predict_postgres`
-volume. The staging Compose profile gives web and collector a shared 16 GiB SQL
+volume. The hosted Compose profile gives web and collector a shared 80 GiB SQL
 allowance plus 8 GiB for Dashboard tables, including 4 GiB of logical snapshots.
 The pinned rollback profile uses 4.75 GiB, 512 MiB and 384 MiB respectively. PostgreSQL
 reclamation still starts at about 1.2 GiB, leaving room for rewrites under load.

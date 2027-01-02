@@ -98,7 +98,15 @@ each run can upload one older local dump that needs off-host verification.
 It also keeps one consistent online PostgreSQL dump per UTC day. The online dump uses a PostgreSQL
 snapshot so it can proceed during an ordinary deployment. OpenSSL encrypts the dumps before upload
 using AES-256-GCM and the recovery certificate. Transfer retries use the
-same sealed bytes. The worker also uploads closed UTC days of routine odds
+same sealed bytes. Encrypted dumps larger than 4 GiB use the original key
+followed by numbered parts starting at `.part-0001`. The receipt covers the
+full ordered ciphertext. Use the current restore tool with its trusted digest.
+Check inventory plus all missing parts and the sidecar against the existing
+peak allowance before transfer. The old recovery point must coexist with its
+replacement. Rotation requires verified readback and recorded intent before
+retiring any part. On partial retirement the absent first part indicates
+cleanup can resume. A missing or damaged replacement blocks retirement.
+Budget for a local temporary part and the ordinary backup floor. The worker also uploads closed UTC days of routine odds
 history in small batches as canonical zstd shards. It verifies every remote
 object by downloading and hashing the full payload. Each database backup has
 a verified SHA-256 sidecar in R2. A missed or failed upload
